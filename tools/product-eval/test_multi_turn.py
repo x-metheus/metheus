@@ -50,11 +50,20 @@ class Interactions(unittest.TestCase):
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
             self.assertEqual(score["verdict"], "pass")
+            timing = json.loads(replay.stdout)["timing"]
+            self.assertEqual(timing["metrics"]["completion"]["count"], 1)
+            self.assertEqual(timing["metrics"]["first_feedback"]["count"], 1)
             return trial, events
 
     def test_only_a_terminal_pending_question_releases_the_hidden_answer(self):
         trial, events = self.run_case("clarification.missing-fact")
         self.assertEqual(trial["counts"], {"submitted": 2, "committed": 3})
+        elapsed = trial["timing"]["elapsed_ns"]
+        self.assertGreater(elapsed["simulator_wait"], 0)
+        self.assertEqual(elapsed["completion"], elapsed["non_wait_wall"] + elapsed["simulator_wait"])
+        self.assertGreater(elapsed["work"], 0)
+        self.assertIn("background_drain", elapsed)
+        self.assertLess(elapsed["feedback_question"], elapsed["completion"])
         interim, question, final = [e for e in events if e["kind"] == "committed"]
         self.assertTrue(interim["interim"])
         self.assertEqual(interim["message"]["cards"], [])
@@ -91,6 +100,11 @@ class Interactions(unittest.TestCase):
         submit, = [e for e in events if e["kind"] == "submit"]
         self.assertTrue(interim["interim"])
         self.assertFalse(terminal["interim"])
+        evidence = trial["timing"]["evidence"]
+        self.assertEqual(evidence["useful_content"], interim["seq"])
+        self.assertEqual(evidence["interim_commit"], interim["seq"])
+        self.assertEqual(evidence["terminal_commit"], terminal["seq"])
+        self.assertLess(terminal["seq"], evidence["completion"])
         self.assertEqual(interim["turnId"], terminal["turnId"])
         self.assertLess(first["after"], interim["cursor"])
         self.assertEqual(resume["after"], interim["cursor"])
@@ -121,6 +135,14 @@ class Interactions(unittest.TestCase):
         self.assertEqual(terminal["message"]["cards"][0]["kind"], "bot_card")
         updates = [e for e in events if e["kind"] == "activity_status" and e["text_sha256"] != digest(None)]
         self.assertGreaterEqual(len({e["text_sha256"] for e in updates}), 2)
+        self.assertEqual([e["client_feedback"] for e in updates], ["status"] * len(updates))
+        self.assertEqual(terminal["client_feedback"], "card")
+        self.assertTrue(terminal["useful"])
+        elapsed = trial["timing"]["elapsed_ns"]
+        self.assertLessEqual(elapsed["dispatch"], elapsed["provider_first_token"])
+        self.assertEqual(elapsed["first_feedback"], elapsed["feedback_status"])
+        self.assertLess(elapsed["daemon_status"], elapsed["useful_content"])
+        self.assertLess(elapsed["useful_content"], elapsed["completion"])
         self.assertTrue(all(e["cursor"] is None and e["turnId"] == terminal["turnId"] for e in updates))
         calls = [e["call_id"] for e in events if e["kind"] == "tool_call"]
         self.assertCountEqual([e["call_id"] for e in events if e["kind"] == "tool_result"], calls)

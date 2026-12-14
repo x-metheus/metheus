@@ -24,16 +24,18 @@ def serving(provider):
 
 
 @contextmanager
-def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, endpoint=None):
+def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
+            endpoint=None):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     with fixture(daemon, record, respond, metadata=metadata, policy=policy,
-                 observe_request=observe_request, endpoint=endpoint) as (start, _):
+                 observe_request=observe_request, observe_stream=observe_stream, endpoint=endpoint) as (start, _):
         with start() as running:
             yield running
 
 
 @contextmanager
-def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, endpoint=None):
+def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
+            endpoint=None):
     """Keep the same disposable Home and loopback peer across serial Daemon starts."""
     api = memory_fixture()
     thresholds = dict.fromkeys(api.POLICY)
@@ -44,9 +46,10 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **thresholds)
     if endpoint is None:
         workload = {"model": "scripted-model", "advertised_model_metadata": metadata or {"scripted-model": LIMITS}}
-        servers = serving(api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond))
+        servers = serving(api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond,
+                                       observe_stream=observe_stream))
     else:
-        if metadata is not None or observe_request is not None:
+        if metadata is not None or observe_request is not None or observe_stream is not None:
             raise ValueError("the controlled endpoint owns model metadata and request observations")
         servers = endpoint.serve(respond, record)
     home = provider = None

@@ -102,10 +102,11 @@ def turns(events):
 class Conversation:
     """Observe one Bot. Project only allowlisted facts out of message text."""
 
-    def __init__(self, api, base, key, bot, record, *, facts=lambda text: []):
+    def __init__(self, api, base, key, bot, record, *, facts=lambda text: [], useful=lambda message: False):
         self.api, self.base, self.key = api, base, key
         self.bot, self.record, self.facts = bot, record, facts
         self.path = f"/bots/{bot}"
+        self.useful = useful
 
     def message(self, data):
         text = data["text"]
@@ -167,9 +168,18 @@ class Conversation:
                 yield self.record("process", "work", bot=self.bot, cursor=cursor,
                                   message_id=data["work"]["messageId"], status=data["work"]["status"], **fields)
             elif name == "committed":
-                yield self.record("reply", name, bot=self.bot, cursor=cursor, message=self.message(data),
-                                  interim=data.get("interim", False), **fields)
-            elif name in ("activity_status", "error", "fragment"):
+                message = self.message(data)
+                interim = data.get("interim", False)
+                if message["cards"]:
+                    question = any(card["kind"] == "question" for card in message["cards"])
+                    fields["client_feedback"] = "question" if question else "card"
+                elif data["text"].strip():
+                    fields["client_feedback"] = "interim" if interim else "terminal"
+                yield self.record("reply", name, bot=self.bot, cursor=cursor, message=message,
+                                  useful=self.useful(message), interim=interim, **fields)
+            elif name in ("activity_status", "error", "fragment", "fragment_snapshot"):
+                if name != "error" and (data.get("text") or "").strip():
+                    fields["client_feedback"] = "status" if name == "activity_status" else "fragment"
                 yield self.record("process", name, bot=self.bot, cursor=cursor,
                                   text_sha256=digest(data.get("text")), **fields)
 
@@ -192,6 +202,7 @@ class Conversation:
         with self.subscribe(before["cursor"]) as events:
             submission = self.record("process", "submit", bot=self.bot, request_id=request_id,
                                      text_sha256=digest(body.get("text")), card=body.get("card"))
+            self.record("process", "dispatch", bot=self.bot, request_id=request_id)
             with self.api.post(url, payload, self.key, timeout=10) as response:
                 if endpoint == "card-responses":
                     receipt = self.record("process", "receipt", request_id=request_id,
@@ -211,11 +222,11 @@ class Conversation:
                                                         message=self.message(data)))
                             on_replay()
             with self.subscribe(cursor) as resumed:
-                self._follow(resumed, observed, False)
+                if not self._follow(resumed, observed, False):
+                    self.record("process", "wait_interrupted", scope="conversation", bot=self.bot)
         return Turn(before, submission, observed, self.snapshot("after"))
 
-    @staticmethod
-    def _follow(events, observed, disconnect):
+    def _follow(self, events, observed, disconnect):
         try:
             for event in events:
                 observed.append(event)
@@ -223,6 +234,8 @@ class Conversation:
                     break
                 if event["kind"] == "work" and event["status"] in ("completed", "failed", "canceled"):
                     return True
-        except (TimeoutError, IncompleteRead, ConnectionError):
+        except TimeoutError:
+            self.record("process", "wait_timeout", scope="conversation", bot=self.bot)
+        except (IncompleteRead, ConnectionError):
             pass
         return False

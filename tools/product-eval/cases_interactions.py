@@ -9,6 +9,7 @@ from evidence import digest
 from multi_turn import Conversation, turns
 from offline import session
 from runner import finding
+from timing import ProviderTiming
 from workload import memory_fixture
 
 MISSING = "clarification.missing-fact"
@@ -19,6 +20,7 @@ FULL = "clarification.fully-specified"
 DEFAULT = "clarification.safe-default"
 CASES = {case: (1,) for case in (MISSING, FULL, DEFAULT, DIRECT, INTERIM, STAGES)}
 INPUTS = [Path(__file__).with_name("multi_turn.py")]
+TIMED = True
 UNMEASURED = ["live clarification decisions", "judgment", "fluency", "client display", "perceived latency"]
 
 
@@ -81,11 +83,20 @@ def execute(packet, daemon, record, trial):
                                                       "function": {"name": name, "arguments": json.dumps(arguments)}})
         return delta, "tool_calls" if tools else "stop"
 
+    def useful(message):
+        # A case-specific result marker, even when only the static card contains it.
+        markers = set(message["facts"]).union(*(card["facts"] for card in message["cards"]))
+        expected = {DIRECT: {"120"}, STAGES: {"4", "12"}}.get(packet.pins["id"], {"12"})
+        if packet.pins["id"] == INTERIM:
+            return bool(markers & {"4", "14"})
+        return expected <= markers
+
+    provider = ProviderTiming(record)
     trial["counts"] = {"submitted": 0, "committed": 0}
-    with session(daemon, record, respond) as (api, base, key, _):
+    with session(daemon, record, respond, observe_request=provider, observe_stream=provider) as (api, base, key, _):
         with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
             bot = json.load(response)["id"]
-        conversation = Conversation(api, base, key, bot, record, facts=facts)
+        conversation = Conversation(api, base, key, bot, record, facts=facts, useful=useful)
         turn = conversation.send(packet.bot_input()["text"], on_replay=replayed.set if replayed else None)
         trial["counts"].update(submitted=1, committed=len(turn.commits))
         if branch:
@@ -98,6 +109,7 @@ def execute(packet, daemon, record, trial):
             trial["counts"]["committed"] += len(turn.commits)
         if turn.settled and not turn.after["pending"]:
             trial["task_state"] = "completed"
+            provider.settled(turn.after)
 
 
 def checks(packet, trial, events):

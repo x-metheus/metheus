@@ -18,6 +18,8 @@ python3 -B tools/product-eval/case.py report --run "$run_dir"
 
 The checks observe deterministic Daemon behavior. They project a small set of numeric facts and a title marker from synthetic text and static card components. They cannot establish live judgment, general arithmetic or language understanding, usefulness to a reader, phase timing or client display. The tool calls are scripted. Matching their result IDs shows delivery to the Provider, and each case checks the resulting Conversation separately. No external effects are authorized.
 
+See [offline task timing](timing.md) for controlled client receipt, result markers, verified completion and the limits of these measurements.
+
 ## Reuse the collector
 
 Add `Path(__file__).with_name("multi_turn.py")` to the case module's `INPUTS`. In an `offline.session` create one `Conversation(api, base, key, bot, record, facts=...)` per Bot. The optional `facts(text)` returns only reviewed, publishable markers. Keep future replies in the case branch. For example, the following branch only submits a single text answer after the corresponding committed card appears pending in the Snapshot.
