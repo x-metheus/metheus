@@ -56,16 +56,20 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
   const [overrides, setOverrides] = useState<Record<string, AvatarIdentity["variants"]>>({});
 
   function conflicts(variants: AvatarIdentity["variants"]) {
-    return definition.conflicts.some(({ when }) => Object.entries(when).every(([key, part]) => variants[key] === part));
+    return definition.conflicts.filter(({ when }) => Object.entries(when).every(([key, part]) => variants[key] === part));
   }
 
   function changePart(axis: string, value: string) {
     const explicit = { ...overrides[draft.style], [axis]: value };
     setOverrides({ ...overrides, [draft.style]: explicit });
-    // Only ask for a new seeded combination when keeping the displayed parts would be invalid.
+    // Release only conflicting parts. Other saved choices may differ from today's seeded defaults.
     const variants = { ...draft.variants, [axis]: value };
-    onChange({ ...draft, variants: conflicts(variants)
-      ? resolveIdentity(definition, { seed: draft.seed, variants: explicit }).variants : variants });
+    for (const { when } of conflicts(variants)) {
+      for (const part of Object.keys(when)) {
+        if (!Object.hasOwn(explicit, part)) delete variants[part];
+      }
+    }
+    onChange(resolveIdentity(definition, { ...draft, variants }));
   }
 
   function changeStyle(style: string) {
@@ -115,7 +119,7 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
         <FieldGroup className="grid grid-cols-2 gap-3 pt-2 @min-[23rem]/field-group:has-[>:last-child:nth-child(3)]:grid-cols-3">
           {axes.map(([axis, spec]) => <Choice key={axis} id={`avatar-${axis}`} label={choice(axis)} value={draft.variants[axis]!}
             disabled={disabled} items={spec.choices.map(value => ({
-              value, label: choice(value), disabled: conflicts({ ...overrides[draft.style], [axis]: value }),
+              value, label: choice(value), disabled: conflicts({ ...overrides[draft.style], [axis]: value }).length > 0,
             }))} select={value => changePart(axis, value)} />)}
         </FieldGroup>
       </CollapsibleContent>

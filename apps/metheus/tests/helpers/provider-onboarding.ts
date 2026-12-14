@@ -355,6 +355,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         colors: { panel: "#162c50", light: "#a7ecff", rim: "#25568c", accent: "#71b5ff" },
         variants: { eyes: "block", mouth: "smile", cheeks: "bars" },
       } }]);
+      await editBot();
+      await click("自訂細節");
+      await choose("#avatar-mouth", "咧嘴笑");
+      // A new mouth can displace incompatible cheek stripes, never the previously saved eyes.
+      assert.equal((await element("#avatar-eyes")).textContent, "方塊");
       break;
     }
     case "bot-avatar-edit": {
