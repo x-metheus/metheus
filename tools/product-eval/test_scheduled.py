@@ -1,10 +1,13 @@
 """Offline Scheduled Task contrasts at the CLI and saved evidence boundaries."""
 
+from contextlib import ExitStack, nullcontext
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock
+from urllib.error import URLError
+from uuid import UUID
 
 import cases_scheduled
 import catalog
@@ -17,11 +20,18 @@ from test_case import DAEMON, cli
 
 
 class ScheduledReplay(unittest.TestCase):
-    def test_recovery_timeout_survives_confined_error_mapping_and_is_scoped_to_its_run(self):
+    def test_scheduled_timeouts_are_scoped_to_the_accepted_run(self):
+        for phase in ("admission", "release", "handshake", "reconnect", "restoration", "resumed release", "readback"):
+            with self.subTest(phase=phase):
+                self.check_interrupted_run(phase, TimeoutError())
+        self.check_interrupted_run("release", ConnectionResetError())
+
+    def check_interrupted_run(self, phase, error):
         events = []
 
         def record(channel, kind, **fields):
             events.append(dict(seq=len(events) + 1, offset_ns=len(events), channel=channel, kind=kind, **fields))
+            return events[-1]
 
         record("effects", "snapshot", phase="trigger", bot="bot")
         record("process", "trigger", task="task", tick=1, status=202)
@@ -29,28 +39,55 @@ class ScheduledReplay(unittest.TestCase):
                errors=0, failures=0)
         schedule = cases_scheduled.Schedule(catalog.load_case("ongoing.recovery"), record, {})
         schedule.bot, schedule.task = "bot", "task"
-        def snapshot(phase):
-            record("effects", "snapshot", phase=phase, bot="bot")
-            return {"cursor": 1}
+        api = MagicMock()
+        api.get_json.side_effect = [{"cursor": "1", "items": [], "hasEarlier": False}, URLError(error)]
 
-        schedule.chat = MagicMock()
-        schedule.chat.snapshot.side_effect = snapshot
-        schedule.chat.subscribe.return_value.__enter__.return_value = iter([{"kind": "scheduled_tasks"}])
+        def stream(*phases):
+            for cursor, stage in enumerate(phases, 2):
+                if phase == stage:
+                    raise error
+                yield f"id: {cursor}\n".encode()
+                yield b"event: scheduled_tasks\n"
+                yield b"data: {}\n"
+
+        api.HTTP.open.side_effect = [nullcontext(stream("admission", "release")),
+                                     URLError(error) if phase == "reconnect" else
+                                     nullcontext(stream("admission", "restoration", "resumed release"))]
         schedule.trigger = lambda index: 202
-        schedule.interrupt.wait = lambda timeout: False
-        with tempfile.TemporaryDirectory() as root:
-            schedule.root = Path(root)
-            with self.assertRaises(TimeoutError):
-                schedule.check(2, None, None, None)
-        record("process", "executor_error", error="TimeoutError")
+        schedule.interrupt.wait = lambda timeout: phase != "handshake"
+        version = "2.0" if phase in ("admission", "release", "readback") else None
+        with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+            instance = (api, "http://127.0.0.1", "synthetic", Path(root))
+            schedule.connect(instance)
+            (schedule.root / "workspace").mkdir()
+            expected = URLError if phase in ("reconnect", "readback") else type(error)
+            with self.assertRaises(expected):
+                schedule.check(2, version, lambda: nullcontext(instance), stack)
+        record("process", "executor_error", error=expected.__name__)
         measured = timing.measure(events, scheduled_runs=2)
         summary = timing.summarize([dict(trial_id="one", timing=measured, status="error", error="RuntimeError")],
                                    scheduled_runs=2)
         self.assertEqual(summary["metrics"]["completion"]["count"], 1)
-        self.assertEqual((summary["timeouts"], summary["censored"]), (1, 0))
+        expired = isinstance(error, TimeoutError)
+        self.assertEqual(sum(e["kind"] == "wait_timeout" for e in events), int(expired))
+        self.assertEqual((summary["timeouts"], summary["censored"]), (1, 0) if expired else (0, 1))
         self.assertNotIn("timeout", measured["runs"][0])
-        self.assertTrue(measured["runs"][1]["timeout"])
-        self.assertFalse(measured["runs"][1]["censored"])
+        self.assertEqual(measured["runs"][1].get("timeout", False), expired)
+        self.assertEqual(measured["runs"][1]["censored"], not expired)
+
+    def test_provider_handshake_timeout_is_observed_on_its_own_thread(self):
+        events = []
+        schedule = cases_scheduled.Schedule(catalog.load_case("ongoing.recovery"),
+                                             lambda channel, kind, **fields: events.append((kind, fields)), {})
+        schedule.bot, schedule.task, schedule.tick = "bot", str(UUID(int=1)), 1
+        db = MagicMock()
+        db.execute.return_value.fetchone.return_value = (UUID(int=2).bytes, "action",
+                                                         json.dumps({"trigger": {"Webhook": "{}"}, "rerun": False}))
+        schedule.database = lambda: nullcontext(db)
+        schedule.stopped.wait = lambda timeout: False
+        with self.assertRaises(TimeoutError):
+            schedule.action("{}")
+        self.assertEqual(events[-1], ("wait_timeout", dict(scope="recovery_stop", bot="bot", task=schedule.task, tick=1)))
 
     def test_legacy_timing_is_verified_before_enriching_the_summary_only(self):
         plan = {"trial_id": "one", "case_id": "ongoing.change"}

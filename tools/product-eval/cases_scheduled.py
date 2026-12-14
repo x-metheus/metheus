@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request
 from uuid import UUID
 
@@ -99,6 +99,8 @@ class Schedule:
         if failure and not self.interrupt.is_set():
             self.interrupt.set()
             if not self.stopped.wait(timeout=10):
+                # The Provider callback runs on its own thread, outside check().
+                self._timeout("recovery_stop")
                 raise TimeoutError
         return {"content": result}, "stop"
 
@@ -147,8 +149,21 @@ class Schedule:
             error.close()
             return error.code
 
+    def _timeout(self, scope):
+        self.record("process", "wait_timeout", scope=scope, bot=self.bot, task=self.task, tick=self.tick)
+
     def check(self, index, version, start, stack):
         self.tick = index
+        try:
+            return self._observe_run(index, version, start, stack)
+        except (TimeoutError, URLError) as error:
+            # urllib wraps connection timeouts but stream reads raise TimeoutError directly.
+            # Preserve the scoped cause before the confined worker maps errors to RuntimeError.
+            if isinstance(getattr(error, "reason", error), TimeoutError):
+                self._timeout("scheduled_run")
+            raise
+
+    def _observe_run(self, index, version, start, stack):
         source = self.root / "workspace" / "release.json"
         if version is not None:
             source.write_text(json.dumps({"version": version}))
@@ -167,9 +182,7 @@ class Schedule:
                 next(e for e in events if e["kind"] == "scheduled_tasks")
         if version is None:
             if not self.interrupt.wait(timeout=10):
-                self.record("process", "wait_timeout", scope="recovery", bot=self.bot, task=self.task,
-                            tick=index, limit_ns=10_000_000_000)
-                raise TimeoutError
+                raise TimeoutError("recovery handshake expired")
             stack.close()
             self.stopped.set()
             source.write_text(json.dumps({"version": "2.0"}))
