@@ -81,10 +81,16 @@ class MemoryStudy(unittest.TestCase):
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_worker_budget_exhaustion_leaves_gaps_and_recovery_cannot_invent_measurements(self):
         profile = study_memory.matrix_profile()
-        profile["limits"]["requests"] = 3  # private, then two Notebook entries, no Observation
+        profile["limits"]["requests"] = 3
         summary = self.run_study(profile)
         self.assertFalse(summary["complete"])
-        self.assertEqual(len(summary["received"]), 3)
+        self.assertEqual(summary["stop"]["reason"], "exhausted")
+        # The next main request can exhaust admission before the concurrent Observer's
+        # reserved ticket reaches the peer. Reconcile actual receipts, never count a hold as a send.
+        attempts = budget.Ledger(self.out / "study.db", plan.prepare(profile)).snapshot()["attempts"]
+        self.assertEqual(len(attempts), 3)
+        self.assertIn(len(summary["received"]), (2, 3))
+        self.assertCountEqual(summary["received"], [a["attempt_id"] for a in attempts if "received_ns" in a])
         row, = summary["rows"]
         self.assertIn("corrected", row["memory"]["missing"])
         self.assertNotIn("corrected", row["memory"]["scenarios"])
