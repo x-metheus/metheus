@@ -122,12 +122,13 @@ async fn discovery_with_host_disabled_tracks_live_paired_targets() {
                         .unwrap()
                         .contains(&json!("target"))
                 );
-                let description = definition["description"].as_str().unwrap();
+                let directory = call.body["messages"][0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap();
                 assert!(
-                    description.contains("Laptop")
-                        && description.contains(r#""sending_device":true"#)
+                    directory.contains("Laptop") && directory.contains(r#""sending_device":true"#)
                 );
-                assert!(!description.contains(r#""name":"host""#));
+                assert!(!directory.contains(r#""name":"host""#));
             }
             tool(
                 call,
@@ -179,7 +180,8 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     let first = provider.next().await;
     let call = load_native(&mut provider, first, "read").await;
     let loaded = tool_definition(&call, "read").unwrap().clone();
-    assert!(loaded["description"].as_str().unwrap().contains("macos"));
+    // Loaded schemas stay stable. Only the current request describes live devices.
+    assert!(!loaded["description"].as_str().unwrap().contains("macos"));
     assert!(call.body["messages"][0].to_string().contains("macos"));
     client
         .delete(format!("{url}/{}", ready["session"].as_str().unwrap()))
@@ -907,12 +909,13 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         let mut reply = ReplyStream::new(send("Check the report on Mac.").await.unwrap());
         let first = provider.next().await;
         let mut call = load_native(&mut provider, first, name).await;
-        let definition = crate::scheduled_tasks::tool_definition(&call, name).unwrap();
-        let description = definition["description"].as_str().unwrap();
+        let directory = call.body["messages"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap();
         for live in ["macos", "windows", r#""name":"host""#, "Mac mini"] {
-            assert!(description.contains(live), "{description}");
+            assert!(directory.contains(live), "{directory}");
         }
-        assert!(!description.contains("Mac Studio"));
+        assert!(!directory.contains("Mac Studio"));
         for (index, (target, reason)) in [
             (None, "which target"),
             (Some("Mac"), "unknown or revoked"),

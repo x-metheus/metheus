@@ -171,14 +171,10 @@ struct Control {
 
 impl Control {
     async fn open(daemon: &Daemon, bot: &str, token: &str) -> Self {
-        Self::subscribe(daemon, bot, token, "control").await
-    }
-
-    async fn subscribe(daemon: &Daemon, bot: &str, token: &str, route: &str) -> Self {
         let url = format!("{}/bots/{bot}/computer/control", daemon.url);
         let mut events = ReplyStream::new(
             http_client()
-                .get(format!("{}/bots/{bot}/computer/{route}", daemon.url))
+                .get(&url)
                 .bearer_auth(token)
                 .send()
                 .await
@@ -864,8 +860,8 @@ async fn control_events_identify_the_granted_connection_until_handback() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let token = pair(&daemon, &client, "controller").await;
-    let mut owner = Control::subscribe(&daemon, id, &token, "controller").await;
-    let mut other = Control::subscribe(&daemon, id, &token, "controller").await;
+    let mut owner = Control::open(&daemon, id, &token).await;
+    let mut other = Control::open(&daemon, id, &token).await;
     assert_eq!(owner.change("takeover").await, StatusCode::ACCEPTED);
     owner.expect("stopping").await;
     other.expect("stopping").await;

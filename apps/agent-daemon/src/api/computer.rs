@@ -32,7 +32,6 @@ pub(super) fn routes(routes: &mut super::Routes<'_>) {
         "/bots/{bot}/computer/control",
         get(connect).post(change),
     );
-    routes.both(Device, "/bots/{bot}/computer/controller", get(connect));
     routes.both(Device, "/bots/{bot}/computer/cancel", post(cancel));
     routes.both(Device, "/bots/{bot}/computer/open", post(open));
     routes.both(Device, "/bots/{bot}/computer/thumbnail", get(thumbnail));

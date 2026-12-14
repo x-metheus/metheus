@@ -29,7 +29,11 @@ async fn run_all_bypasses_unavailable_review_for_file_operations_but_not_web_sea
         target: approvals::Target::daemon_host(Uuid::new_v4()),
         tool: "read".into(),
         operation: "notes.txt".into(),
-        arguments: ReviewArguments::WorkspaceRead(json!({"path": "notes.txt"})),
+        arguments: ReviewArguments::WorkspaceRead(metheus_protocol::operation::ReadArgs {
+            path: "notes.txt".into(),
+            offset: None,
+            limit: None,
+        }),
     };
     let authorization = tokio::time::timeout(
         Duration::from_secs(5),

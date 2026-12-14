@@ -384,10 +384,6 @@ impl Store {
             let messages = query
                 .query_map([leader], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            ensure!(
-                recovery::can_resume(&db.connection, source.bot, ReceiptOwner::Turn(previous))?,
-                "Cannot resume a retired operation"
-            );
             let completed_effects = recovery::completed_effect_labels(recovery::effect_receipts(
                 &db.connection,
                 source.bot,
@@ -443,9 +439,6 @@ impl Store {
                 let mut members = vec![source.message_id];
                 let mut continuation = continuing;
                 if let Some(turn) = previous {
-                    if !recovery::can_resume(&tx, source.bot, ReceiptOwner::Turn(turn))? {
-                        return Ok(Retry::Unavailable);
-                    }
                     let mut work = tx.prepare_cached(
                         "SELECT w.message_id, w.status, w.problem
                          FROM conversation_work w JOIN messages m ON m.id = w.message_id

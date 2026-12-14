@@ -15,7 +15,7 @@ The migration inventory is empty. Runtime assembly compares every Rig definition
 | Deferred | Shared | `request_credential`, `vault_list`, `http_request`, `web_search`, `web_fetch` |
 | Deferred | Shared, subject to Execution Target availability | `read`, `edit`, `write`, `shell` |
 
-Each file or shell call requires a `target` as defined in [ADR 0036](../adr/0036-name-the-execution-target-in-every-operation.md). Use `host` for the Agent Workspace or the full paired device name. The tool description captures live targets at load time and stays fixed for the turn. The prompt refreshes presence on each request. Ask the user when the destination is unclear.
+Each file or shell call requires a `target` as defined in [ADR 0036](../adr/0036-name-the-execution-target-in-every-operation.md). Use `host` for the Agent Workspace or the full paired device name. Tool definitions stay fixed for the turn. The `execution_targets` prompt section lists the live targets and marks the sending device on each request. Ask the user when the destination is unclear.
 
 File, shell, credential and network operations depend on the requested task and destination. Deferring their schemas keeps ordinary chat small without adding a Core Tool. Search checks the workspace, paired sender and online targets, HTTP configuration and Web Search provider availability. Scheduled Runs omit interactive Credential Requests. Normal Runs can also read, edit and write files on online paired devices using the saved request for approval. Device shell commands are always unavailable to Runs. Read-only Runs can only read files in the Agent Workspace. Direct attempts still reach the existing recovery handlers for Credential Requests and shell credential attachments.
 

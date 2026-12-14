@@ -1,19 +1,34 @@
-//! File and command dispatch for resolved Execution Targets.
+//! Bind one resolved Execution Target to an admitted Rig call before dispatch.
 
+use std::sync::Arc;
+
+use metheus_daemon_core::approvals::Source;
 use metheus_daemon_core::credential_attachments::Attachment;
-use metheus_daemon_core::execution_target::{Place, is_host};
+use metheus_daemon_core::desktop_tools::DesktopApproval;
+use metheus_daemon_core::ephemeral_credentials::CredentialScope;
+use metheus_daemon_core::execution_target::{Place, ResolvedDevice};
+use metheus_daemon_core::host_tools::CredentialFiles;
+use metheus_daemon_core::store::recovery::ReceiptOwner;
+use metheus_local_tools::Seen;
 use metheus_protocol::operation::{Operation, OperationKind};
+use rig_core::effect::{EffectKind, HandlerDescriptor, family};
 use rig_core::message::ToolFunction;
-use rig_core::tool::{ToolContext, ToolExecutionError, ToolOutput};
-use rig_harness::prelude::CallPlace;
+use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve};
+use rig_core::tool::{ToolContext, ToolExecutionError, ToolOutput, Touches};
+use rig_ecs::effects::Handler;
+use rig_harness::prelude::{CallHandler, CallPlace, Component};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::runtime::Handle;
+use uuid::Uuid;
 
-use super::desktop_tools::DeviceCall;
-use super::host_tools::{CredentialShell, FileCall, run_shell};
+use super::AbortOnDrop;
+use super::host_approval::HostCall;
+use super::tool_errors::dispatch_reply;
+use metheus_daemon_core::desktop_tools::TargetDevices;
+use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::recovery::dispatch::DispatchError;
 
-/// Decode the registered Rig entry point at the boundary. Permission checks
-/// and result handling use the same operation on either class of target.
 pub(super) fn operation(name: &str) -> Option<OperationKind> {
     use metheus_daemon_core::host_tools::{EDIT, READ, SHELL, WRITE};
     Some(match name {
@@ -36,7 +51,7 @@ pub(super) fn selector(function: &ToolFunction) -> Option<&str> {
 
 pub(super) fn parameters(mut schema: Value) -> Value {
     schema["properties"]["target"] = json!({"type":"string", "minLength":1,
-        "description":"host or the name of a paired device. Ask the user if unclear."});
+        "description":"Use host or the full paired device name from the current live targets. Ask in Chat if unclear."});
     schema["required"]
         .as_array_mut()
         .expect("operation has required fields")
@@ -44,156 +59,124 @@ pub(super) fn parameters(mut schema: Value) -> Value {
     schema
 }
 
-/// The default Rig adapters may execute only an explicit host call. Device
-/// handlers are installed during Prepare, before host authorization.
+/// Rig decodes the same arguments for both destinations. Credentials belong to shell only.
 #[derive(Deserialize)]
-pub(crate) struct HostArgs<T> {
-    #[serde(rename = "target", deserialize_with = "host_only")]
-    pub(super) place: Place,
+pub(crate) struct Args<T> {
+    pub(super) target: String,
     #[serde(flatten)]
     pub(super) operation: T,
 }
 
-fn host_only<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Place, D::Error> {
-    if is_host(&String::deserialize(input)?) {
-        Ok(Place::resolve_host())
-    } else {
-        Err(serde::de::Error::custom("Expected the host target"))
+/// The identity observed by transfer consent and activity reporting is also used at execution.
+#[derive(Clone, Debug, Component)]
+pub(super) struct Target {
+    pub(super) place: Place,
+    pub(super) approval: DesktopApproval,
+}
+
+impl Target {
+    pub(super) fn device(&self) -> Option<&ResolvedDevice> {
+        match &self.place {
+            Place::Device(device) => Some(device),
+            Place::Host(_) => None,
+        }
     }
 }
 
-/// Per-call capabilities supplied by the existing Rig handlers.
-pub(super) enum Handler<'a> {
-    Device(DeviceCall<'a>),
-    Files(&'a FileCall, &'a mut ToolContext),
-    Shell(&'a CallPlace, &'a mut ToolContext, Vec<Attachment>),
-    CredentialShell(&'a CredentialShell, &'a mut ToolContext, Vec<Attachment>),
+pub(super) struct Call {
+    pub(super) target: Target,
+    pub(super) store: Store,
+    pub(super) sessions: TargetDevices,
+    pub(super) host: Uuid,
+    pub(super) bot: Uuid,
+    pub(super) source: Option<Source>,
+    pub(super) owner: Option<ReceiptOwner>,
+    pub(super) runtime: Handle,
+    pub(super) unattended: bool,
+    pub(super) scope: Option<CredentialScope>,
+    pub(super) files: Option<CredentialFiles>,
+    pub(super) seen: Option<Seen>,
 }
 
-impl Handler<'_> {
-    pub(super) async fn run(
-        self,
-        place: Place,
-        operation: Operation,
-    ) -> Result<ToolOutput, ToolExecutionError> {
-        match (place, self, operation) {
-            (Place::Device(session), Self::Device(call), operation) => {
-                call.run(session, operation).await
-            }
-            (Place::Host(_), Self::Files(files, context), Operation::Read(args)) => {
-                files.read(context, args).await
-            }
-            (Place::Host(_), Self::Files(files, context), Operation::Edit(args)) => {
-                files.edit(context, args).await.map(ToolOutput::text)
-            }
-            (Place::Host(_), Self::Files(files, context), Operation::Write(args)) => {
-                files.write(context, args).await.map(ToolOutput::text)
-            }
-            (
-                Place::Host(_),
-                Self::Shell(workspace, context, attachments),
-                Operation::Shell(args),
-            ) => run_shell(workspace, context, args, attachments)
-                .await
-                .map(ToolOutput::text),
-            (
-                Place::Host(_),
-                Self::CredentialShell(shell, context, attachments),
-                Operation::Shell(args),
-            ) => shell
-                .run(context, args, attachments)
-                .await
-                .map(ToolOutput::text),
-            _ => Err(ToolExecutionError::refused(
-                "The operation does not match the selected Execution Target.",
-            )),
+impl Call {
+    pub(super) fn bind(self, handler: &CallHandler) -> CallHandler {
+        CallHandler(Handler(ErasedHandler::new(BoundTool {
+            inner: handler.0.0.clone(),
+            call: Arc::new(self),
+        })))
+    }
+}
+
+/// Preserve Rig's typed decoder, output context and per-call workspace footprint.
+struct BoundTool {
+    inner: ErasedHandler,
+    call: Arc<Call>,
+}
+
+impl Serve for BoundTool {
+    type Family = family::Tool;
+
+    fn descriptor(&self) -> HandlerDescriptor {
+        let mut descriptor = self.inner.descriptor();
+        descriptor.layers.insert(0, "bot_approval".into());
+        descriptor
+    }
+
+    fn key(&self) -> rig_core::effect::HandlerKey {
+        self.inner.key().clone()
+    }
+
+    fn footprint(&self, kind: &EffectKind) -> Option<Touches> {
+        if self.call.target.device().is_some() {
+            return None;
         }
+        self.inner.footprint(kind)
+    }
+
+    fn check(&self, kind: &EffectKind) -> Vec<rig_core::completion::UnsupportedOption> {
+        self.inner.check(kind)
+    }
+
+    async fn serve(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
+        let inner = self.inner.clone();
+        let dispatch = dispatch.with_scope(self.call.clone());
+        let task = self
+            .call
+            .runtime
+            .spawn(async move { inner.serve(kind, dispatch).await });
+        let _abort = AbortOnDrop(task.abort_handle());
+        task.await
+            .unwrap_or_else(|cause| dispatch_reply(DispatchError::storage(cause.into())))
+    }
+}
+
+pub(super) async fn run(
+    context: &mut ToolContext,
+    workspace: Option<&CallPlace>,
+    selector: &str,
+    operation: Operation,
+    credentials: Vec<Attachment>,
+) -> Result<ToolOutput, ToolExecutionError> {
+    let call = context
+        .scope::<Call>()
+        .ok_or_else(|| ToolExecutionError::refused("Missing Execution Target."))?;
+    if !call.target.place.matches(selector) {
+        return Err(ToolExecutionError::refused(
+            "The Execution Target changed after admission.",
+        ));
+    }
+    match &call.target.place {
+        Place::Host(_) => {
+            let workspace = workspace.ok_or_else(|| {
+                ToolExecutionError::refused("The host Agent Workspace is unavailable.")
+            })?;
+            HostCall::new(&call, workspace)?
+                .run(context, operation, credentials)
+                .await
+        }
+        Place::Device(device) => call.run_device(device, operation, credentials).await,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use metheus_daemon_core::host_tools::UNATTENDED;
-    use metheus_daemon_core::store::Store;
-    use metheus_protocol::operation::{ReadArgs, ShellArgs};
-    use rig_harness::rig_tools::workspace::Local;
-    use std::sync::Arc;
-    use uuid::Uuid;
-
-    #[tokio::test]
-    async fn scheduled_host_shell_cannot_attach_credentials() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let shell = CredentialShell {
-            store: Store::open(file.path()).unwrap(),
-            runtime: tokio::runtime::Handle::current(),
-            bot: Uuid::new_v4(),
-            host: Uuid::new_v4(),
-            place: workspace(file.path().parent().unwrap().to_owned()),
-            scope: None,
-            unattended: true,
-            owner: None,
-            files: None,
-        };
-        let credentials = vec![Attachment {
-            handle: "sample".into(),
-            field: "token".into(),
-        }];
-        let command = Operation::Shell(ShellArgs {
-            command: "echo sample".into(),
-            cwd: None,
-            timeout_secs: None,
-        });
-        let error = Handler::CredentialShell(&shell, &mut ToolContext::new(), credentials)
-            .run(Place::resolve_host(), command)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), Some(UNATTENDED));
-    }
-
-    fn workspace(base: std::path::PathBuf) -> CallPlace {
-        CallPlace {
-            base,
-            confine: true,
-            workspace: Arc::new(Local),
-            live: None,
-            filter: None,
-            spill: None,
-            seen: None,
-            overlaid: false,
-        }
-    }
-
-    #[tokio::test]
-    async fn host_reads_are_confined_to_the_agent_workspace() {
-        let directory = tempfile::tempdir().unwrap();
-        let base = directory.path().canonicalize().unwrap().join("workspace");
-        std::fs::create_dir(&base).unwrap();
-        std::fs::write(directory.path().join("private.txt"), "outside").unwrap();
-        std::fs::write(base.join("note.txt"), "inside").unwrap();
-        let place = workspace(base);
-        let files = FileCall::new(
-            tokio::runtime::Handle::current(),
-            place,
-            Default::default(),
-            Default::default(),
-        );
-        let read = async |path: &str| {
-            let operation = Operation::Read(ReadArgs {
-                path: path.into(),
-                offset: None,
-                limit: None,
-            });
-            Handler::Files(&files, &mut ToolContext::new())
-                .run(Place::resolve_host(), operation)
-                .await
-        };
-        assert_eq!(read("note.txt").await.unwrap().render(), "1: inside\n");
-        let error = read("../private.txt").await.unwrap_err();
-        assert!(
-            error
-                .message()
-                .contains("outside the configured Agent Workspace")
-        );
-    }
-}
+mod tests;

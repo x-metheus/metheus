@@ -1,5 +1,5 @@
-use crate::agent::execution::Handler;
-use crate::agent::execution::{HostArgs, parameters};
+use crate::agent::execution::{self, parameters};
+use crate::agent::host_approval::HostCall;
 use metheus_local_tools::{ShellArgs, ShellError, ShellExit, ShellRun, ShellSpill};
 use metheus_protocol::operation::{self, Operation};
 use rig_core::completion::ToolAnnotations;
@@ -12,20 +12,8 @@ use serde_json::Value;
 use super::credentials::{Args, DESCRIPTION};
 use crate::agent::host_approval::{authorize_shell, failed_settlement};
 use crate::agent::tool_errors::dispatch_error;
-use metheus_daemon_core::credential_attachments::Attachment;
 use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell, shell};
 use metheus_daemon_core::store::recovery::dispatch::Settlement;
-
-impl Args {
-    pub(super) fn split(self) -> (Operation, Vec<Attachment>) {
-        let command = operation::ShellArgs {
-            command: self.command,
-            cwd: self.cwd,
-            timeout_secs: self.timeout_secs,
-        };
-        (Operation::Shell(command), self.credentials)
-    }
-}
 
 pub(super) fn workspace_shell(
     args: operation::ShellArgs,
@@ -39,9 +27,9 @@ pub(super) fn workspace_shell(
 }
 
 #[derive(Clone, Default)]
-pub(super) struct HostShell(Option<CallPlace>);
+pub(super) struct Shell(Option<CallPlace>);
 
-impl PerCallTool for HostShell {
+impl PerCallTool for Shell {
     const LIVE: bool = true;
 
     fn at(&self, place: CallPlace) -> Self {
@@ -49,9 +37,9 @@ impl PerCallTool for HostShell {
     }
 }
 
-impl Tool for HostShell {
+impl Tool for Shell {
     const NAME: &'static str = SHELL;
-    type Args = HostArgs<Args>;
+    type Args = execution::Args<Args>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
@@ -82,29 +70,41 @@ impl Tool for HostShell {
         context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
-        let place = self.0.as_ref().ok_or_else(|| {
-            ToolExecutionError::refused("Daemon-host shell requires an Agent Workspace.")
-        })?;
-        let (operation, credentials) = args.operation.split();
-        Handler::Shell(place, context, credentials)
-            .run(args.place, operation)
-            .await
+        let Args {
+            command,
+            cwd,
+            timeout_secs,
+            credentials,
+        } = args.operation;
+        let operation = Operation::Shell(operation::ShellArgs {
+            command,
+            cwd,
+            timeout_secs,
+        });
+        execution::run(
+            context,
+            self.0.as_ref(),
+            &args.target,
+            operation,
+            credentials,
+        )
+        .await
     }
 }
 
 pub(in crate::agent) async fn run_shell(
-    place: &CallPlace,
+    host: &HostCall<'_>,
     context: &mut ToolContext,
     args: operation::ShellArgs,
-    credentials: Vec<Attachment>,
 ) -> Result<String, ToolExecutionError> {
+    let place = host.place;
     let command = workspace_shell(args)?;
-    if place.overlaid || !credentials.is_empty() {
+    if place.overlaid {
         return Err(ToolExecutionError::refused(
             "This shell call requires Daemon-host approval.",
         ));
     }
-    let (reservation, cwd) = authorize_shell(context, &command).await?;
+    let (reservation, cwd) = authorize_shell(host, &command).await?;
     let mut shell = shell();
     if let Some(filter) = place.filter.clone() {
         shell = shell.with_line_filter(move |line| filter.apply(line));

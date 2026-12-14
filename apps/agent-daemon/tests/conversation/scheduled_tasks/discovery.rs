@@ -63,13 +63,13 @@ async fn scheduled_device_files_use_the_saved_request_and_keep_transfer_consent(
         webhook.accept(&daemon, &client, &json!({"build":1})).await;
         let first = provider.next().await;
         let mut run = load_native(&mut provider, first, "read").await;
-        let description = tool_definition(&run, "read").unwrap()["description"]
+        let directory = run.body["messages"][0]["content"][0]["text"]
             .as_str()
             .unwrap();
         assert_eq!(
-            description.contains("Laptop"),
+            directory.contains(r#""name":"Laptop""#),
             mode == "normal",
-            "{description}"
+            "{directory}"
         );
         if mode == "read_only" {
             tool(
@@ -82,7 +82,7 @@ async fn scheduled_device_files_use_the_saved_request_and_keep_transfer_consent(
             run = provider.next().await;
             assert!(latest_result(&run).contains("read-only"));
         } else {
-            assert!(description.contains(r#""sending_device":false"#));
+            assert!(directory.contains(r#""sending_device":false"#));
             for (index, (name, args)) in [
                 ("read", json!({"target":"Laptop","path":"Documents/build.txt"})),
                 ("edit", json!({"target":"Laptop","path":"Documents/build.txt","edits":[{"old_text":"old","new_text":"new"}]})),

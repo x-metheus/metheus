@@ -1,4 +1,4 @@
-//! Resolution of a named Execution Target to a host or live Target Device session.
+//! Resolve an explicit Execution Target and pin its identity for the entire call.
 
 use uuid::Uuid;
 
@@ -17,18 +17,23 @@ pub enum PlaceKind {
 }
 
 /// A place obtained by resolving an explicit Execution Target.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Place {
     /// The Agent Daemon host.
     Host(Host),
-    /// A paired Target Device, pinned to the session used during resolution.
-    Device(DeviceSession),
+    /// Paired identity, including the session observed at resolution time.
+    Device(ResolvedDevice),
 }
 
 impl Place {
-    /// Resolve an explicit host selection without requiring a device directory.
-    pub fn resolve_host() -> Self {
-        Self::Host(Host(()))
+    /// Ensure that the arguments still name the destination admitted for this call.
+    pub fn matches(&self, selector: &str) -> bool {
+        match self {
+            Self::Host(_) => is_host(selector),
+            Self::Device(device) => {
+                device.name.trim().to_lowercase() == selector.trim().to_lowercase()
+            }
+        }
     }
 }
 
@@ -36,21 +41,23 @@ impl Place {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Host(());
 
-/// Identity and session selected together by target resolution.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeviceSession {
+/// Keep the selected identity even when offline so a failed read records its source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedDevice {
     id: Uuid,
-    session: Uuid,
+    name: String,
+    session: Option<Uuid>,
 }
 
-impl DeviceSession {
-    /// The paired device's persistent identity.
-    pub fn id(self) -> Uuid {
+impl ResolvedDevice {
+    pub fn id(&self) -> Uuid {
         self.id
     }
-
-    /// The connection that must still be current at dispatch.
-    pub fn session(self) -> Uuid {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Never substitute a later connection for this one.
+    pub fn session(&self) -> Option<Uuid> {
         self.session
     }
 }
@@ -69,7 +76,7 @@ pub enum ResolveError {
 impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Missing => "Ask in Chat which paired desktop to use.",
+            Self::Missing => "Ask in Chat which target to use, host or a named paired device.",
             Self::Unknown => {
                 "That paired desktop is unknown or revoked. Ask in Chat which device to use."
             }
@@ -82,20 +89,15 @@ impl std::fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
-/// Keep the selected identity even when offline so a failed read still records its source.
-#[derive(Debug, Eq, PartialEq)]
-pub struct ResolvedDevice {
-    pub id: Uuid,
-    pub name: String,
-    pub session: Option<DeviceSession>,
-}
-
 impl TargetDevices {
-    /// Match the full paired name before pinning its current session.
+    /// Resolve the reserved host name or match the full paired name and pin its session.
     ///
     /// # Errors
-    /// Rejects missing, ambiguous, unknown, reserved or revoked names.
-    pub fn resolve_device(&self, selector: &str) -> Result<ResolvedDevice, ResolveError> {
+    /// Rejects missing, ambiguous, unknown or revoked names.
+    pub fn resolve(&self, selector: &str) -> Result<Place, ResolveError> {
+        if is_host(selector) {
+            return Ok(Place::Host(Host(())));
+        }
         let selector = selector.trim().to_lowercase();
         if selector.is_empty() {
             return Err(ResolveError::Missing);
@@ -111,19 +113,17 @@ impl TargetDevices {
             return Err(ResolveError::Ambiguous);
         }
         let id = device.id;
-        Ok(ResolvedDevice {
+        Ok(Place::Device(ResolvedDevice {
             id,
             name: device.name.clone(),
-            session: self
-                .presence(id)
-                .map(|(session, _)| DeviceSession { id, session }),
-        })
+            session: self.presence(id).map(|(session, _)| session),
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ResolveError;
+    use super::{Place, ResolveError};
     use crate::{desktop_tools::TargetDevices, store::Store};
     use ring::digest::{SHA256, digest};
     use uuid::Uuid;
@@ -153,15 +153,18 @@ mod tests {
         let _other = devices.connect(other, None, false);
         let _connection = devices.connect(id, None, false);
         let (session, _) = devices.presence(id).unwrap();
-        let device = devices
-            .resolve_device("  MAC mini ")
-            .unwrap()
-            .session
-            .unwrap();
+        let place = devices.resolve("  MAC mini ").unwrap();
+        assert!(place.matches("Mac mini"));
+        assert!(!place.matches("host"));
+        let Place::Device(device) = place else {
+            panic!("expected device")
+        };
         assert_eq!(device.id(), id);
-        assert_eq!(device.session(), session);
-        assert_eq!(devices.resolve_device("this computer").unwrap().id, other);
-        assert_eq!(devices.resolve_device("Mac"), Err(ResolveError::Unknown));
+        assert_eq!(device.session(), Some(session));
+        assert!(
+            matches!(devices.resolve("this computer"), Ok(Place::Device(d)) if d.id() == other)
+        );
+        assert_eq!(devices.resolve("Mac"), Err(ResolveError::Unknown));
     }
 
     #[tokio::test]
@@ -171,10 +174,10 @@ mod tests {
         let sender = pair(&store, "Mac Studio").await;
         let devices = TargetDevices::new(store.clone());
         let _connection = devices.connect(sender, None, false);
-        let resolve = |name| devices.resolve_device(name);
+        let resolve = |name| devices.resolve(name);
         assert_eq!(resolve("Mac mini"), Err(ResolveError::Unknown));
         let mini = pair(&store, "Mac mini").await;
-        assert_eq!(resolve("Mac mini").unwrap().session, None);
+        assert!(matches!(resolve("Mac mini"), Ok(Place::Device(d)) if d.session().is_none()));
         pair(&store, "mac STUDIO").await;
         assert_eq!(resolve("Mac Studio"), Err(ResolveError::Ambiguous));
         let _mini_connection = devices.connect(mini, None, false);
@@ -183,9 +186,11 @@ mod tests {
     }
 
     #[test]
-    fn host_is_not_a_device() {
+    fn only_an_explicit_host_selector_resolves_to_the_host() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let devices = TargetDevices::new(Store::open(file.path()).unwrap());
-        assert_eq!(devices.resolve_device("host"), Err(ResolveError::Unknown));
+        assert!(matches!(devices.resolve(" Host "), Ok(Place::Host(_))));
+        assert_eq!(devices.resolve(" "), Err(ResolveError::Missing));
+        assert_eq!(devices.resolve("localhost"), Err(ResolveError::Unknown));
     }
 }

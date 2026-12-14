@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 use metheus_local_tools::Seen;
 use rig_core::tool::ToolExecutionError;
 use rig_harness::prelude::{
-    Agent, App, AppPerCallExt, CallPlace, Component, Resource, TokioRuntime, ToolOptions,
+    Agent, App, AppPerCallExt, CallPlace, Component, Resource, ToolOptions,
 };
 
 use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::host_tools::{CredentialFiles, EDIT, READ, SHELL, WRITE};
 
-pub(super) use credentials::CredentialShell;
-pub(super) use files::FileCall;
 pub(super) use shell::run_shell;
 
 #[derive(Debug, Resource)]
@@ -47,11 +45,10 @@ pub(super) fn register(
         app.insert_resource(HostCredentialFiles(files));
     }
     app.register_required_components::<Agent, HostSeen>();
-    let files = FileCall::registration(app.world().resource::<TokioRuntime>().0.clone());
-    app.add_tool_per_call(files::Read(files.clone()), ToolOptions::default())
-        .add_tool_per_call(files::Edit(files.clone()), ToolOptions::default())
-        .add_tool_per_call(files::Write(files), ToolOptions::default())
-        .add_tool_per_call(shell::HostShell::default(), ToolOptions::default());
+    app.add_tool_per_call(files::Read::default(), ToolOptions::default())
+        .add_tool_per_call(files::Edit::default(), ToolOptions::default())
+        .add_tool_per_call(files::Write::default(), ToolOptions::default())
+        .add_tool_per_call(shell::Shell::default(), ToolOptions::default());
     Native::shared(
         Loading::Deferred,
         READ,

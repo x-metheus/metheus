@@ -32,7 +32,7 @@ impl StreamRequest {
         if let Some(bot) = self
             .path
             .strip_prefix("/bots/")
-            .and_then(|path| path.strip_suffix("/computer/controller"))
+            .and_then(|path| path.strip_suffix("/computer/control"))
         {
             if !valid_segment(bot) {
                 return Err(request_denied("path"));

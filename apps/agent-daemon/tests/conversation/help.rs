@@ -76,7 +76,7 @@ async fn assist(control: &Control, request: &Value) -> StatusCode {
 pub(crate) async fn complete_linux_verification(daemon: &Daemon, bot: &str, request: &Value) {
     let token = pair(daemon, &http_client(), "helper").await;
     super::browser_control::wait_for_form(daemon, bot, &token).await;
-    let mut control = Control::subscribe(daemon, bot, &token, "controller").await;
+    let mut control = Control::open(daemon, bot, &token).await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(assist(&control, request).await, StatusCode::ACCEPTED);
     control.expect("stopping").await;
@@ -127,7 +127,7 @@ async fn text_only_verification_needs_an_explicit_stop_grant_and_handback() {
     call.tools(&[("help", HELP, json!({"reason": REASON}))])
         .await;
     let request = pending(&mut events).await;
-    let mut control = Control::subscribe(&daemon, bot, &token, "controller").await;
+    let mut control = Control::open(&daemon, bot, &token).await;
     assert_eq!(control.state["status"], "running");
     assert_eq!(assist(&control, &request).await, StatusCode::ACCEPTED);
     control.expect("stopping").await;
@@ -328,7 +328,7 @@ async fn replaced_screens_and_restarted_calls_cannot_use_an_old_request() {
     let token = pair(&daemon, &client, "helper").await;
     let (_stream, request) = verification(&daemon, &mut provider, &mut executor, bot).await;
     let position = help_position(&daemon.snapshot(&client, bot).await, &request, "pending");
-    let control = Control::subscribe(&daemon, bot, &token, "controller").await;
+    let control = Control::open(&daemon, bot, &token).await;
     let _lease = executor.help_leases.try_recv().unwrap();
     for (screen, status) in [
         ("lost", StatusCode::SERVICE_UNAVAILABLE),

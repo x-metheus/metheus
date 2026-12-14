@@ -179,7 +179,7 @@ export async function pairService(
     // Native pairing applies the same private IP policy as the Agent Daemon.
     if (!address || (protocol !== "https:" && protocol !== "http:")
       || address.username || address.password || address.pathname !== "/" || address.href !== `${address.origin}/`) {
-      throw new ProblemError({ code: remote ? "desktop_remote_daemon_address_invalid" : "shell_daemon_address_invalid", field: "baseUrl" });
+      throw new ProblemError({ code: "shell_daemon_address_invalid", field: "baseUrl" });
     }
     const pairingCode = code.trim();
     if (!pairingCode || new TextEncoder().encode(pairingCode).length > 256 || /\p{Cc}/u.test(pairingCode)) {

@@ -29,7 +29,7 @@ Most AI chats start from zero every time. Metheus gives you **Bots**: named team
 - **One Bot, one Conversation.** No more new chats. Each Bot keeps a stable identity and history. Set its ongoing duties in plain language, and redirect it while it runs.
 - **Works while you're away.** Scheduled Tasks run on a time rule or event. Lightweight Prechecks watch for changes without spending model calls, and wake the Bot only when something needs a decision.
 - **Remembers what matters.** Facts and preferences you state are shared by all your Bots. Each Conversation keeps a running summary, and Bots can recall earlier messages with their sources.
-- **Acts on your devices, with your approval.** Attach files, or just say *"Find the contract in Documents on the Mac mini."* The paired desktop asks before each operation.
+- **Acts on your devices, with your approval.** Attach files, or just say *"Find the contract in Documents on the Mac mini."* Your Bot follows your approval rules on both the host and paired devices. Sending credentials to a device also requires HTTPS and confirmation on that device.
 - **Delegates and reports back.** A Bot can hand work to Subagents and bring the results back to the same Conversation.
 - **Connects to your tools.** Add official or custom MCP servers from the built-in MCP App Store, with permission controls for each one.
 - **Keeps secrets out of the model.** Saved credentials live in the Credential Vault, and one-time secrets expire after use. Neither reaches the model or the Message History.

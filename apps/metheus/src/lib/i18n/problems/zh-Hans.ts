@@ -246,7 +246,6 @@ export const zhHansProblems = problemMessages({
   update_install_failed: "Agent Daemon 无法安装更新。请在主机上查看 Agent Daemon 日志。",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址。私有 IP 地址或主机名也可以使用 HTTP。请勿包含路径或凭据。",
   desktop_not_agent_daemon: "此地址不是 Agent Daemon 的地址。请使用 Agent Daemon 提供的地址。",
   desktop_unknown_daemon_problem: "Agent Daemon 报告了错误。",
   desktop_pairing_protocol_mismatch: "此 Agent Daemon 使用不同的协议版本。请更新 Metheus 或 Agent Daemon 后再配对。",

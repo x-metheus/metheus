@@ -245,7 +245,6 @@ export const enProblems = problemMessages({
   update_install_failed: "The Agent Daemon could not install its update. Check the Agent Daemon logs on the host.",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address or use HTTP with a private IP or host name. Leave out paths and credentials.",
   desktop_not_agent_daemon: "This address does not point to an Agent Daemon. Use the address provided by your Agent Daemon.",
   desktop_unknown_daemon_problem: "The Agent Daemon reported an error.",
   desktop_pairing_protocol_mismatch: "This Agent Daemon uses a different protocol version. Update Metheus or the Agent Daemon before pairing.",

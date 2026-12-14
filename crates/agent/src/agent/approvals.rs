@@ -211,17 +211,7 @@ fn arguments_for_request<'args>(
                 .collect::<Vec<_>>();
             return Cow::Owned(json!({"path": edit.path, "edits": replacements}));
         }
-        ReviewArguments::WorkspaceRead(value) => {
-            // This request precedes Rig argument decoding. Do not forward an
-            // unvalidated edit batch supplied to a read.
-            let mut value = value.clone();
-            if let Some(arguments) = value.as_object_mut()
-                && arguments.remove("edits").is_some()
-            {
-                arguments.insert("edits_omitted".to_owned(), Value::Bool(true));
-            }
-            value
-        }
+        ReviewArguments::WorkspaceRead(args) => json!(args),
         ReviewArguments::Device(operation) => match operation {
             Operation::Read(args) => json!(args),
             Operation::Write(args) => json!(args),

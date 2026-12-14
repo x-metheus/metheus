@@ -283,7 +283,7 @@ export const agentDaemon = {
   },
   controlScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (update: ScreenControl) => void) {
     requireBotCapabilities(scope);
-    return followDaemonEvents(scope, { path: `${botPath(id)}/computer/controller`, lastEventId: null }, signal, payload => {
+    return followDaemonEvents(scope, { path: `${botPath(id)}/computer/control`, lastEventId: null }, signal, payload => {
       if (payload.kind === "connected") return;
       if (payload.event === "control" && !payload.id) {
         const state = readEventData<ScreenControl>(payload.data);

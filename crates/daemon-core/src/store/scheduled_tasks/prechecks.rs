@@ -80,9 +80,7 @@ pub(super) fn recover_detached(
         if !eligible(bot) {
             continue;
         }
-        if let Some(failure) = input.failure.as_mut().filter(|failure| !failure.rerun)
-            && recovery::can_resume(tx, bot, ReceiptOwner::ScheduledRun(run))?
-        {
+        if let Some(failure) = input.failure.as_mut().filter(|failure| !failure.rerun) {
             // A confirmed Precheck retry can fail after its one-time plan was removed.
             failure.rerun = true;
             clear(tx, run)?;

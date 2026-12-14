@@ -189,11 +189,11 @@ test("drawer handback uses the displayed pause once and never applies a delayed 
   let events!: ReadableStreamDefaultController<Uint8Array>;
   const posts: unknown[] = [];
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
-    if (String(url).endsWith("/control")) {
+    if (String(url).endsWith("/control") && init?.method === "POST") {
       posts.push(JSON.parse(String(init?.body)));
       return new Response(null, { status: 202 });
     }
-    if (String(url).endsWith("/controller")) {
+    if (String(url).endsWith("/control")) {
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -247,7 +247,7 @@ test("Conversation offers localized help without watching and binds each choice 
     ] });
     if (path.endsWith("/events")) return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
     if (path.includes("/computer/")) computer.push([path, init?.body ? JSON.parse(String(init.body)) : null]);
-    if (path.endsWith("/controller")) return new Response(new ReadableStream({ start(controller) {
+    if (path.endsWith("/control") && init?.method !== "POST") return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`event: control\ndata: ${JSON.stringify({ connection, revision, status: "running", controller: false })}\n\n`));
     } }), { headers: { "content-type": "text/event-stream" } });
     return new Response(null, { status: path.endsWith("/control") ? 202 : 204 });
@@ -270,7 +270,7 @@ test("Conversation offers localized help without watching and binds each choice 
           expect(document.body.textContent).toContain("Complete the verification in the browser.");
           expect(document.body.textContent).toContain("Taking control pauses all computer work by this Bot.");
           await act(async () => button(takeover).click());
-          expect(computer).toEqual([[`/bots/${botId}/computer/controller`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
+          expect(computer).toEqual([[`/bots/${botId}/computer/control`, null], [`/bots/${botId}/computer/control`, { action: "assist", connection, revision, request }]]);
           expect(document.querySelector('[role="dialog"]')).not.toBeNull();
           expect(document.querySelector("img")).toBeNull();
         } else {
@@ -292,12 +292,12 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
   let paused = false;
   const posts: Record<string, unknown>[] = [];
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
-    if (String(url).endsWith("/control")) {
+    if (String(url).endsWith("/control") && init?.method === "POST") {
       const body = JSON.parse(String(init?.body));
       posts.push(body);
       return new Response(null, { status: 202 });
     }
-    if (String(url).endsWith("/controller")) {
+    if (String(url).endsWith("/control")) {
       return new Response(new ReadableStream<Uint8Array>({ start(controller) { events = controller; } }), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -361,7 +361,7 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
       expect(screen.views[1]?.signal.aborted).toBe(true);
       expect(document.body.textContent).toContain("Re-enter");
       expect(posts.some(p => p.action === "handback")).toBe(false);
-      expect(fetcher.mock.calls.find(([url]) => String(url).endsWith("/controller"))?.[1]?.signal?.aborted).toBe(true);
+      expect(fetcher.mock.calls.find(([url, init]) => String(url).endsWith("/control") && init?.method !== "POST")?.[1]?.signal?.aborted).toBe(true);
       await click("Re-enter");
       const count = posts.length;
       await state("stopping", false);
@@ -543,7 +543,7 @@ test.each(["revoked", "paused", "invalid", "undecodable"])("the drawer drops a p
       expect(panel.querySelector("img") === null).toBe(true);
       expect(panel.textContent).toContain(result === "paused" ? "paused during takeover" : "temporarily unavailable");
       await act(async () => { jest.advanceTimersByTime(10_000); });
-      expect(fetcher.mock.calls.filter(([url]) => !String(url).endsWith("/controller"))).toHaveLength(4);
+      expect(fetcher.mock.calls.filter(([url, init]) => !String(url).endsWith("/control") || init?.method === "POST")).toHaveLength(4);
     }, undefined, "en", 11);
   } finally {
     jest.useRealTimers();
@@ -606,7 +606,7 @@ test("failed and paused screens allow a fresh check, never an automatic retry of
         await act(async () => button("Check again").click());
       }
       expect(button("Open screen").disabled).toBe(false);
-      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/")).map(([url]) => String(url).split("/").at(-1))).toEqual(["open", "controller"]);
+      expect(fetcher.mock.calls.filter(([url]) => String(url).includes("/computer/")).map(([url]) => String(url).split("/").at(-1))).toEqual(["open", "control"]);
     }, undefined, "en", 11);
   } finally {
     fetcher.mockRestore();

@@ -246,7 +246,6 @@ export const jaProblems = problemMessages({
   update_install_failed: "Agent Daemon の更新をインストールできませんでした。ホストで Agent Daemon のログを確認してください。",
 
   // desktop-local (#182)
-  desktop_remote_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。プライベート IP アドレスやホスト名には HTTP も使えます。パスや認証情報は含めないでください。",
   desktop_not_agent_daemon: "このアドレスには Agent Daemon がありません。Agent Daemon が案内するアドレスを使用してください。",
   desktop_unknown_daemon_problem: "Agent Daemon でエラーが発生しました。",
   desktop_pairing_protocol_mismatch: "この Agent Daemon は異なるプロトコルバージョンを使用しています。ペアリングする前に Metheus または Agent Daemon を更新してください。",

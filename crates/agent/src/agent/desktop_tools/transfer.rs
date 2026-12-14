@@ -7,7 +7,8 @@ use rig_core::effect::Answered;
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
-use super::{AbortOnDrop, Desktops, Target};
+use super::{Desktops, Target};
+use crate::agent::AbortOnDrop;
 use crate::agent::{bot_computer, execution};
 
 // A browser or screen observation can contain signed-in data. Moving it to
@@ -42,13 +43,10 @@ impl Location {
         if bot_computer::observes(name) {
             return Some(Self::Computer);
         }
-        if let Some(target) = target {
-            return Some(Self::Desktop(target.device, target.name.clone()));
-        }
-        // A refused or unresolved device request never observed the workspace.
-        execution::operation(name)?;
-        metheus_daemon_core::execution_target::is_host(execution::selector(function)?)
-            .then_some(Self::Workspace)
+        target.map(|target| match target.device() {
+            Some(device) => Self::Desktop(device.id(), device.name().to_owned()),
+            None => Self::Workspace,
+        })
     }
 }
 

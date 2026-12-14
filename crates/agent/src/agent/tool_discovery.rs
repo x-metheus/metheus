@@ -185,16 +185,6 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
-    /// Reuse the definition charged on load before `prepare` replaces the eligible set.
-    pub(super) fn loaded_definition(&self, name: &str) -> Option<Arc<ToolDefinition>> {
-        self.loaded.get(&(Source::Builtin, name.to_owned()))?;
-        self.eligible
-            .iter()
-            .find(|d| d.native.name == name)?
-            .deferred
-            .clone()
-    }
-
     pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
         self.computer.filter(|access| {
             access.allows(name) && self.loaded.contains_key(&(Source::Builtin, name.into()))

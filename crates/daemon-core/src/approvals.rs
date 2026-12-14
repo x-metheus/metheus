@@ -311,7 +311,7 @@ pub enum ReviewArguments {
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
-    WorkspaceRead(Value),
+    WorkspaceRead(metheus_protocol::operation::ReadArgs),
     Device(Operation),
 }
 

@@ -10,7 +10,7 @@ use rig_harness::prelude::*;
 use uuid::Uuid;
 
 use super::conversation::{BotAgent, owning_bot};
-use super::desktop_tools::Target;
+use super::execution::Target;
 use metheus_daemon_core::activity_problems;
 use metheus_daemon_core::desktop_tools::DesktopApproval;
 use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
@@ -65,6 +65,7 @@ fn started(
         return;
     };
     let operation = super::execution::operation(name);
+    let target = target.filter(|target| target.device().is_some());
     let destination = if target.is_some() {
         DestinationKind::Desktop
     } else if name == super::http_request::REQUEST {
