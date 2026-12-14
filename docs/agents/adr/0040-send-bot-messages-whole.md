@@ -21,7 +21,7 @@ Reply text reaches clients only as committed messages. Each **Interim Reply** st
 ## Consequences
 
 - Clients see nothing from a model step until it finishes. Long generations rely on **Activity Status** to show that the **Bot** is working.
-- A model failure always happens before any output, so no failure leaves half-written text behind for retries to handle.
+- A failed completion attempt publishes no partial reply, so retries never have half-written text to reconcile. Interim Replies committed earlier in the turn remain durable.
 - When steering replaces a model step that is still running, its whole result is discarded, like a person rewriting a message they had not sent.
 - Metheus has no Stop control in the **Conversation**. Interrupting work, such as cancelling from a **Computer Help Request** or quitting an app-bound daemon, drops the running step.
 - Without streaming, a provider sends nothing until the reply is complete. A provider or gateway that only streams, or that drops idle connections during long generations, will fail through the existing infrastructure-failure path. Add no streaming fallback until a supported provider is shown to need one.

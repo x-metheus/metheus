@@ -2,18 +2,20 @@
 
 [Metheus glossary](../../GLOSSARY.md#language) · [ADR 0040](../agents/adr/0040-send-bot-messages-whole.md) · [ADR 0028](../agents/adr/0028-exclude-tool-activity-from-conversation-timeline.md) · [ADR 0032](../agents/adr/0032-native-questions-and-a2ui-bot-cards.md) · [ADR 0029](../agents/adr/0029-minimum-protocol-version.md)
 
+Revised after an independent review by codex/gpt-6.3-astra.
+
 ## Problem Statement
 
 A **Bot**'s reply text streams into the **Conversation** fragment by fragment, while its **Bot Questions** and **Bot Cards** appear only when the reply commits. Text that types itself out reads as machine output rather than a message from a person. A message that keeps growing also cannot share an entrance animation with the user's own messages, and it conflicts with layout animation and scroll anchoring.
 
-Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Avatar** animate. Messages, the **Activity Status** and **Bot Cards** change abruptly. Easing values are hard-coded in each component. Three separate mechanisms decide whether to reduce motion: icons follow the OS preference, avatars follow a **Desktop Settings** switch, and the status shimmer follows a CSS media query.
+Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Avatar** animate. Messages, the **Activity Status** and **Bot Cards** change abruptly. Easing values are hard-coded in each component. Separate mechanisms decide whether to reduce motion: icons and the avatar engine follow the OS preference, avatars also follow a **Desktop Settings** switch, and CSS uses `motion-safe:` and `motion-reduce:` media variants.
 
 ## Solution
 
-- **Whole messages.** Every model call is one non-streaming completion request (ADR 0040). Reply text reaches clients only as committed messages. Each **Interim Reply** and final reply appears whole.
-- **One motion system.** Shared easing and duration tokens, one **Desktop Settings** choice of Full, Reduced or Off, and one place that combines it with the OS preference.
-- **Message motion.** The user's messages and the **Bot**'s messages enter the same way when they arrive live. The **Activity Status** hands over to the arriving message without a gap.
-- **Bot Card motion.** A card enters with its reply. When it is updated in place, changed values move to their new state instead of jumping. Charts draw in and show a readout on hover.
+- **Whole messages.** Every model completion attempt is one non-streaming provider request (ADR 0040). Reply text reaches clients only as committed messages. Each **Interim Reply** and final reply appears whole.
+- **One motion system.** Shared tokens for application transitions, one **Desktop Settings** choice of Full, Reduced or Off, and one place that combines it with the OS preference and applies it to CSS, the `motion` library, imperative icon controls, avatars and smooth scrolling.
+- **Message motion.** Timeline items that arrive live enter the same way, whoever sent them. The **Activity Status** hands over to the final reply without an empty gap.
+- **Bot Card motion.** When a card is updated in place, changed values move to their new state instead of jumping. Charts draw in on live arrival and show a readout on hover.
 
 ## User Stories
 
@@ -24,113 +26,131 @@ Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Av
 3. As a **Bot** user, I want an **Interim Reply** to appear whole when the **Bot** sends it and the **Bot** to keep working afterward, so that long tasks still feel responsive.
 4. As a **Bot** user, I want the **Activity Status** and the **Bot Avatar** to show that the **Bot** is working until its message appears, so that I never wonder whether it stalled.
 5. As a **Bot** user, if I send a new message while the **Bot** is still writing, I want it to take my message into account without any partial text appearing and disappearing.
-6. As a **Bot** user, I want a provider failure to show the existing error and **Retry**, never a half-written reply.
+6. As a **Bot** user, I want a failed attempt never to show half a reply. A transient failure retries automatically as today; if retries are exhausted, I see the existing error and **Retry**.
 
 ### Motion setting
 
-7. As a desktop user, I want one **Desktop Settings** choice for motion (Full, Reduced or Off) that applies to the whole app, including **Bot Avatars**, so that I control motion in one place.
+7. As a desktop user, I want one **Desktop Settings** choice for motion (Full, Reduced or Off) that applies to the whole app, including **Bot Avatars**, dialogs, menus and scrolling, so that I control motion in one place.
 8. As a desktop user with the OS "reduce motion" preference on, I want Metheus to reduce motion even when the app setting is Full.
 9. As a desktop user who had turned off avatar animation, I want that choice to carry over as Reduced.
 
 ### Message motion
 
-10. As a **Bot** user, I want my message to enter the **Conversation** smoothly when I send it, and to stay in place without animating again when the **Agent Daemon** confirms it.
-11. As a **Bot** user, I want a **Bot** message to enter the same way mine do, with its **Bot Questions** and **Bot Cards** following in order.
-12. As a **Bot** user, I want the **Activity Status** to give way to the arriving message in one motion, and to change its phrase smoothly while work continues.
-13. As a **Bot** user, I want messages that were already there (on opening a **Conversation**, loading earlier messages, reconnecting or switching **Bots**) to appear without animation, so that the screen never fills with moving content.
-14. As a **Bot** user, I want the view to stay pinned to the newest message while it enters when I am already at the end.
+10. As a **Bot** user, I want my message to enter the **Conversation** smoothly when it appears after I send it, and not to animate again when its work state changes.
+11. As a **Bot** user, I want a **Bot** message to enter the same way mine do, together with its **Bot Questions** and **Bot Cards**.
+12. As a **Bot** user, I want the **Activity Status** to stay while the **Bot** keeps working after an **Interim Reply**, to change its phrase smoothly, and to give way to the final reply without an empty gap.
+13. As a **Bot** user, I want items that were already there (on opening a **Conversation**, loading earlier messages, reconnecting or switching **Bots**) to appear without animation, so that the screen never fills with moving content.
+14. As a **Bot** user, I want the view to stay pinned to the newest message while it enters when I am already at the end, and not to move when I have scrolled up.
 15. As a **Bot** user, I want approvals, **Credential Requests** and **Computer Help Requests** that arrive live to enter the same way as messages.
 
 ### Bot Card motion
 
-16. As a **Bot** user, when a **Bot** updates a card in place, I want metrics and progress to move from their old values to their new ones and changed values to be briefly highlighted, so that I can see what changed.
-17. As a **Bot** user, I want table rows to move to their new positions when I sort or filter or when the card updates, and rows that are added or removed to fade, so that I can follow a record.
+16. As a **Bot** user, when a **Bot** updates a card in place, I want numbers and progress to move from their old values to their new ones and changed values to be briefly highlighted, so that I can see what changed.
+17. As a **Bot** user, I want my table sort, filter, page and focus to survive a card update, and keyed rows to move to their new positions when I sort or filter or when the card updates.
 18. As a **Bot** user, I want a chart to draw in when its card first arrives live and to move to new values when it updates.
-19. As a **Bot** user, I want to point at a chart and read the value and label at that position.
-20. As a **Bot** user, I want submitting, settling, withdrawing and draft-conflict changes on a card to resize and change state smoothly rather than jump.
+19. As a **Bot** user, I want to point at a chart and read the value and label nearest my pointer.
+20. As a **Bot** user, I want submitting, settling, withdrawing and draft-conflict changes on a card to resize and change state smoothly rather than jump, without losing focus on a control that remains.
 
 ## Implementation Decisions
 
 ### Delivery order
 
-1. Whole messages: the daemon and the client together.
-2. Motion foundation, in parallel with 1.
-3. Message motion, after 1 and 2.
-4. Bot Card motion and the chart readout, after 2.
+| Ticket | Blocked by |
+|---|---|
+| 1. Daemon sends whole messages | — |
+| 2. Desktop drops provisional reply text | — |
+| 3. Motion setting and tokens | — |
+| 4. Live entrance and Activity Status handoff | 2, 3 |
+| 5. Bot Card revision motion | 3 |
+| 6. Chart draw-in and hover readout | 4, 5 |
+
+Tickets 1 and 2 are independent because both protocol-15 combinations interoperate (below). Ticket 5 owns the card revision contract; ticket 4 owns the live-arrival decision; ticket 6 consumes both.
 
 ### Whole messages (ADR 0040)
 
-- Wrap the handler once in `model_connection()` in `crates/agent/src/agent/providers.rs`, where every built-in and Responses connection is built. The wrapper rewrites `EffectKind::Completion { stream: true }` to `stream: false` and passes everything else through. Rig 0.47.1's kernel always asks for a stream (`rig-ecs` `stage.rs`), but it accepts a whole `Reply::Outcome` (`rig-core` `Reply::into_stream`). All model calls are covered: **Bot** turns, **Subagents**, **Scheduled Task** **Runs**, and memory and summary calls.
-- Delete the `stream_deltas` system, the `streamed` flag on the reply turn, fragment publishing (`publish_fragment`), provisional bookkeeping in the store, `discard_reply_segment` and `settle_provisional`. Keep `ReplySink`, because committed records still fan out through it. `commit_interim_replies` is unchanged.
-- Replace `StreamProgress` and `TurnFailure::StreamTruncated`: every model failure now happens before output. Stop writing `TurnStreamTruncated`. Keep the code readable, because earlier failure notices may hold it.
-- When steering replaces a running model step, its result is discarded with no client event.
-- Add no request timeout and no streaming fallback. A provider that only streams, or a gateway that drops idle connections, fails through the existing infrastructure-failure path.
+- **Wrapper.** Wrap the handler once in `model_connection()` (agent crate, providers module), which builds every built-in Chat Completions, Anthropic Messages and custom Responses connection. The wrapper rewrites `EffectKind::Completion { stream: true }` to `stream: false` and passes `check()`, `descriptor()` and every other effect through. Verified in Rig 0.47.1: the ECS Start stage always asks for a stream, `ModelAdapter` selects a unary HTTP request from the effect's flag, and a unary `Reply::Outcome` is accepted under a streaming dispatch, with the terminal `Done` carrying the original complete response. This covers **Bot** turns, **Subagents** (they inherit the parent connection), **Scheduled Task** **Runs**, approval reviews, autonomous task planning and **Observational Memory** calls.
+- **Rig still emits `StreamDelta`.** Rig synthesizes stream events from the completed response and feeds them through ECS. Metheus stops consuming them: delete `stream_deltas`, the reply turn's `streamed` flag, `StreamedModelCall`, `mark_streamed_model_calls`, `give_up_after_streaming` and their system registrations and settlement queries. Synthesized events are never published to clients.
+- **Retries.** Each completion attempt is one non-streaming request. Keep the existing `RetryPolicy` (two automatic retries) and cancellation behavior. Keep the existing 30-second deadlines on approval reviews and task planning. Add no new request timeout and no streaming fallback.
+- **Failure classification.** Remove `StreamProgress` and stop producing `TurnFailure::StreamTruncated` in both interactive and **Scheduled Task** classification. Retryable transport and provider failures map to provider-unavailable after the retry budget is exhausted. Keep `Problem::TurnStreamTruncated`, its recovery reader, desktop problem mapping and translations so stored notices still render.
+- **Interim Replies.** Keep the accepted-step persistence barrier, receipt identity `(turnId, replyEntryId)`, admission-scoped subscribers, `LiveSources` registration, status-echo suppression, the sibling-tool failure barrier and the empty-final-after-interim behavior. Remove only the fragment-discard calls on steering and on suppressed interim text, and the live segment bookkeeping. Keep `ReplySink`, which committed records still use. Keep the committed-event metadata protocol-15 desktops read.
+- **Completion semantics.** Preserve Rig's existing handling of reasoning and provider-native replay, structured tool calls, usage, refusals and stop reasons, and the existing public reply projection. A complete response that ends at a token limit keeps today's caller-specific behavior. An interrupted HTTP response never publishes partial text or executes partial tool arguments.
+- **Regression check (hypothesis).** Rig applies Anthropic's `ToolChoiceNeedsTools` rewrite only in streaming mode, and the exhausted Bot Card repair path retains a search tool. Cover that repair case on the Anthropic wire before adding any provider-specific workaround.
 
 ### Protocol compatibility (ADR 0029)
 
-- **What must survive:** persisted messages, **Interim Replies** and failure notices, including `TurnStreamTruncated`.
-- **Which versions interoperate:** a new daemon with a protocol-15 desktop, and a new desktop with a protocol-15 daemon. No version needs raising.
-  - The new daemon stops sending `fragment`, `fragment_snapshot` and `fragment_discarded` events, and sends an always-empty `provisional` list in the **Conversation Snapshot** so older desktops keep parsing it.
-  - The new desktop stops reading `provisional` and drops those events. Its SSE reader already ignores unknown events without an `id`. Against an older daemon, text then appears when the reply commits.
-- **What can be removed later:** the `provisional` snapshot field, `ReplyFragment`, `ReplySegment` and the three event names, when a later release raises both minimum versions.
+- **What must survive:** persisted messages, **Interim Replies**, approvals and failure notices, including `TurnStreamTruncated`; reconnect cursors; the timeline cache (it never held provisional text, so no IndexedDB migration or invalidation).
+- **Which versions interoperate**, with no version constant changed:
+  - *New daemon, protocol-15 desktop.* The daemon stops sending `fragment`, `fragment_snapshot` and `fragment_discarded`, removes their initial replay on subscribe, and serializes `provisional: []` in every **Conversation Snapshot**. The old desktop maps that list unconditionally, so it must stay present.
+  - *New desktop, protocol-15 daemon.* The desktop removes its typed fragment branches. Unnumbered legacy fragment frames fall through the SSE reader with no visual effect. Numbered `item`, `committed`, `settled` and `error` frames keep advancing the cursor with their existing behavior. The reply appears when it commits.
+- **What can be removed later:** the `provisional` field, `ReplyFragment`, `ReplySegment`, the three event names and their generated bindings, when a later release raises both minimum versions. Until then, keep the DTOs, the binding registrations and the nonempty generated snapshot fixture.
 
 ### Motion foundation
 
-- A single desktop module owns the motion tokens: three durations, an enter ease, an exit ease and one spring for the `motion` library. CSS custom properties in `index.css` carry the same values for Tailwind classes. Replace the hard-coded `cubic-bezier` values in components with these tokens.
-- **Desktop Settings** gains **Motion**: Full, Reduced or Off. It replaces "Animate Bot avatars" in `appUiStore` and General Settings. If the new key is missing, a stored `metheus.animateBotAvatars=false` becomes Reduced. Add the labels to every catalog under `lib/i18n`.
-- The effective level is the stricter of the setting and the OS `prefers-reduced-motion`. It is applied in one place:
-  - `MotionConfig` at the app root;
-  - a `data-motion` attribute on the root element for CSS, with a Tailwind custom variant;
-  - `useIconMotion` and `useBotAvatarMotion`.
-- The levels behave as follows:
-  - **Full** animates everything below.
-  - **Reduced** keeps opacity changes only: no movement, number tweens or chart drawing, and avatars use `static` motion.
-  - **Off** removes transitions entirely.
+- **Tokens.** One desktop module owns three durations, an enter ease, an exit ease and one spring, mirrored as CSS custom properties in `index.css`. Use them for application transitions (messages, status, cards, dialogs, menus, the scroller button). Existing icon choreography keeps its own timings; Full keeps today's behavior.
+- **Setting.** **Desktop Settings** gains **Motion**: Full, Reduced or Off, replacing "Animate Bot avatars" in `appUiStore`, General Settings and its Settings search entry. If the new key is missing, a stored `metheus.animateBotAvatars=false` becomes Reduced; otherwise Full. Add labels and search keywords to every catalog under `lib/i18n`.
+- **Effective level** = the stricter of the setting and the OS `prefers-reduced-motion`, updated live when either changes. It is applied in one place and reaches:
+  - CSS transitions and keyframes, through a `data-motion` attribute on the document root (so portals inherit it) and Tailwind custom variants replacing `motion-safe:` / `motion-reduce:`;
+  - `motion` components, through `MotionConfig` at the app root;
+  - imperative icon controls (`useIconMotion`);
+  - avatar mode (`useBotAvatarMotion`: Full → `full`, Reduced/Off → `static`); the avatar package keeps its own OS safeguard;
+  - smooth-scroll actions such as the message scroller button (instant under Reduced and Off).
+- **Levels.** Full animates everything. Reduced permits opacity changes only. Off applies final states synchronously. Switching to Reduced or Off stops incompatible running effects and leaves controls in their final state.
 
 ### Message motion
 
-- Only items that arrive live animate. Snapshot loads, earlier pages, reconnect catch-up and **Bot** switches render without entrance. The live-or-replayed distinction comes from the existing `caught_up` boundary in `conversationSession`.
-- The entrance uses only opacity and transform, so an item takes its final height in the first frame and the scroller's anchoring and autoscroll stay correct. Bot Questions and Bot Cards in the same reply follow the text in order, with a short shared stagger.
-- A pending user message keeps its `message.id` key when it is committed. Its move into the timeline is a layout transition, never a second entrance.
-- The `streaming-reply` item now holds only the **Activity Status**. Its exit and the arriving message's entrance start in the same frame. A phrase change crossfades in place.
-- The avatar no longer derives `replying` from provisional text in `conversationActivity`. It shows the working pose until the message lands, then plays the existing `done` cue. The avatar package is unchanged.
+- **Live-arrival rule.** An item is eligible for entrance only when its connection accepts a previously unseen timeline item after that connection's unnumbered `caught_up` frame. Snapshots, earlier pages, promotion of an older unsettled item into its page position, duplicates, work updates, card revisions and placement changes never enter. Eligibility resets on reconnect, **Bot** change and connection change; without a `caught_up` frame nothing enters. The decision is made where `conversationSession` / `ConversationActivity` apply frames and is exposed per item; every consumer, including the chart, uses it. No durable counter or app-wide set of animated IDs.
+- **User messages.** The desktop does not show a message optimistically today; it appears when the daemon's first live `item` arrives. That arrival is its entrance. Send and Retry behavior is unchanged.
+- **Geometry.** Keep each registered scroller item at its final layout size from the first frame and animate its inner content with opacity and transform only. Preserve `content-visibility:auto`, the prepend anchor and following-bottom mode through entry, status removal and late content measurement (images, cards). An item that arrives while the user is scrolled away does not move the viewport and does not replay its entrance later.
+- **Reply contents.** A reply's text, **Bot Questions** and **Bot Cards** enter as one group, with a short stagger in order.
+- **Activity Status.** It stays visible while interactive work continues, including after an **Interim Reply** and except while user input is pending (ADR 0028). Phrase changes crossfade in place. On terminal completion, when the final reply and the end of work arrive in the same update, the status exit and the reply entrance start together; when they arrive separately, the status stays until work ends, so there is never an empty waiting gap. Background replies do not end it.
+- **Avatar.** Remove the `replying` pose derived from provisional text. Keep the existing `done` eligibility rules, including suppression on replay, failure, cancellation and attention. The avatar package is unchanged.
 
 ### Bot Card motion
 
-- All motion is client-side, in the Metheus components that render the catalogs. Nothing is added to the A2UI catalogs, `show_card` or card storage. The model cannot request or influence motion (ADR 0032).
-- **Revision updates:** the card keeps the previous rendered data model for each component and compares it with the new one.
-  - `Metric` and `Progress` tween numeric values.
-  - A changed value gets a short highlight.
-  - `Table` rows animate their layout keyed by the stable record key the card already requires. Unkeyed rows simply re-render.
-- **Chart:** a draw-in on the first live mount only. On an update with the same point labels, points move to their new positions; otherwise the chart crossfades.
-- **Chart readout:** on pointer hover, a crosshair and a label/value readout appear at the nearest point. They are `aria-hidden`; keyboard and screen-reader users keep the existing focusable value list.
-- **State changes:** submitting, settled, withdrawn, removed-field and draft-conflict changes use layout transitions on the card.
+- **No protocol or catalog change.** Motion is client-only. Nothing is added to the A2UI catalogs, `show_card` or card storage. The model cannot request or influence motion (ADR 0032).
+- **Revision contract (owned by ticket 5).** `BotCard` builds a new A2UI processor and surface per revision, and the A2UI renderer can unmount descendants, so component-local state cannot carry over. Hold the previously committed values at the stable card boundary above the A2UI surface, keyed by card identity, component ID and, for repeated records, the record key. Compare committed values only, never draft edits or unrelated rerenders. Components without a compatible previous value render the current value immediately; first mount never animates. Preserve table sort, filter, page and focus across a revision. Withdrawal clears renderer and draft state as today.
+- **Values.** Tween only finite numbers with a compatible previous value (and, for Progress, the same range). Strings, missing values and changed ranges render immediately. Highlight changed displayed values in Metric, Progress and keyed table cells. Assistive technology always reads the new value immediately.
+- **Tables.** Keyed rows on the visible page animate their layout on local sort, filter and revision updates; added rows fade in and removed rows fade out. Unkeyed rows re-render directly. Row actions stay bound to the same record. Controls that are removed or withdrawn become unavailable immediately, including during their exit.
+- **State changes.** Submitting, settled, withdrawn, removed-field and draft-conflict changes use layout transitions on the card, without focus loss for a control that remains.
+- **Chart.**
+  - *Draw-in* only on live first arrival, using ticket 4's rule. History mounts, remounts and revision updates never redraw.
+  - *Updates* match by the ordered label sequence with the same null positions; matching points move to their new positions, and anything else crossfades (Full, Reduced) or swaps (Off). Gaps stay unconnected across null values.
+  - *Hover readout*: nearest non-null point by horizontal distance in the rendered plot bounds, ties resolved to the earlier point; crosshair plus label and formatted value with unit; hidden on pointer leave, revision change and withdrawal; `aria-hidden`. The focusable value list remains the accessible source at every motion level. A single point is centered. An all-null series has no plot and no readout.
+- **Levels.** Reduced permits only opacity highlights and fades; Off skips all effects.
 
 ## Testing Decisions
 
 Test behavior at the existing seams. Child tickets carry behavior-level acceptance criteria and keep existing checks passing. The scenarios below run once all children land.
 
-- **Daemon** (`crates/agent/src/agent/conversation/tests.rs`, fake provider):
-  - the provider receives non-streaming requests for turns, **Subagents** and summaries;
-  - a mixed text and tool turn commits its **Interim Reply** and final reply whole, with no fragment events;
-  - steering mid-step emits no discard;
-  - a transport failure maps to the provider-unavailable failure, never `TurnStreamTruncated`;
-  - the snapshot's `provisional` list is empty.
-- **Protocol** (`crates/protocol/tests/conversation.rs`): the snapshot still serializes `provisional`. Existing `TurnStreamTruncated` notices still decode.
-- **Client** (`apps/metheus/tests/conversation-sync.test.ts` and component tests):
-  - fragment events from an older daemon are ignored, and the reply appears at commit;
-  - entrance runs only for live items;
-  - a committed pending message does not enter again;
-  - the setting migration and the stricter-of rule for Reduced and Off;
-  - Bot Card value tweens, keyed row reordering, and the chart readout's nearest-point selection.
-- **Manual, pre-merge:** watch a multi-step turn with an **Interim Reply**, a **Bot Question** and an updated **Bot Card** in `mise run dev` at Full, Reduced and Off, and record it.
+### Daemon fake provider (ticket 1)
+
+The daemon integration fake provider in the agent-daemon `conversation` test harness serves SSE today. Convert it so that:
+
+- request capture is separate from response delivery. A test can read the captured request immediately, then hold the HTTP response and complete it exactly once. Fixtures that only capture a request before substituting a failure (provider settings, duties) must not deadlock;
+- it serves complete Chat Completions, Responses (including reasoning and function-call items) and Anthropic Messages JSON bodies, explicit HTTP errors, and interrupted or malformed responses;
+- client cancellation stays observable (the channel-lifetime checks in deletion, scheduled tasks, observational memory and work control);
+- automatic Observer/Reflector replies keep working;
+- direct `frame` / `chunk` users and the common helpers are both converted, and every request asserts `stream` is never `true`;
+- the common daemon event reader fails on any newly emitted `fragment`, `fragment_snapshot` or `fragment_discarded`.
+
+Tests that waited on `fragment` as a synchronization point switch to the captured outstanding request. Areas to rework: overlap and steering, reconnect and pairing, deletion and cancellation, Interim Replies and Activity Status, failed settlement, recovery and retry, staged card rollback, delegated work, crate-level retry tests (retire injected-delta retry suppression; keep ordinary retry coverage), independent memory snapshots, and direct fragment expectations across attachments, Bot Questions, graphical routing, scheduled tasks, Tool Discovery and live work control. The Computer Help transport's own `stream` flag, MCP SSE, daemon event SSE and memory transcript fragmentation are unrelated and stay.
+
+Also update the deployment smoke provider, the release smoke provider and the memory-evaluation Chat Completions fixture to serve non-streaming JSON, preserving delayed-response scenarios. Historical evaluation baselines stay unchanged.
+
+### Integrated scenarios
+
+- **Whole messages:** a text-and-tool turn commits its **Interim Reply** and final reply whole, with Bot Questions/Cards on the final reply; steering mid-step shows nothing for the replaced step; an exhausted retryable failure shows provider-unavailable with Retry and keeps earlier receipts; empty `provisional` in snapshots asserted through daemon-core and daemon integration tests; the Anthropic tool-disabled card repair case.
+- **Compatibility:** the new desktop with the existing nonempty generated snapshot fixture and raw legacy fragment frames shows no partial text and keeps avatar, error and replay behavior; protocol-15 DTO and binding coverage retained; historical `TurnStreamTruncated` decodes and renders through protocol, daemon-core work and desktop problem tests.
+- **Motion:** live-arrival eligibility across snapshot, earlier page, pending promotion, reconnect and Bot switch; setting migration and the stricter-of rule; Bot Card revision continuity (tween, highlight, preserved table state and focus) extending the existing Bot Card cases in the desktop conversation sync tests; chart matching and nearest-point selection.
+- **Real WebView, pre-merge:** in `mise run dev` at Full, Reduced and Off, record a multi-step turn with an Interim Reply, a Bot Question and an updated Bot Card; a tall reply; a late-measuring attachment or card; an earlier-page prepend; an arrival while scrolled up; SVG draw-in; table row movement; and changing motion level while effects run. Final rendering must be correct when a WebView lacks an optional animation feature.
 - Re-run #385 (accessibility and narrow layouts) and #390 (live reply evaluation, including time to usable output) against the revision after this spec lands. Both stay open as release checks for spec #367.
 
 ## Out of Scope
 
 - Model-authored motion or animation data (Lottie, SVG, CSS, video) in replies or **Bot Cards**.
+- Optimistic display of the user's message before the **Agent Daemon** accepts it.
 - A Stop control in the **Conversation**.
-- A streaming fallback or per-provider streaming setting.
+- A streaming fallback, per-provider streaming setting or new request timeout.
 - Agent cursor or click overlays on the **Bot Screen**, and GIF or video replay of **Bot** work.
 - New animation libraries. Use the existing `motion` dependency.
 - Removing the deprecated protocol fields before a release raises the minimum versions.
