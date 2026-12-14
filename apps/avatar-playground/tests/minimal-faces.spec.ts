@@ -28,8 +28,9 @@ for (const name of ["Gaze", "Gaze 3D", "Initial Face"]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/");
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    if (name === "Initial Face") await button("Gaze 3D").click();
-    await button(name).click();
+    const characters = page.getByRole("navigation", { name: "Characters" });
+    if (name === "Initial Face") await characters.getByRole("button", { name: "Gaze 3D" }).click();
+    await characters.getByRole("button", { name, exact: true }).click();
     const preview = page.getByRole("img", { name: `${name} preview` });
     const state = page.getByRole("combobox", { name: "State", exact: true });
     await expect(button("Play")).toBeDisabled();

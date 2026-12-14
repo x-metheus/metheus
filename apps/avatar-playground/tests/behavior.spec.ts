@@ -37,7 +37,8 @@ test("the inspector compares behavior on one appearance and preserves the record
   const preview = page.getByRole("img", { name: "Pixelbot preview" });
   const small = page.getByRole("img", { name: "Pixelbot at 32 px" });
   const choice = (name: string) => page.getByRole("combobox", { name, exact: true });
-  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const movement = page.getByRole("group", { name: "Spontaneous movement" });
+  const button = (name: string) => movement.getByRole("button", { name, exact: true });
   const appearance = () => preview.locator("path").evaluateAll(paths => paths.map(path => path.outerHTML));
   const pose = () => preview.evaluate(svg => svg.innerHTML);
   const timeline = page.getByRole("slider", { name: "Motion timeline" });
