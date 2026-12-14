@@ -9,7 +9,7 @@ use rig_harness::prelude::*;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::activity_status::SET_STATUS;
+use super::activity_status::{self, Selection};
 use super::attachments::inbox_part;
 use super::desktop_tools::DesktopSource;
 use super::duties::{self, DutyTurn};
@@ -169,7 +169,24 @@ impl ReplyTurn {
         self.last_interim.is_some()
     }
 
-    fn begin_model_step(&mut self, effect: EffectId, subscribers: usize) {
+    pub(super) fn model_effect(&self) -> Option<EffectId> {
+        self.model.map(|step| step.effect)
+    }
+
+    pub(super) fn selection(&self) -> Option<Selection> {
+        self.model?.selection
+    }
+
+    pub(super) fn select_activity(&mut self, candidate: Selection) {
+        if let Some(step) = &mut self.model
+            && candidate.model == step.effect
+            && candidate.supersedes(step.selection)
+        {
+            step.selection = Some(candidate);
+        }
+    }
+
+    pub(super) fn begin_model_step(&mut self, effect: EffectId, subscribers: usize) {
         if self.model.is_some_and(|step| step.effect == effect) {
             return;
         }
@@ -177,6 +194,7 @@ impl ReplyTurn {
         let segment = self.model.map_or(0, |step| step.position.segment + 1);
         self.model = Some(ModelStep {
             effect,
+            selection: None,
             position: ReplySegment {
                 turn_id: self.id,
                 segment,
@@ -189,6 +207,7 @@ impl ReplyTurn {
 #[derive(Clone, Copy)]
 struct ModelStep {
     effect: EffectId,
+    selection: Option<Selection>,
     position: ReplySegment,
     subscribers: usize,
 }
@@ -213,6 +232,14 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
         if let Some(serde_json::Value::Object(properties)) =
             definition.parameters.get_mut("properties")
         {
+            // rig-basics decodes plugin parameters into SpawnSubagent.extra,
+            // separate from the description and prompt delivered to the child.
+            properties.insert(
+                "purpose".into(),
+                serde_json::json!({
+                    "type": "string", "description": activity_status::PURPOSE,
+                }),
+            );
             properties.insert(super::credential_scopes::INLINE.into(), serde_json::json!({
                 "type": "boolean",
                 "description": "Share one-time credentials only if needed. Access ends with the originating Turn or Run. Defaults to false."
@@ -870,8 +897,8 @@ fn on_model_request(
         Option<&mut TurnDelivery>,
     )>,
     roots: Query<&BotAgent>,
-    writer: Res<Writer>,
-    journal: Res<Journal>,
+    scopes: ExecutionScopes,
+    (writer, journal): (Res<Writer>, Res<Journal>),
     mut commands: Commands,
 ) {
     let Ok((&CallOf(turn), &ForAgent(agent), effect, request)) = calls.get(built.entity) else {
@@ -906,9 +933,11 @@ fn on_model_request(
         } else {
             ActivityStart::Message
         };
-        journal
-            .store
-            .begin_activity(bot, reply.id, started, activity);
+        if scopes.for_call(built.entity, agent).is_none() {
+            journal
+                .store
+                .begin_activity(bot, reply.id, started, activity);
+        }
         reply.started_reports += new_reports.len();
         if let Some(delivery) = &mut delivery {
             delivery.started = delivery.messages.len();
@@ -1144,18 +1173,9 @@ pub(super) fn interim_text(message: &AssistantMessage) -> Option<String> {
         return None;
     }
     let mut calls = message.tool_calls().peekable();
-    let first = calls.next()?;
-    if first.function.name.as_str() == SET_STATUS && calls.peek().is_none() {
-        return None;
-    }
-    let echoes_status = std::iter::once(first).chain(calls).any(|call| {
-        call.function.name.as_str() == SET_STATUS
-            && call
-                .function
-                .arguments
-                .get("text")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|phrase| phrase.trim() == trimmed)
+    calls.peek()?;
+    let echoes_status = calls.any(|call| {
+        activity_status::purpose(&call.function).is_some_and(|phrase| phrase.trim() == trimmed)
     });
     (!echoes_status).then(|| trimmed.to_owned())
 }

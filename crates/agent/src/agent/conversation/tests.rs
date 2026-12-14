@@ -157,6 +157,32 @@ async fn settlement_holds_the_execution_lease_until_the_writer_persists_it() {
 }
 
 #[test]
+fn interim_text_ignores_only_same_step_top_level_purpose_echoes() {
+    use rig_core::message::AssistantContent;
+    let text = "Checking reports";
+    let project = |name: &str, args: serde_json::Value| {
+        let function = ToolFunction::new(ToolName::new(name).unwrap(), args);
+        interim_text(&AssistantMessage::new(vec![
+            AssistantContent::text(format!("  {text}  ")),
+            AssistantContent::ToolCall(ToolCall::new(CallId::from_wire("a"), function)),
+        ]))
+    };
+    assert_eq!(
+        project("mcp_call", json!({"purpose":" Checking reports\n"})),
+        None
+    );
+    for (name, args) in [
+        ("mcp_call", json!({"arguments":{"purpose":text}})),
+        ("message", json!({"purpose":text})),
+        ("read", json!({"purpose":text})),
+        ("web_search", json!({"purpose":" "})),
+        ("web_fetch", json!({"purpose":"Different purpose"})),
+    ] {
+        assert_eq!(project(name, args).as_deref(), Some(text), "{name}");
+    }
+}
+
+#[test]
 fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),

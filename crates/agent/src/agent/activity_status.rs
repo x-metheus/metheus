@@ -1,132 +1,254 @@
-//! Publish short, ephemeral progress phrases for interactive root turns.
+//! Activity follows starts on the live interactive root. A completed tool never
+//! promotes a sibling. A new model step drops the whole previous selection.
 
 mod purpose;
-use super::tool_discovery::{Loading, Native};
+pub(super) use purpose::{PURPOSE, WithPurpose};
+
+use bevy_ecs::system::SystemParam;
 use metheus_credential_redaction::Scrubber;
-pub(super) use purpose::WithPurpose;
-use rig_core::tool::{ToolExecutionError, ToolResult};
+use metheus_daemon_core::{host_tools, mcp, recall, store::events::Activity, web_search};
+use metheus_protocol::conversation::ActivityKind;
+use rig_basics::subagents::{MESSAGE, TASK, WAIT};
+use rig_core::{conversation::CallRef, effect::EffectId, message::ToolFunction};
 use rig_harness::prelude::*;
-use schemars::JsonSchema;
-use serde::Deserialize;
+use tokio::sync::oneshot;
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::conversation::{BotAgent, ReplyTurn};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
-use super::spawn_tool_answer;
-use metheus_daemon_core::store::vault::ProtectionError;
+use super::tool_discovery::ConversationTools;
+use super::{bot_computer, http_request, reply_files, web_fetch};
 
-pub(super) const SET_STATUS: &str = "set_status";
 const MAX_SCALARS: usize = 80;
-const BLANK: &str = "Supply a nonblank Activity Status phrase.";
-const UNAVAILABLE: &str = "Activity Status is available only during active interactive Bot work.";
-const GUIDANCE: &str = "Use set_status at the start of multi-step work and on phase changes. \
-    Describe the task in the Conversation's language without tool names, credentials, or internal details. \
-    Add chat text only for a substantive update distinct from the status.";
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SetStatusArgs {
-    /// A short, plain-text progress phrase in the Conversation's language.
-    pub(super) text: String,
-}
 
 pub(super) fn register(app: &mut App) {
-    purpose::extend_task(app.world_mut());
-    Native::root_only(
-        Loading::Deferred,
-        SET_STATUS,
-        "Set the current activity status",
-    )
-    .aliases(&["update progress", "更新进度", "活动状态"])
-    .register(app);
-    app.add_open_tool(
-        SET_STATUS,
-        "Update the short progress phrase shown while the Bot works.",
-        ToolOptions::default(),
-        set_status,
-    )
-    .add_observer(|added: On<Add<BotAgent>>, mut commands: Commands| {
-        commands.spawn((
-            PromptSection::new(PromptSection::ORDER_ROLE + 3, SET_STATUS, GUIDANCE),
-            SectionOf(added.entity),
-        ));
-    });
+    app.add_observer(thinking).add_systems(
+        AgentPass,
+        (publish_winners, finish_details)
+            .chain()
+            .after(Stage::Start),
+    );
 }
 
-fn set_status(
-    called: On<ToolCalled<SetStatusArgs>>,
-    calls: Query<&CallOf>,
-    turns: Query<(&TurnOf, &ReplyTurn), Without<Settled>>,
+fn tool(name: &str) -> Option<(ActivityKind, bool)> {
+    use ActivityKind::*;
+    Some(match name {
+        web_search::NAME => (Searching, true),
+        web_fetch::NAME => (Reading, true),
+        host_tools::READ | recall::TOOL_NAME => (Reading, false),
+        host_tools::EDIT | host_tools::WRITE | reply_files::NAME => (Writing, false),
+        host_tools::SHELL => (RunningCommand, true),
+        mcp::CALL => (UsingApp, true),
+        http_request::REQUEST => (ContactingService, true),
+        TASK => (Delegating, true),
+        MESSAGE | WAIT => (Delegating, false),
+        name if bot_computer::is_computer_tool(name) => (UsingComputer, true),
+        _ => return None,
+    })
+}
+
+pub(super) fn purpose(function: &ToolFunction) -> Option<&str> {
+    let (_, true) = tool(function.name.as_str())? else {
+        return None;
+    };
+    function
+        .arguments
+        .get("purpose")?
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn bare(kind: ActivityKind) -> Activity {
+    Activity {
+        kind,
+        text: None,
+        app: None,
+    }
+}
+
+type LiveTurn = (Without<Settled>, Without<TurnOutcome>);
+type RootModel = (With<TurnCall>, With<ModelRequest>, Without<SupersededBy>);
+
+fn thinking(
+    started: On<Add<Started>>,
+    calls: Query<(&CallOf, &ForAgent, &Effect), RootModel>,
+    turns: Query<(&TurnOf, &ReplyTurn), LiveTurn>,
     roots: Query<&BotAgent>,
-    (execution, credentials): (ExecutionScopes, CredentialScopes),
+    scopes: ExecutionScopes,
+    journal: Res<Journal>,
+) {
+    if let Ok((&CallOf(turn), &ForAgent(agent), effect)) = calls.get(started.entity)
+        && let Ok((&TurnOf(owner), reply)) = turns.get(turn)
+        && owner == agent
+        && reply.model_effect() == Some(effect.id())
+        && let Ok(&BotAgent(bot)) = roots.get(agent)
+        && scopes.for_call(started.entity, agent).is_none()
+    {
+        journal
+            .store
+            .publish_activity_status(bot, reply.id, bare(ActivityKind::Thinking));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Selection {
+    pub(super) model: EffectId,
+    at: CallRef,
+    call: Entity,
+    kind: ActivityKind,
+}
+
+impl Selection {
+    pub(super) fn supersedes(self, previous: Option<Self>) -> bool {
+        previous.is_none_or(|winner| {
+            self.at.reply == winner.at.reply && self.at.index < winner.at.index
+        })
+    }
+}
+
+#[derive(SystemParam)]
+pub(super) struct ToolStarts<'w, 's> {
+    calls: Query<'w, 's, (&'static CallOf, &'static InReply), Without<SupersededBy>>,
+    turns: Query<'w, 's, (&'static TurnOf, &'static mut ReplyTurn), LiveTurn>,
+    scopes: ExecutionScopes<'w, 's>,
+}
+
+impl ToolStarts<'_, '_> {
+    pub(super) fn select(&mut self, call: Entity, agent: Entity, effect: &Effect, name: &str) {
+        if let Some((kind, _)) = tool(name)
+            && let Some(model) = effect.parent
+            && let Ok((&CallOf(turn), place)) = self.calls.get(call)
+            && let Ok((&TurnOf(owner), mut reply)) = self.turns.get_mut(turn)
+            && owner == agent
+            && self.scopes.for_call(call, agent).is_none()
+        {
+            reply.select_activity(Selection {
+                model,
+                at: place.at(),
+                call,
+                kind,
+            });
+        }
+    }
+}
+
+#[derive(Component)]
+struct Pending {
+    selection: Selection,
+    result: oneshot::Receiver<Activity>,
+}
+
+/// Resolve simultaneous starts together, after every `Add<Started>` observer.
+/// Only new starts can publish, never the completion of a sibling.
+fn publish_winners(
+    turns: Query<&ReplyTurn, LiveTurn>,
+    calls: Query<(Entity, &CallOf, &ForAgent, &ToolRequest), Added<Started>>,
+    roots: Query<&BotAgent>,
+    credentials: CredentialScopes,
+    (registry, tools): (Option<Res<super::mcp::Connections>>, Res<ConversationTools>),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let mut call = commands.entity(called.call);
-    let context = calls
-        .get(called.call)
-        .ok()
-        .and_then(|&CallOf(turn)| turns.get(turn).ok())
-        .filter(|(owner, _)| owner.0 == called.agent)
-        .zip(roots.get(called.agent).ok());
-    let Some(((_, turn), &BotAgent(bot))) = context else {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
-    };
-    if execution.for_call(called.call, called.agent).is_some() {
-        call.insert(Outcome::refused(UNAVAILABLE));
-        return;
-    }
-    if called.args.text.trim().is_empty() {
-        call.insert(Outcome::from(ToolResult::failed(
-            ToolExecutionError::invalid_args(BLANK),
-        )));
-        return;
-    }
-
-    let scope = credentials.for_call(called.call, called.agent);
-    let store = journal.store.clone();
-    let turn_id = turn.id;
-    let phrase = Zeroizing::new(called.args.text.clone());
-    call.insert(spawn_tool_answer(
-        &runtime,
-        &wake,
-        async move {
-            let mut values = store.vault().redaction_values().await.map_err(|error| {
-                error.downcast_ref::<ProtectionError>().map_or_else(
-                    || {
-                        ToolExecutionError::refused(
-                            "The Agent Daemon could not scrub the Activity Status phrase.",
-                        )
-                    },
-                    |error| super::tool_errors::protection_error(*error),
-                )
-            })?;
+    for (call, &CallOf(turn), &ForAgent(agent), request) in &calls {
+        let (Ok(reply), Ok(&BotAgent(bot))) = (turns.get(turn), roots.get(agent)) else {
+            continue;
+        };
+        let Some(selection) = reply.selection().filter(|winner| winner.call == call) else {
+            continue;
+        };
+        let kind = selection.kind;
+        if !journal
+            .store
+            .publish_activity_status(bot, reply.id, bare(kind))
+        {
+            continue;
+        }
+        let function = &request.call.function;
+        let phrase = purpose(function).map(|text| Zeroizing::new(text.to_owned()));
+        let field = |key: &str| function.arguments.get(key)?.as_str();
+        let app = if kind == ActivityKind::UsingApp {
+            let Some(id) = field("app").and_then(|id| id.parse::<Uuid>().ok()) else {
+                continue;
+            };
+            let Some(registry) = &registry else { continue };
+            Some((registry.0.clone(), id))
+        } else if phrase.is_some() {
+            None
+        } else {
+            continue;
+        };
+        let selected = field("tool").map(str::to_owned);
+        let account = field("account").map(str::to_owned);
+        let names: Vec<_> = tools.all().collect();
+        let store = journal.store.clone();
+        let scope = credentials.for_call(selection.call, agent);
+        let wake = wake.clone();
+        let (send, result) = oneshot::channel();
+        commands.entity(turn).insert(Pending { selection, result });
+        runtime.0.spawn(async move {
+            let Ok(mut values) = store.vault().redaction_values().await else {
+                return;
+            };
             if let Some(scope) = scope {
                 values.extend(scope.redaction_values());
             }
-            let text = status_text(&phrase, &status_scrubber(values))
-                .map_err(ToolExecutionError::refused)?;
-            store
-                .publish_activity_status(
-                    bot,
-                    turn_id,
-                    metheus_daemon_core::store::events::Activity {
-                        kind: metheus_protocol::conversation::ActivityKind::Thinking,
-                        text: Some(text),
-                        app: None,
-                    },
-                )
-                .then_some(())
-                .ok_or_else(|| ToolExecutionError::refused(UNAVAILABLE))
-        },
-        |result| match result.unwrap_or_else(|| Err(ToolExecutionError::refused(UNAVAILABLE))) {
-            Ok(()) => ToolResult::success("OK".into()),
-            Err(error) => ToolResult::failed(error),
-        },
-    ));
+            let name = if let Some((registry, id)) = app {
+                let Ok(name) = registry.app_name(id).await else {
+                    return;
+                };
+                name
+            } else {
+                None
+            };
+            let scrubber = status_scrubber(values);
+            let display = |text: &str| {
+                let text = status_text(text, &scrubber, &names, selected.as_deref())?;
+                if kind == ActivityKind::UsingApp && !safe_app_label(&text, account.as_deref()) {
+                    return None;
+                }
+                Some(text)
+            };
+            let text = phrase.as_ref().and_then(|phrase| display(phrase));
+            let app = name.as_deref().and_then(display);
+            if send.send(Activity { kind, text, app }).is_ok() {
+                wake.wake();
+            }
+        });
+    }
+}
+
+fn finish_details(
+    mut turns: Query<(Entity, &TurnOf, &ReplyTurn, &mut Pending), LiveTurn>,
+    roots: Query<&BotAgent>,
+    journal: Res<Journal>,
+    mut commands: Commands,
+) {
+    for (turn, &TurnOf(agent), reply, mut pending) in &mut turns {
+        if reply.selection() == Some(pending.selection)
+            && let Ok(&BotAgent(bot)) = roots.get(agent)
+        {
+            match pending.result.try_recv() {
+                Ok(status) => {
+                    journal.store.publish_activity_status(bot, reply.id, status);
+                }
+                Err(oneshot::error::TryRecvError::Empty) => continue,
+                Err(oneshot::error::TryRecvError::Closed) => {}
+            }
+        }
+        commands.entity(turn).remove::<Pending>();
+    }
+}
+
+fn safe_app_label(text: &str, account: Option<&str>) -> bool {
+    !text.contains("://")
+        && !text.contains('@')
+        && !account.is_some_and(|value| !value.is_empty() && text.contains(value))
+        && !text
+            .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+            .any(|token| token.len() >= 32 && Uuid::parse_str(token).is_ok())
 }
 
 fn single_line(text: &str) -> String {
@@ -152,65 +274,95 @@ fn status_scrubber(mut values: Vec<Zeroizing<String>>) -> Scrubber {
     Scrubber::for_lines(values, [])
 }
 
-fn status_text(phrase: &str, scrubber: &Scrubber) -> Result<String, &'static str> {
+fn status_text(
+    phrase: &str,
+    scrubber: &Scrubber,
+    names: &[&str],
+    selected: Option<&str>,
+) -> Option<String> {
     let line = Zeroizing::new(single_line(phrase));
-    if line.is_empty() {
-        return Err(BLANK);
-    }
-    // Truncating the raw phrase could leave a partial credential past the scrubber.
     let scrubbed = scrubber.redact(&line);
+    // Match complete identifiers, allowing ordinary verbs such as read and write in prose.
+    let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let exposes = |name: &str| {
+        !name.is_empty()
+            && scrubbed.match_indices(name).any(|(pos, _)| {
+                let before = scrubbed[..pos].chars().next_back();
+                let after = scrubbed[pos + name.len()..].chars().next();
+                !before.is_some_and(identifier)
+                    && !after.is_some_and(identifier)
+                    && (name.contains('_')
+                        || Some(name) == selected
+                        || name == scrubbed
+                        || before == Some('`')
+                        || after == Some('('))
+            })
+    };
+    if names.iter().copied().chain(selected).any(exposes) {
+        return None;
+    }
+    if scrubbed.replace("[redacted]", "").trim().is_empty() {
+        return None;
+    }
+    // Truncating first could leave a partial credential past the scrubber.
     let end = scrubbed
         .char_indices()
         .nth(MAX_SCALARS)
         .map_or(scrubbed.len(), |(at, _)| at);
-    Ok(scrubbed[..end].trim_end().to_owned())
+    let text = scrubbed[..end].trim_end();
+    (!text.replace("[redacted]", "").trim().is_empty()).then(|| text.to_owned())
 }
 
 #[cfg(test)]
-mod tests {
+mod tests;
+
+#[cfg(test)]
+mod display_tests {
     use super::*;
 
     #[test]
-    fn validates_plain_text_and_caps_unicode_scalars() {
-        let scrubber = Scrubber::default();
-        assert_eq!(status_text("\t\r\n\u{2003}", &scrubber), Err(BLANK));
-        assert_eq!(
+    fn scrubs_before_truncation_and_rejects_only_whole_tool_names() {
+        let scrubber = status_scrubber(
+            ["test-token-long", "two words", "secret\nlines"]
+                .into_iter()
+                .map(|s| Zeroizing::new(s.to_owned()))
+                .collect(),
+        );
+        let display = |text: &str| {
             status_text(
-                "  Checking  totals \r\n\n and sources\u{2028} now  ",
-                &scrubber
+                text,
+                &scrubber,
+                &["web_fetch", "read", "write"],
+                Some("calendar.list"),
             )
-            .unwrap(),
+        };
+        for invalid in [
+            "\t\r\n\u{2003}",
+            "two words  secret\nlines",
+            "Using web_fetch.",
+            "Calling calendar.list",
+            "`read`",
+            "write",
+        ] {
+            assert_eq!(display(invalid), None, "{invalid}");
+        }
+        assert_eq!(
+            display("  Checking  totals \r\n\n and sources\u{2028} now  ").unwrap(),
             "Checking  totals and sources now"
         );
         assert_eq!(
-            status_text(&"🧪".repeat(81), &scrubber).unwrap(),
-            "🧪".repeat(80)
+            display("I read and write web_fetches").unwrap(),
+            "I read and write web_fetches"
         );
-        assert!(serde_json::from_value::<SetStatusArgs>(serde_json::json!({})).is_err());
-        assert!(
-            serde_json::from_value::<SetStatusArgs>(serde_json::json!({ "text": [] })).is_err()
-        );
-    }
-
-    #[test]
-    fn scrubs_credentials_before_the_scalar_limit() {
-        let values = ["test-token-long", "two words", "secret\nlines"]
-            .into_iter()
-            .map(|value| Zeroizing::new(value.to_owned()))
-            .collect();
-        let scrubber = status_scrubber(values);
         assert_eq!(
-            status_text(
-                "Checking test-token-long / two\nwords / secret\nlines",
-                &scrubber
-            )
-            .unwrap(),
+            display("Checking test-token-long / two\nwords / secret\nlines").unwrap(),
             "Checking [redacted] / [redacted] / [redacted]"
         );
         let prefix = "🧪".repeat(69);
         assert_eq!(
-            status_text(&format!("{prefix} test-token-long"), &scrubber).unwrap(),
+            display(&format!("{prefix} test-token-long")).unwrap(),
             format!("{prefix} [redacted]")
         );
+        assert_eq!(display(&"🧪".repeat(81)).unwrap(), "🧪".repeat(80));
     }
 }
