@@ -31,7 +31,7 @@ def lookup(name, arguments):
     return FACTS[name]
 
 
-def request_evidence(request, credential):
+def request_evidence(request, credential=None):
     """Measure native visibility separately from schemas returned as tool results."""
     api = memory_fixture()
     messages = request["messages"]
@@ -43,7 +43,8 @@ def request_evidence(request, credential):
             "prefix_sha256": digest(messages[:active]), "messages_sha256": digest(messages),
             "tools_sha256": digest(request["tools"]), "names": [t["function"]["name"] for t in request["tools"]],
             "parameters": parameters, "schemas": [name for name in FACTS if f"fixture-schema-{name}" in serialized],
-            "credential_visible": credential in serialized, "paired": api.pairs_are_ordered(messages)}
+            "credential_visible": None if credential is None else credential in serialized,
+            "paired": api.pairs_are_ordered(messages)}
 
 
 def execute(packet, daemon, record, trial):
