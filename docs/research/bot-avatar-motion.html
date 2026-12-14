@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metheus Bot · 正面头像与工作状态</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: var(--foreground, CanvasText); font: 14px/1.5 var(--font-sans, system-ui, sans-serif); color-scheme: light dark }
+  main { max-width: 840px; margin: auto; --line: var(--border, color-mix(in srgb, currentColor 16%, transparent)); --quiet: var(--muted-foreground, color-mix(in srgb, currentColor 68%, transparent)); --accent-flame: #ff3301 }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: 15px; font-weight: 650 }
+  h2 { font-size: 23px; line-height: 1.4; letter-spacing: -.03em }
+  button, select { border: 1px solid var(--line); border-radius: var(--radius, 10px); color: inherit; font: inherit; background: transparent; cursor: pointer; touch-action: manipulation }
+  button:hover { background: color-mix(in srgb, currentColor 4%, transparent) }
+  button:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px }
+  svg { display: block; overflow: visible; flex: none }
+  .bar, .actions, .name, .samples { display: flex; align-items: center; gap: 8px }
+  .bar { justify-content: space-between; flex-wrap: wrap; margin: 0 0 12px }
+  .actions button, select { font-size: 12px; padding: 7px 11px }
+  select { max-width: 144px; background: var(--background, Canvas); color: var(--foreground, CanvasText) }
+  .brand { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 16px 0 4px; margin-top: 14px; flex-wrap: wrap }
+  .brand h2 { font-size: 15px; letter-spacing: 0 }
+  .brand p { font-size: 12px; color: var(--quiet); margin-top: 3px }
+  .brand .name { flex-wrap: nowrap; gap: 16px }
+  .brand button:disabled { opacity: .5; cursor: default }
+  #brand { color: var(--foreground, CanvasText) }
+  .bar .actions { flex-wrap: wrap }
+  .art { color: var(--foreground, CanvasText); position: relative }
+  .art::before { content: ''; position: absolute; top: 88%; width: min(44%, 94px); height: 9px; border-radius: 50%; background: radial-gradient(ellipse, currentColor, transparent 72%); transform: scaleX(var(--shadow, 1)); opacity: calc(.16 * var(--shadow, 1)) }
+  .art svg { position: relative }
+  .actions button[aria-pressed=true] { background: var(--foreground, CanvasText); color: var(--background, Canvas) }
+  .stage { display: grid; grid-template-columns: 46% 54%; align-items: center; padding: 16px; border-radius: var(--radius, 12px); background: var(--card, color-mix(in srgb, currentColor 3%, transparent)); border: 1px solid var(--line) }
+  .art { display: grid; place-items: center; min-height: 200px; background: radial-gradient(circle, color-mix(in srgb, currentColor 10%, transparent) .75px, transparent .9px) center / 16px 16px }
+  .art svg { width: min(78%, 164px); height: auto; aspect-ratio: 1 }
+  .details { padding: 0 8px 0 20px }
+  .name { flex-wrap: wrap; gap: 4px 10px }
+  small { color: var(--quiet); font: 12px/1.4 var(--font-mono, monospace) }
+  .description { line-height: 1.65; color: var(--quiet); margin: 8px 0 14px; min-height: 3.3em }
+  .samples { border-top: 1px solid var(--line); padding-top: 12px; gap: 16px }
+  .samples small { margin-left: auto; font-size: 11px }
+  #gallery { display: grid; grid-template-columns: repeat(14, 1fr); gap: 3px; margin: 0 0 12px }
+  #gallery button { display: grid; place-items: center; border-color: transparent; padding: 0; aspect-ratio: 1; min-width: 0 }
+  #gallery button[aria-pressed=true] { border-color: var(--accent-flame); background: color-mix(in srgb, var(--accent-flame) 5%, transparent) }
+  #gallery svg { width: 94%; height: auto; aspect-ratio: 1 }
+  @media (max-width: 585px) { #gallery { grid-template-columns: repeat(7, 1fr) } }
+  #poses { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px }
+  #poses button { text-align: left; padding: 13px 16px; display: flex; gap: 15px; align-items: center; position: relative }
+  #poses button[aria-pressed=true] { border-color: var(--accent-flame); background: color-mix(in srgb, var(--accent-flame) 5%, transparent) }
+  #poses button[aria-pressed=true]::after { content: ''; position: absolute; top: 9px; right: 9px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-flame) }
+  #poses small { display: block; font-size: 11px; margin-top: 2px }
+  #poses svg { width: 46px; height: 46px }
+  footer { color: var(--quiet); font-size: 12px; margin-top: 10px }
+  @media (max-width: 690px) { .samples small { display: none } }
+  @media (max-width: 570px) {
+    h1 { font-size: 14px }
+    h2 { font-size: 18px }
+    .art { min-height: 136px }
+    .stage { padding: 12px; grid-template-columns: 40% 60% }
+    .actions { gap: 5px }
+    .actions button, select { padding: 6px 8px }
+    .bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 6px }
+    .bar .actions { display: contents }
+    .bar h1 { grid-column: 1 / 3; grid-row: 1 }
+    .bar select { grid-column: 3 / -1; grid-row: 1; justify-self: end; max-width: 100% }
+    .bar button { padding-inline: 2px; white-space: nowrap }
+    .brand { gap: 8px }
+    .brand .actions { flex: 1 0 100% }
+    .brand button { flex: 1 }
+    .samples { gap: 6px }
+    .details { padding: 0 0 0 10px }
+    .description { font-size: 12px; min-height: 5em; margin: 6px 0 8px }
+    .samples { padding-top: 8px; flex-wrap: wrap }
+    #poses { gap: 6px }
+    #poses button { flex-direction: column; text-align: center; padding: 11px 3px 8px; gap: 6px; font-size: 13px }
+    #poses svg { width: 42px; height: 42px }
+    #poses small { font-size: 10px }
+    .name small { font-size: 10px }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="bar">
+    <h1>Metheus Bot</h1>
+    <div class="actions">
+      <select id="skin" aria-label="头像外观"><option value="front">正面 · Metheus</option><optgroup label="DiceBear · Mia"></optgroup></select>
+      <button type="button" id="play">演示一轮</button>
+      <button type="button" id="faceOnly" aria-pressed="false">只看表情</button>
+      <button type="button" id="bodyOnly" aria-pressed="false">只看形体</button>
+      <button type="button" id="still" aria-pressed="false">静态模式</button>
+    </div>
+  </header>
+  <nav id="gallery" aria-label="选择角色"></nav>
+  <section class="stage" aria-label="当前姿态">
+    <div class="art"></div>
+    <div class="details">
+      <div class="name" aria-live="polite"><h2 id="label"></h2><small id="key"></small></div>
+      <p class="description"></p>
+      <div class="samples" aria-label="16、24、32、48 像素预览"><small>16 / 24 / 32 / 48 px</small></div>
+    </div>
+  </section>
+  <nav id="poses" aria-label="切换工作状态"></nav>
+  <footer id="hint">选择姿态查看动效，完成后自动回到待命。</footer>
+  <section class="brand" aria-label="独立品牌动效">
+    <div class="name">
+      <svg id="brand" width="58" height="58" viewBox="88 88 848 848" aria-hidden="true">
+        <defs><linearGradient id="light" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="-100" y2="100"><stop stop-color="#FF3301"/><stop offset=".5" stop-color="#FFB342"/><stop offset="1" stop-color="#FF3301"/></linearGradient></defs>
+        <g><path fill="#FF3301"/><path fill="currentColor"/><circle cx="723.5" cy="649.4" r="39.6" fill="var(--background, Canvas)"/></g>
+      </svg>
+      <div><h2>品牌 Logo</h2><p id="brandNote">独立播放，不随 Bot 状态变化。</p></div>
+    </div>
+    <div class="actions"><button data-mode="intro">亮相</button><button data-mode="focus">聚焦</button><button data-mode="connecting" aria-pressed="false">连接中</button><button data-mode="still">复原</button></div>
+  </section>
+</main>
+<!-- Local SVG assets -->
+<script>
+const frontPaths = ["M 512,860 C 340,860 232,754 232,608 C 232,510 284,434 358,396 C 338,360 344,310 388,274 C 432,238 452,190 422,138 C 510,148 594,206 626,282 C 640,316 636,354 618,384 C 720,418 792,500 792,608 C 792,754 684,860 512,860 Z","M 476,464 C 430,428 420,374 448,328 C 470,292 508,266 520,218 C 550,250 562,292 548,328 C 564,316 576,298 580,276 C 598,316 584,366 544,392 C 512,414 488,434 476,464 Z"];
+const logoPaths = ["M171.3,307.7C177.0,323.1 183.1,339.9 191.8,355.4C216.3,398.9 262.4,437.5 311.4,449.4C322.7,452.1 340.6,454.7 349.3,444.8C358.5,434.3 349.9,420.3 342.6,411.6C327.0,393.3 309.2,377.9 293.9,358.6C247.1,299.8 231.3,231.9 242.4,158.4C243.0,161.3 243.2,164.3 244.0,167.2C247.2,179.7 247.1,194.2 249.6,207.5C256.3,243.9 270.9,279.6 291.6,310.3C350.7,397.6 458.6,432.0 491.7,540.6C495.0,551.3 503.4,584.6 501.0,594.6C500.5,596.4 499.6,596.4 499.4,597.0C499.0,598.6 499.4,600.2 499.2,601.8C491.5,592.3 486.6,583.6 479.5,573.5C466.8,555.3 448.5,539.4 429.7,527.8C404.2,512.1 377.1,503.2 349.1,493.3C288.3,471.9 231.8,448.7 195.5,391.9C183.6,373.4 172.9,347.0 170.6,325.0C170.3,321.6 170.8,320.1 171.0,317.1C171.2,314.0 171.1,310.8 171.3,307.7Z","M195.3,640.2C225.4,673.2 264.8,705.0 309.7,714.3C317.4,715.9 329.1,717.7 336.2,713.5C343.1,709.5 343.9,701.0 341.4,694.0C334.7,675.6 290.1,647.5 273.2,633.6C170.5,549.2 137.0,430.4 173.5,303.6C173.2,310.4 172.4,317.1 173.1,323.9C175.7,347.3 186.9,374.9 200.1,394.2C236.5,447.7 290.0,470.7 349.0,490.8C376.8,500.2 408.6,511.0 433.1,527.3C464.9,548.3 480.0,566.6 498.5,599.5C496.7,521.6 455.5,465.1 397.6,416.6C372.1,395.3 343.9,374.9 321.2,350.6C284.9,311.8 263.0,273.5 250.0,221.9C245.8,205.2 244.5,189.5 243.0,172.5C242.7,169.8 241.4,164.6 241.4,162.7C241.7,144.2 249.4,115.7 255.5,98.1C291.0,189.0 357.4,230.1 444.2,265.9C480.4,280.8 518.0,294.6 551.2,315.4C572.7,328.9 587.7,342.2 605.5,359.8C591.6,310.9 568.2,277.0 533.6,240.6C582.0,255.6 632.1,283.6 673.1,313.4C791.9,400.0 876.1,526.1 863.8,678.4C858.7,741.5 836.6,798.7 794.4,846.3C748.9,897.5 693.2,918.2 626.0,922.4C498.4,930.2 360.1,870.7 272.9,778.1C235.3,738.2 209.3,693.0 195.3,640.2Z"];
+// DiceBear 11.2.0, seed Mia, CC0 1.0. Local foreground geometry with per-part pivots.
+// https://github.com/dicebear/styles/tree/v11.2.0/src — omit scenes, tiles and grid overlays.
+const skins = {
+  "cats": ["Cats", `<g fill="none" transform="translate(512 512) scale(7.7) translate(-50 -52)"><defs><clipPath id="__ID__dbca-tail-left"><path d="M19 43V29c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z"/></clipPath><clipPath id="__ID__dbca-body"><path d="M0 34V20c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z"/></clipPath><clipPath id="__ID__dbca-ear-l-tall"><path d="M-10-1H90V99H-10ZM2.06 10.12a12 12 0 0 0 24 0 12 12 0 0 0-24 0" clip-rule="evenodd"/></clipPath><clipPath id="__ID__dbca-ear-r-tall"><path d="M-10-1H90V99H-10Zm63.94 11.12a12 12 0 0 0 24 0 12 12 0 0 0-24 0" clip-rule="evenodd"/></clipPath><clipPath id="__ID__dbca-face-tall"><path d="M8 51a32 28 0 0 1 1.93-9.58c1.23-2.95 1.3-4.49 1.28-7.69L11.03 6Q11 1 14.29 4.76l13.6 15.56c2.1 2.41 3.39 3.59 6.55 3.11a32 28 0 0 1 11.12 0c3.16.48 4.45-.7 6.55-3.11l13.6-15.56Q69 1 68.97 6l-.18 27.73c-.02 3.2.05 4.74 1.28 7.69A32 28 0 1 1 8 51"/></clipPath></defs><g data-part="tail" data-pivot="34 96"><g transform="translate(4 57)" data-dicebear-component="tail"><g><path d="M30 39C6 41 0 17 12 5" fill="none" stroke="#b0c0d1" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/><path d="M30 39C6 41 0 17 12 5" fill="none" stroke="#1e293b" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity=".1"/></g><g clip-path="url(#__ID__dbca-tail-left)"><g><path d="M30 39C6 41 0 17 12 5" fill="none" stroke="#1e293b" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity=".15"/></g></g></g></g><g data-part="chest" data-pivot="50 100"><g transform="translate(26 66)" data-dicebear-component="body"><path d="M0 34V20c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z" fill="#b0c0d1"/><path d="M0 34V20c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z" fill="#1e293b" opacity=".1"/><ellipse cx="11" cy="28.5" rx="9" ry="6" fill="#1e293b" opacity=".15"/><ellipse cx="11" cy="31" rx="9" ry="6" fill="#ffffff"/><path d="M8 28v4m3-5v5m3-4v4" fill="none" stroke="#f3afb3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="37" cy="28.5" rx="9" ry="6" fill="#1e293b" opacity=".15"/><ellipse cx="37" cy="31" rx="9" ry="6" fill="#ffffff"/><path d="M34 28v4m3-5v5m3-4v4" fill="none" stroke="#f3afb3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="24" cy="-10" rx="32" ry="28" fill="#1e293b" opacity=".15" clip-path="url(#__ID__dbca-body)"/></g></g><g data-part="head" data-pivot="50 70"><g transform="translate(10 1) rotate(-4.9576, 40, 39.5)" data-dicebear-component="head"><g><path d="M8 51a32 28 0 0 1 1.93-9.58c1.23-2.95 1.3-4.49 1.28-7.69L11.03 6Q11 1 14.29 4.76l13.6 15.56c2.1 2.41 3.39 3.59 6.55 3.11a32 28 0 0 1 11.12 0c3.16.48 4.45-.7 6.55-3.11l13.6-15.56Q69 1 68.97 6l-.18 27.73c-.02 3.2.05 4.74 1.28 7.69A32 28 0 1 1 8 51" fill="#b0c0d1"/><path d="m14.19 30.87-.13-20.75 11.1 12.7Z" fill="#f3afb3" stroke="#f3afb3" stroke-width="3" stroke-linejoin="round"/><path d="m65.81 30.87.13-20.75-11.1 12.7Z" fill="#f3afb3" stroke="#f3afb3" stroke-width="3" stroke-linejoin="round"/><path d="m14.19 30.87-.13-20.75 11.1 12.7Z" fill="#1e293b" stroke="#1e293b" stroke-width="3" stroke-linejoin="round" opacity=".15" clip-path="url(#__ID__dbca-ear-l-tall)"/><path d="m65.81 30.87.13-20.75-11.1 12.7Z" fill="#1e293b" stroke="#1e293b" stroke-width="3" stroke-linejoin="round" opacity=".15" clip-path="url(#__ID__dbca-ear-r-tall)"/><g clip-path="url(#__ID__dbca-face-tall)"><g transform="translate(9 25)" data-dicebear-component="pattern"><path d="M25 5v6m6-9v8m6-5v6" fill="none" stroke="#1e293b" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity=".2"/></g><g opacity=".42"><ellipse cx="33.5" cy="62.5" rx="7.5" ry="5.8" fill="#ffffff"/><ellipse cx="46.5" cy="62.5" rx="7.5" ry="5.8" fill="#ffffff"/></g><g transform="translate(14 53)" data-dicebear-component="cheeks"><circle cx="5" cy="5" r="4.5" fill="#f3afb3"/><circle cx="47" cy="5" r="4.5" fill="#f3afb3"/></g><g transform="translate(19 39)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 10"><circle cx="10" cy="10" r="8" fill="#ffffff"/><circle cx="32" cy="10" r="8" fill="#ffffff"/><circle cx="10.5" cy="10.5" r="4.5" fill="#1e293b"/><circle cx="31.5" cy="10.5" r="4.5" fill="#1e293b"/><circle cx="8.8" cy="8.6" r="1.6" fill="#ffffff"/><circle cx="29.8" cy="8.6" r="1.6" fill="#ffffff"/></g></g><g transform="translate(31 63)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 4"><path d="M9 .5v2" fill="none" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 2.5a6 6 0 0 0 12 0Z" fill="#1e293b"/><path d="M5.5 5.5a3.5 3.5 0 0 0 7 0Z" fill="#e87782"/></g></g><path d="M36.5 59h7L40 63.5Z" fill="#e87782" stroke="#e87782" stroke-width="1.6" stroke-linejoin="round"/></g><path d="M28 58 4 53m23.5 8.5H3M28 65 4 68m48-10 24-5m-23.5 8.5H77M52 65l24 3" fill="none" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g></g></g></g>`],
+  "clay": ["Clay", `<g fill="none" transform="translate(512 512) scale(10) translate(-50 -58)"><defs><mask id="__ID__bodyGumdrop-a"><path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#ffffff"/></mask></defs><g data-part="torso" data-pivot="50 92"><g data-dicebear-component="body"><path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#ab8bbd"/><g mask="url(#__ID__bodyGumdrop-a)"><path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0m2.8 3.2c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2"/><path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0m-2.8-3.2c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12"/></g><g transform="translate(35 72) translate(-2.21544, -0.15643) rotate(-5.4227, 15, 8)" data-dicebear-component="pattern"><circle cx="8.4" cy="8.7" r="2.9" fill="#44403c" opacity=".15"/><circle cx="8" cy="8" r="2.9" fill="#cd8ea6"/><circle cx="15.9" cy="5.7" r="3.3" fill="#44403c" opacity=".15"/><circle cx="15.5" cy="5" r="3.3" fill="#cd8ea6"/><circle cx="23.4" cy="9.2" r="2.7" fill="#44403c" opacity=".15"/><circle cx="23" cy="8.5" r="2.7" fill="#cd8ea6"/></g><g transform="translate(29 42)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 10"><path d="M4.4 12a5.6 5.6 0 0 1 11.2 0m10.8 0a5.6 5.6 0 1 1 11.2 0" stroke="#44403c" stroke-width="2.4" stroke-linecap="round"/></g></g><g transform="translate(37 61)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 5"><path d="m5 3.4 2.7 5.2 2.7-5.2zm5.4 0 2.7 5.2 2.7-5.2zm5.4 0 2.7 5.2 2.7-5.2z" fill="#44403c"/></g></g></g></g></g>`],
+  "critters": ["Critters", `<g fill="none" transform="translate(512 512) scale(7.6) translate(-51 -57)"><defs><mask id="__ID__bodyRound-a"><path d="M10 106V70c0-26 16-40 40-40s40 14 40 40v36z" fill="#ffffff"/></mask></defs><g data-part="torso" data-pivot="50 106"><g><g data-dicebear-component="body"><g transform="translate(26 8)" data-dicebear-component="top"><g data-part="ears" data-pivot="24 27"><g opacity=".15"><path d="M8 13.5h8v30H8zm30 0h8v30h-8z" fill="#1e293b"/><path d="M12 23.5a9 9 0 0 0 0-18 9 9 0 0 0 0 18m30 0a9 9 0 0 0 0-18 9 9 0 0 0 0 18" fill="#1e293b"/></g><path d="M5 10h8v30H5zm30 0h8v30h-8z" fill="#fca5a5"/><path d="M9 20A9 9 0 0 0 9 2a9 9 0 0 0 0 18m30 0a9 9 0 0 0 0-18 9 9 0 0 0 0 18" fill="#fca5a5"/></g></g><path d="M13 109.5v-36c0-26 16-40 40-40s40 14 40 40v36z" fill="#1e293b" opacity=".15"/><path d="M10 106V70c0-26 16-40 40-40s40 14 40 40v36z" fill="#c4b5fd"/><g mask="url(#__ID__bodyRound-a)"><path d="M10 106V70c0-26 16-40 40-40s40 14 40 40v36zm3.5 4.5v-36c0-26 16-40 40-40s40 14 40 40v36z" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".16"/><path d="M10 106V70c0-26 16-40 40-40s40 14 40 40v36zm-3.5-4.5v-36c0-26 16-40 40-40s40 14 40 40v36z" fill="#1e293b" fill-rule="evenodd" clip-rule="evenodd" opacity=".1"/></g></g><g transform="translate(27 36)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 13"><path d="M3 16q7-10 14 0" stroke="#1e293b" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 16q7-10 14 0" stroke="#1e293b" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g></g><g transform="translate(36 60)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 7"><path d="M20 1H8a6 6 0 0 0 0 12h12a6 6 0 0 0 0-12" fill="#1e293b"/><path d="M7 1h5v5.5H7zm9 0h5v5.5h-5z" fill="#ffffff"/></g></g></g></g></g>`],
+  "dogs": ["Dogs", `<g fill="none" transform="translate(512 512) scale(7.7) translate(-50 -52)"><defs><clipPath id="__ID__dbdo-tail-right"><path d="M25 43V29c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z"/></clipPath><clipPath id="__ID__dbdo-body"><path d="M0 34V20c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z"/></clipPath><clipPath id="__ID__dbdo-face"><ellipse cx="48" cy="48" rx="31" ry="27"/></clipPath></defs><g data-part="tail" data-pivot="66 96"><g transform="translate(4 57)" data-dicebear-component="tail"><g><path d="M62 39c23 0 29-20 19-34" fill="none" stroke="#79543f" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/><path d="M62 39c23 0 29-20 19-34" fill="none" stroke="#1e293b" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" opacity=".1"/></g><g clip-path="url(#__ID__dbdo-tail-right)"><g><path d="M62 39c23 0 29-20 19-34" fill="none" stroke="#1e293b" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" opacity=".15"/></g></g></g></g><g data-part="chest" data-pivot="50 100"><g transform="translate(26 66)" data-dicebear-component="body"><path d="M0 34V20c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z" fill="#79543f"/><path d="M0 34V20c0-6 3.5-9.6 8.5-11 3.1-.9 4.9-3.5 6-8h19c1.1 4.5 2.9 7.1 6 8 5 1.4 8.5 5 8.5 11v14Z" fill="#1e293b" opacity=".1"/><ellipse cx="11" cy="28.5" rx="9" ry="6" fill="#1e293b" opacity=".15"/><ellipse cx="11" cy="31" rx="9" ry="6" fill="#79543f"/><path d="M8 28v4m3-5v5m3-4v4" fill="none" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".2"/><ellipse cx="37" cy="28.5" rx="9" ry="6" fill="#1e293b" opacity=".15"/><ellipse cx="37" cy="31" rx="9" ry="6" fill="#79543f"/><path d="M34 28v4m3-5v5m3-4v4" fill="none" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".2"/><ellipse cx="24" cy="-14" rx="31" ry="27" fill="#1e293b" opacity=".15" clip-path="url(#__ID__dbdo-body)"/></g></g><g data-part="head" data-pivot="50 70"><g transform="translate(2) rotate(-0.3733, 48, 46)" data-dicebear-component="ears"><g><g data-part="ear" data-pivot="28 29"><path d="M17.92 41.47C21.22 29.93 17 16 25.2 5c1.6-2 4.2-1.5 5.2.9C33.8 13 38.5 19 44 24Z" fill="#79543f"/><path d="M24.4 32c-1.8-8.5-.4-16 2.8-21 2.6 5.5 6.6 10.4 11.2 14.6Z" fill="#1e293b" opacity=".16"/></g><ellipse cx="48" cy="48" rx="31" ry="27" fill="#79543f"/><g transform="translate(24 28)" data-dicebear-component="muzzle"><g opacity=".1"><ellipse cx="24" cy="36.7" rx="15" ry="11" fill="#1e293b" stroke="#1e293b" stroke-width="1.2" stroke-linejoin="round"/></g><ellipse cx="24" cy="35.5" rx="15" ry="11" fill="#79543f"/><ellipse cx="24" cy="35.5" rx="15" ry="11" fill="#79543f"/><g opacity=".3"><ellipse cx="24" cy="35.5" rx="15" ry="11" fill="#1e293b"/></g><path d="M17.5 7.5q6.5-3.4 13 0" fill="none" stroke="#1e293b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity=".2"/><g transform="translate(4 31.42)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 5"><path d="M20 2v3m0 0c-2 3.6-7.2 3.6-10.4 0M20 5c2 3.6 7.2 3.6 10.4 0" fill="none" stroke="#1e293b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g></g><path d="M16.86 27.33c0-2.31 3.15-3.15 7.14-3.15s7.14.84 7.14 3.15c0 3.36-4.2 6.09-7.14 6.09s-7.14-2.73-7.14-6.09" fill="#1e293b"/><ellipse cx="21.27" cy="26.39" rx="2.1" ry="1.16" fill="#ffffff" opacity=".45"/></g><g transform="translate(25 34)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 11"><circle cx="10.5" cy="11" r="8.6" fill="#ffffff"/><circle cx="11" cy="11.8" r="5.6" fill="#1e293b"/><circle cx="8.9" cy="9.1" r="2.1" fill="#ffffff"/><circle cx="12.9" cy="14" r=".95" fill="#ffffff"/><circle cx="35.5" cy="11" r="8.6" fill="#ffffff"/><circle cx="35" cy="11.8" r="5.6" fill="#1e293b"/><circle cx="32.9" cy="9.1" r="2.1" fill="#ffffff"/><circle cx="37.9" cy="14" r=".95" fill="#ffffff"/></g></g><g data-part="ear" data-pivot="56 25"><g clip-path="url(#__ID__dbdo-face)"><g opacity=".15"><path d="M54.97 23.89c4.91.99 18.03-7.19 23.53-.19 3 3.5 2.5 9-1 12.5-2.1 2.2-4.1 5.6-6.7 5.6-1.4 0-2.4-1-3.2-2.6-2.6-5.5-6.6-11-12.63-15.31" fill="#1e293b"/><path d="m54.97 21.69-5.37-1.64 5.37 3.84 4.07 2.91v-4.4Z" fill="#1e293b"/></g></g><path d="M54.97 21.69c4.91.99 18.03-7.19 23.53-.19 3 3.5 2.5 9-1 12.5-2.1 2.2-4.1 5.6-6.7 5.6-1.4 0-2.4-1-3.2-2.6C65 31.5 61 26 54.97 21.69" fill="#79543f"/><g opacity=".16"><path d="M54.97 21.69c4.91.99 18.03-7.19 23.53-.19 3 3.5 2.5 9-1 12.5-2.1 2.2-4.1 5.6-6.7 5.6-1.4 0-2.4-1-3.2-2.6C65 31.5 61 26 54.97 21.69" fill="#1e293b"/></g></g></g></g></g></g>`],
+  "gaze": ["Gaze", `<g fill="none" transform="translate(512 512) scale(10.8) translate(-50 -50)"><g data-part="orb" data-pivot="50 50"><g><g transform="rotate(6.4144, 50, 50) translate(50, 50) scale(0.9382) translate(-50, -50)" data-dicebear-component="shape"><circle cx="50" cy="50" r="34" fill="#9bd78d"/><g><g transform="translate(20 46)" data-dicebear-component="spacing"><g transform="translate(9.5) translate(8, 8) scale(0.9471) translate(-8, -8)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 8"><g><circle cx="8" cy="8" r="5.4" fill="#0f172a"/></g></g></g><g transform="translate(34.5) translate(8, 8) scale(0.9471) translate(-8, -8)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 8"><g><circle cx="8" cy="8" r="5.4" fill="#0f172a"/></g></g></g></g></g></g></g></g></g>`],
+  "gaze-3d": ["Gaze 3D", `<g fill="none" transform="translate(512 512) scale(10.2) translate(-50 -50)"><g data-part="orb" data-pivot="50 50"><g data-dicebear-component="facing"><g transform="matrix(-1 0 0 1 100 0)"><g transform="rotate(5.0004, 50, 50) translate(50, 50) scale(1.0199) translate(-50, -50)" data-dicebear-component="turn"><g><g transform="matrix(.848 0 0 1 3.36 0)"><g fill="#9bd78d"><g data-dicebear-component="shape"><circle cx="50" cy="50" r="35" stroke="none"/><path d="M50 15v70.5H15h70" fill="none" stroke-width="8" stroke-dasharray="70 999"/></g></g><g fill="#000000" opacity=".17"><g data-dicebear-component="shape"><circle cx="50" cy="50" r="35" stroke="none"/><path d="M50 15v70.5H15h70" fill="none" stroke-width="8" stroke-dasharray="70 999"/></g></g></g><g transform="matrix(1.06 0 0 1 -3 0)"><g fill="none" stroke="#9bd78d"><g data-dicebear-component="shape"><circle cx="50" cy="50" r="35" stroke="none"/><path d="M50 15v70.5H15h70" fill="none" stroke-width="8" stroke-dasharray="70 999"/></g></g><g fill="none" stroke="#000000" opacity=".17"><g data-dicebear-component="shape"><circle cx="50" cy="50" r="35" stroke="none"/><path d="M50 15v70.5H15h70" fill="none" stroke-width="8" stroke-dasharray="70 999"/></g></g></g><g transform="matrix(.848 0 0 1 11.84 0)"><g fill="#9bd78d"><g data-dicebear-component="shape"><circle cx="50" cy="50" r="35" stroke="none"/><path d="M50 15v70.5H15h70" fill="none" stroke-width="8" stroke-dasharray="70 999"/></g></g></g><g><g fill="#0f172a" stroke="#0f172a" opacity=".14"><g transform="matrix(.848 0 0 1 11.84 2.2)"><g transform="matrix(.94 0 0 .94 30.98 45.48) translate(8, 8) scale(0.9471) translate(-8, -8)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 8"><g><ellipse cx="8" cy="8" rx="5.4" ry="5.4" stroke="none"/></g></g></g><g transform="matrix(.94 0 0 .94 53.98 45.48) translate(8, 8) scale(0.9471) translate(-8, -8)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 8"><g><ellipse cx="8" cy="8" rx="5.4" ry="5.4" stroke="none"/></g></g></g></g></g><g fill="#0f172a" stroke="#ffffff"><g><g transform="matrix(.824 0 0 .94 42.13 45.48) translate(8, 8) scale(0.9471) translate(-8, -8)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 8"><g><ellipse cx="8" cy="8" rx="5.4" ry="5.4" stroke="none"/></g></g></g></g><g><g transform="matrix(.824 0 0 .94 61.64 45.48) translate(8, 8) scale(0.9471) translate(-8, -8)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 8"><g><ellipse cx="8" cy="8" rx="5.4" ry="5.4" stroke="none"/></g></g></g></g></g></g></g></g></g></g></g></g>`],
+  "initial-face": ["Initial Face", `<g fill="none" transform="translate(512 512) scale(16) translate(-35 -38)"><g data-part="features" data-pivot="35 38"><g transform="translate(13 16) translate(-0.87344, 0) rotate(-14.8728, 22, 22)" data-dicebear-component="head"><g data-dicebear-component="face"><g><g transform="translate(0.87784, 3.71941)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 7.5"><path d="M11.86 7.5c0-1.42-4.14-2.85-4.82-4.98C6.34.4 16 5.37 16 7.5s-9.65 7.11-8.96 4.98 4.82-3.56 4.82-4.98" fill="currentColor"/></g></g></g><g><g transform="matrix(-1 0 0 1 44 0) translate(0.87784, 3.71941)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 7.5"><path d="M11.86 7.5c0-1.42-4.14-2.85-4.82-4.98C6.34.4 16 5.37 16 7.5s-9.65 7.11-8.96 4.98 4.82-3.56 4.82-4.98" fill="currentColor"/></g></g></g><g transform="translate(12 30) translate(0, -3.26054)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 7"><text x="10" y="7" font-family="system-ui" font-weight="600" font-size="14" fill="currentColor" text-anchor="middle" dominant-baseline="middle">M</text></g></g></g></g></g></g>`],
+  "moods": ["Moods", `<g fill="none" transform="translate(512 512) scale(8.4) translate(-51 -52)"><defs><mask id="__ID__faceWide-a" style="mask-type:alpha"><ellipse cx="46" cy="45" rx="43" ry="37" fill="#ffffff"/></mask></defs><g data-part="torso" data-pivot="50 88"><g transform="translate(4 6)" data-dicebear-component="face"><ellipse cx="49" cy="48.5" rx="43" ry="37" fill="#1e293b" opacity=".15"/><ellipse cx="46" cy="45" rx="43" ry="37" fill="#fcd34d"/><g mask="url(#__ID__faceWide-a)"><path d="M3 45c0 9.81 4.53 19.22 12.6 26.16S34.6 82 46 82s22.34-3.9 30.4-10.84C84.48 64.22 89 54.81 89 45s-4.53-19.22-12.6-26.16S57.4 8 46 8s-22.34 3.9-30.4 10.84C7.52 25.78 3 35.19 3 45m3 3.5c0 4.86 1.11 9.67 3.27 14.16a37 37 0 0 0 9.32 12c4 3.44 8.74 6.16 13.95 8.02A49 49 0 0 0 49 85.5c5.65 0 11.24-.96 16.46-2.82a44 44 0 0 0 13.95-8.02 37 37 0 0 0 9.32-12A32.6 32.6 0 0 0 92 48.5c0-4.86-1.11-9.67-3.27-14.16a37 37 0 0 0-9.32-12c-4-3.44-8.74-6.16-13.95-8.02A49 49 0 0 0 49 11.5c-5.65 0-11.24.96-16.46 2.82a44 44 0 0 0-13.95 8.02 37 37 0 0 0-9.32 12A32.6 32.6 0 0 0 6 48.5" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".16"/><path d="M3 45c0 9.81 4.53 19.22 12.6 26.16S34.6 82 46 82s22.34-3.9 30.4-10.84C84.48 64.22 89 54.81 89 45s-4.53-19.22-12.6-26.16S57.4 8 46 8s-22.34 3.9-30.4 10.84C7.52 25.78 3 35.19 3 45m-3-3.5c0 9.81 4.53 19.22 12.6 26.16S31.6 78.5 43 78.5s22.34-3.9 30.4-10.84C81.48 60.72 86 51.31 86 41.5s-4.53-19.22-12.6-26.16S54.4 4.5 43 4.5 20.66 8.4 12.6 15.34C4.52 22.28 0 31.69 0 41.5" fill="#1e293b" fill-rule="evenodd" clip-rule="evenodd" opacity=".1"/></g></g><g transform="translate(24 48)" data-dicebear-component="cheeks"><circle cx="4.5" cy="5" r="4.5" fill="#ffffff" opacity=".3"/><circle cx="47.5" cy="5" r="4.5" fill="#ffffff" opacity=".3"/></g><g transform="translate(25 33) translate(0.6991, 0.54976)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 13"><circle cx="10" cy="11" r="6.5" fill="#ffffff"/><circle cx="10" cy="13.6" r="3.2" fill="#1e293b"/><circle cx="40" cy="11" r="6.5" fill="#ffffff"/><circle cx="40" cy="13.6" r="3.2" fill="#1e293b"/></g></g><g transform="translate(32 57) translate(1.34896, -1.10529)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 6"><path d="M11.5 7.5q8 4 15-3" stroke="#1e293b" stroke-width="5" stroke-linecap="round"/></g></g></g></g>`],
+  "pixelbot": ["Pixelbot", `<g fill="none" transform="translate(512 512) scale(10.4) translate(-50 -53)"><g transform="translate(17 25)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 17"><path d="M10.32.42h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m41.66 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9" fill="#86efac" stroke="#11634c" stroke-width=".85"/><path d="M1.98 8.75h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m8.34 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m8.33 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m41.67 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m-8.34 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m-8.33 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9" fill="#86efac" stroke="#11634c" stroke-width=".85"/><path d="M10.32 17.08h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m41.66 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9" fill="#86efac" stroke="#11634c" stroke-width=".85"/></g></g><g transform="translate(17 67)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 8"><path d="M18.65.08h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m8.33 8.34h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9m8.34 0h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9M43.65.08h3.7a1.9 1.9 0 0 1 1.9 1.9v3.7a1.9 1.9 0 0 1-1.9 1.9h-3.7a1.9 1.9 0 0 1-1.9-1.9v-3.7a1.9 1.9 0 0 1 1.9-1.9" fill="#86efac" stroke="#11634c" stroke-width=".85"/></g></g></g>`],
+  "sprouts": ["Sprouts", `<g fill="none" transform="translate(512 512) scale(9) translate(-50 -66)"><defs><mask id="__ID__potTaper-a"><path d="M7 4h52l-6 44H13z" fill="#ffffff"/></mask></defs><g data-part="plant" data-pivot="50 62"><g transform="translate(17 9)" data-dicebear-component="plant"><g opacity=".15"><path d="M32 66.5c-2-14-3-24-7-31m15 31c2-16 3-26 7-35" stroke="#1e293b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M36 50.5c-4.8 0-8.4-3.6-8.4-8.4 4.8 0 8.4 3 8.4 8.4m0 0c4.8 0 8.4-3.6 8.4-8.4-4.8 0-8.4 3-8.4 8.4M24 36a4.5 4.5 0 0 0 0-9 4.5 4.5 0 0 0 0 9m24-4a4.5 4.5 0 0 0 0-9 4.5 4.5 0 0 0 0 9" fill="#1e293b"/></g><path d="M29 63c-2-14-3-24-7-31m15 31c2-16 3-26 7-35" stroke="#86efac" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M33 47c-4.8 0-8.4-3.6-8.4-8.4 4.8 0 8.4 3 8.4 8.4m0 0c4.8 0 8.4-3.6 8.4-8.4-4.8 0-8.4 3-8.4 8.4" fill="#86efac"/><path d="M21 32.5a4.5 4.5 0 0 0 0-9 4.5 4.5 0 0 0 0 9m24-4a4.5 4.5 0 0 0 0-9 4.5 4.5 0 0 0 0 9" fill="#f9a8d4"/></g></g><g data-part="pot" data-pivot="50 106"><g transform="translate(17 58)" data-dicebear-component="pot"><path d="M10 7.5h52l-6 44H16z" fill="#1e293b" opacity=".15"/><path d="M7 4h52l-6 44H13z" fill="#fda4af"/><g mask="url(#__ID__potTaper-a)"><path d="M7 4h52l-6 44H13zm3 3.5h52l-6 44H16z" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".16"/><path d="M7 4h52l-6 44H13zM4 .5h52l-6 44H10z" fill="#1e293b" fill-rule="evenodd" clip-rule="evenodd" opacity=".1"/></g></g><g transform="translate(30 67)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 10"><path d="M3 9q6 5 12 0m10 0q6 5 12 0" stroke="#1e293b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></g><g transform="translate(40 81)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 5"><path d="M6 4q4 3 8 0" stroke="#1e293b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g></g></g></g>`],
+  "thumbs": ["Thumbs", `<g fill="none" transform="translate(512 512) scale(7.2) translate(-48 -57)"><g data-part="torso" data-pivot="48 98"><g transform="translate(5 10) translate(-2.4696, -3.88921) rotate(6.7098, 45, 65)" data-dicebear-component="body"><path d="M45 0c24.85 0 45 19.4 45 43.33V82Q90 94 78 94H12Q0 94 0 82V43.33C0 19.4 20.15 0 45 0" fill="#0a5b83"/><g transform="translate(24 24) translate(-4.36726, 3.003) rotate(-19.8304, 22, 20)" data-dicebear-component="head"><g data-part="features" data-pivot="22 20"><g><g transform="translate(2.23712, 0.87962)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 7.5"><path d="M11.86 7.5c0-1.42-4.14-2.85-4.82-4.98C6.34.4 16 5.37 16 7.5s-9.65 7.11-8.96 4.98 4.82-3.56 4.82-4.98" fill="#ffffff"/></g></g><g transform="matrix(-1 0 0 1 44 0) translate(2.23712, 0.87962)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 7.5"><path d="M11.86 7.5c0-1.42-4.14-2.85-4.82-4.98C6.34.4 16 5.37 16 7.5s-9.65 7.11-8.96 4.98 4.82-3.56 4.82-4.98" fill="#ffffff"/></g></g><g transform="translate(7 26) translate(0, -0.7737)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 6"><path d="M15 10C6.79 10 3.02 3.88 4.22 3.12 5.42 2.35 6.1 6.6 15 6.49c8.9-.12 9.58-4.23 10.78-3.37S23.21 10 15 10" fill="#ffffff"/></g></g></g></g></g></g></g></g>`],
+  "voxel-art": ["Voxel Art", `<g fill="none" transform="translate(512 512) scale(6.65) translate(-64 -65)"><path d="M41 121.9h15v2.5H41zm0 0h15l8.5-6.8h-15zm15 0 8.5-6.8v2.5l-8.5 6.8z" fill="#1971c2"/><path d="M41 121.9h15l8.5-6.8h-15z" fill="#ffffff" fill-opacity=".38"/><path d="m56 121.9 8.5-6.8v2.5l-8.5 6.8z" fill="#000000" fill-opacity=".24"/><path d="M41.5 119h15v5h-15zm0 0h15l8-6.4h-15zm15 0 8-6.4v5l-8 6.4z" fill="#1971c2"/><path d="M41.5 119h15l8-6.4h-15z" fill="#ffffff" fill-opacity=".38"/><path d="m56.5 119 8-6.4v5l-8 6.4z" fill="#000000" fill-opacity=".24"/><path d="M61 121.9h15v2.5H61zm0 0h15l8.5-6.8h-15zm15 0 8.5-6.8v2.5l-8.5 6.8z" fill="#1971c2"/><path d="M61 121.9h15l8.5-6.8h-15z" fill="#ffffff" fill-opacity=".38"/><path d="m76 121.9 8.5-6.8v2.5l-8.5 6.8z" fill="#000000" fill-opacity=".24"/><path d="M61.5 119h15v5h-15zm0 0h15l8-6.4h-15zm15 0 8-6.4v5l-8 6.4z" fill="#1971c2"/><path d="M61.5 119h15l8-6.4h-15z" fill="#ffffff" fill-opacity=".38"/><path d="m76.5 119 8-6.4v5l-8 6.4z" fill="#000000" fill-opacity=".24"/><path d="M42 103.6h15v15H42zm0 0h15l7-5.6H49zm15 0 7-5.6v15l-7 5.6z" fill="#3b5b8c"/><path d="M42 103.6h15l7-5.6H49z" fill="#ffffff" fill-opacity=".38"/><path d="m57 103.6 7-5.6v15l-7 5.6z" fill="#000000" fill-opacity=".24"/><path d="M62 103.6h15v15H62zm0 0h15l7-5.6H69zm15 0 7-5.6v15l-7 5.6z" fill="#3b5b8c"/><path d="M62 103.6h15l7-5.6H69z" fill="#ffffff" fill-opacity=".38"/><path d="m77 103.6 7-5.6v15l-7 5.6z" fill="#000000" fill-opacity=".24"/><g data-part="chest" data-pivot="60 108"><g data-dicebear-component="outfit"><path d="M32.5 100.7H40v7.5h-7.5zm0 0H40l6-4.8h-7.5zm7.5 0 6-4.8v7.5l-6 4.8z" fill="#7d4a26"/><path d="M32.5 100.7H40v7.5h-7.5zm0 0H40l6-4.8h-7.5zm7.5 0 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".08"/><path d="M32.5 100.7H40l6-4.8h-7.5z" fill="#ffffff" fill-opacity=".38"/><path d="m40 100.7 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M42 108.6h15v2H42zm20 0h15v2H62z" fill="#000000" fill-opacity=".16"/><path d="M32.5 85.7H40v15h-7.5zm0 0H40l6-4.8h-7.5zm7.5 0 6-4.8v15l-6 4.8z" fill="#fab005"/><path d="M32.5 85.7H40v15h-7.5zm0 0H40l6-4.8h-7.5zm7.5 0 6-4.8v15l-6 4.8z" fill="#000000" fill-opacity=".08"/><path d="M32.5 85.7H40l6-4.8h-7.5z" fill="#ffffff" fill-opacity=".38"/><path d="m40 85.7 6-4.8v15l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M32.5 98.2H40v2.5h-7.5zm0-5H40v2.5h-7.5zm0-5H40v2.5h-7.5z" fill="#ffffff" fill-opacity=".4"/><path d="M39.5 83.6h40v25h-40zm0 0h40l7-5.6h-40zm40 0 7-5.6v25l-7 5.6z" fill="#fab005"/><path d="M39.5 83.6h40l7-5.6h-40z" fill="#ffffff" fill-opacity=".38"/><path d="m79.5 83.6 7-5.6v25l-7 5.6z" fill="#000000" fill-opacity=".24"/><path d="M39.5 98.6h40v2.5h-40zm0-5h40v2.5h-40zm0-5h40v2.5h-40z" fill="#ffffff" fill-opacity=".4"/><path d="M80 100.7h7.5v7.5H80zm0 0h7.5l6-4.8H86zm7.5 0 6-4.8v7.5l-6 4.8z" fill="#7d4a26"/><path d="M80 100.7h7.5v7.5H80zm0 0h7.5l6-4.8H86zm7.5 0 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".08"/><path d="M80 100.7h7.5l6-4.8H86z" fill="#ffffff" fill-opacity=".38"/><path d="m87.5 100.7 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M80 85.7h7.5v15H80zm0 0h7.5l6-4.8H86zm7.5 0 6-4.8v15l-6 4.8z" fill="#fab005"/><path d="M80 85.7h7.5v15H80zm0 0h7.5l6-4.8H86zm7.5 0 6-4.8v15l-6 4.8z" fill="#000000" fill-opacity=".08"/><path d="M80 85.7h7.5l6-4.8H86z" fill="#ffffff" fill-opacity=".38"/><path d="m87.5 85.7 6-4.8v15l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M80 98.2h7.5v2.5H80zm0-5h7.5v2.5H80zm0-5h7.5v2.5H80z" fill="#ffffff" fill-opacity=".4"/></g></g><g data-part="head" data-pivot="60 82"><path d="M32.5 86.5H40V89h-7.5zm7.5 0h39.5V89H40zm40 0h7.5V89H80z" fill="#000000" fill-opacity=".2"/><path d="M28 55.3h2.5v10H28zm0 0h2.5l4-3.2H32zm2.5 0 4-3.2v10l-4 3.2z" fill="#7d4a26"/><path d="M28 55.3h2.5l4-3.2H32z" fill="#ffffff" fill-opacity=".38"/><path d="m30.5 55.3 4-3.2v10l-4 3.2z" fill="#000000" fill-opacity=".24"/><path d="M29 31.5h60v55H29zm0 0h60l10-8H39zm60 0 10-8v55l-10 8z" fill="#7d4a26"/><path d="M29 31.5h60l10-8H39z" fill="#ffffff" fill-opacity=".38"/><path d="m89 31.5 10-8v55l-10 8z" fill="#000000" fill-opacity=".24"/><path d="M90.5 55.3H93v10h-2.5zm0 0H93l4-3.2h-2.5zm2.5 0 4-3.2v10l-4 3.2z" fill="#7d4a26"/><path d="M90.5 55.3H93l4-3.2h-2.5z" fill="#ffffff" fill-opacity=".38"/><path d="m93 55.3 4-3.2v10l-4 3.2z" fill="#000000" fill-opacity=".24"/><g data-dicebear-component="beard"><path d="M30.5 72.3h55v15h-55zm0 0h55l1-.8h-55zm55 0 1-.8v15l-1 .8z" fill="#966951"/><path d="M30.5 72.3h55l1-.8h-55z" fill="#ffffff" fill-opacity=".38"/><path d="m85.5 72.3 1-.8v15l-1 .8z" fill="#000000" fill-opacity=".24"/></g><g transform="translate(29 74)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 2.5"><path d="M22.5 2.5H35V5H22.5zM35 0h2.5v2.5H35z" fill="#26190f"/></g></g><g transform="translate(29 64)" data-dicebear-component="cheeks"><path d="M5 0h2.5v2.5H5zm5 0h2.5v2.5H10zM7.5 2.5H10V5H7.5zm40-2.5H50v2.5h-2.5zm5 0H55v2.5h-2.5zM50 2.5h2.5V5H50z" fill="#8a5a33" fill-opacity=".65"/></g><path d="M36.5 54H49v2.5H36.5zM69 54h12.5v2.5H69z" fill="#26190f"/><g transform="translate(29 49)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 7.5"><path d="M10 0h7.5v2.5H20v10h-2.5V15H10v-2.5H7.5v-10H10z" fill="#ffffff"/><path d="M10 2.5h7.5v10H10z" fill="#26190f"/><path d="M12.5 5H15v2.5h-2.5z" fill="#ffffff" fill-opacity=".95"/><path d="M42.5 0H50v2.5h2.5v10H50V15h-7.5v-2.5H40v-10h2.5z" fill="#ffffff"/><path d="M42.5 2.5H50v10h-7.5z" fill="#26190f"/><path d="M45 5h2.5v2.5H45z" fill="#ffffff" fill-opacity=".95"/></g></g><g transform="translate(29 44)" data-dicebear-component="eyebrows"><path d="M7.5 0H15v2.5H7.5zM15 2.5h5V5h-5zm25 0h5V5h-5zM45 0h7.5v2.5H45z" fill="#966951"/></g><g data-dicebear-component="nose"><path d="M55 72.7h5v1h-5z" fill="#000000" fill-opacity=".16"/><path d="M55 62.7h5v10h-5zm0 0h5l1.5-1.2h-5zm5 0 1.5-1.2v10L60 72.7z" fill="#7d4a26"/><path d="M55 62.7h5v10h-5zm0 0h5l1.5-1.2h-5zm5 0 1.5-1.2v10L60 72.7z" fill="#e8590c" fill-opacity=".14"/><path d="M55 62.7h5l1.5-1.2h-5z" fill="#ffffff" fill-opacity=".38"/><path d="m60 62.7 1.5-1.2v10L60 72.7z" fill="#000000" fill-opacity=".24"/></g><g data-dicebear-component="top"><path d="M32 48.1h25v2H32zm-3-15h60v2H29z" fill="#000000" fill-opacity=".16"/><path d="M32 28.1h25v20H32zm0 0h25l2-1.6H34zm25 0 2-1.6v20l-2 1.6z" fill="#966951"/><path d="M32 28.1h25l2-1.6H34z" fill="#ffffff" fill-opacity=".38"/><path d="m57 28.1 2-1.6v20l-2 1.6z" fill="#000000" fill-opacity=".24"/><path d="M32 33.1h25v2H32z" fill="#000000" fill-opacity=".16"/><path d="M24.5 25.6h65v7.5h-65zm0 0h65l12.5-10H37zm65 0 12.5-10v7.5l-12.5 10z" fill="#966951"/><path d="M24.5 25.6h65l12.5-10H37z" fill="#ffffff" fill-opacity=".38"/><path d="m89.5 25.6 12.5-10v7.5l-12.5 10z" fill="#000000" fill-opacity=".24"/></g></g></g>`],
+  "voxel-bot": ["Voxel Bot", `<g fill="none" transform="translate(512 512) scale(6.8) translate(-64 -68)"><path d="M36 119.4h20v5H36zm0 0h20l8.5-6.8h-20zm20 0 8.5-6.8v5l-8.5 6.8z" fill="#495057"/><path d="M36 119.4h20l8.5-6.8h-20z" fill="#ffffff" fill-opacity=".38"/><path d="m56 119.4 8.5-6.8v5l-8.5 6.8z" fill="#000000" fill-opacity=".24"/><path d="M61 119.4h20v5H61zm0 0h20l8.5-6.8h-20zm20 0 8.5-6.8v5l-8.5 6.8z" fill="#495057"/><path d="M61 119.4h20l8.5-6.8h-20z" fill="#ffffff" fill-opacity=".38"/><path d="m81 119.4 8.5-6.8v5l-8.5 6.8z" fill="#000000" fill-opacity=".24"/><path d="M44.5 101.1h10v17.5h-10zm0 0h10l7-5.6h-10zm10 0 7-5.6V113l-7 5.6z" fill="#495057"/><path d="M44.5 101.1h10l7-5.6h-10z" fill="#ffffff" fill-opacity=".38"/><path d="m54.5 101.1 7-5.6V113l-7 5.6z" fill="#000000" fill-opacity=".24"/><path d="M64.5 101.1h10v17.5h-10zm0 0h10l7-5.6h-10zm10 0 7-5.6V113l-7 5.6z" fill="#495057"/><path d="M64.5 101.1h10l7-5.6h-10z" fill="#ffffff" fill-opacity=".38"/><path d="m74.5 101.1 7-5.6V113l-7 5.6z" fill="#000000" fill-opacity=".24"/><g data-part="chest" data-pivot="60 108"><path d="M64.5 106.1h10v2h-10z" fill="#000000" fill-opacity=".16"/><path d="M32.5 105.7H35v7.5h-2.5zm0 0H35l6-4.8h-2.5zm2.5 0 6-4.8v7.5l-6 4.8z" fill="#495057"/><path d="M32.5 105.7H35l6-4.8h-2.5z" fill="#ffffff" fill-opacity=".38"/><path d="m35 105.7 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M37.5 105.7H40v7.5h-2.5zm0 0H40l6-4.8h-2.5zm2.5 0 6-4.8v7.5l-6 4.8z" fill="#495057"/><path d="M37.5 105.7H40l6-4.8h-2.5z" fill="#ffffff" fill-opacity=".38"/><path d="m40 105.7 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M39.5 106.1h.5v2h-.5z" fill="#000000" fill-opacity=".16"/><path d="M32.5 85.7H40v20h-7.5zm0 0H40l6-4.8h-7.5z" fill="#74c0fc"/><path d="M32.5 85.7H40l6-4.8h-7.5z" fill="#ffffff" fill-opacity=".38"/><path d="M32.5 85.7H40v20h-7.5z" fill="#000000" fill-opacity=".08"/><path d="M32.5 85.7H40l6-4.8h-7.5z" fill="#000000" fill-opacity=".2"/><path d="M44.5 106.1h10v2h-10z" fill="#000000" fill-opacity=".16"/><path d="M39.5 83.6h40v22.5h-40zm0 0h40l7-5.6h-40zm40 0 7-5.6v22.5l-7 5.6z" fill="#74c0fc"/><path d="M39.5 83.6h40l7-5.6h-40z" fill="#ffffff" fill-opacity=".38"/><path d="m79.5 83.6 7-5.6v22.5l-7 5.6z" fill="#000000" fill-opacity=".24"/><path d="M39.5 83.6h40l7-5.6h-40z" fill="#000000" fill-opacity=".2"/><path d="M80 105.7h2.5v7.5H80zm0 0h2.5l6-4.8H86zm2.5 0 6-4.8v7.5l-6 4.8z" fill="#495057"/><path d="M80 105.7h2.5l6-4.8H86z" fill="#ffffff" fill-opacity=".38"/><path d="m82.5 105.7 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M85 105.7h2.5v7.5H85zm0 0h2.5l6-4.8H91zm2.5 0 6-4.8v7.5l-6 4.8z" fill="#495057"/><path d="M85 105.7h2.5l6-4.8H91z" fill="#ffffff" fill-opacity=".38"/><path d="m87.5 105.7 6-4.8v7.5l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M80 85.7h7.5v20H80zm0 0h7.5l6-4.8H86zm7.5 0 6-4.8v20l-6 4.8z" fill="#74c0fc"/><path d="M80 85.7h7.5l6-4.8H86z" fill="#ffffff" fill-opacity=".38"/><path d="m87.5 85.7 6-4.8v20l-6 4.8z" fill="#000000" fill-opacity=".24"/><path d="M80 85.7h7.5v20H80z" fill="#000000" fill-opacity=".08"/><path d="M80 85.7h7.5l6-4.8H86z" fill="#000000" fill-opacity=".2"/><path d="M54.5 71.6h15v10h-15zm0 0h15l4-3.2h-15zm15 0 4-3.2v10l-4 3.2z" fill="#495057"/><path d="M54.5 71.6h15l4-3.2h-15z" fill="#ffffff" fill-opacity=".38"/><path d="m69.5 71.6 4-3.2v10l-4 3.2z" fill="#000000" fill-opacity=".24"/></g><g data-part="head" data-pivot="60 82"><g><path d="M28 50.3h2.5v10H28zm0 0h2.5l4-3.2H32z" fill="#495057"/><path d="M28 50.3h2.5l4-3.2H32z" fill="#ffffff" fill-opacity=".38"/><path d="M29 29h60v50H29zm0 0h60l10-8H39zm60 0 10-8v50l-10 8z" fill="#74c0fc"/><path d="M29 29h60l10-8H39z" fill="#ffffff" fill-opacity=".38"/><path d="m89 29 10-8v50l-10 8z" fill="#000000" fill-opacity=".24"/><path d="M36.5 36.5h45V39H84v32.5h-2.5V74h-45v-2.5H34V39h2.5z" fill="#211016"/><path d="M90.5 50.3H93v10h-2.5zm0 0H93l4-3.2h-2.5zm2.5 0 4-3.2v10l-4 3.2z" fill="#495057"/><path d="M90.5 50.3H93l4-3.2h-2.5z" fill="#ffffff" fill-opacity=".38"/><path d="m93 50.3 4-3.2v10l-4 3.2z" fill="#000000" fill-opacity=".24"/><g transform="translate(29 44)" data-dicebear-component="eyes"><g data-part="eyes" data-pivot="0 6"><path d="M12.5 2.5H15V10h-2.5z" fill="#69db7c"/><path d="M10 5h7.5v2.5H10zm32.5-2.5H45V10h-2.5z" fill="#69db7c"/><path d="M40 5h7.5v2.5H40z" fill="#69db7c"/></g></g><g transform="translate(29 64)" data-dicebear-component="mouth"><g data-part="mouth" data-pivot="0 3"><path d="M22.5 2.5H25V5h-2.5zm5 0H30V5h-2.5zm5 0H35V5h-2.5zm5 0H40V5h-2.5zM25 5h2.5v2.5H25zm5 0h2.5v2.5H30zm5 0h2.5v2.5H35z" fill="#69db7c"/></g></g><g data-dicebear-component="top"><path d="M48 20.8h30v5H48zm0 0h30l2-1.6H50zm30 0 2-1.6v5l-2 1.6z" fill="#495057"/><path d="M48 20.8h30l2-1.6H50z" fill="#ffffff" fill-opacity=".38"/><path d="m78 20.8 2-1.6v5l-2 1.6z" fill="#000000" fill-opacity=".24"/><path d="M50.5 18.3h5v2.5h-5zm0 0h5l2-1.6h-5zm5 0 2-1.6v2.5l-2 1.6z" fill="#69db7c"/><path d="M50.5 18.3h5l2-1.6h-5z" fill="#ffffff" fill-opacity=".38"/><path d="m55.5 18.3 2-1.6v2.5l-2 1.6z" fill="#000000" fill-opacity=".24"/><path d="M60.5 18.3h5v2.5h-5zm0 0h5l2-1.6h-5zm5 0 2-1.6v2.5l-2 1.6z" fill="#69db7c"/><path d="M60.5 18.3h5l2-1.6h-5z" fill="#ffffff" fill-opacity=".38"/><path d="m65.5 18.3 2-1.6v2.5l-2 1.6z" fill="#000000" fill-opacity=".24"/><path d="M70.5 18.3h5v2.5h-5zm0 0h5l2-1.6h-5zm5 0 2-1.6v2.5l-2 1.6z" fill="#69db7c"/><path d="M70.5 18.3h5l2-1.6h-5z" fill="#ffffff" fill-opacity=".38"/><path d="m75.5 18.3 2-1.6v2.5l-2 1.6z" fill="#000000" fill-opacity=".24"/></g></g></g></g>`],
+};
+</script>
+<!-- End local assets -->
+<script>
+// One set of front-facing poses for all sizes. Coordinates use the logo's viewBox.
+const poses = {
+  idle:      ['待命', '轻轻环顾，眨眼，偶尔露出微笑。', {}],
+  queued:    ['排队', '向下挤压，横向撑开。回弹后压低身体，准备出发。', { w: 49, h: 23, y: 9, stretch: .85, zoom: .96, fire: -14 }],
+  working:   ['工作中', '带着浅笑左右扫视，内焰跟着身体轻轻起伏。', { h: 34, y: 6, fire: 12, roll: 7, stretch: .97 }],
+  replying:  ['回复中', '眼睛跟随书写方向，嘴巴交替张开、收圆和停顿。', { w: 34, h: 59, y: -8, gap: 116, fire: 7, stretch: 1.06, zoom: .96 }],
+  waiting:   ['等结果', '缩小一点，歪向左侧慢慢摇摆。无需你操作。', { x: -48, y: -45, w: 41, h: 43, fire: -4, roll: -16, zoom: .91, shift: -26 }],
+  attention: ['等你处理', '迅速回正、放大，轻弹一下再定住。需要你确认或回答。', { w: 60, h: 67, y: -17, gap: 136, zoom: 1.12, lift: -14, fire: 10 }],
+  blocked:   ['受阻', '短促摇头，缩回并压扁，停下来等待问题解决。', { w: 52, h: 21, y: 21, tilt: -26, roll: 10, stretch: .79, zoom: .88, lift: 32, fire: -18 }],
+  done:      ['完成', '蓄力、跃起转一圈，落地时压扁回弹，然后回到待命。', { w: 54, h: 17, bend: -40, y: 10, fire: 14, roll: -9, lift: -36, stretch: 1.05 }],
+  unknown:   ['未同步', '整体缩小、淡出并静止，等待连接恢复。', { w: 25, h: 25, zoom: .78, opacity: .58 }],
+};
+const neutral = { blink: 0, expression: 0, jaw: 0, round: 0, smile: 0 };
+const rest = { ...neutral, x: 0, y: 0, w: 45, h: 45, gap: 108, tilt: 0, bend: 0, fire: 0,
+  roll: 0, lean: 0, sway: 0, stretch: 1, zoom: 1, lift: 0, shift: 0, opacity: 1 };
+const expressions = {
+  idle: neutral,
+  queued: { smile: -.12, round: .35 },
+  working: { smile: -.18, round: .15 },
+  replying: { jaw: .82, round: .25, smile: .22 },
+  waiting: { jaw: .12, round: .67 },
+  attention: { jaw: .76, round: .9 },
+  blocked: { smile: -.92 },
+  done: { smile: 1, jaw: .53 },
+  unknown: neutral,
+};
+let skin = 'front', bodyOnly = false, faceOnly = false;
+function stateOf(key) {
+  const state = { ...rest, ...poses[key][2], lean: poses[key][2].roll ?? 0, expression: 1, ...expressions[key] };
+  if (skin === 'front' && key === 'working') {
+    Object.assign(state, { w: 43, h: 46, gap: 105, smile: .46 });
+  }
+  return state;
+}
+const rigs = new WeakMap();
+let instance = 0;
+const $ = selector => document.querySelector(selector);
+const ns = 'http://www.w3.org/2000/svg';
+function makeFace(size, variant = skin) {
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', size);
+  svg.setAttribute('height', size);
+  svg.setAttribute('aria-hidden', 'true');
+  setSkin(svg, variant);
+  return svg;
+}
+// These two skins have facial features only. A fixed silhouette frames their moving parts.
+const backdrops = {
+  'initial-face': { shape: '<circle cx="512" cy="512" r="425" fill="#e2f299"/>', inset: .83, ink: '#28321b' },
+  pixelbot: { shape: '<rect x="88" y="88" width="848" height="848" rx="166" fill="#152f38"/>', inset: .84 },
+};
+function setSkin(svg, variant = skin) {
+  const skin = variant;
+  svg.dataset.skin = skin;
+  svg.setAttribute('viewBox', '0 0 1024 1024');
+  if (skin === 'front') {
+    svg.innerHTML = '<g><path fill="currentColor"/><path fill="#FF3301"/><path data-part="eyes" fill="var(--background, Canvas)"/><g data-part="mouth" data-pivot="512 735"/></g>';
+    const [head, flame] = svg.firstElementChild.children;
+    head.setAttribute('d', frontPaths[0]);
+    flame.setAttribute('d', frontPaths[1]);
+  } else {
+    // Only the fixed, local templates above enter the DOM. Isolate each mask and clip path.
+    svg.innerHTML = skins[skin][1].replaceAll('__ID__', `avatar-${++instance}-`);
+    const backdrop = backdrops[skin];
+    if (backdrop) {
+      const foreground = svg.firstElementChild;
+      const frame = `translate(512 512) scale(${backdrop.inset}) translate(-512 -512)`;
+      foreground.setAttribute('transform', `${frame} ${foreground.getAttribute('transform')}`);
+      if (backdrop.ink) foreground.setAttribute('color', backdrop.ink);
+      svg.insertAdjacentHTML('afterbegin', backdrop.shape);
+    }
+    if (skin === 'gaze' || skin === 'gaze-3d') {
+      const surface = svg.querySelector(skin === 'gaze' ? '[data-dicebear-component="shape"]' : '[data-dicebear-component="turn"]');
+      const mouth = document.createElementNS(ns,'g');
+      mouth.dataset.part = 'mouth';
+      mouth.dataset.pivot = '0 67';
+      surface.append(mouth);
+    }
+  }
+  rigs.set(svg, Array.from(svg.querySelectorAll('[data-pivot]'), node => {
+    const [pivotX,y] = node.dataset.pivot.split(' ').map(Number);
+    const x = skin === 'pixelbot' ? 33 : pivotX;
+    const role = node.dataset.part;
+    const animate = role === 'eyes' ? eyeTrack(node,skin) : role === 'mouth' ? mouthTrack(node,skin) : null;
+    return { node, role, x, y, animate };
+  }));
+}
+// Both eyes use the same curve with mirrored slant.
+function eye(p, side) {
+  const x = 512 + side * p.gap + p.x, y = 630 + p.y;
+  const { w, bend } = p, h = p.h * (1 - .94*p.blink);
+  const slope = -side * p.tilt / w;
+  const pt = (dx, dy) => `${x + dx} ${y + dy + slope * dx}`;
+  const shoulder = w * .552285, cap = h * .552285;
+  return `M${pt(-w,0)}C${pt(-w,-cap)} ${pt(-shoulder,bend-h)} ${pt(0,bend-h)}S${pt(w,-cap)} ${pt(w,0)}C${pt(w,cap)} ${pt(shoulder,bend+h)} ${pt(0,bend+h)}S${pt(-w,cap)} ${pt(-w,0)}Z`;
+}
+// Move pupils within the whites. Closed-arc eyes can open into dots and return to their original contours.
+function eyeTrack(node,skin) {
+  const pupils = { cats: [2,3,4,5], dogs: [1,2,3,5,6,7], moods: [1,3], 'voxel-art': [1,2,4,5] }[skin];
+  if (pupils) {
+    const movable = pupils.map(index => node.children[index]);
+    const whites = [...node.children].filter(el => !movable.includes(el));
+    return p => {
+      const glance = skin === 'voxel-art' ? .03 : .05;
+      const dx = p.x*glance, dy = skin === 'moods' ? p.y*.035 - 2*p.expression : p.y*.032;
+      for (const el of movable) el.setAttribute('transform',`translate(${dx} ${dy})`);
+      for (const el of whites) el.setAttribute('opacity',1-p.blink);
+    };
+  }
+  const arcs = { clay: [10,32,10,4.3,'#44403c'], critters: [10,36,13,5,'#1e293b'], sprouts: [9,31,10,3.9,'#1e293b'] }[skin];
+  if (!arcs) return () => {};
+  const [left,right,cy,r,ink] = arcs;
+  const native = [...node.children];
+  const dots = [left,right].map(cx => {
+    const dot = document.createElementNS(ns,'ellipse');
+    dot.setAttribute('cx',cx); dot.setAttribute('cy',cy); dot.setAttribute('fill',ink);
+    node.append(dot);
+    return dot;
+  });
+  return p => {
+    const opened = p.expression * (1-Math.max(0,p.smile)**3);
+    for (const arc of native) arc.setAttribute('opacity',1-opened);
+    for (const dot of dots) {
+      dot.setAttribute('opacity',opened);
+      dot.setAttribute('rx',r*(.96-.13*p.round));
+      dot.setAttribute('ry',r*(.45+.72*opened));
+    }
+  };
+}
+// Each entry measures the mouth in the local coordinates of its parent, not the viewport.
+const lips = {
+  front: [512,732,56,35,'var(--background, Canvas)'],
+  cats: [9,4,7,4.5,'#1e293b'], dogs: [20,6,7,4.7,'#1e293b'],
+  clay: [13,6,9,5.7,'#44403c'], critters: [14,7,11,6.8,'#1e293b'],
+  gaze: [50,67,7,5.2,'#0f172a'], 'gaze-3d': [58,66,6.6,5,'#0f172a'],
+  'initial-face': [10,7,8,6,'currentColor'], moods: [19,7,10,6,'#1e293b'],
+  sprouts: [10,5,6.5,4.6,'#1e293b'], thumbs: [15,6,10,6.4,'#fff'],
+  pixelbot: [33,9,20,12,'#86efac'], 'voxel-art': [29,2.5,9,4,'#26190f'],
+  'voxel-bot': [31,4,10,5.7,'#69db7c'],
+};
+function mouthTrack(node,skin) {
+  const [cx,cy,rx,ry,ink] = lips[skin];
+  const native = [...node.children];
+  const pixels = skin === 'pixelbot' || skin.startsWith('voxel-');
+  const contour = document.createElementNS(ns,'path');
+  contour.setAttribute('fill',ink);
+  contour.setAttribute('stroke',skin === 'pixelbot' ? '#11634c' : ink);
+  contour.setAttribute('stroke-width',pixels ? '.09' : '.37');
+  contour.setAttribute('stroke-linejoin',pixels ? 'miter' : 'round');
+  node.append(contour);
+  return p => {
+    const { expression, smile, jaw, round } = p;
+    // Fold the original glyph away before drawing the new contour.
+    const mix = skin === 'initial-face' ? ramp((expression-.36)/.64) : expression;
+    for (const el of native) {
+      if (skin === 'initial-face') {
+        const size = 1-ramp(expression/.39);
+        el.setAttribute('transform',`translate(10 7) scale(${size}) translate(-10 -7)`);
+      }
+      el.setAttribute('opacity',1-expression);
+    }
+    contour.setAttribute('opacity',mix);
+    const width = 1-.46*round + .09*smile;
+    const bend = smile*1.17;
+    if (pixels) {
+      // A stepped outline keeps round and wide syllables distinct at small sizes.
+      const pattern = jaw>.52 ? (round>.5 ? ['01110','11011','11011','01110'] : ['0111110','1100011','0111110'])
+        : jaw>.24 ? ['11111','01110'] : smile>.4 ? ['10001','01110']
+        : smile<-.4 ? ['01110','10001'] : ['11111'];
+      const cells = [];
+      pattern.forEach((row,j) => {
+        for (let i=0;i<row.length;i++) if (row[i]==='1') cells.push(`M${i} ${j}h.96v.96h-.96Z`);
+      });
+      contour.setAttribute('transform',`translate(${cx} ${cy}) scale(${rx/3.5} ${ry/2}) translate(${-pattern[0].length/2} ${-pattern.length/2})`);
+      contour.setAttribute('d',cells.join(''));
+    } else {
+      const top = bend - .88*jaw, bottom = bend + 1.3*jaw;
+      contour.setAttribute('transform',`translate(${cx} ${cy}) scale(${rx*width} ${ry})`);
+      contour.setAttribute('d',`M-1 0C-.86 ${top} .86 ${top} 1 0C.86 ${bottom} -.86 ${bottom} -1 0Z`);
+    }
+  };
+}
+// Stretch around the base, scale and rotate around the centre.
+function bodyTransform({roll, zoom, stretch, shift, lift}, base) {
+  const y = 512 + lift + (base - 512) * zoom * (1 - stretch);
+  return `translate(${512+shift} ${y}) rotate(${roll}) scale(${zoom/Math.sqrt(stretch)} ${zoom*stretch}) translate(-512 -512)`;
+}
+// Pivots are in the component's own coordinates. Its enclosing frame never moves.
+function paintParts(svg, p) {
+  const { skin } = svg.dataset;
+  const { lean, sway, stretch, zoom, lift, shift } = faceOnly ? rest : p;
+  const wide = zoom / Math.sqrt(stretch), tall = zoom * stretch;
+  const face = bodyOnly ? rest : p;
+  const potAngle = lean * .83, radians = potAngle * Math.PI / 180;
+  for (const {node,role,x,y,animate} of rigs.get(svg)) {
+    let dx = 0, dy = 0, angle = 0, sx = 1, sy = 1;
+    switch (role) {
+      case 'pot':
+        dx = shift*.075; dy = lift*.065; angle = potAngle; sx = wide; sy = tall;
+        break;
+      case 'plant':
+        // The stem is anchored at the transformed rim, 44 units above the pot's foot.
+        dx = shift*.075 + 44*tall*Math.sin(radians);
+        dy = lift*.065 + 44*(1-tall*Math.cos(radians));
+        angle = potAngle*.55 + 15*sway;
+        sx = zoom; sy = zoom*(1+.075*sway);
+        break;
+      case 'head': {
+        const pet = skin === 'cats' || skin === 'dogs';
+        angle = lean * (pet ? 1 : .65);
+        dx = shift*.046; dy = lift*.03 + (1-stretch)*10;
+        sx = 1+(wide-1)*.7; sy = 1+(tall-1)*.74;
+        break;
+      }
+      case 'chest':
+        angle = lean*.12; sx = 1+(wide-1)*.42; sy = 1+(tall-1)*.36;
+        break;
+      case 'tail': angle = 23*sway - lean*.38; break;
+      case 'ear': angle = (x < 48 ? -1 : 1)*(sway*10 - (zoom-1)*40); break;
+      case 'ears': angle = sway*10; sy = 1+.12*sway; break;
+      case 'torso':
+        angle = lean*.56; dx = shift*.052; dy = lift*.045;
+        sx = 1+(wide-1)*.85; sy = 1+(tall-1)*.78;
+        break;
+      case 'orb':
+        angle = lean; dx = shift*.07; dy = lift*.07 + (1-stretch)*30;
+        sx = wide; sy = tall;
+        break;
+      case 'features':
+        angle = lean*.65; dx = shift*.04; dy = lift*.035;
+        sx = wide; sy = tall;
+        break;
+      case 'eyes':
+        animate(face);
+        dx = face.x * (skin === 'gaze-3d' ? -.108 : skin === 'gaze' ? .108 : .041);
+        dy = face.y*.046;
+        sy = Math.max(.07,Math.min(1.3,face.h/45)*(1-.97*face.blink));
+        if (skin === 'pixelbot') {
+          dx += shift*.06; dy += lift*.06 + (1-stretch)*21;
+          angle = lean; sx = wide; sy *= tall;
+        }
+        break;
+      case 'mouth':
+        animate(face);
+        dx = face.x * (skin === 'gaze-3d' ? -.048 : .024);
+        if (skin === 'pixelbot') { dx += shift*.045; dy = lift*.035; sx = zoom; angle = lean*.45 }
+        break;
+    }
+    node.setAttribute('transform',`translate(${x+dx} ${y+dy}) rotate(${angle}) scale(${sx} ${sy}) translate(${-x} ${-y})`);
+  }
+}
+function paint(svg, p) {
+  const { skin } = svg.dataset;
+  const group = backdrops[skin] ? svg.children[1] : svg.firstElementChild;
+  group.setAttribute('opacity', p.opacity);
+  if (skins[skin]) {
+    paintParts(svg, p);
+    return;
+  }
+  const body = faceOnly ? rest : p;
+  const face = bodyOnly ? rest : p;
+  group.setAttribute('transform', bodyTransform(body, 860));
+  const [, fire, eyes, mouth] = group.children;
+  fire.setAttribute('transform', `translate(512 464) rotate(${body.sway*3}) scale(${1+body.fire/900} ${1+body.fire/430}) translate(-512 -464)`);
+  eyes.setAttribute('d', eye(face,-1) + ' ' + eye(face,1));
+  mouth.setAttribute('transform',`translate(${face.x*.55} ${face.y*.25})`);
+  rigs.get(svg)[0].animate(face);
+}
+const main = makeFace(164);
+$('.art').append(main);
+const samples = [16,24,32,48].map(size => makeFace(size));
+$('.samples').prepend(...samples);
+const buttons = new Map();
+for (const [key, [label]] of Object.entries(poses)) {
+  const button = document.createElement('button'), face = makeFace(46);
+  paint(face, stateOf(key));
+  button.innerHTML = `<span>${label}<small>${key}</small></span>`;
+  button.prepend(face);
+  button.onclick = () => {
+    stopDemo();
+    select(key); // Manual selection also replays one-shot motion.
+  };
+  $('#poses').append(button);
+  buttons.set(key, button);
+}
+const preference = matchMedia('(prefers-reduced-motion: reduce)');
+let still = preference.matches, key = 'idle', start = 0, last = 0, frame = 0, demoTimer, doneTimer;
+const current = { ...rest }, velocity = {};
+const repeat = new Set(['idle', 'working', 'waiting', 'replying']);
+function select(next) {
+  clearTimeout(doneTimer);
+  key = next;
+  start = performance.now();
+  $('#label').textContent = poses[key][0];
+  $('#key').textContent = key;
+  updateDescription();
+  // Preserve the nearest equivalent orientation if a turn is interrupted.
+  current.roll -= 360 * Math.round(current.roll / 360);
+  for (const [id, button] of buttons) button.setAttribute('aria-pressed', id === key);
+  for (const sample of samples) paint(sample, stateOf(key));
+  if (next === 'done' && !still) doneTimer = setTimeout(() => select('idle'), 1100);
+  draw();
+}
+const ramp = u => u <= 0 ? 0 : u >= 1 ? 1 : u*u*(3-2*u);
+const pulse = u => u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI*u)**2;
+function targetAt(key, t, still) {
+  const p = stateOf(key);
+  const wave = period => Math.sin(2 * Math.PI * t / period);
+  if (!still) {
+    // Gaze holds between short shifts. Blinks and mouth beats have their own clocks.
+    const phase = t % 6.4;
+    const hold = (start,end) => ramp((phase-start)/.17) - ramp((phase-end)/.19);
+    if (repeat.has(key)) {
+      p.blink = Math.max(pulse((phase-.98)/.2),pulse((phase-3.68)/.19),pulse((phase-3.94)/.16));
+    }
+    if (key === 'idle') {
+      p.stretch += .018*wave(4.7); p.sway = .48*wave(2.9);
+      p.x = 37*hold(.28,1.3) - 31*hold(3.12,4.52);
+      p.y = -16*hold(.28,1.3) + 10*hold(3.12,4.52);
+      p.expression = hold(.34,1.84) + hold(3.2,4.98);
+      p.smile = .8*pulse((phase-.35)/1.64) + .56*pulse((phase-3.25)/1.95);
+      p.jaw = .25*pulse((phase-.57)/.72);
+    }
+    if (key === 'queued') {
+      p.stretch += -.16*pulse(t/.26) + .07*pulse((t-.22)/.28);
+      p.roll = -6*pulse(t/.38); p.sway = -.58*pulse(t/.45);
+      p.blink = pulse(t/.29); p.jaw = .3*pulse(t/.43);
+    }
+    if (key === 'working') {
+      p.roll += 6*wave(1.45); p.sway = .74*wave(1.45);
+      p.stretch -= .07*wave(.725);
+      p.zoom += .032*wave(1.45);
+      p.fire += 19*wave(1.45);
+      p.x = 42*(hold(.12,.86) - hold(1.27,2.05) + hold(2.9,3.6) - hold(4.4,5.5));
+      p.y += 10*wave(1.45); p.round = .22+.2*wave(1.45);
+      p.jaw = .26*pulse((t%2.9)/.6);
+    }
+    if (key === 'replying') {
+      p.roll = 8*wave(1.8); p.sway = .52*wave(.9);
+      p.shift = 46*wave(1.8);
+      p.stretch += .035*wave(.45);
+      p.x = 40*wave(1.8); p.fire += 12*wave(.9); p.h += 6*wave(.9);
+      // Stylised phrases with a silent beat; independent of stream chunk timing.
+      const beat = t%1.52;
+      const a = pulse(beat/.34), b = pulse((beat-.29)/.43), c = pulse((beat-.7)/.26), d = pulse((beat-.92)/.34);
+      p.jaw = .94*a + .79*b + .55*c + .9*d;
+      p.round = .94*b + .65*d;
+      p.smile = .18 + .38*a - .15*b + .22*c;
+    }
+    if (key === 'waiting') {
+      p.sway = .45*wave(3.8); p.roll += 4*wave(3.8); p.lift += 13*wave(3.8); p.x += 29*hold(1.55,2.44) + 14*wave(3.8);
+      p.round += .22*wave(3.8); p.jaw += .24*pulse((t%3.8)/1.1);
+    }
+    if (key === 'attention') {
+      p.sway = .6*wave(.48)*pulse(t/.48);
+      p.zoom += .095*pulse(t/.34);
+      p.blink = pulse(t/.18); p.jaw += .33*pulse((t-.12)/.31);
+      p.stretch += .045*pulse(t/.24) - .045*pulse((t-.22)/.26);
+    }
+    if (key === 'blocked') {
+      p.sway = -wave(.35)*pulse(t/.52);
+      p.roll -= 20*wave(.35)*pulse(t/.52);
+      p.shift = -36*wave(.35)*pulse(t/.52);
+      p.blink = pulse(t/.35); p.jaw = .5*pulse(t/.48);
+    }
+    p.lean = p.roll;
+    if (key === 'done') {
+      const crouch = pulse(t/.22), launch = pulse((t-.14)/.22);
+      const air = pulse((t-.16)/.54), land = pulse((t-.64)/.2);
+      p.roll = -13*crouch + 360*ramp((t-.18)/.5);
+      p.lean = -11*crouch + 15*air - 7*land;
+      p.sway = wave(.31)*pulse(t/.94);
+      p.zoom = 1 - .13*air;
+      p.lift = -144*air;
+      p.stretch = 1 - .24*crouch + .085*launch - .18*land + .045*pulse((t-.80)/.14);
+      p.y += 24*land; p.blink = crouch; p.jaw = .29 + .55*air + .27*land;
+    }
+  }
+  return p;
+}
+function draw() {
+  cancelAnimationFrame(frame);
+  if (document.hidden) return;
+  const now = performance.now(), t = (now - start) / 1000;
+  const dt = Math.min(.04, (now - last) / 1000);
+  last = now;
+  const p = targetAt(key, t, still);
+  const settle = still || (!repeat.has(key) && key !== 'done' && t > .9);
+  for (const field of Object.keys(rest)) {
+    const speed = field === 'blink' ? 78 : field === 'jaw' || field === 'round' ? 56 : field === 'fire' ? 19 : field === 'h' ? 48 : 28;
+    const d = current[field] - p[field], v = velocity[field] || 0;
+    const j = v + speed*d, decay = Math.exp(-speed*dt);
+    current[field] = settle ? p[field] : p[field] + (d + j*dt)*decay;
+    velocity[field] = settle ? 0 : (v - speed*j*dt)*decay;
+  }
+  paint(main, current);
+  $('.art').style.setProperty('--shadow',faceOnly ? 1 : current.opacity * current.zoom * (1+current.lift/240));
+  if (!settle) frame = requestAnimationFrame(draw);
+}
+function stopDemo() {
+  clearTimeout(demoTimer);
+  demoTimer = undefined;
+  $('#play').textContent = '演示一轮';
+}
+$('#play').onclick = () => {
+  if (demoTimer) { stopDemo(); return }
+  const path = ['queued','working','waiting','attention','working','replying','done','idle'];
+  $('#play').textContent = '停止演示';
+  function advance() {
+    select(path.shift());
+    // Animated completion owns its return to idle, even when the demo stops.
+    if (!path.length || (key === 'done' && !still)) { stopDemo(); return }
+    demoTimer = setTimeout(advance, key === 'queued' || key === 'done' ? 1100 : 2100);
+  }
+  advance();
+};
+for (const [id, [name]] of Object.entries(skins)) $('#skin optgroup').append(new Option(name, id));
+for (const opt of $('#skin').options) {
+  const button = document.createElement('button');
+  const preview = makeFace(42, opt.value);
+  paint(preview, rest);
+  button.title = opt.textContent;
+  button.setAttribute('aria-label', opt.textContent);
+  button.setAttribute('aria-pressed', String(skin === opt.value));
+  button.onclick = () => {
+    $('#skin').value = opt.value;
+    $('#skin').dispatchEvent(new Event('change'));
+  };
+  button.append(preview);
+  $('#gallery').append(button);
+}
+$('#skin').onchange = event => {
+  skin = event.target.value;
+  for (const button of $('#gallery').children) button.setAttribute('aria-pressed', String(button.firstChild.dataset.skin === skin));
+  for (const svg of [main, ...samples]) setSkin(svg);
+  for (const button of buttons.values()) setSkin(button.firstChild);
+  refresh();
+};
+function isolate(face, body) {
+  faceOnly = face;
+  bodyOnly = body;
+  $('#faceOnly').setAttribute('aria-pressed', String(faceOnly));
+  $('#bodyOnly').setAttribute('aria-pressed', String(bodyOnly));
+  refresh();
+}
+$('#faceOnly').onclick = () => isolate(!faceOnly, false);
+$('#bodyOnly').onclick = () => isolate(false, !bodyOnly);
+function updateDescription() {
+  const descriptions = {
+    idle: '轻轻环顾，眨眼，偶尔露出微笑。', queued: '压低蓄力，准备开始。',
+    working: '视线左右短扫，抿嘴专注处理任务。', replying: '视线移动，嘴巴交替张开、收圆和停顿。',
+    waiting: '向一侧倾斜，等待外部结果。', attention: '回正、放大后停住，需要你处理。',
+    blocked: '短促摇动后收缩，等待问题解决。', done: '压低蓄力，向上弹起，再回到待命。',
+    unknown: '淡化并静止，等待连接恢复。',
+  };
+  $('.description').textContent = skins[skin] ? descriptions[key] : poses[key][1];
+}
+function refresh() {
+  updateDescription();
+  for (const [pose, button] of buttons) paint(button.firstChild, stateOf(pose));
+  updateHint();
+  for (const sample of samples) paint(sample, stateOf(key));
+  draw();
+}
+const brand = $('#brand g');
+const [streak, outline, pupil] = brand.children;
+streak.setAttribute('d', logoPaths[0]);
+outline.setAttribute('d', logoPaths[1]);
+let logoFrame, mode = 'still', logoStart;
+function drawLogo(now) {
+  const ms = now - logoStart;
+  const intro = mode === 'intro', focus = mode === 'focus';
+  const look = focus ? pulse(ms/520) : 0;
+  const rise = intro ? pulse((ms-120)/440) : 0;
+  const press = intro ? pulse(ms/260) : 0;
+  const land = intro ? pulse((ms-430)/240) : 0;
+  const p = { ...rest };
+  p.roll = -14*press + 10*rise + 5*look;
+  p.stretch += -.18*press + .045*rise - .09*land;
+  p.zoom += .055*rise + .065*look;
+  p.lift = -23*rise;
+  brand.setAttribute('transform', bodyTransform(p,923));
+  pupil.setAttribute('cx',723.5+23*look);
+  pupil.setAttribute('transform',`translate(0 649.4) scale(1 ${intro ? 1-.96*Math.max(0,1-ms/260)**2 : 1}) translate(0 -649.4)`);
+  streak.setAttribute('opacity',mode === 'connecting' ? .78+.22*Math.cos(2*Math.PI*ms/2400) : 1);
+  streak.setAttribute('fill',intro ? 'url(#light)' : '#FF3301');
+  if (intro) $('#light').setAttribute('gradientTransform',`translate(0 ${720-ms})`);
+  if ((intro && ms>=720) || (focus && ms>=520)) { setLogo('still'); return }
+  if (mode !== 'still') logoFrame = requestAnimationFrame(drawLogo);
+}
+function setLogo(next) {
+  cancelAnimationFrame(logoFrame);
+  mode = still ? 'still' : next;
+  logoStart = performance.now();
+  $('[data-mode="connecting"]').setAttribute('aria-pressed',mode === 'connecting');
+  $('#brandNote').textContent = still ? '静态模式已开启。' : ({still:'独立播放，不随 Bot 状态变化。',intro:'压低蓄力，旋转舒展后落定。',focus:'转向前方，略微放大后复原。',connecting:'内焰缓慢明暗变化，等待连接。'})[mode];
+  drawLogo(logoStart);
+}
+for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => setLogo(mode === 'connecting' && b.dataset.mode === mode ? 'still' : b.dataset.mode);
+function updateHint() {
+  $('#hint').textContent = faceOnly ? '已固定身体。选择“回复中”查看口型和视线。' :
+    bodyOnly ? '已固定表情，保留角色动作。' :
+    backdrops[skin] ? 'DiceBear · Mia · CC0 1.0。底色固定，五官独立运动。' :
+    skins[skin] ? 'DiceBear · Mia · CC0 1.0。透明背景，按部件播放。' :
+    still ? '静态模式下可逐一查看各状态的定格画面。' : '再次选择可重播。试试“完成”的跃起旋转。';
+}
+function setStill(value) {
+  stopDemo();
+  still = value;
+  updateHint();
+  $('#still').setAttribute('aria-pressed', String(still));
+  for (const b of document.querySelectorAll('[data-mode]')) b.disabled = still;
+  setLogo('still');
+  select(key);
+}
+$('#still').onclick = () => setStill(!still);
+preference.onchange = event => setStill(event.matches);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stopDemo(); setLogo('still'); if (key === 'done') select('idle') }
+  draw();
+});
+setStill(still);
+</script>
+</body>
+</html>
