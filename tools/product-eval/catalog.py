@@ -472,6 +472,17 @@ def executors():
     return registry
 
 
+def mandatory_checks(packet, module):
+    """Each mandatory rule needs evidence, including every scripted repetition."""
+    criteria = packet.rubric["criteria"]
+    counts = dict.fromkeys(criteria["Required"] + criteria["Forbidden"], 1)
+    for rule, count in getattr(module, "REPEATS", {}).get(packet.pins["id"], {}).items():
+        if rule not in counts or type(count) is not int or count < 2:
+            raise ValueError("invalid repeated check for this rubric")
+        counts[rule] = count
+    return counts
+
+
 def _check_baseline(baseline, rows, definitions):
     old_rows, old_definitions = _catalog(baseline)
     current = {row["id"]: row for row in rows}
@@ -486,6 +497,14 @@ def _check_baseline(baseline, rows, definitions):
             retained = definitions.get(name, {}).get(revision)
             if not retained or retained.pins != packet.pins:
                 raise ValueError("removed or changed historical pin")
+        if old["suite"] == "Core":
+            if any(old[key] != current[name][key] for key in ("group", "contrast", "capabilities")):
+                raise ValueError(f"changed Core inventory for {name}")
+            if old["revision"]:
+                before = old_definitions[name][old["revision"]]
+                after = definitions[name][current[name]["revision"]]
+                if _changes(before, after)["owner_required"]:
+                    raise ValueError(f"Core obligation change requires owner review for {name}")
 
 
 def validate(case_id=None, revision=None, *, root=ROOT, baseline=None):

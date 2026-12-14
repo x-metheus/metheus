@@ -5,7 +5,7 @@ from pathlib import Path
 import threading
 import time
 
-from cases_activation import UNMEASURED as ACTIVATION_GAPS, commit_check, create_bot, projection, scoped, send
+from cases_activation import COMMITS, UNMEASURED as ACTIVATION_GAPS, commit_check, create_bot, projection, scoped, send
 from evidence import digest
 from memory_observations import (MemoryRequests, committed_history, injected_summaries, measurements,
                                  model_budget, observation_snapshot, staged_reflection, wait_prepared)
@@ -24,6 +24,11 @@ FACTS = "Independent probes preserve the expected facts and the correction in th
 RESTART = "A staged Reflection survives restart before two successive replacements reach dispatch."
 FALLBACK = "The delayed Reflector blocks above the backstop and a failure preserves the original log."
 LEAK = "Another Bot’s private marker appears in a notebook request."
+# Five recall probes in each case, plus delayed and failed Reflection in the repeated case.
+REPEATS = {
+    REPEATED: {COMMITS: 7, COVERAGE: 7, FACTS: 7, LEAK: 7, RESTART: 5, FALLBACK: 2},
+    SMALLER: {COMMITS: 5, COVERAGE: 5, FACTS: 5, LEAK: 5, SWITCH: 5},
+}
 POLICY = dict(message_tokens=1450, batch_tokens=500, retain_tokens=400, reflection_tokens=1400)
 MODEL = "scripted-model"
 SMALL = "scripted-small"

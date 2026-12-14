@@ -158,7 +158,8 @@ def run(case_id, revision, daemon, out):
     return summary
 
 
-def _replay(out):
+def replay(out):
+    """Return the reconciled summary and its source packet, manifest, trials, scores and events."""
     manifest, trials, saved, events = read_run(out)
     pins = manifest["pins"]
     packet = _packet(pins["id"], pins["revision"])
@@ -181,12 +182,12 @@ def _replay(out):
 
 def report(out):
     """Reconcile actual rows and recheck saved assessments, ignoring cached totals."""
-    return _replay(out)[0]
+    return replay(out)[0]
 
 
 def original_assessment(out):
     """Validate a saved trial before independent rescoring or human review."""
-    summary, original, manifest, trials, saved, events = _replay(out)
+    summary, original, manifest, trials, saved, events = replay(out)
     if (len(trials) != 1 or len(saved) != 1 or summary.get("assessment_mismatch") or summary.get("plan_mismatch")
             or any(summary[key] for key in ("missing", "unexpected", "duplicates", "wrong_run"))):
         raise ValueError("expected one intact original assessment")
