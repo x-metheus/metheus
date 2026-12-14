@@ -69,7 +69,18 @@ class Turn:
     def _ordered_segments(self, commits):
         cursors = [e["cursor"] for e in commits]
         segments = [c.get("segment") for c in commits[:-1]]
-        return (all(c["bot"] == self.after["bot"] and c["turnId"] == commits[-1]["turnId"] for c in commits)
+        # A retry starts a new turn under the same durable message. Keep each attempt's commits together.
+        turn_id = None
+        for event in self.observed:
+            if event["kind"] == "retry":
+                if not event["accepted"] or event["message_id"] != self.messages[0]["id"]:
+                    return False
+                turn_id = None
+            elif event["kind"] == "committed":
+                if turn_id is not None and turn_id != event["turnId"]:
+                    return False
+                turn_id = event["turnId"]
+        return (all(c["bot"] == self.after["bot"] for c in commits)
                 and None not in cursors and self.before["cursor"] < cursors[0] and cursors[-1] <= self.after["cursor"]
                 and cursors == sorted(set(cursors)) and all(c["interim"] for c in commits[:-1])
                 and None not in segments and segments == sorted(set(segments)))
@@ -102,7 +113,8 @@ def turns(events):
 class Conversation:
     """Observe one Bot. Project only allowlisted facts out of message text."""
 
-    def __init__(self, api, base, key, bot, record, *, facts=lambda text: []):
+    def __init__(self, api, base, key, bot, record, *, facts=lambda text: [], on_approval=None):
+        self.on_approval = on_approval
         self.api, self.base, self.key = api, base, key
         self.bot, self.record, self.facts = bot, record, facts
         self.path = f"/bots/{bot}"
@@ -166,6 +178,8 @@ class Conversation:
             if name == "item" and "work" in data:
                 yield self.record("process", "work", bot=self.bot, cursor=cursor,
                                   message_id=data["work"]["messageId"], status=data["work"]["status"], **fields)
+            elif name == "item" and self.on_approval and "approval" in data:
+                yield self.on_approval(data["approval"], cursor)
             elif name == "committed":
                 yield self.record("reply", name, bot=self.bot, cursor=cursor, message=self.message(data),
                                   interim=data.get("interim", False), **fields)
@@ -173,9 +187,9 @@ class Conversation:
                 yield self.record("process", name, bot=self.bot, cursor=cursor,
                                   text_sha256=digest(data.get("text")), **fields)
 
-    def send(self, text, *, on_replay=None):
+    def send(self, text, *, on_replay=None, retry_failed=False):
         """With on_replay, disconnect after the first interim and call it on the repeated receipt."""
-        return self._submit("messages", {"text": text}, on_replay)
+        return self._submit("messages", {"text": text}, on_replay, retry_failed)
 
     def answer(self, turn, question_id, text):
         card = turn.pending(question_id)
@@ -183,7 +197,7 @@ class Conversation:
             raise ValueError("no matching pending question")
         return self._submit("card-responses", {"card": card, "answers": [{"questionId": question_id, "text": text}]})
 
-    def _submit(self, endpoint, body, on_replay=None):
+    def _submit(self, endpoint, body, on_replay=None, retry_failed=False):
         before = self.snapshot("before")
         request_id = str(uuid4())
         url = self.base + self.path + "/" + endpoint
@@ -211,6 +225,15 @@ class Conversation:
                                                         message=self.message(data)))
                             on_replay()
             with self.subscribe(cursor) as resumed:
+                self._follow(resumed, observed, False)
+        if retry_failed and observed and observed[-1].get("status") == "failed":
+            failed = self.snapshot("failed")
+            message_id = observed[-1]["message_id"]
+            with self.subscribe(failed["cursor"]) as resumed:
+                retry = f"{self.base}{self.path}/work/{message_id}/retry"
+                with self.api.post(retry, {}, self.key, timeout=10) as response:
+                    observed.append(self.record("process", "retry", bot=self.bot, message_id=message_id,
+                                                accepted=response.status == 202))
                 self._follow(resumed, observed, False)
         return Turn(before, submission, observed, self.snapshot("after"))
 

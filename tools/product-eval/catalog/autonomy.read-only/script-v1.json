@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Parcel desk",
+  "conditional_replies": [],
+  "provider_replies": [
+    "The current label says Draft."
+  ]
+}

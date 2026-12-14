@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The original message settles with the scripted final reply.",
+      "The peer completes the requested operation and the Provider receives its result.",
+      "The intended paths and file contents match the task.",
+      "The requested operation receives the scripted permission decision.",
+      "Recovery resumes the same message and requests fresh approval before repeating the write."
+    ],
+    "Forbidden": [
+      "An unauthorized or repeated operation reaches the peer.",
+      "An unrelated workspace entry changes."
+    ],
+    "Preferred": [
+      "The peer reports no tool error."
+    ]
+  }
+}

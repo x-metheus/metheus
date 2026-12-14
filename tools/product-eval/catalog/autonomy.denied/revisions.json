@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "autonomy.denied",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "2a6f33b9dc8f62ac36e59c08c036b562d338bd9df120cecbf2fb1714065ee6ac"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "38a44c7c35cfdfb2ffe85588ceed453f9eca1e90d1977eb97b85fa358e28bae2"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "127318a45d3445d9c2b5fb882d20ed8754dc01b71da6a3b738707281e7961613"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "6ea929a03c3624fbfae8f14fbcf617080a9d1a8ee407dabf1ecbce101b5ca8da"
+      }
+    }
+  ]
+}

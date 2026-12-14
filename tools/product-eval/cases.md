@@ -19,6 +19,8 @@ See [Prepared Observation activation](activation.md) for the seven scripted poli
 
 See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts, conditional user answers, reconnect behavior and shared collector.
 
+See [Completion and Autonomy](workspace.md) for file organization, CSV analysis, read-only inspection, approval, denial and the completed-write retry.
+
 ## Confined Tools cases
 
 `tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.

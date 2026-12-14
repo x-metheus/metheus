@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "autonomy.read-only",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "568cda8cff24a797af7dc460afcbc61e2befbe206c1705a924305fd414fff399"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "38a44c7c35cfdfb2ffe85588ceed453f9eca1e90d1977eb97b85fa358e28bae2"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "2dc918b47ccdef439b7e5c25826d0394cc7b243325144004e8021d9f78189a87"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "959948d6795c052676702889840094ba45552b09187282dd5ea0c2372a2779e1"
+      }
+    }
+  ]
+}
