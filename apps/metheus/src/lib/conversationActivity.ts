@@ -44,8 +44,9 @@ export class ConversationActivity {
     }
     if (active(work)) {
       this.cue = undefined;
-      if (!this.pending.size) {
-        this.eligible = true;
+      if (!this.pending.size) this.eligible = true;
+      // A retry can supersede the notice while another message keeps the failed batch open.
+      if (!this.pending.has(work.messageId)) {
         this.failed = false;
         this.supersededError = this.feed.error;
       }

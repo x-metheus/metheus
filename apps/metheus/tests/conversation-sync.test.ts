@@ -967,6 +967,20 @@ test("an outstanding request, mismatched work or a failed sibling prevents compl
   });
 });
 
+test("a retry can clear a failure while a sibling is still working without celebrating the mixed batch", async () => {
+  await withConversationSession(async open => {
+    const { receive, gestures, session } = await open(messageSnapshot([]));
+    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+    await receive(messageFrame("23", "2", plain, { messageId: plain.id, status: "waiting" }));
+    await receive(messageFrame("24", "1", user, { messageId: user.id, status: "interrupted" }));
+    await receive(messageFrame("25", "1", user, { messageId: user.id, status: "queued" }));
+    await receive(messageFrame("26", "2", plain, { messageId: plain.id, status: "completed" }));
+    await receive(messageFrame("27", "1", user, { messageId: user.id, status: "completed" }));
+    expect(session().avatar.pose).toBe("idle");
+    expect(gestures).toEqual([]);
+  });
+});
+
 test("the Avatar never backfills done after a pending question closes or provisional text settles", async () => {
   await withConversationSession(async open => {
     const { receive, gestures } = await open(messageSnapshot([]));
