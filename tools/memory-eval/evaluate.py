@@ -230,9 +230,10 @@ def responses_frames(model, delta, finish, usage):
 
 
 class Provider(ThreadingHTTPServer):
-    def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None):
+    def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None, observe_stream=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
         self.scripted_reply = scripted_reply
+        self.observe_stream = observe_stream
         self.observe = observe
         self.cfg = cfg
         self.workload = workload
@@ -330,8 +331,12 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
+                first = True
                 for frame in frames:
                     self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+                    if first and frame.get("delta") and self.server.observe_stream:
+                        self.server.observe_stream("first_token", call)
+                        first = False
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -340,6 +345,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 chunk = {"id": "memory-eval", "object": "chat.completion.chunk", "created": 0,
                          "model": request["model"], "choices": [{"index": 0, "delta": payload, "finish_reason": reason}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                if (payload.get("content") or payload.get("tool_calls")) and self.server.observe_stream:
+                    self.server.observe_stream("first_token", call)
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             call["client_cancelled"] = True
@@ -348,6 +355,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
             self.send_error(502)
         finally:
             call["finished"] = time.monotonic()
+            if self.server.observe_stream:
+                self.server.observe_stream("finished", call)
 
 
 def provider_url(provider):
@@ -371,7 +380,7 @@ def _daemon_process(command, env, observe):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home, *, observe=None, process_factory=_daemon_process):
+def daemon(cfg, workload, provider, home, *, observe=None, resume=False, process_factory=_daemon_process):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
@@ -383,10 +392,11 @@ def daemon(cfg, workload, provider, home, *, observe=None, process_factory=_daem
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
     daemon_home = home / ".metheus"
-    daemon_home.mkdir(mode=0o700)
-    host_tools = str(bool(workload.get("tool_steps"))).lower()
-    config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
-    (daemon_home / "config.toml").write_text(config, encoding="utf-8")
+    if not resume:
+        daemon_home.mkdir(mode=0o700)
+        host_tools = str(bool(workload.get("tool_steps"))).lower()
+        config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+        (daemon_home / "config.toml").write_text(config, encoding="utf-8")
     with process_factory([str(cfg.daemon), "--file-logs"], env, observe) as process:
         # Read the readiness line on a thread to enforce a startup timeout.
         ready = []
@@ -397,7 +407,8 @@ def daemon(cfg, workload, provider, home, *, observe=None, process_factory=_daem
             raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
         key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
         base = ready[0].split()[1]
-        select_model(base, key, provider, workload, workload["model"])
+        if not resume:
+            select_model(base, key, provider, workload, workload["model"])
         yield base, key, daemon_home
 
 

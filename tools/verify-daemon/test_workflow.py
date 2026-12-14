@@ -25,6 +25,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual({line for line in result.splitlines() if line.endswith("=true")},
                                  {"tooling=true", "agent_daemon=true"})
         daemon = workflow.split("\n  agent-daemon:\n")[1].split("\n  windows-check:")[0]
+        self.assertLess(daemon.index("apt-get install -y bubblewrap"), daemon.index("mise run eval-offline"))
         self.assertLess(daemon.index("cargo build --locked -p metheus-agent-daemon"),
                         daemon.index("mise run eval-offline"))
         self.assertIn("mise run eval-check", workflow.split("\n  tooling:\n")[1])
