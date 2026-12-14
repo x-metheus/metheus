@@ -43,7 +43,7 @@ mise run eval-study -- --recover "$work/run"
 
 ## Integration and tests
 
-`study.run` owns the explicit activation and one ledger. `authorize` checks each recipient and arm before creating it. `unavailable(row)` gates reviewed treatments. Extend `StudyRow.execute` with controlled executors for additional language, tool or memory cases. Every auxiliary model needs its own approved role and recipient. `metering.simulated_text` supports a text-only user or grader on an already admitted meter. Grading should consume independently approved evidence after `runner.original_assessment`, preserve that original on refusal and use the same ledger. `study_report.save_inputs` receives the frozen plan, single-trial manifests, original assessments, events, settled receipts and ledger snapshot.
+`study.run` owns the explicit activation and one ledger. `authorize` checks each recipient and arm before creating it. `unavailable(row)` gates reviewed treatments. Extend `StudyRow.execute` with controlled executors for additional language, tool or memory cases. Every auxiliary model needs its own approved role and recipient. `metering.simulated_text` supports a text-only user or grader on an already admitted meter. For [separately activated grading](grader.md), `study.grader_profile` pins saved synthetic reviews. `study.run` verifies the approved inputs and meters every presentation under one grader study budget. `study_report.save_inputs` receives the frozen plan, single-trial manifests, original assessments, events, settled receipts and ledger snapshot.
 
 ```sh
 python3 -BS -m unittest discover -s tools/product-eval -p test_study.py

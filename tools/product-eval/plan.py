@@ -61,12 +61,17 @@ def _revision(value):
         raise ValueError("pin an immutable revision")
 
 
-def _validate_roles(arm, recipients):
+def is_grading(profile):
+    return profile["scope"] == "component" and profile["cases"] == ["blinded-review"]
+
+
+def _validate_roles(arm, recipients, *, grading):
     _fields(arm, "id", "product_revision", "roles")
     _revision(arm["product_revision"])
     roles = arm["roles"]
-    if not isinstance(roles, dict) or "main" not in roles or roles.keys() - ROLES:
-        raise ValueError("missing main or unknown role")
+    if not isinstance(roles, dict) or roles.keys() - ROLES or (
+            roles.keys() != {"grader"} if grading else "main" not in roles):
+        raise ValueError("missing required or unknown role")
     for role in roles.values():
         _fields(role, "recipient", "provider", "api", "model", "snapshot", "temperature",
                 "output_tokens", "pricing_fixture")
@@ -124,6 +129,13 @@ def _validate(profile):
     _labels(profile["capabilities"], empty=True)
     _labels(profile["differences"], empty=True)
     controls = deepcopy(profile["controls"])
+    grading = is_grading(profile)
+    if grading:
+        pins = controls.pop("reviews", None)
+        if (profile["mode"] != "diagnostic" or profile["repeats"] != 1 or not isinstance(pins, dict)
+                or pins.keys() != set(profile["languages"])
+                or any(not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}", pin) for pin in pins.values())):
+            raise ValueError("expected one pinned review per language")
     if isinstance(controls, dict) and "wire_limits" in controls:
         checks = controls.pop("wire_limits")
         if (profile["scope"] != "component" or profile["cases"] != ["small-text"]
@@ -162,7 +174,7 @@ def _validate(profile):
     if not isinstance(arms, list):
         raise ValueError("expected study arms")
     for arm in arms:
-        _validate_roles(arm, recipients)
+        _validate_roles(arm, recipients, grading=grading)
     _labels([arm["id"] for arm in arms])
     diagnostic = profile["mode"] == "diagnostic"
     if type(profile["repeats"]) is not int or profile["repeats"] < (1 if diagnostic else 3):
@@ -301,6 +313,9 @@ def prepare(profile, *, level=None, group=None, cases=None, root=catalog.ROOT):
         selected[name] = {**row, "pins": pins}
     if profile["scope"] == "component" and profile["cases"] == ["small-text"]:
         selected["small-text"] = _small_text()
+    if is_grading(profile):
+        selected["blinded-review"] = dict(id="blinded-review", suite="component", capabilities=[],
+                                          pins=profile["controls"]["reviews"])
     if not selected or len(selected) != len(profile["cases"]):
         raise ValueError("empty selection, duplicate or unknown Core case")
     trials = _trials(profile, selected)
