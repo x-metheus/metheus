@@ -209,7 +209,7 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
             reopened.release(hold["attempt_id"], unsent_proof="contradicts peer receipt")
         resource, = state["sessions"]
         self.assertEqual(resource["cleanup"], "reclaimed")
-        self.assertEqual(resource["effects"], "unknown")
+        self.assertEqual(resource["effects"], "home_removed")
         self.assertEqual(set(self.path.parent.iterdir()), {self.path, unrelated})
         self.assertEqual(reopened.recover(), state)
         with self.assertRaises(budget.Refused):
@@ -242,8 +242,14 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
             provider.home.mkdir()
             other = provider.home / "unrelated"
             other.write_text("keep")
-        state = self.ledger.recover()
-        self.assertEqual(state["sessions"][0]["cleanup"], "unknown")
+        for state in (self.ledger.snapshot(), self.ledger.recover()):
+            row, = state["sessions"]
+            self.assertEqual(row["cleanup"], "unknown")
+            self.assertEqual(row["effects"], "unknown")
+            self.assertEqual(row["home"], provider.home.name)
+            self.assertEqual((row["device"], row["inode"]), (owned.stat().st_dev, owned.stat().st_ino))
+            self.assertIn("identity", row["reason"])
+            self.assertIn("ownership", row["next_action"])
         self.assertEqual(state["stop"]["reason"], "cleanup")
         self.assertEqual(other.read_text(), "keep")
         self.assertTrue(owned.is_dir())

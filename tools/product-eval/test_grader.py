@@ -209,6 +209,13 @@ class Calibration(unittest.TestCase):
         self.assertEqual((self.out / "summary.json").stat().st_mode & 0o777, 0o400)
         self.assertEqual(cli(*args, "--review", path).returncode, 2)
         self.assertEqual(json.loads(cli("--recover", self.out).stdout), summary)
+        snapshot = self.out / "summary.json"
+        snapshot.chmod(0o600)
+        snapshot.write_bytes(b'{')
+        recovery = cli("--recover", self.out)
+        self.assertEqual(recovery.returncode, 2)
+        self.assertEqual(json.loads(recovery.stdout)["snapshot_gaps"], ["summary.json"])
+        self.assertEqual(snapshot.read_bytes(), b'{')
 
     @unittest.skipUnless(runner.default_daemon().is_file(), "requires the Linux fixture Daemon")
     def test_product_rescore_and_review_never_dispatch_and_grading_keeps_original(self):

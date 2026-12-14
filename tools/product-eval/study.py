@@ -152,17 +152,45 @@ class StudyRow:
             module.execute(packet, daemon, record, trial, endpoint=main, user_text=user_text)
 
 
-def _result(out, row, activation):
-    _, manifest, trial, score, events = runner.original_assessment(out / row["trial_id"])
+def _result(out, row, activation, study):
+    replayed = runner.replay(out / row["trial_id"])
+    _, _, manifest, trials, scores, events = replayed
     if (manifest["study_sha256"] != activation["study_sha256"] or manifest["planned"] != [row]
-            or manifest["inputs"]["daemon"] != activation["daemon_sha256"]):
+            or manifest["run_id"] != study["run_id"] or manifest["pins"] != study["cases"][row["case_id"]]["pins"]
+            or manifest["inputs"]["daemon"] != activation["daemon_sha256"]
+            or not study.get("runner_inputs", {}).items() <= manifest["inputs"].items()):
         raise ValueError("wrong study bundle")
+    if not trials and not scores:
+        return None, None, manifest, events
+    _, _, trial, score, _ = runner.require_original(replayed)
     return trial, score, manifest, events
+
+
+def _partial_events(key, stream, attempts):
+    """Without a final digest, bind metered events to the independent ledger."""
+    recorded = set()
+    for index, event in enumerate(stream):
+        if "attempt_id" not in event and event["kind"] != "attempt":
+            continue
+        name = event.get("attempt_id")
+        hold = attempts.get(name) if isinstance(name, str) else None
+        if not hold or hold["trial_id"] != key:
+            return stream[:index]
+        # Only the receipt must use the billing role. Memory observations use product roles.
+        if event["kind"] != "attempt":
+            continue
+        if (name in recorded or event.get("status") != hold["status"] or event.get("role") != hold["role"]
+                or hold["status"] == "settled" and (event.get("known_nanos") != hold["charge_nanos"]
+                    or evidence.digest(event.get("receipt")) != hold["receipt_sha256"])):
+            return stream[:index]
+        recorded.add(name)
+    return stream
 
 
 def _finalize(out, manifest, activation, state):
     trials, assessments, rows = [], [], []
     bundles, events = {}, {}
+    attempts = {a["attempt_id"]: a for a in state["attempts"]}
     for row in manifest["planned"]:
         key = row["trial_id"]
         result = dict(trial_id=key, status="undispatched", verdict=None)
@@ -170,15 +198,18 @@ def _finalize(out, manifest, activation, state):
             result.update(status="unavailable", reasons=reasons)
         elif (out / key).exists():
             try:
-                trial, score, bundles[key], events[key] = _result(out, row, activation)
-            except (KeyError, OSError, TypeError, ValueError):
-                result.update(status="incomplete")
-                if not (out / key / "report.json").exists() and (out / key / "manifest.json").exists():
-                    _, _, _, events[key] = evidence.read_run(out / key)
+                trial, score, bundle, events[key] = _result(out, row, activation, manifest)
+            except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
+                result.update(status="incomplete", evidence_gap="invalid trial bundle")
             else:
-                trials.append(trial)
-                assessments.append(score)
-                result.update(status=trial["status"], verdict=score["verdict"])
+                if trial is None:
+                    events[key] = _partial_events(key, events[key], attempts)
+                    result.update(status="incomplete", evidence_gap="missing or unreadable trial report")
+                else:
+                    bundles[key] = bundle
+                    trials.append(trial)
+                    assessments.append(score)
+                    result.update(status=trial["status"], verdict=score["verdict"])
         if "memory_policy" in row and key in events:
             matrix = manifest["profile"]["controls"]["memory"] == "notebook-matrix"
             result["memory"] = study_memory.observations(row, events[key], matrix)
@@ -214,11 +245,21 @@ def _finalize(out, manifest, activation, state):
                             and all(s["cleanup"] == "reclaimed" for s in state["sessions"]))
     receipts = [event["receipt"] for stream in events.values() for event in stream
                 if event["kind"] == "attempt" and event["status"] == "settled"]
-    if not (out / "study.json").exists():
+    snapshot = out / "study.json"
+    gaps = []
+    if snapshot.exists():
+        try:
+            prior = study_report.load_inputs(snapshot)
+            if prior["manifest"] != manifest or prior["summary"] != summary:
+                gaps.append(snapshot.name)
+        except (KeyError, OSError, TypeError, ValueError):
+            gaps.append(snapshot.name)
+            snapshot = out / "recovered-study.json"
+    if not snapshot.exists():
         study_report.save_inputs(out, manifest, trials, assessments, receipts, ledger=state, events=events,
-                                 trial_manifests=bundles, synthetic=True, summary=summary)
-    if not (out / "summary.json").exists():
-        evidence.save(out / "summary.json", summary)
+                                 trial_manifests=bundles, synthetic=True, summary=summary,
+                                 recovered=snapshot.name == "recovered-study.json")
+    evidence.publish_summary(out, summary, gaps=gaps)
     return summary
 
 
@@ -300,14 +341,15 @@ def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, dae
         context = StudyRow(manifest["run_id"], row, pins, request_sha256, inputs, daemon_sha256, ledger,
                            profile["controls"])
         runner.run(row["case_id"], pins["revision"], daemon, out / key, study_row=context)
-        trial, _, _, _ = _result(out, row, activation)
-        if trial["status"] != "completed" or trial["cleanup"] != "verified" or ledger.snapshot()["reserved_nanos"]:
+        trial, _, _, _ = _result(out, row, activation, manifest)
+        if (trial is None or trial["status"] != "completed" or trial["cleanup"] != "verified"
+                or ledger.snapshot()["reserved_nanos"]):
             ledger.cancel("evidence")
 
     def assess(row):
         if not (out / row["trial_id"] / "report.json").exists():
             return None
-        return _result(out, row, activation)[1]
+        return _result(out, row, activation, manifest)[1]
 
     try:
         if time.time() + profile["limits"]["seconds"] >= expires_at:

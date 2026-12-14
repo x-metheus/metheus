@@ -45,6 +45,10 @@ Each measured trial uses the collector's monotonic clock from the first product 
 
 Use Ctrl-C or [cancel through the shared ledger](cases.md#stop-and-inspect-a-controlled-study). Missing usage retains the reservation and stops subsequent work even when the committed product result passes. After a crash, use the original checkout and private run directory. Recovery closes dispatch, reconciles the ledger and reads flushed evidence without invoking the Daemon. Busy or uncertain resources need separate investigation. The first saved report remains immutable. Repeat recovery to check outstanding ownership or liabilities.
 
+Each private ledger session identifies its Home by name relative to the ledger, device and inode. Ordinary shutdown and recovery both record the verified Home effect. For a retained Home inspect `cleanup`, `reason` and `next_action` before any manual action. Removing a Home leaves possible charges and other unresolved effects in place.
+
+JSON snapshots are published only after a complete write and never replace prior evidence. Recovery preserves torn files. A missing or torn trial report permits replay of contiguous, newline-terminated events up to the first invalid record. The trial manifest must still match the frozen plan, run, executor and Daemon. A damaged or mismatched manifest leaves an explicit row gap. Receipts must agree with the ledger. An unreadable `study.json` leaves a separate digest-pinned `recovered-study.json` for offline review. Check `snapshot_gaps` for damaged or conflicting study and summary files. Recovery remains incomplete in these cases.
+
 A recorded session, attempt or flushed event confirms that a trial started even when its final report is missing. Such trials remain unfinalized and unjudged. The report keeps their known charges. `reconciliation.progress` distinguishes these from undispatched rows and gives the stop reason when available. `missing` and `missing_assessments` still list absent artifacts. A missing report alone proves neither execution nor cancellation.
 
 ```sh

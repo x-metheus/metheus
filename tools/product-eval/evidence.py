@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import threading
 import time
+from uuid import uuid4
 
 
 def private_output(path):
@@ -16,8 +17,49 @@ def private_output(path):
 
 
 def save(path, document):
-    with private_output(path) as output:
-        print(json.dumps(document, allow_nan=False), file=output)
+    """Publish a closed snapshot in one no-replace operation on the same filesystem."""
+    path = Path(path)
+    temporary = path.with_name(f".{uuid4().hex}.tmp")
+    output = private_output(temporary)
+    try:
+        with output:
+            print(json.dumps(document, allow_nan=False), file=output)
+            output.flush()
+            os.fsync(output.fileno())
+        if os.name == "nt":
+            temporary.rename(path)  # Windows rename refuses an existing destination.
+        else:
+            os.link(temporary, path)
+    finally:
+        if os.name == "nt" and temporary.exists():
+            temporary.chmod(0o600)
+        temporary.unlink(missing_ok=True)
+
+
+def snapshot_gap(summary, name):
+    """A missing match with prior evidence must never promote a successful recovery."""
+    summary["complete"] = False
+    summary.setdefault("snapshot_gaps", []).append(name)
+
+
+def publish_summary(directory, summary, *, gaps=()):
+    path = directory / "summary.json"
+    # A separate snapshot may be damaged even when this summary is intact.
+    original = digest(summary)
+    for name in gaps:
+        snapshot_gap(summary, name)
+    if not path.exists():
+        save(path, summary)
+        return
+    try:
+        prior = json.loads(path.read_bytes())
+        if digest(prior) in (original, digest(summary)):
+            return
+        if isinstance(prior, dict) and prior.get("failed") is True:
+            summary["failed"] = True
+    except (OSError, ValueError):
+        pass
+    snapshot_gap(summary, path.name)
 
 
 def check_output(directory):
@@ -52,28 +94,50 @@ def digest(value):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def _flushed_prefix(path, trial_id):
+    """Stop at the first bad line. Never stitch observations across a gap."""
+    events, offsets = [], {}
+    if not path.exists():
+        return events
+    with path.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                break
+            try:
+                event = json.loads(line)
+                if (not isinstance(event, dict) or type(event.get("seq")) is not int
+                        or event["seq"] != len(events) + 1 or not isinstance(event.get("kind"), str)
+                        or event.get("trial_id", trial_id) != trial_id):
+                    break
+                observer = event.get("observer", "collector")
+                if (offset := event.get("offset_ns")) is not None:
+                    if type(offset) is not int or offset < offsets.get(observer, 0):
+                        break
+                    offsets[observer] = offset
+                digest(event)  # Reject non-finite numbers before including the event in a snapshot.
+            except (TypeError, ValueError):
+                break
+            events.append(event)
+    return events
+
+
 def read_run(directory):
     """Read a single-trial bundle without executing any product or scorer code."""
+    return read_bundle(directory)[:4]
+
+
+def read_bundle(directory):
+    """Read the cached summary only from the same verified report as its rows."""
     manifest = json.loads((directory / "manifest.json").read_bytes())
     if type(manifest["version"]) is not int or manifest["version"] != 1:
         raise ValueError("unsupported manifest version")
     report_path = directory / "report.json"
-    if not report_path.exists():
-        # Interrupted after pinning. Only complete, flushed lines are observable.
-        # Keep a torn final write on disk and never synthesize a trial or verdict.
-        path = directory / "events.jsonl"
-        events = []
-        if path.exists():
-            with path.open("rb") as stream:
-                for line in stream:
-                    if not line.endswith(b"\n"):
-                        break
-                    event = json.loads(line)
-                    if event.get("seq") != len(events) + 1:
-                        raise ValueError("invalid partial observation sequence")
-                    events.append(event)
-        return manifest, [], [], events
-    report = json.loads(report_path.read_bytes())
+    try:
+        report = json.loads(report_path.read_bytes())
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+        # No final record. Keep the original bytes and never infer a verdict.
+        row, = manifest["planned"]
+        return manifest, [], [], _flushed_prefix(directory / "events.jsonl", row["trial_id"]), None
     if (type(report["version"]) is not int or report["version"] != 1
             or report["manifest_sha256"] != digest(manifest)):
         raise ValueError("unsupported report or manifest mismatch")
@@ -81,7 +145,7 @@ def read_run(directory):
     for trial in report["trials"]:
         if trial["manifest_sha256"] != report["manifest_sha256"] or trial["events_sha256"] != digest(events):
             raise ValueError("trial source mismatch")
-    return manifest, report["trials"], report["assessments"], events
+    return manifest, report["trials"], report["assessments"], events, report.get("summary")
 
 
 def classify_unavailable(summary, unavailable):

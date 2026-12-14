@@ -66,6 +66,8 @@ def _event_gaps(manifest, observed, judged, events):
             gaps[key] = {"unfinalized": True}
         elif observed[key].get("events_sha256") != evidence.digest(records):
             raise ValueError("events differ from saved trial")
+        elif "timing" in observed[key] or manifest.get("timed"):
+            timing.verify(observed[key], records, manifest)
     for key, trial in observed.items():
         sequences = {row["seq"] for row in events.get(key, [])}
         checks = judged.get(key, {}).get("checks", [])
@@ -105,7 +107,7 @@ def unfinished(rows, stop, ledger, events, observed):
 
 
 def build(manifest, trials, assessments, receipts=(), *, events=None, observations=None,
-          current=None, summary=None, interrupted=False, synthetic=False, trial_manifests=None, **options):
+          current=None, summary=None, interrupted=False, synthetic=False, trial_manifests=None, snapshot_gaps=(), **options):
     """Extend accounting.summarize without changing its full and matched populations."""
     observed = {t["trial_id"]: t for t in trials}
     judged = {a["trial_id"]: a for a in assessments}
@@ -131,13 +133,16 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
         samples[key] = {"planned": row, "trial": observed.get(key), "assessment": judged.get(key),
                         "manifest": (trial_manifests or {}).get(key), "events": events.get(key)}
     report["samples"] = samples
+    runs = manifest.get("scheduled_runs")
+    partial = {key: timing.measure(stream, scheduled_runs=runs) for key, stream in events.items()
+               if key not in observed}
     for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
         for arm in population.values():
             for group in [arm, *arm["by_language"].values()]:
                 ids = group["trial_ids"]
                 group["timing"] = timing.summarize([observed[k] for k in ids if k in observed],
                                                    [judged[k] for k in ids if k in judged], planned=len(ids),
-                                                   scheduled_runs=manifest.get("scheduled_runs"))
+                                                   scheduled_runs=runs, partial=[partial[k] for k in ids if k in partial])
     status = report["reconciliation"]
     complete, failed = _summary_flags(manifest, summary)
     profile = manifest.get("profile", manifest)
@@ -151,48 +156,71 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
                   source_summary=summary, interrupted=interrupted,
                   complete=status["complete"] and not interrupted and complete,
                   failed=status["failed"] or failed)
+    for name in snapshot_gaps:
+        evidence.snapshot_gap(report, name)
     _interpret(report)
     return report
 
 
-def save_inputs(run, manifest, trials, assessments, receipts=(), **options):
+def save_inputs(run, manifest, trials, assessments, receipts=(), *, recovered=False, **options):
     """Save one final, private snapshot in an existing study directory for offline review."""
     evidence.check_output(run)
     inputs = dict(manifest=manifest, trials=trials, assessments=assessments, receipts=list(receipts), **options)
-    evidence.save(run / "study.json", {"version": 1, "inputs": inputs, "inputs_sha256": evidence.digest(inputs)})
+    path = run / ("recovered-study.json" if recovered else "study.json")
+    evidence.save(path, {"version": 1, "inputs": inputs, "inputs_sha256": evidence.digest(inputs)})
+
+
+def load_inputs(path):
+    saved = json.loads(path.read_bytes())
+    inputs = saved["inputs"]
+    if (type(saved["version"]) is not int or saved["version"] != 1
+            or saved["inputs_sha256"] != evidence.digest(inputs)):
+        raise ValueError("invalid study version or input digest")
+    return inputs
 
 
 def read(run):
     """Read saved evidence. Inspect also replays its mechanical integrity checks offline."""
+    gaps = []
     if (run / "study.json").exists():
-        saved = json.loads((run / "study.json").read_bytes())
-        inputs = saved["inputs"]
-        if (type(saved["version"]) is not int or saved["version"] != 1
-                or saved["inputs_sha256"] != evidence.digest(inputs)):
-            raise ValueError("invalid study version or input digest")
+        try:
+            inputs = load_inputs(run / "study.json")
+        except (KeyError, OSError, TypeError, ValueError):
+            if not (run / "recovered-study.json").exists():
+                raise
+            inputs = load_inputs(run / "recovered-study.json")
+            activation = json.loads((run / "activation.json").read_bytes())
+            plan.frozen_digest(inputs["manifest"], expected_sha256=activation["study_sha256"])
+            gaps.append("study.json")
     elif (run / "plan.json").exists():
         import inspect_adapter
         inputs = inspect_adapter.read_inputs(run)
     else:
-        manifest, trials, assessments, events = evidence.read_run(run)
+        manifest, trials, assessments, events, summary = evidence.read_bundle(run)
         row, = manifest["planned"]
-        source = run / "report.json"
         inputs = {"manifest": manifest, "trials": trials, "assessments": assessments,
                   "events": {row["trial_id"]: events} if trials or events else {},
-                  "summary": json.loads(source.read_bytes()).get("summary") if source.exists() else None}
+                  "summary": summary}
     if (run / "interrupted.json").exists():
         inputs["interrupted"] = True
     source = run / "summary.json"
     if source.exists():
-        saved = json.loads(source.read_bytes())
-        complete, failed = _summary_flags(inputs["manifest"], saved)
-        if inputs.get("summary") is None:
-            inputs["summary"] = saved
-        elif inputs["summary"] != saved:
-            prior = inputs["summary"]
-            inputs["summary"] = dict(prior, saved_summary=saved, complete=complete and prior["complete"],
-                                     failed=failed or prior["failed"])
-    return build(**inputs)
+        try:
+            saved = json.loads(source.read_bytes())
+            if not isinstance(saved, dict):
+                raise ValueError("invalid run summary")
+            complete, failed = _summary_flags(inputs["manifest"], saved)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            gaps.append(source.name)
+        else:
+            if inputs.get("summary") is None:
+                inputs["summary"] = saved
+            elif inputs["summary"] != saved:
+                prior = inputs["summary"]
+                inputs["summary"] = dict(prior, saved_summary=saved, complete=complete and prior["complete"],
+                                         failed=failed or prior["failed"])
+                gaps.append(source.name)
+    return build(**inputs, snapshot_gaps=gaps)
 
 
 def preview_export(run, *, measured_on):
