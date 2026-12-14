@@ -64,6 +64,22 @@ def observation_snapshot(root, bot):
                      sources=dict(Counter(api.SOURCE.findall(text)))) for after, through, active, text in rows]
 
 
+def staged_reflection(root, bot, timeout=0):
+    """Read a candidate in this disposable Bot before it replaces active Observations."""
+    uri = (root / "metheus.sqlite3").as_uri() + "?mode=ro"
+    deadline = time.monotonic() + timeout
+    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
+        while True:
+            row = db.execute("SELECT through_id, text FROM memory_staged_reflections WHERE bot_id = ?",
+                             (UUID(bot).bytes,)).fetchone()
+            if row:
+                return dict(through=row[0], text_sha256=digest(row[1]),
+                            sources=dict(Counter(memory_fixture().SOURCE.findall(row[1]))))
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.01)
+
+
 def wait_prepared(root, bot, timeout=5):
     deadline = time.monotonic() + timeout
     while True:

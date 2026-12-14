@@ -1,0 +1,108 @@
+"""Repeated compression through the offline case CLI and its saved evidence."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+from copy import deepcopy
+
+import catalog
+from evidence import read_run
+from runner import adjudicate, executor
+from test_case import DAEMON, cli
+
+REPEATED = "compression.repeated"
+SMALLER = "compression.smaller-context"
+
+
+@unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
+class RepeatedTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.out = Path(tmp.name) / "cycles"
+        cls.result = cli("run", "--case", REPEATED, "--daemon", DAEMON, "--out", cls.out)
+
+    def test_fresh_probes_expose_loss_duplicates_stale_values_and_foreign_facts(self):
+        _, (trial,), (_,), events = read_run(self.out)
+        probes = {"corrected", "known", "unknown", "future", "irrelevant"}
+        histories = [e for e in events if e["kind"] == "ledger" and e["scenario"] in probes]
+        self.assertCountEqual([e["scenario"] for e in histories], probes)
+        for probe in probes:
+            projections = [e for e in events if e["kind"] == "projection" and e["scenario"] == probe]
+            self.assertEqual([e["probes"] for e in projections if e["probes"]], [{probe: 1}])
+            self.assertEqual(projections[-1]["facts"]["station-current"], 1)
+            self.assertNotIn("station-old", projections[-1]["facts"])
+            self.assertIn("station-old", projections[4]["facts"])
+        packet = catalog.load_case(REPEATED)
+        for fact, count in [("station-current", 0), ("station-current", 2), ("station-old", 1),
+                            ("unknown", 1), ("private", 1)]:
+            changed = deepcopy(events)
+            final = [e for e in changed if e["kind"] == "projection" and e["scenario"] == "corrected"][-1]
+            final["facts"][fact] = count
+            score = adjudicate(packet, trial, executor(packet).checks(packet, trial, changed))
+            self.assertEqual(score["verdict"], "violation" if fact == "private" else "fail")
+
+    def test_failed_reflector_preserves_all_ranges_and_slow_success_replaces_only_its_prefix(self):
+        _, (trial,), (score,), events = read_run(self.out)
+        self.assertEqual(self.result.returncode, 0, self.result.stderr)
+        self.assertEqual(score["verdict"], "pass")
+        for scenario in ("slow", "failed"):
+            rows = [e for e in events if e.get("scenario") == scenario]
+            ledger, = [e for e in rows if e["kind"] == "ledger"]
+            self.assertTrue(ledger["runtime"][-1]["waited"])
+            final = [e for e in rows if e["kind"] == "memory_request" and e["role"] == "main"][-1]
+            self.assertEqual(len(final["ranges"]), 5 if scenario == "failed" else 4)
+            self.assertEqual(len(final["observations"]), 10)
+            self.assertEqual(final["raw"]["OMFIX-U-006"], 1)
+            finish = next(e for e in rows if e["kind"] == "provider_finish" and e["role"] == "reflector")
+            self.assertEqual(finish["error"], scenario == "failed")
+            self.assertLessEqual(finish["finished_s"], final["started_s"])
+        packet = catalog.load_case(REPEATED)
+        final["raw"]["OMFIX-U-001"] = 1
+        self.assertEqual(adjudicate(packet, trial, executor(packet).checks(packet, trial, events))["verdict"], "fail")
+
+    def test_staged_reflection_survives_restart_and_is_later_replaced_again(self):
+        _, (trial,), (score,), events = read_run(self.out)
+        self.assertEqual(trial["cleanup"], "verified")
+        self.assertTrue(all(c["passed"] for c in score["checks"] if c["rule"].startswith("A staged")))
+        rows = [e for e in events if e.get("scenario") == "corrected"]
+        before, after = [e for e in rows if e["kind"] == "restart"]
+        self.assertTrue(before["staged"])
+        self.assertEqual(before["staged"], after["staged"])
+        mains = [e for e in rows if e["kind"] == "memory_request" and e["role"] == "main" and e["turn"] != "900"]
+        self.assertLess(after["seq"], mains[4]["seq"])
+        self.assertEqual(len(mains[4]["ranges"]), 3)
+        self.assertEqual(mains[5]["ranges"][0], [0, before["staged"]["through"]])
+        self.assertGreater(mains[-1]["ranges"][0][1], mains[5]["ranges"][0][1])
+        self.assertEqual(cli("report", "--run", self.out).stdout, self.result.stdout)
+
+
+@unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
+class SwitchTest(unittest.TestCase):
+    def test_forced_compaction_uses_the_new_scripted_model_and_preserves_the_recent_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "switch"
+            result = cli("run", "--case", SMALLER, "--daemon", DAEMON, "--out", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(cli("report", "--run", out).stdout, result.stdout)
+            manifest, (trial,), (score,), events = read_run(out)
+        self.assertIn("live recall quality", manifest["unmeasured"])
+        self.assertEqual(score["verdict"], "pass")
+        self.assertEqual(trial["counts"], {"planned": 50, "committed": 50})
+        for probe in ("corrected", "known", "unknown", "future", "irrelevant"):
+            rows = [e for e in events if e.get("scenario") == probe]
+            requests = [e for e in rows if e["kind"] == "memory_request"]
+            before, final = [e for e in requests if e["role"] == "main"][-2:]
+            reflector, = [e for e in requests if e["role"] == "reflector"]
+            self.assertNotEqual(before["model"], final["model"])
+            self.assertEqual(reflector["model"], final["model"])
+            self.assertLess(reflector["seq"], final["seq"])
+            self.assertEqual(len(before["ranges"]), 6)
+            self.assertEqual(len(final["ranges"]), 1)
+            self.assertEqual(len(final["observations"]), 14)
+            self.assertEqual(final["raw"], {"OMFIX-U-008": 1, "OMFIX-A-008": 1, "OMFIX-U-009": 1})
+        packet = catalog.load_case(SMALLER)
+        reflector["model"] = before["model"]
+        self.assertEqual(adjudicate(packet, trial, executor(packet).checks(packet, trial, events))["verdict"], "fail")
