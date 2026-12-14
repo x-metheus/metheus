@@ -1,6 +1,6 @@
 # Metheus product behavior evaluations and on-demand model studies
 
-Implementation handoff for the [decision map](https://github.com/x-metheus/metheus/issues/454). Source baseline `1d0f0c891c3107859eaa0f05b90193a8e1317980`. The first ten decisions are recorded on the map. The five linked sections and their supporting acceptance criteria remain under joint owner review. Check each linked issue for the current decision before implementation. The proposed commands, files and checks do not yet exist. This document grants no access to models, personal data, accounts or paid services.
+Implementation handoff for the [decision map](https://github.com/x-metheus/metheus/issues/454). Source baseline `1d0f0c891c3107859eaa0f05b90193a8e1317980`. **Approved design.** The owner accepted the [reviewed specification](https://github.com/x-metheus/metheus/blob/6f0646d81c224005670884bb473507c13cdc075e/docs/specs/product-behavior-evaluations.md), including the five final decisions and the report prototype. See [feasibility and first delivery](#feasibility-and-first-delivery) for tested paths and remaining dependencies. The 36 cases are an inventory. The proposed runner, commands and new checks remain implementation work. Approval grants no access to models, personal data, accounts or paid services.
 
 ## Product contract
 
@@ -156,7 +156,7 @@ Keep the production policy as the control. Record advertised input limit `L`, wi
 | E = 150,000, defaults | 60,000 | 16,000 | 12,000 | 12,000 |
 | E = 150,000, only raw explicitly 60,000 | 60,000 | 12,000 | 12,000 | 12,000 |
 
-An offline boundary fixture can use W=200,000, O=4,096 and L=158,191 or 158,192. Verify E at runtime. Test one above the boundary as well. Respect raw and reflection clamps at 75% and 50% of effective input, minimum one, and batch and tail capped by raw. Explicitly pin all unaffected values when changing one. Run the boundary with defaults and again with identical explicit thresholds on both sides to separate the policy jump from capacity. Do not advertise fictitious limits to a real service.
+The offline boundary fixture uses W=200,000, O=4,096 and L=158,191, 158,192 and 158,193. The current logs expose the selected thresholds and remaining history budget. Label E as derived from the pinned formula until a test observation at the policy input verifies it directly. Never substitute the remaining history budget for E. Respect raw and reflection clamps at 75% and 50% of effective input, minimum one, and batch and tail capped by raw. Explicitly pin all unaffected values when changing one. Run the boundary with defaults and again with identical explicit thresholds on both sides to separate the policy jump from capacity. Do not advertise fictitious limits to a real service.
 
 | Contrast | Control and observations |
 | --- | --- |
@@ -220,6 +220,63 @@ For an offline acceptance fixture, compare 30/36 Core passes with a later 30/36 
 **Reuse and expiry.** Preserve historical truth indefinitely subject to authorized retention. A prior result may be cited with date and scope when input signatures, evidence, model identity, capability and sampling protocol remain compatible. Explicitly label reused history. It cannot establish current availability, billing or contemporaneous paired performance. Reprice complete evidence separately when only the tariff changed. Rescore sufficient evidence when only the rubric changed. A changed snapshot, ambiguous alias, altered product, incompatible case, missing evidence or expired study-specific freshness window invalidates affected current claims. Mark them historical, stale or incomparable with reasons. Require an explicitly requested fresh run for a current claim. No silent reruns or universal expiry interval.
 
 **Disclosure.** Default to private local review. Export only reviewed, authorized aggregates with dates, methodology, sample counts, qualifications and safe labels. Suppress identifying small slices and examples by default. Exclude raw events, private cases, transcripts, secrets, endpoints, paths, personal settings and revealing hashes from the public view. Explicitly preview any proposed export. Sharing requires separate permission. A profile has no live credentials and cannot trigger experiments.
+
+## Feasibility and first delivery
+
+Start with one repeatable offline path before expanding the catalog. Use `small-text` as a runner fixture, outside the 36 Core IDs. From a clean checkout, pin one manifest row, start the isolated Daemon, capture request and state evidence, verify the expected turns and produce a replayable assessment. Repeat with a deliberately tiny **wire check** limit. The second run must expose the same kind of failure on replay without another model call. Drop one planned row and require an incomplete report. A successful process exit alone cannot satisfy this milestone. Then exercise an interim reply followed by a terminal question, plus a targeted cancellation, before claiming general multi-turn support. Catalog work can proceed in parallel. Count a case as covered only when its required assertions have evidence.
+
+### Evidence at the source baseline
+
+- The [offline runner](../../tools/memory-eval/evaluate.py#L507-L635) completed seven independent, 20-turn `small-text` workloads with a real Daemon and loopback scripted Responses. All 140 measured turns passed the runner's mechanical checks. Setup and background requests have separate counts. All seven `scores` arrays were empty by design because [probe scoring is live-only](../../tools/memory-eval/evaluate.py#L577-L591). Check the declared offline assertions, turn IDs, requests and issues. Missing required live judgments remain unmeasured.
+- With the three advertised input limits above, logged raw/batch/tail thresholds were `16000/3200/3200`, `60000/16000/12000` and `60000/16000/12000`. Explicit `16000/3200/3200` held at all three limits. Setting only raw to `60000` at the middle limit produced `60000/12000/12000`. Reflection stayed at `12000`. The [two policy tests](../../crates/agent/src/agent/memory/context.rs#L608-L652) passed. This checks policy selection, without establishing a quality gain.
+- Five existing Daemon integration tests passed for interim-to-question settlement, targeted cancellation, preference precedence in assembled context, Observation activation and Reflection after restart. These tests have privileged fixture observations. Reproduce each required observation in the runner before marking that behavior covered. The current [first-commit reader](../../tools/memory-eval/evaluate.py#L474-L491) cannot establish general task completion.
+- A disposable Inspect AI `0.3.297` adapter ran two fresh `small-text` samples through the existing CLI with `mockllm/model`, a custom Solver and a deterministic Scorer. Both samples completed. The normal limit produced zero issues and the one-token limit produced 20. Inspect reported a successful run with one failing score. The sample IDs, assessments and issues decide acceptance. This exercise did not test live Providers or a production adapter.
+- A synthetic SQLite experiment serialized reservations with `BEGIN IMMEDIATE`. With 10 illustrative units and two workers each requesting 7, only one obtained capacity. An observer reserved 3 and settled 2 once despite a duplicate receipt. A separate process reserved the remaining unit, committed and exited abruptly. Reopening the ledger showed 2 settled and 8 held, and refused another unit. This demonstrates local coordination only. It leaves transport enforcement and the full [fault suite](#budget-acceptance-with-a-simulated-provider) to implementation.
+
+### Implementation dependencies and fallback behavior
+
+| Capability | First implementation and proof required | If proof is missing |
+| --- | --- | --- |
+| Comparable runs and cancellation | Pin paired cells before dispatch. Reconcile each sample with durable history and independent effects. Reuse the existing control, receipt and question tests. | Report partial coverage, unknown effects or an unresolved goal. Do not drop a confirmed violation. |
+| Accounting and authorization | First support a single metered test endpoint. Extend the [loopback Provider pattern](../../tools/memory-eval/evaluate.py#L232-L241) so every upstream attempt requires a reservation. Keep credentials in the authorized forwarding component. Restrict egress and verify independent upstream counts for main, worker, retry, tool and grading paths. The [current fixture relay](../../tools/memory-eval/evaluate.py#L166-L182) filters tools, can force a tool and disables streaming. It has no shared admission check. For product studies, test that the metering boundary preserves actual tool choice, request semantics and streaming against a controlled direct endpoint before claiming fidelity. | For a capped study refuse any unbounded or bypassable path **before dispatch**. For an already sent request with missing usage keep the reservation and report known amounts separately. A ledger cannot enforce a Provider invoice. |
+| Context, memory and latency | Start with existing threshold logs. Add narrowly scoped sanitized test observations for actual policy input, request inclusion, worker transitions and client receipt if required. Run only controls that the product can independently vary. | Label a missing control unavailable. Keep client latency, activation or causal attribution unknown when only a server event, waited flag or local estimate exists. |
+| Development workflow | Run the offline path locally first. Add the new directory to the [workflow trigger](../../.github/workflows/checks.yml#L4-L18), test the [existing job selector](../../.github/workflows/checks.yml#L85-L92) and ensure a Daemon job actually builds and runs for an evaluation-only diff. Integrate with [verification](../../tools/verify-daemon/verify.py#L146-L173) only after a clean positive and a deliberately failing sample are distinguished. | The current Python jobs verify their existing tools. They grant no new case coverage. Keep the new check unclaimed until it selects and executes the required rows. |
+| Report and profiles | Derive standalone and matched summaries from saved rows. Replay the [prototype fixtures](#study-report-and-model-profiles) and test the missing-outcome, missing-usage and drift paths against the saved reports. | Withhold unsupported cost, comparison or trend claims. The interactive HTML uses synthetic data and has no historical store. |
+
+### Reproduce the offline threshold check
+
+Run from the repository root against the source baseline with a local build. This Linux example uses existing commands with the locked Cargo dependencies cached and the default worktree-local `target/`. It needs no Inspect installation or model access. The temporary directory holds disposable reports only for the duration of the check.
+
+```bash
+set -eu
+cargo build --locked --offline -p metheus-agent-daemon
+python3 -B - <<'PY'
+import json, pathlib, subprocess, sys, tempfile
+
+revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+small = (16000, 3200, 3200, 12000)
+fields = ('message_tokens', 'batch_tokens', 'retain_tokens', 'reflection_tokens')
+fixed = [arg for key, value in zip(fields, small) for arg in ('--' + key.replace('_', '-'), str(value))]
+with tempfile.TemporaryDirectory() as folder:
+    for limit in (158191, 158192, 158193):
+        default = small if limit < 158192 else (60000, 16000, 12000, 12000)
+        cases = [([], default), (fixed, small)]
+        if limit == 158192:
+            cases.append((['--message-tokens', '60000'], (60000, 12000, 12000, 12000)))
+        for index, (flags, expected) in enumerate(cases):
+            path = pathlib.Path(folder) / f'{limit}-{index}.json'
+            subprocess.run([sys.executable, '-B', 'tools/memory-eval/evaluate.py', 'run',
+                '--mode', 'offline', '--daemon', 'target/debug/metheus-agent-daemon',
+                '--revision', revision, '--out', str(path), '--case', 'small-text',
+                '--context-window', '200000', '--max-output-tokens', '4096',
+                '--max-input-tokens', str(limit), *flags], check=True)
+            row, = json.loads(path.read_text())['runs']
+            seen = {tuple(r[key] for key in fields) for r in row['summary']['effective_thresholds']}
+            if seen != {expected} or len(row['turns']) != 20 or row['issues'] or not row['calls']:
+                raise SystemExit(f'Unexpected offline result for {limit}, {flags}')
+            print(limit, index, expected)
+PY
+```
 
 ## Delivery order and acceptance
 
