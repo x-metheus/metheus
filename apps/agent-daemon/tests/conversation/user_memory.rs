@@ -379,6 +379,16 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ("My preferred language is English (U.S.).", "English (U.S.)"),
         ("Set my reply language to es-419.", "es-419"),
         ("Always respond in en-IN.", "en-IN"),
+        ("My preferred language is English (IN).", "English (IN)"),
+        (
+            "My preferred language is en-IN-u-nu-latn.",
+            "en-IN-u-nu-latn",
+        ),
+        ("Please respond in English (IN) by default.", "English (IN)"),
+        (
+            "Please respond in Brazilian Portuguese by default.",
+            "Brazilian Portuguese",
+        ),
         (
             "Change my reply language to Spanish (Latin America).",
             "Spanish (Latin America)",
@@ -439,6 +449,34 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
     chat_reply(continued, &mut stream, "Saved.").await;
 
     for (text, value) in [
+        (
+            "Please reply in English (Mon-Fri) by default.",
+            "English (Mon-Fri)",
+        ),
+        ("Please reply in English (Dec) by default.", "English (Dec)"),
+        ("Set my reply language to French (24h).", "French (24h)"),
+        ("Set my reply language to French(24h).", "French(24h)"),
+        (
+            "Always reply in French (after work).",
+            "French (after work)",
+        ),
+        (
+            "Always reply in French for this Bot.",
+            "French for this Bot",
+        ),
+        ("Always reply in English (Mon-Fri).", "English (Mon-Fri)"),
+        (
+            "Please respond in French (Work Hours) by default.",
+            "French (Work Hours)",
+        ),
+        (
+            "Please respond in French (Christmas) by default.",
+            "French (Christmas)",
+        ),
+        (
+            "From now on, remember to respond in German At School.",
+            "German At School",
+        ),
         (
             "Please respond in French (July) by default.",
             "French (July)",
