@@ -109,7 +109,8 @@ function Trend({ points, unit, format }: { points: Point[]; unit: string; format
   const { marks, reveal = 100, fade } = useChartMotion(points, plot?.marks ?? []);
   if (!plot) return null;
   const { high, low } = plot;
-  const selected = marks.find(mark => mark.index === hovered);
+  // Read out only what the draw-in has already revealed.
+  const selected = marks.find(mark => mark.index === hovered && mark.x <= reveal);
   function hover(event: PointerEvent<SVGSVGElement>) {
     const { left, width } = event.currentTarget.getBoundingClientRect();
     setHovered(nearest(marks, points.length, event.clientX - left, width)?.index);

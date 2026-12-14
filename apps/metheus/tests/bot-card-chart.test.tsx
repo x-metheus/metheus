@@ -118,8 +118,16 @@ test("Full draws through each run, moves shared points and completes crossfades"
       expect(dots().length).toBeGreaterThan(1);
       expect(dots().length).toBeLessThan(4);
       expect(container.querySelectorAll("g line")).toHaveLength(1);
+      // Hovering the undrawn end shows no readout until the line reaches it.
+      const plot = container.querySelector("svg")!;
+      plot.getBoundingClientRect = () => new window.DOMRect(0, 0, 100, 80);
+      const readout = () => container.querySelector("[data-chart-readout]")?.textContent;
+      await act(async () => { plot.dispatchEvent(new window.PointerEvent("pointermove", { bubbles: true, clientX: 100 })); });
+      expect(readout()).toBeUndefined();
       await frame(1);
       expect(dots()).toHaveLength(4);
+      expect(readout()).toContain("E · 5 min");
+      await act(async () => { plot.dispatchEvent(new window.PointerEvent("pointerleave", { bubbles: true })); });
       const revised = series.map(point => point.label === "B" ? { ...point, value: 10 } : point);
       await render(revised, 2);
       await frame(1.2);
