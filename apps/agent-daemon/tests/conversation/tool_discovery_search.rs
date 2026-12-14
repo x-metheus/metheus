@@ -329,13 +329,6 @@ async fn cancelling_and_disposing_a_bot_leaves_other_agents_independent() {
     let call = provider.next().await;
     let (call, _) = search(&mut provider, call, "load", json!({"query":"web_search"})).await;
     let pending = web_choices(&mut provider, call, "before_cancel", "web_search").await;
-    pending
-        .chunk(
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":"late","type":"function",
-        "function":{"name":"tool_search","arguments":"{\"query\":\"web_fetch\"}"}}]}),
-            None,
-        )
-        .await;
 
     let mut check_new_bot = async |label: &str| {
         let other = daemon.create(&client).await;
@@ -355,7 +348,7 @@ async fn cancelling_and_disposing_a_bot_leaves_other_agents_independent() {
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
-    timeout(DEADLINE, pending.frames.closed())
+    timeout(DEADLINE, pending.response.closed())
         .await
         .expect("cancelled search stream");
     assert!(stream.next().await.is_none());

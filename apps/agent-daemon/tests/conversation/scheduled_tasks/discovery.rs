@@ -307,18 +307,11 @@ async fn tool_discovery_keeps_direct_dispatch_and_discards_an_interrupted_lookup
     );
     let (pending, result) = search(&mut provider, loaded, "repeat", json!({"query":TOOL})).await;
     assert_eq!(result["status"], "already_loaded");
-    pending
-        .chunk(
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":"late","type":"function",
-        "function":{"name":"tool_search","arguments":"{\"query\":\"scheduled_tasks\"}"}}]}),
-            None,
-        )
-        .await;
     daemon.stop().await;
     let daemon = Daemon::start(&db, &provider).await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Hello again.").await);
     let next = provider.next().await;
-    timeout(DEADLINE, pending.frames.closed())
+    timeout(DEADLINE, pending.response.closed())
         .await
         .expect("old model stream closed");
     assert_discovery_offer(&next);

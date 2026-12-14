@@ -158,7 +158,6 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
     let call = provider.next().await;
     assert!(super::host_tools::latest_result(&call).contains("not written"));
     call.text("Signups grew by 15.").await;
-    call.finish().await;
     let reply = plain.until("committed").await;
     assert_eq!(reply["text"], "Signups grew by 15.");
     assert!(reply["cards"].is_null());
@@ -218,7 +217,6 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
     super::bot_cards::expect_tool_result(&call, "duty", "Duties require");
     let mut events = daemon.events(&client, id, 0).await;
     call.text("Table preview selected.").await;
-    call.finish().await;
     while events.until("item").await["message"]["text"] != "Table preview selected." {}
     let mut followup = ReplyStream::new(
         daemon
@@ -536,7 +534,6 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
                 "Continue with a plain message."
             );
             call.text("I will preview the draft.").await;
-            call.finish().await;
             plain
         } else {
             // Admit a plain message before the answer while its model call is still open.
@@ -569,7 +566,6 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
         }
         let call = provider.next().await;
         call.text("Understood.").await;
-        call.finish().await;
         assert_eq!(
             event(&mut ReplyStream::new(plain), "committed").await["text"],
             "Understood."
@@ -791,7 +787,47 @@ async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_pa
             .any(|item| item["message"]["cardResponse"] == *response)
     );
     call.text("Saved.").await;
-    call.finish().await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_interim_reply_precedes_the_whole_final_reply_with_question_and_card() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut live = daemon.events(&client, id, 0).await;
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "Deploy and preview.").await);
+    provider
+        .next()
+        .await
+        .text_and_tools(
+            "I checked the build.",
+            &[
+                ("deploy", "show_card", super::bot_cards::decisions()),
+                ("preview", "ask_question", question()),
+            ],
+        )
+        .await;
+    let interim = reply.expect("committed").await;
+    assert_eq!(interim["interim"], true);
+    assert_eq!(interim["text"], "I checked the build.");
+    assert!(interim.get("cards").is_none());
+    assert_eq!(live.until("committed").await, interim);
+    let final_call = provider.next().await;
+    assert_eq!(daemon.snapshot(&client, id).await["provisional"], json!([]));
+    final_call.text("Ready for your decisions.").await;
+    let committed = reply.expect("committed").await;
+    assert_eq!(committed["turnId"], interim["turnId"]);
+    assert_eq!(committed["text"], "Ready for your decisions.");
+    assert_eq!(committed["cards"].as_array().unwrap().len(), 2);
+    assert!(committed["cards"][0]["messages"].is_array());
+    assert_eq!(committed["cards"][1]["question"]["prompt"], PROMPT);
+    assert_eq!(live.until("committed").await, committed);
+    assert!(reply.next().await.is_none());
     daemon.stop().await;
 }
 
@@ -865,7 +901,6 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
             StatusCode::CONFLICT
         );
         active.text("Working.").await;
-        active.finish().await;
         let second = provider.next().await;
         let delivered = |call: &ProviderCall| {
             serde_json::from_str::<Value>(call.last_message()["content"].as_str().unwrap()).unwrap()
@@ -878,7 +913,6 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
             receipt
         );
         second.text("Ready.").await;
-        second.finish().await;
         let polling = provider.next().await;
         assert_eq!(delivered(&polling), receipt["cardResponse"]);
         let again = accepted(
@@ -919,11 +953,9 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
         assert_eq!(answers, [deployment, &receipt, &again]);
         assert!(answers.iter().all(|message| message["role"] == "user"));
         polling.text("Checked.").await;
-        polling.finish().await;
         let next = provider.next().await;
         assert_eq!(delivered(&next), again["cardResponse"]);
         next.text("Done.").await;
-        next.finish().await;
     }
     daemon.stop().await;
 }
@@ -958,7 +990,6 @@ async fn free_text_skips_blocking_decisions_and_preserves_optional_actions_after
     let mut next = ReplyStream::new(daemon.send(&client, id, "Move on.").await);
     let call = provider.next().await;
     call.text("OK").await;
-    call.finish().await;
     event(&mut next, "committed").await;
     daemon.stop().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -1072,7 +1103,6 @@ async fn settled_records_cannot_be_rekeyed_by_a_current_table_or_list_patch() {
         .await;
         let call = provider.next().await;
         call.text("Retried Beta.").await;
-        call.finish().await;
         let patch = |update: Value| json!({"card_id":card,"base_revision":1,"summary":"Rekeyed","updates":[update]});
         let mut root = builds["components"][0].clone();
         root["properties"]["rowKey"] = json!("job");
@@ -1183,8 +1213,7 @@ async fn stale_array_write_requires_the_same_record_even_when_the_value_matches(
     assert_eq!(rows[1]["id"], "c");
     assert_eq!(rows[1]["status"], "failed");
     call.text("The list moved.").await;
-    call.finish().await;
-    reply.expect("fragment").await;
+
     reply.expect("committed").await;
     daemon.stop().await;
 }
@@ -1246,7 +1275,6 @@ async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_res
     let call = provider.next().await;
     assert_delivered(&call, &receipt);
     call.text("Retried Beta").await;
-    call.finish().await;
     refresh_builds(
         &daemon,
         &mut provider,
@@ -1341,7 +1369,6 @@ async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_r
         let call = provider.next().await;
         assert_delivered(&call, &old);
         call.text("Retried Beta.").await;
-        call.finish().await;
         let mut reply = ReplyStream::new(daemon.send(&client, id, "Change retry policy").await);
         provider.next().await.tools(&[("policy", "show_card", json!({
             "card_id": committed["cards"][0]["id"], "base_revision":1, "summary":"Updated policy",
@@ -1377,8 +1404,7 @@ async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_r
                 assert_eq!(beta["response"], old["cardResponse"]);
             }
             call.text("Policy checked.").await;
-            call.finish().await;
-            recall.expect("fragment").await;
+
             recall.expect("committed").await;
         }
         if after == "single_use_per_item" {
@@ -1397,7 +1423,6 @@ async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_r
         let call = provider.next().await;
         assert_delivered(&call, &new);
         call.text("Done.").await;
-        call.finish().await;
         assert_eq!(accepted(submit(&desktop, &first).await.unwrap()).await, old);
         assert_eq!(
             submit(&desktop, &retry_build(&committed, 2))
@@ -1456,7 +1481,6 @@ async fn a_repeatable_build_becomes_settled_when_refreshed_as_single_use_per_ite
     let call = provider.next().await;
     assert_delivered(&call, &receipt);
     call.text("Retried Beta.").await;
-    call.finish().await;
 
     let mut refresh = ReplyStream::new(
         daemon
@@ -1771,7 +1795,6 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
             );
             assert!(!workspace.join("retargeted.txt").exists());
             refused.text("Beta is no longer available.").await;
-            refused.finish().await;
         } else {
             tool(resumed, 2, "shell", operation).await;
             let pending = loop {
@@ -1796,7 +1819,6 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
                 .unwrap();
             let done = provider.next().await;
             done.text("Already retried.").await;
-            done.finish().await;
         }
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "seedx");
         daemon.stop().await;
@@ -1897,7 +1919,6 @@ async fn keyed_build_decisions_settle_independently_across_devices() {
             1
         );
         active.text("Retried B.").await;
-        active.finish().await;
         if skip {
             let _free_text = daemon.send(&client, id, "Move on.").await;
             let call = provider.next().await;
@@ -1905,7 +1926,6 @@ async fn keyed_build_decisions_settle_independently_across_devices() {
             assert_eq!(item["cardStates"][0]["outcome"], "skipped");
             assert_eq!(item["cardStates"][2]["outcome"], "skipped");
             call.text("Done.").await;
-            call.finish().await;
         } else {
             for key in ["c", "a"] {
                 let receipt = accepted(
@@ -1921,7 +1941,6 @@ async fn keyed_build_decisions_settle_independently_across_devices() {
                     receipt["cardResponse"]
                 );
                 call.text("Ignored.").await;
-                call.finish().await;
             }
         }
         let item = source(&daemon.snapshot(&client, id).await);
@@ -2016,7 +2035,6 @@ async fn independent_groups_settle_in_either_order_while_work_is_running() {
         );
         assert_eq!(item["cardStates"][second]["work"]["status"], "queued");
         active.text("First done.").await;
-        active.finish().await;
         let resumed = provider.next().await;
         let input = resumed.last_message();
         assert_eq!(input["role"], "user");
@@ -2025,7 +2043,6 @@ async fn independent_groups_settle_in_either_order_while_work_is_running() {
             queued["cardResponse"]
         );
         resumed.text("Both done.").await;
-        resumed.finish().await;
     }
     daemon.stop().await;
 }
@@ -2248,7 +2265,6 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     let committed = event(&mut reply, "committed").await;
     let mut bot_events = daemon.events(&client, id, reply.cursor.unwrap()).await;
     child.text("There are three drafts.").await;
-    child.finish().await;
     let active = provider.next().await;
     assert!(
         active
@@ -2384,7 +2400,6 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     assert!(super::host_tools::latest_result(&call).contains("denied"));
     let explanation = "Permission denied. No drafts were published.";
     call.text(explanation).await;
-    call.finish().await;
     loop {
         let item = events.until("item").await;
         if item["message"]["text"] == explanation {

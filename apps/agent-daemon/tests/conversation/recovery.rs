@@ -135,11 +135,6 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     );
     events.expect_work(queued_id, "running").await;
     call.text("Second swatch is violet.").await;
-    assert_eq!(
-        events.expect("fragment").await["text"],
-        "Second swatch is violet."
-    );
-    call.finish().await;
     events.expect("committed").await;
     events.expect_work(queued_id, "completed").await;
     assert!(
@@ -165,11 +160,6 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(active_id, "queued").await;
     events.expect_work(active_id, "running").await;
     call.text("First swatch is amber.").await;
-    assert_eq!(
-        events.expect("fragment").await["text"],
-        "First swatch is amber."
-    );
-    call.finish().await;
     events.expect("committed").await;
     events.expect_work(active_id, "completed").await;
     assert_eq!(
@@ -206,7 +196,6 @@ async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation
     events.expect_work(first_id, "waiting").await;
 
     child.text("Sample A returned blue.").await;
-    child.finish().await;
     let report = provider.next().await;
     assert!(
         report
@@ -215,11 +204,6 @@ async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation
             .contains("Sample A returned blue.")
     );
     report.text("The first sample is blue.").await;
-    assert_eq!(
-        events.expect("fragment").await["text"],
-        "The first sample is blue."
-    );
-    report.finish().await;
     let detached = events.expect_reply("committed").await;
     let detached_cursor = events.cursor;
     events.expect_work(first_id, "completed").await;
@@ -262,11 +246,6 @@ async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation
     let call = provider.next().await;
     assert_eq!(call.last_message()["content"], "Read the yellow sample.");
     call.text("The second sample is yellow.").await;
-    assert_eq!(
-        replay.expect_reply("fragment").await["text"],
-        "The second sample is yellow."
-    );
-    call.finish().await;
     replay.expect_reply("committed").await;
     assert_eq!(
         transcript(&daemon.read(&client, id).await),

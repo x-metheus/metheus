@@ -214,7 +214,7 @@ impl Script {
             Api::Responses => {
                 assert_eq!(call.uri.path(), "/schedule/responses");
                 assert_eq!(call.body["model"], MODEL);
-                assert_eq!(call.body["stream"], true);
+                assert_ne!(call.body["stream"], true);
             }
         }
         assert!(!call.body.to_string().contains(CREDENTIAL));
@@ -299,12 +299,11 @@ impl Script {
         match self.api {
             Api::Chat => {
                 call.text(text).await;
-                call.finish().await;
             }
             Api::Responses => provider_settings::send_responses_reply(call, text).await,
             Api::Messages => call.messages_reply(text).await,
         }
-        assert_eq!(stream.expect("fragment").await["text"], text);
+
         assert_eq!(stream.expect("committed").await["text"], text);
         assert!(stream.next().await.is_none());
     }

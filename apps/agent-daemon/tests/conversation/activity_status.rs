@@ -112,28 +112,30 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Review the draft.").await);
     let call = provider.next().await;
     let progress = "I found two inconsistent totals.";
-    call.text(progress).await;
-    call.tools(&[
-        (
-            "phase-1",
-            "set_status",
-            json!({"text": "Checking the totals"}),
-        ),
-        (
-            "phase-2",
-            "set_status",
-            json!({"text": "Checking the footnotes"}),
-        ),
-    ])
+    call.text_and_tools(
+        progress,
+        &[
+            (
+                "phase-1",
+                "set_status",
+                json!({"text": "Checking the totals"}),
+            ),
+            (
+                "phase-2",
+                "set_status",
+                json!({"text": "Checking the footnotes"}),
+            ),
+        ],
+    )
     .await;
 
     let status = status_frame(&mut live).await;
     let snapshot = daemon.snapshot(&client, bot).await;
-    let fragment = reply.expect("fragment").await;
     let interim = reply.expect("committed").await;
     let interim_id = reply.cursor.expect("Interim Reply has a durable event ID");
     assert_eq!(interim["interim"], true);
-    assert_eq!(interim["segment"], fragment["segment"]);
+    assert_eq!(interim["segment"], 0);
+    assert_eq!(interim["text"], progress);
     assert_eq!(turn_id(&interim), turn_id(&status));
     let [_, message] = timeline_items(&snapshot) else {
         panic!("expected one Interim Reply")
@@ -146,12 +148,6 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     assert_eq!(snapshot["work"][0]["status"], "running");
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut joined = daemon.events(&client, bot, cursor).await;
-    assert_eq!(
-        joined.expect("fragment_discarded").await,
-        json!({
-            "turnId": turn_id(&interim), "segment": 0
-        })
-    );
 
     let continuation = provider.next().await;
     assert_eq!(
@@ -162,41 +158,34 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
         1
     );
     assert_eq!(latest_result(&continuation), "OK");
-    continuation.text("Still working").await;
     continuation
-        .tools(&[(
-            "phase-3",
-            "set_status",
-            json!({"text": "Checking references"}),
-        )])
+        .text_and_tools(
+            "Still working",
+            &[(
+                "phase-3",
+                "set_status",
+                json!({"text": "Checking references"}),
+            )],
+        )
         .await;
-    let suppressed = reply.expect("fragment").await;
-    assert_eq!(suppressed["segment"], 1);
-    assert_eq!(turn_id(&suppressed), turn_id(&interim));
-    let discarded = reply.expect("fragment_discarded").await;
-    assert_eq!(joined.expect_reply("fragment").await, suppressed);
-    assert_eq!(joined.expect_reply("fragment_discarded").await, discarded);
-    assert_eq!(
-        discarded,
-        json!({"turnId": turn_id(&interim), "segment": 1})
-    );
 
     let call = provider.next().await;
-    call.text(" Checking quotations ").await;
-    call.tools(&[
-        (
-            "phase-4",
-            "set_status",
-            json!({"text": "  Checking quotations"}),
-        ),
-        ("phase-5", "set_status", json!({"text": "Finishing"})),
-    ])
+    call.text_and_tools(
+        " Checking quotations ",
+        &[
+            (
+                "phase-4",
+                "set_status",
+                json!({"text": "  Checking quotations"}),
+            ),
+            ("phase-5", "set_status", json!({"text": "Finishing"})),
+        ],
+    )
     .await;
-    assert_eq!(reply.expect("fragment").await["segment"], 2);
-    assert_eq!(reply.expect("fragment_discarded").await["segment"], 2);
     provider.next().await.finish().await;
     let settled = reply.expect("settled").await;
     assert_eq!(turn_id(&settled), turn_id(&interim));
+    assert_eq!(joined.expect_reply("settled").await, settled);
     assert!(reply.next().await.is_none());
     let snapshot = daemon.snapshot(&client, bot).await;
     assert_eq!(snapshot["items"][0]["work"]["status"], "completed");
@@ -242,24 +231,24 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
          WHEN NEW.role = 1 BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
         )
         .unwrap();
-    call.text("I have a finding.").await;
-    call.tools(&[
-        (
-            "phase-1",
-            "set_status",
-            json!({"text": "This tool must not start"}),
-        ),
-        (
-            "phase-2",
-            "set_status",
-            json!({"text": "Nor should its sibling"}),
-        ),
-    ])
+    call.text_and_tools(
+        "I have a finding.",
+        &[
+            (
+                "phase-1",
+                "set_status",
+                json!({"text": "This tool must not start"}),
+            ),
+            (
+                "phase-2",
+                "set_status",
+                json!({"text": "Nor should its sibling"}),
+            ),
+        ],
+    )
     .await;
-    let fragment = reply.expect("fragment").await;
     let error = reply.expect("error").await;
     assert_eq!(error["code"], "turn_result_unsaved");
-    assert_eq!(turn_id(&error), turn_id(&fragment));
     assert!(reply.next().await.is_none());
     loop {
         let (event, data) = live.next_frame().await.unwrap();
@@ -302,22 +291,22 @@ async fn a_question_stays_staged_through_an_interim_reply_and_commits_without_fi
         )])
         .await;
     let call = provider.next().await;
-    call.text("I have enough information to draft the summary.")
-        .await;
-    call.tools(&[
-        (
-            "phase-1",
-            "set_status",
-            json!({"text": "Preparing summary"}),
-        ),
-        (
-            "phase-2",
-            "set_status",
-            json!({"text": "Preparing question"}),
-        ),
-    ])
+    call.text_and_tools(
+        "I have enough information to draft the summary.",
+        &[
+            (
+                "phase-1",
+                "set_status",
+                json!({"text": "Preparing summary"}),
+            ),
+            (
+                "phase-2",
+                "set_status",
+                json!({"text": "Preparing question"}),
+            ),
+        ],
+    )
     .await;
-    reply.expect("fragment").await;
     let interim = reply.expect("committed").await;
     assert_eq!(interim["interim"], true);
     assert_eq!(interim["segment"], 1);

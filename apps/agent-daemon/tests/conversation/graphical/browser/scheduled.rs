@@ -67,7 +67,6 @@ async fn a_run_needs_its_own_discovery_and_cannot_switch_targets_after_service_l
         latest_result(&run)
     );
     run.text("Bot Computer unavailable").await;
-    run.finish().await;
     chat_reply(chat_call, &mut chat, "Checked the browser tools.").await;
     daemon.stop().await;
 }
@@ -104,7 +103,6 @@ async fn a_saved_browser_plan_cannot_fall_back_after_restart_without_an_executor
         latest_result(&run)
     );
     run.text("Browser unavailable.").await;
-    run.finish().await;
     scheduled_result(&mut events).await;
     assert!(executor.actions.lock().unwrap().is_empty());
     daemon.stop().await;
@@ -174,7 +172,6 @@ async fn a_run_must_authorize_a_workspace_transfer_before_entering_text_into_chr
     assert!(latest_result(&run).contains("denied"));
     assert!(executor.actions.lock().unwrap().is_empty());
     run.text("Transfer denied.").await;
-    run.finish().await;
     daemon.stop().await;
 }
 
@@ -231,7 +228,6 @@ async fn read_only_run_can_inspect_existing_pages_but_cannot_write_or_navigate()
     assert!(latest_result(&run).contains("Existing notice"));
     assert_eq!(executor.actions.lock().unwrap()[0]["bot"], id);
     run.text("Existing notice").await;
-    run.finish().await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
         "Existing notice"
@@ -282,7 +278,6 @@ async fn executor_loss_during_manual_approval_is_reported_before_dispatch() {
     assert!(executor.actions.lock().unwrap().is_empty());
     run.text("The browser was unavailable before navigation.")
         .await;
-    run.finish().await;
     daemon.stop().await;
 }
 
@@ -411,8 +406,7 @@ pub(super) async fn unattended(socket: &Path, executor: Option<&Executor>) {
             assert!(result.contains("Public notice"), "{result}");
         }
     }
-    run.text("Partial report").await;
-    drop(run);
+    run.exhaust_retries(&mut provider).await;
     let retry = provider.next().await;
     assert!(
         retry
@@ -424,7 +418,6 @@ pub(super) async fn unattended(socket: &Path, executor: Option<&Executor>) {
     );
     assert!(tool_definition(&retry, OPEN).is_none());
     retry.text("Public notice reported").await;
-    retry.finish().await;
     let mut events = daemon.events(&client, id, 0).await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
