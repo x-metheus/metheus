@@ -49,8 +49,15 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
         { clock, behaviorSeed: "pointer", ...(enabled && { interaction }) });
       show(false);
       const tick = () => new Promise(requestAnimationFrame);
-      await tick(); await tick();
       const svg = document.querySelector("svg")!;
+      await new Promise<void>(resolve => {
+        const observer = new IntersectionObserver(([entry]) => {
+          if (!entry?.isIntersecting) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(svg);
+      });
       const target: EventTarget = svg;
       const listeners = new Set<string>();
       const add = target.addEventListener.bind(target), remove = target.removeEventListener.bind(target);
@@ -76,8 +83,14 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
         return matches;
       });
       clock.interrupt({ pose: "idle" });
-      clock.play();
-      await tick(); await tick();
+      await new Promise<void>(resolve => {
+        const stop = clock.subscribe(() => {
+          if (clock.time === 0) return;
+          stop();
+          resolve();
+        });
+        clock.play();
+      });
       const running = clock.time > 0;
       window.hide();
       const stoppedAt = clock.time;
