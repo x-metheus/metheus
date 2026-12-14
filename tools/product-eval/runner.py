@@ -57,7 +57,18 @@ class Unavailable(Exception):
     """An evaluator prerequisite is missing. No product failure can be inferred."""
 
 
+def _packet(case_id, revision):
+    # Cross-case evidence uses the same bundle and replay, outside the Core inventory.
+    if case_id.startswith("cross.delegation."):
+        import delegation
+        return delegation.packet(case_id, revision)
+    return catalog.load_case(case_id, revision)
+
+
 def executor(packet):
+    if packet.pins["id"].startswith("cross.delegation."):
+        import delegation
+        return delegation
     module = catalog.executors().get((packet.pins["id"], packet.pins["revision"]))
     if module is None:
         raise ValueError("no offline executor for this revision")
@@ -78,7 +89,7 @@ def summarize(manifest, trials, assessments):
 
 
 def run(case_id, revision, daemon, out):
-    packet = catalog.load_case(case_id, revision)
+    packet = _packet(case_id, revision)
     module = executor(packet)
     daemon = daemon.resolve()
     run_id = uuid4().hex
@@ -132,7 +143,7 @@ def run(case_id, revision, daemon, out):
 def _replay(out):
     manifest, trials, saved, events = read_run(out)
     pins = manifest["pins"]
-    packet = catalog.load_case(pins["id"], pins["revision"])
+    packet = _packet(pins["id"], pins["revision"])
     if packet.pins != pins or any(row["case_id"] != pins["id"] for row in manifest["planned"]):
         raise ValueError("case pins do not match the planned case")
     module = executor(packet)
