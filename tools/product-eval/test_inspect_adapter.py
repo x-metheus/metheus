@@ -17,24 +17,33 @@ HERE = Path(__file__).resolve().parent
 PROFILE = HERE / "fixtures" / "inspect.json"
 
 
+def mock_log(study, assessments):
+    ids = [r["trial_id"] for r in study["planned"]]
+    samples = []
+    for assessment in assessments:
+        verdict = assessment["verdict"]
+        score = dict(value=int(verdict == "pass"), answer=verdict,
+                     metadata={"assessment_sha256": evidence.digest(assessment)})
+        samples.append(dict(id=assessment["trial_id"], epoch=1, scores={"mechanical": score}))
+    return {"version": 2, "status": "success", "samples": samples,
+            "eval": {"model": "mockllm/model", "metadata": {"study_sha256": evidence.digest(study)},
+                     "dataset": {"sample_ids": ids}, "packages": {"inspect_ai": "0.3.297"}},
+            "results": {"total_samples": len(ids), "completed_samples": len(ids)}}
+
+
 class InspectDiagnostic(unittest.TestCase):
     def test_even_successful_logs_must_match_every_completed_sample_and_score(self):
         study = plan.prepare(json.loads(PROFILE.read_bytes()))
         first, second = [row["trial_id"] for row in study["planned"]]
-        trials, assessments, samples = [], [], []
+        trials, assessments = [], []
         for key, verdict in [(first, "pass"), (second, "fail")]:
             trial = dict(trial_id=key, run_id=study["run_id"], status="completed", cleanup="verified")
             assessment = dict(trial_id=key, run_id=study["run_id"], evidence_sha256=evidence.digest(trial),
                               verdict=verdict, checks=[{"passed": verdict == "pass"}])
-            score = dict(value=int(verdict == "pass"), answer=verdict,
-                         metadata={"assessment_sha256": evidence.digest(assessment)})
-            samples.append(dict(id=key, epoch=1, scores={"mechanical": score}))
             trials.append(trial)
             assessments.append(assessment)
-        log = {"version": 2, "status": "success", "samples": samples,
-               "eval": {"model": "mockllm/model", "metadata": {"study_sha256": evidence.digest(study)},
-                        "dataset": {"sample_ids": [first, second]}, "packages": {"inspect_ai": "0.3.297"}},
-               "results": {"total_samples": 2, "completed_samples": 2}}
+        log = mock_log(study, assessments)
+        samples = log["samples"]
 
         def report(changes):
             return inspect_adapter.reconcile_log(study, {**log, **changes}, trials, assessments)

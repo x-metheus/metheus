@@ -424,6 +424,8 @@ with meter.serve(crash, print) as provider:
             arm["roles"]["observation"] = dict(arm["roles"]["main"], temperature=1)
         meter = self.start(concurrency=2, spend_nanos=180_000)
         waiting, release = threading.Event(), threading.Event()
+        upstream = []
+        meter.observe_peer = upstream.append
 
         def blocked(request, kind):
             if kind == "observer":
@@ -438,6 +440,8 @@ with meter.serve(crash, print) as provider:
                 self.assertTrue(waiting.wait(timeout=2))
                 self.assertEqual(send(provider)[0], 403)
                 self.assertEqual(len(meter.received_ids), 1)
+                self.assertEqual([a["role"] for a in upstream], ["observation"])
+                self.assertIsNone(upstream[0]["output_bytes"])
             finally:
                 release.set()
             self.assertEqual(pending.result()[0], 200)
@@ -465,6 +469,8 @@ with meter.serve(crash, print) as provider:
 
     def test_one_stream_one_committed_hold_and_one_peer_bill(self):
         meter = self.start(requests=1)
+        upstream = []
+        meter.observe_peer = upstream.append
 
         def peer(request, kind):
             self.before_reply = self.ledger.snapshot()
@@ -490,6 +496,8 @@ with meter.serve(crash, print) as provider:
         self.assertEqual(event["returned_model"], "synthetic")
         self.assertEqual(event["billing"], "reconciled_bill")
         self.assertEqual(event["known_nanos"], attempt["charge_nanos"])
+        self.assertEqual(upstream, [dict(attempt_id=hold["attempt_id"], trial_id=self.trial, role="main",
+                                         input_bytes=len(json.dumps(REQUEST)), output_bytes=20)])
         self.assertEqual(event["input_tokens"], hold["input_tokens"])
         self.assertEqual(event["receipt"]["request_id"], hold["attempt_id"])
         self.assertLessEqual(hold["reserved_ns"], event["dispatch_ns"])

@@ -136,6 +136,10 @@ def validate_route(settings, recipient):
 class Meter:
     """Own the private peer and the one Daemon-facing endpoint for a planned trial."""
 
+    # Optional peer audit. Record arrival immediately, then fill in the scripted
+    # output length on the same row if the peer produces a response.
+    observe_peer = None
+
     def __init__(self, ledger, trial_id, *, seconds=5, role="main", fault=None, debug_until=None):
         if debug_until is not None and (type(debug_until) is not int or debug_until <= time.time()):
             raise Refused("debug retention requires a future Unix expiry")
@@ -174,13 +178,19 @@ class Meter:
                 if done.is_set() or time.monotonic_ns() >= hold["deadline_ns"]:
                     raise Refused("expired ticket")
                 self.received_ids.append(hold["attempt_id"])
+            arrival = None
+            if self.observe_peer:
+                role = {"observer": "observation", "reflector": "reflection"}.get(kind, self.role)
+                arrival = dict(attempt_id=hold["attempt_id"], trial_id=self.trial_id, role=role,
+                               input_bytes=len(data), output_bytes=None)
+                self.observe_peer(arrival)
             if self.observe_wire:
                 self.observe_wire(json.loads(data))
             observation = None
             if self.observe_memory:
                 observation = self.observe_memory(json.loads(data), request, kind, hold["attempt_id"])
             try:
-                _reply(handler, data, request, kind, respond, self.fault, done, hold["attempt_id"])
+                _reply(handler, data, request, kind, respond, self.fault, done, hold["attempt_id"], arrival)
             except Exception:
                 if observation is not None:
                     observation["provider_error"] = True
@@ -372,7 +382,7 @@ def _abort(sock):
         pass  # Already closed.
 
 
-def _reply(handler, data, request, kind, respond, fault=None, done=None, attempt=None):
+def _reply(handler, data, request, kind, respond, fault=None, done=None, attempt=None, arrival=None):
     delta, finish = respond(request, kind)
     if fault == "drop":
         handler.close_connection = True
@@ -385,7 +395,10 @@ def _reply(handler, data, request, kind, respond, fault=None, done=None, attempt
         if (len(calls) != 1 or function["name"] != "tool_search" or "tool_search" not in visible
                 or json.loads(function["arguments"]) != {"query": "memory"}):
             raise Refused("unsupported scripted action")
-    inputs, outputs = _tokens(data), _tokens(json.dumps(delta).encode())
+    output = json.dumps(delta).encode()
+    if arrival is not None:
+        arrival["output_bytes"] = len(output)
+    inputs, outputs = _tokens(data), _tokens(output)
     if outputs > request["max_completion_tokens"]:
         raise Refused("script exceeds output bound")
     usage = {"prompt_tokens": inputs, "completion_tokens": outputs, "total_tokens": inputs + outputs,
