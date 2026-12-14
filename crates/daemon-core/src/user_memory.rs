@@ -220,20 +220,21 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                 && (value.contains('/') || matches!(value, "UTC" | "GMT"))
         }
         REPLY_LANGUAGE => {
-            let explicit_default = correction
-                || matches!(
-                    prefix,
-                    "always reply in "
-                        | "always respond in "
-                        | "my default reply language is "
-                        | "my preferred language is "
-                        | "from now on, reply in "
-                );
-            let declaration = explicit_default && suffix.is_empty();
-            let directive = reply_language_directive(prefix, suffix);
-            (declaration || directive)
-                && (regional_language_tag(&value_lower)
-                    || (!scoped_language(&value_lower) && (declaration || language_name(value))))
+            let declaration = suffix.is_empty()
+                && (correction
+                    || matches!(
+                        prefix,
+                        "always reply in "
+                            | "always respond in "
+                            | "my default reply language is "
+                            | "my preferred language is "
+                            | "from now on, reply in "
+                    ));
+            if declaration {
+                !scoped_language(&value_lower)
+            } else {
+                reply_language_directive(prefix, suffix) && directive_language(&value_lower)
+            }
         }
         UNITS => {
             (correction
@@ -263,46 +264,42 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
     clear.then_some((start, start + proposal.evidence.len()))
 }
 
-// A region subtag such as IN in en-IN is part of the name, not a preposition.
-fn regional_language_tag(lower: &str) -> bool {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\A[a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|[0-9]{3})\z")
-            .expect("valid regional language tag pattern")
-    });
-    TAG.is_match(lower)
-}
-
-// A proposal can absorb qualifiers into its value. Check scope even for an
-// explicit declaration, including words inside parentheses and date ranges.
+// Preserve free-form names in existing declarations. An isolated region code
+// or subtag (English (IN), en-IN-u-nu-latn) is not a preposition in a clause.
 fn scoped_language(lower: &str) -> bool {
     static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?x)\b(?:
-            across|after|before|by|during|except|for|from|here|if|in|just|on|only|this|
-            through|unless|until|when|whenever|while|
-            each|every|next|now|once|occasionally|sometimes|temporar(?:y|ily)|today|tonight|tomorrow|
-            daily|nightly|weekly|monthly|yearly|spring|summer|autumn|fall|winter|
+            (?:across|after|at|before|by|during|except|for|from|if|in|on|through|unless|until|when|whenever|while)\s+|
+            here|just|only|this|each|every|next|now|once|occasionally|sometimes|temporar(?:y|ily)|
+            today|tonight|tomorrow|daily|nightly|weekly|monthly|yearly|spring|summer|autumn|fall|winter|
             january|february|march|april|may|june|july|august|september|october|november|december|
-            (?:mon|tues|wednes|thurs|fri|satur|sun)days?|
+            jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|
+            (?:mon|tues|wednes|thurs|fri|satur|sun)days?|mon|tues?|wed|thu|thurs?|fri|sat|sun|
+            [0-9]+\s*(?:s|m|h|d|w|mins?|hrs?|days?|weeks?)|
             (?:morning|afternoon|evening|night|minute|hour|day|weekday|weekend|week|month|year)s?
         )\b").expect("valid preference scope pattern")
     });
-    SCOPE.is_match(lower)
+    lower
+        .split_once([' ', '(', '['])
+        .is_some_and(|(_, tail)| SCOPE.is_match(tail))
 }
 
-// In a directive the language sits between the action and its modifiers.
-// Accept a single name or tag, plus named components such as a script or
-// region. Keep existing explicit declarations free to use their own spelling.
-fn language_name(value: &str) -> bool {
+// A tool can absorb a whole clause into its proposal. In a directive accept
+// one language token with optional script or region, or a regional tag.
+// Arbitrary parenthesized text could be a schedule, even when capitalized.
+fn directive_language(lower: &str) -> bool {
     static NAME: LazyLock<Regex> = LazyLock::new(|| {
-        let word = r"\p{L}[\p{L}\p{M}]*";
-        let named = r"[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}]*";
-        let region = format!(r"(?:{named}(?:[ ’'-]{named})*|(?:[A-Z]\.){{2,}})");
+        let tag = r"[a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|[0-9]{3})";
+        let modifier =
+            "traditional|simplified|brazilian|british|american|canadian|australian|new zealand";
+        let word = r"\p{L}[\p{L}\p{M}’']*";
+        let region = r"[a-z]{2}|(?:[a-z]\.){2,3}|united states|united kingdom|latin america";
         Regex::new(&format!(
-            r"\A{word}(?:[’'-]{word})*(?: {named})*(?: \({region}\))?\z"
+            r"\A(?:{tag}|(?:(?:{modifier}) )?{word}(?: \((?:{region})\))?)\z"
         ))
-        .expect("valid language name pattern")
+        .expect("valid directive language pattern")
     });
-    NAME.is_match(value)
+    NAME.is_match(lower)
 }
 
 fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
