@@ -150,6 +150,11 @@ test("Activity Status restores a kind, prefers purpose and handles turn-addresse
   applyConversationFrame(feed, { event: "activity_status", data: { turnId, kind: "using_app", text: null } });
   applyConversationFrame(feed, { event: "activity_status", data: { turnId: "previous", text: null } });
   expect(conversationMarkup(feed)).toContain("Using an app…");
+  const future = JSON.parse('{"turnId":"current","kind":"future_kind","text":null}');
+  applyConversationFrame(feed, { event: "activity_status", data: future });
+  expect(conversationMarkup(feed)).toContain("Working…");
+  applyConversationFrame(feed, { event: "activity_status", data: { ...future, text: "Checking the timetable" } });
+  expect(conversationMarkup(feed)).toContain("Checking the timetable");
   applyConversationFrame(feed, { event: "activity_status", data: { turnId, text: null } });
   expect(conversationMarkup(feed)).toContain("Working…");
 });

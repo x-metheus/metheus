@@ -608,6 +608,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     args["headers"]["Proxy-Authorization"] = json!("fixture-request-proxy");
     args["body"] = json!(format!("payload {}", field(handle, "literal")));
     args["query"] = json!({"token": placeholder});
+    args["purpose"] = json!("Checking report availability");
     let call = load_native(&mut provider, call, HTTP).await;
     let loaded = call.body["tools"].to_string();
     let (call, output) = call_tool(&mut provider, call, 2, HTTP, args.clone()).await;
@@ -637,6 +638,8 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
     assert_eq!(hit.method, "POST");
+    assert_eq!(hit.uri.path(), "/large");
+    assert!(!format!("{:?}", hit.headers).contains("Checking report availability"));
     assert!(hit.headers["x-private-token"] == TOKEN);
     assert!(hit.headers["authorization"] == format!("Bearer {TOKEN}"));
     assert!(hit.body.as_ref() == format!("payload {LITERAL}").as_bytes());

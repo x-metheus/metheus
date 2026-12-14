@@ -1362,13 +1362,16 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let other_bot = daemon.create(&client).await;
+    use activity_status::status_frame;
+    let mut live = daemon.events(&client, id, 0).await;
+    assert!(status_frame(&mut live).await.is_null());
     let mut started = ReplyStream::new(daemon.send(&client, id, "Check both tiles.").await);
     let call = provider.next().await;
     call.tools(&[
         (
             "t1",
             "task",
-            json!({"description": "Check first tile", "prompt": "Inspect tile A."}),
+            json!({"description": "Check first tile", "prompt": "Inspect tile A.", "purpose":"Comparing tile colors"}),
         ),
         (
             "t2",
@@ -1393,10 +1396,25 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         assert!(slot.replace(call).is_none(), "duplicate scripted call");
     }
 
+    let thinking = status_frame(&mut live).await;
+    assert_eq!(thinking["kind"], "thinking");
+    assert_eq!(status_frame(&mut live).await["kind"], "delegating");
+    // The optional phrase can resolve before the next model call starts.
+    let mut next = status_frame(&mut live).await;
+    if next["text"] == "Comparing tile colors" {
+        next = status_frame(&mut live).await;
+    }
+    assert_eq!(next, thinking);
     // Each operation blocks in Rig's wait tool. The fixture holds the separate
     // reader's output until after the unrelated request has completed.
     let mut readers = Vec::new();
     for (child, tile) in [(first.unwrap(), "A"), (second.unwrap(), "B")] {
+        assert!(
+            !child
+                .last_message()
+                .to_string()
+                .contains("Comparing tile colors")
+        );
         let prompt = format!("Read swatch {tile}.");
         child
             .tools(&[(
@@ -1420,7 +1438,19 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     chat_reply(root.unwrap(), &mut started, "Both checks are underway.").await;
     assert!(started.next().await.is_none());
 
+    assert_eq!(
+        daemon.snapshot(&client, id).await["activityStep"]["turnId"],
+        thinking["turnId"]
+    );
     let mut unrelated = ReplyStream::new(daemon.send(&client, id, "What is 3 times 4?").await);
+    // No nested task, wait or child model start changed the root's status.
+    assert_eq!(
+        status_frame(&mut live).await,
+        json!({"turnId":thinking["turnId"],"text":null})
+    );
+    let replacement = status_frame(&mut live).await;
+    assert_eq!(replacement["kind"], "thinking");
+    assert_ne!(replacement["turnId"], thinking["turnId"]);
     let call = provider.next().await;
     assert_eq!(call.last_message()["content"], "What is 3 times 4?");
     chat_reply(call, &mut unrelated, "12").await;
@@ -1453,6 +1483,10 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         child.text(report).await;
         let root = provider.next().await;
         assert!(root.last_message().to_string().contains(report));
+        assert_eq!(
+            daemon.snapshot(&client, id).await["activityStep"]["kind"],
+            "thinking"
+        );
         if result == "swatch-violet" {
             assert!(
                 root.body["messages"]

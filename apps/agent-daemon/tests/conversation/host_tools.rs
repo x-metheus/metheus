@@ -1133,7 +1133,7 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
     let float_timeout =
         json!({"target":"host", "command": APPEND_FIXTURE, "timeout_secs": 30.0, "cwd":"./"});
     let integer_timeout = json!({"target":"host", "command": APPEND_FIXTURE, "timeout_secs": 30});
-    let explicit_shell = json!({"target":"host", "command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null});
+    let explicit_shell = json!({"target":"host", "command": APPEND_FIXTURE, "cwd": ".", "credentials": [], "timeout_secs": null, "purpose":"Recording the result"});
     let edit = json!({"target":"host", "path":"report.txt", "edits":[
         {"old_text":"seed", "new_text":"draft"},
         {"old_text":"draft", "new_text":"seedx"}
