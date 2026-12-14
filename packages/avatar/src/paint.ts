@@ -13,7 +13,8 @@ function expressionPath(path: Element, d: string, frown: string) {
     previous = smile;
     const t = (1 - smile) / 2;
     for (let i = 0; i < commands.length; i++) {
-      const a = from[i], b = to[i], point = commands[i];
+      // morphPaths validates the command pairs before we copy them.
+      const a = from[i]!, b = to[i]!, point = commands[i]!;
       if ("x" in a && "x" in b && "x" in point) point.x = a.x + (b.x - a.x) * t;
       if ("y" in a && "y" in b && "y" in point) point.y = a.y + (b.y - a.y) * t;
       if ("x1" in a && "x1" in b && "x1" in point) {
@@ -34,11 +35,12 @@ export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: n
   const layout = createLayout(parts, canvas);
   const draw = parts.flatMap((part, index) => {
     if (!part.parent && (part.fixed || !part.motion)) return [];
-    const node = svg.children[index];
+    const node = svg.children[index]!;
     const morphs = part.paths.flatMap(({ d, frown }, i) =>
-      frown ? [expressionPath(node.children[i], d, frown)] : []);
+      frown ? [expressionPath(node.children[i]!, d, frown)] : []);
     return [(transforms: (string | undefined)[], pose?: Pose, mode?: MotionMode) => {
-      if (transforms[index]) node.setAttribute("transform", transforms[index]);
+      const transform = transforms[index];
+      if (transform) node.setAttribute("transform", transform);
       else node.removeAttribute("transform");
       for (const morph of morphs) morph(pose && mode !== "body-only" ? pose.smile * (1 - pose.jaw) : 1);
     }];

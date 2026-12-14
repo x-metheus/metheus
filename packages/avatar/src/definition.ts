@@ -45,7 +45,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
   }
   function checkCondition(when: Record<string, string>, context: string) {
     for (const [axis, choice] of Object.entries(when)) {
-      if (!Object.hasOwn(variants, axis) || !variants[axis].choices.includes(choice)) {
+      if (!Object.hasOwn(variants, axis) || !variants[axis]?.choices.includes(choice)) {
         errors.push(`${context} refers to unknown ${axis} ${choice}`);
       }
     }
@@ -93,7 +93,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
         throw new DefinitionError([`${part.id} needs artwork ${path.svg}`]);
       }
       try {
-        const d = "d" in path ? path.d : readPath(artwork[path.svg]);
+        const d = "d" in path ? path.d : readPath(artwork[path.svg]!);
         for (const geometry of path.compact ? [d, path.compact] : [d]) {
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
@@ -119,7 +119,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
 export function morphPaths(start: string, end: string) {
   const normalize = (path: string) => new SVGPathData(path).toAbs().normalizeHVZ().normalizeST().qtToC().aToC().commands;
   const from = normalize(start), to = normalize(end);
-  if (from.length !== to.length || from.some((command, i) => command.type !== to[i].type)) {
+  if (from.length !== to.length || from.some((command, i) => command.type !== to[i]?.type)) {
     throw new Error("Expression paths need matching commands");
   }
   return { from, to };

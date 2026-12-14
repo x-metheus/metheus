@@ -12,7 +12,8 @@ export async function withOfflineHost(exercise: (page: Page) => Promise<void>) {
   });
   const [result] = Array.isArray(bundle) ? bundle : [bundle];
   if (!("output" in result)) throw new Error("Expected a single browser bundle");
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? Bun.which("chromium") ?? undefined });
+  const executablePath = process.env.CHROMIUM_PATH ?? Bun.which("chromium");
+  const browser = await chromium.launch(executablePath ? { executablePath } : {});
   try {
     const page = await browser.newPage({ offline: true });
     const failures: string[] = [];

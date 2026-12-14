@@ -14,7 +14,7 @@ test("Pixelbot reproduces a seed, defaults to the reference and accepts a saved 
     variants: { eyes: "spark", mouth: "smile", cheeks: "bars" },
   });
   const chosen = resolveIdentity(pixelbot, { seed: "orbit", palette: "mint", variants: { eyes: "arch" } });
-  expect(chosen).toEqual({ ...generated, palette: "mint", colors: pixelbot.palettes.mint,
+  expect(chosen).toEqual({ ...generated, palette: "mint", colors: source.palettes.mint,
     variants: { ...generated.variants, eyes: "arch" } });
   expect(resolveIdentity(pixelbot, JSON.parse(JSON.stringify(chosen)))).toEqual(chosen);
 });
