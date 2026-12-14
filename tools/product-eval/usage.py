@@ -206,6 +206,14 @@ def summarize(receipts, *, currency="USD"):
     requests = measure_requests(receipts, currency=currency).values()
     known = [r["known_nanos"] for r in requests if r["known_nanos"] is not None]
     priced = sum(r["total_nanos"] is not None for r in requests)
+    return {"currency": currency, "priced_calls": priced,
+            "known_nanos": sum(known) if known else None,
+            "total_nanos": sum(known) if requests and priced == len(requests) else None,
+            **cache_summary(requests)}
+
+
+def cache_summary(requests):
+    """Report cache coverage over a collection of already normalized attempts."""
     reads = [r for r in requests if r["read_tokens"] is not None]
     inapplicable = sum(not r["cache_applicable"] for r in requests)
     hits = sum(r["read_tokens"] > 0 for r in reads)
@@ -214,9 +222,6 @@ def summarize(receipts, *, currency="USD"):
     volume = sum(r["input_tokens"] for r in paired)
     inputs = [r["input_tokens"] for r in requests if r["input_tokens"] is not None]
     return {
-        "currency": currency, "priced_calls": priced,
-        "known_nanos": sum(known) if known else None,
-        "total_nanos": sum(known) if requests and priced == len(requests) else None,
         "attempts": len(requests), "hits": hits, "known_reads": len(reads),
         "missing_reads": len(requests) - len(reads) - inapplicable,
         "inapplicable_reads": inapplicable,

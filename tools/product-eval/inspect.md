@@ -51,6 +51,8 @@ Exit code 0 means complete with no failures, 1 means complete with a failure, an
     --host 127.0.0.1 --log-dir "$work/run/logs")
 ```
 
+For a [private HTML and JSON review](study_report.md), use `mise run eval-report -- --run "$work/run"` with matching study pins. Expect exit 1 for the complete diagnostic with a failing sample.
+
 Replay recomputes the checks from the saved observations and compares the native sample IDs, outcomes and assessment digests. It leaves the originals unchanged. Neither command needs Inspect or a running Daemon. Each deliberately returns 1 for the intact failing example.
 
 ```sh

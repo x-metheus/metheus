@@ -62,7 +62,7 @@ def _read_trial(study, row, out):
             or trial["run_id"] != study["run_id"] or any(trial[k] != v for k, v in row.items())):
         raise ValueError("wrong trial")
     assessment = workload.assess(manifest, trial, events)
-    return trial, assessment, saved == [assessment]
+    return manifest, trial, assessment, saved, events
 
 
 def reconcile_log(study, log, trials, assessments):
@@ -121,22 +121,26 @@ def reconcile_log(study, log, trials, assessments):
     return summary
 
 
-def replay(out):
-    """Recompute mechanical assessments and compare with native Inspect JSON."""
+def read_inputs(out):
+    """Retain original trial bundles alongside the native diagnostic replay status."""
     study = json.loads((out / "plan.json").read_bytes())
     # Historical plans need no current checkout pins. Validate IDs before using them as paths.
     if (study["run_id"] != "mock-small-text" or [r["trial_id"] for r in study["planned"]]
             != ["mock-small-text-1", "mock-small-text-2"]):
         raise ValueError("unknown diagnostic")
     trials, assessments, mismatches = [], [], []
+    manifests, records, original = {}, {}, []
     for row in study["planned"]:
         try:
-            trial, assessment, matches = _read_trial(study, row, out)
+            manifest, trial, assessment, saved, events = _read_trial(study, row, out)
         except (OSError, KeyError, TypeError, ValueError):
             continue  # Reconcile the absent or unreadable bundle as missing.
         trials.append(trial)
         assessments.append(assessment)
-        if not matches:
+        manifests[row["trial_id"]] = manifest
+        records[row["trial_id"]] = events
+        original.extend(saved)
+        if saved != [assessment]:
             mismatches.append(row["trial_id"])
     try:
         native, = (out / "logs").glob("*.json")
@@ -149,7 +153,13 @@ def replay(out):
         summary["inspect_gaps"]["cancelled"] = []
     if mismatches:
         summary.update(complete=False, assessment_mismatch=mismatches)
-    return summary
+    return dict(manifest=study, trials=trials, assessments=original, trial_manifests=manifests,
+                events=records, summary=summary, synthetic=True)
+
+
+def replay(out):
+    """Recompute mechanical assessments and compare with native Inspect JSON."""
+    return read_inputs(out)["summary"]
 
 
 def run(study, daemon, out):
@@ -164,8 +174,8 @@ def run(study, daemon, out):
         workload.run(daemon, out / key, study=study, trial_id=key)
 
     def assess(row):
-        _, assessment, matches = _read_trial(study, row, out)
-        if not matches:
+        _, _, assessment, saved, _ = _read_trial(study, row, out)
+        if saved != [assessment]:
             raise ValueError("assessment mismatch")
         return assessment
 

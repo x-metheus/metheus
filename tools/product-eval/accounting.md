@@ -1,6 +1,6 @@
 # Offline study costs
 
-Run the synthetic comparison from `tools/product-eval/` with `python3 -B`.
+Run the synthetic comparison from `tools/product-eval/` with `python3 -B`. For a linked local summary, see [private study review](study_report.md).
 
 ```python
 import accounting, report_fixtures, usage_fixtures
