@@ -230,8 +230,9 @@ def responses_frames(model, delta, finish, usage):
 
 
 class Provider(ThreadingHTTPServer):
-    def __init__(self, cfg, workload, foreign_marker):
+    def __init__(self, cfg, workload, foreign_marker, observe=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
+        self.observe = observe
         self.cfg = cfg
         self.workload = workload
         self.foreign_marker = foreign_marker
@@ -308,6 +309,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
         }
         with self.server.lock:
             self.server.calls.append(call)
+            if self.server.observe:
+                self.server.observe("request", call)
         try:
             if kind == "observer":
                 time.sleep(self.server.workload.get("observer_delay_ms", 0) / 1000)
@@ -349,7 +352,7 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home):
+def daemon(cfg, workload, provider, home, *, observe=None):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
@@ -372,7 +375,7 @@ def daemon(cfg, workload, provider, home):
             reader = threading.Thread(target=lambda: ready.append(process.stdout.readline()), daemon=True)
             reader.start()
             reader.join(30)
-            if not ready or not ready[0].startswith("LISTENING http://127.0.0.1:"):
+            if not ready or not re.fullmatch(r"LISTENING http://127\.0\.0\.1:\d+", ready[0].strip()):
                 raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
             key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
             base = ready[0].split()[1]
@@ -384,7 +387,9 @@ def daemon(cfg, workload, provider, home):
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait()
+                process.wait(timeout=5)
+            if observe:
+                observe("daemon_stopped", process.returncode is not None)
 
 
 def memory_measurements(root):
@@ -504,17 +509,18 @@ def score_probe(probe, result, calls):
             "answer": result["answer"], "recall_result_contains_expected_text": recall}
 
 
-def run_workload(cfg, workload, scenario, sample):
-    provider = Provider(cfg, workload, scenario["other_bot_marker"])
+def run_workload(cfg, workload, scenario, sample, *, observe=None):
+    provider = Provider(cfg, workload, scenario["other_bot_marker"], observe)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
     issues, turns, scores = [], [], []
     eligible = []
     metadata = workload.get("advertised_model_metadata")
     before_switch = None
+    directory = None
     try:
         with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
-            with daemon(cfg, workload, provider, Path(directory).resolve()) as (base, key, root):
+            with daemon(cfg, workload, provider, Path(directory).resolve(), observe=observe) as (base, key, root):
                 if cfg.mode == "live":
                     deadline = time.monotonic() + 30
                     while get_json(base, "/recall/status", key)["status"] != "ready":
@@ -554,6 +560,8 @@ def run_workload(cfg, workload, scenario, sample):
                     user_marker = f"OMFIX-U-{marker}"
                     result = send_turn(base, bot, key, f"{user_marker} {prompt}")
                     turns.append({"turn": marker, **result})
+                    if observe:
+                        observe("turn", {**turns[-1], "prompt": f"{user_marker} {prompt}"})
                     with provider.lock:
                         calls = [call.copy() for call in provider.calls if call["turn"] == marker and call["kind"] == "main"]
                     if not calls:
@@ -590,6 +598,8 @@ def run_workload(cfg, workload, scenario, sample):
                         if cfg.mode == "offline":
                             eligible.append(f"OMFIX-A-{marker}")
                 history = conversation_history(base, bot, key)
+                if observe:
+                    observe("history", history)
                 source_ids = committed_sources(cfg.mode, history)
                 with provider.lock:
                     for call in provider.calls:
@@ -612,6 +622,9 @@ def run_workload(cfg, workload, scenario, sample):
         provider.shutdown()
         provider.server_close()
         thread.join()
+        if observe:
+            observe("cleanup", {"provider_stopped": not thread.is_alive() and provider.fileno() == -1,
+                                "home_removed": directory is not None and not Path(directory).exists()})
     with provider.lock:
         calls = [call.copy() for call in provider.calls]
     if any(call.get("provider_error") for call in calls):
