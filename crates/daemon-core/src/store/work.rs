@@ -131,7 +131,6 @@ pub enum TurnFailure {
     ProviderAuthentication,
     ProviderRateLimit,
     ProviderUnavailable,
-    StreamTruncated,
     DaemonInterrupted,
     EmptyModelReply,
     BotFailed,
@@ -161,10 +160,6 @@ impl TurnFailure {
             Self::ProviderUnavailable => (
                 Problem::TurnProviderUnavailable,
                 "The model provider's connection or service failed",
-            ),
-            Self::StreamTruncated => (
-                Problem::TurnStreamTruncated,
-                "The model provider's stream ended before the reply finished",
             ),
             Self::DaemonInterrupted => (
                 Problem::TurnDaemonInterrupted,
@@ -592,7 +587,7 @@ impl Store {
                     )?;
                 }
                 tx.commit()?;
-                Ok((event, events::ActivitySettlement::WorkFinished(finished)))
+                Ok((event, finished))
             })
             .await?;
         self.events_changed();
