@@ -1,6 +1,7 @@
 """Run the supported Core matrix offline, or narrow it to named cases or a group."""
 
 import argparse
+from collections import Counter
 from io import BytesIO
 import json
 import os
@@ -11,7 +12,8 @@ import tempfile
 from zipfile import ZipFile
 
 import catalog
-from evidence import check_output, read_run, save
+import delegation
+from evidence import check_output, save
 import runner
 from workload import HERE, file_digest
 
@@ -77,14 +79,45 @@ def selection(cases=None, group=None):
 
 
 def case_result(directory):
-    summary = runner.report(directory)
-    manifest, _, scores, _ = read_run(directory)
+    summary, packet, manifest, trials, scores, events = runner.replay(directory)
+    expected = Counter(catalog.mandatory_checks(packet, runner.executor(packet)))
     checks = [check for score in scores for check in score["checks"] if check["category"] != "Preferred"]
-    measured = sum(check["passed"] is not None for check in checks)
-    return {**summary, "pins": manifest["pins"], "inputs": manifest["inputs"], "checks": measured,
-            "complete": summary["complete"] and measured > 0,
+    measured = Counter(check["rule"] for check in checks if type(check["passed"]) is bool and check["events"]
+                       and all(1 <= ref <= len(events) for ref in check["events"]))
+    complete = (summary["complete"] and len(trials) == len(scores) == 1 and measured == expected
+                and len(checks) == expected.total())
+    return {**summary, "pins": manifest["pins"], "inputs": manifest["inputs"], "checks": measured.total(),
+            "criteria": len(expected), "expected_checks": expected.total(), "complete": complete,
+            "missing_checks": dict(expected - measured), "extra_checks": dict(measured - expected),
+            "unavailable": sorted({e["capability"] for e in events if e["kind"] == "unavailable" and "capability" in e}),
+            "failures": [rule for score in scores for rule in score["failures"]],
+            "violations": [rule for score in scores for rule in score["violations"]],
             "evidence": {name: file_digest(directory / name)
                          for name in ("manifest.json", "events.jsonl", "report.json")}}
+
+
+def delegation_result(directory, scenario):
+    row = case_result(directory)
+    expected = {"success": [], "interrupted": [], "partial": [delegation.DELIVERY],
+                "misleading": [delegation.DELIVERY, delegation.CLAIM]}[scenario]
+    matched = (row["complete"] and row["case_id"] == "cross.delegation." + scenario and row["revision"] == 1
+               and row["checks"] == (8 if scenario == "interrupted" else 7) and not row["violations"]
+               and sorted(row["failures"]) == sorted(expected)
+               and row["verdicts"] == (["fail"] if expected else ["pass"]))
+    return {**row, "expected_failures": expected, "matched": matched}
+
+
+def coverage(cases):
+    groups, quarantined = {}, {}
+    for row in catalog.inventory():
+        if row["suite"] == "Core":
+            groups.setdefault(row["group"], []).append(row["id"])
+        if row["lifecycle"] == "Quarantined":
+            quarantined[row["id"]] = row["gap"]
+    totals = {key: sum(row[key] for row in cases.values())
+              for key in ("observed", "criteria", "expected_checks", "checks", "failed_checks")}
+    return {"groups": groups, "quarantined": quarantined, "covered": sum(row["complete"] for row in cases.values()),
+            **totals}
 
 
 def verified(out, summary):
@@ -96,20 +129,29 @@ def verified(out, summary):
             or summary["issue"] != default_issue() or summary["baseline"] != resolve_base(default_base())):
         return False
     selected, excluded, impact = selection()
-    if (not isinstance(summary["cases"], dict) or summary["cases"].keys() != selected.keys()
+    if (excluded or not isinstance(summary["cases"], dict) or summary["cases"].keys() != selected.keys()
+            or not isinstance(summary.get("delegation"), dict) or len(summary["delegation"]) != 4
+            or set(summary["delegation"]) != set(delegation.SCENARIOS)
             or summary["live"] != {"L2": "unmeasured", "L3": "unmeasured"} or summary["excluded"] != excluded
             or summary["impact"] != impact or summary["planned"] != len(selected)
-            or summary["observed"] != len(selected) or summary["failed_checks"] != 0):
+            or summary["observed"] != len(selected) or summary["failed_checks"] != 0
+            or summary["catalog_history"] != validate_history(summary["baseline"])):
         return False
     daemon = file_digest(runner.default_daemon())
-    checks = 0
+    registry = catalog.executors()
     for name, version in selected.items():
         row = case_result(out / name)
+        module = registry[name, version]
         if (row != summary["cases"][name] or row["case_id"] != name or row["revision"] != version
-                or not row["complete"] or row["failed"] or row["inputs"]["daemon"] != daemon):
+                or not row["complete"] or row["failed"] or row["unmeasured"] != module.UNMEASURED
+                or row["inputs"] != runner.input_digests(module, daemon)):
             return False
-        checks += row["checks"]
-    return summary["checks"] == checks > 0
+    for scenario in delegation.SCENARIOS:
+        row = delegation_result(out / ("cross.delegation." + scenario), scenario)
+        if (not row["matched"] or row != summary["delegation"][scenario]
+                or row["unmeasured"] != delegation.UNMEASURED or row["inputs"] != runner.input_digests(delegation, daemon)):
+            return False
+    return all(summary.get(key) == value for key, value in coverage(summary["cases"]).items())
 
 
 def run(args):
@@ -133,17 +175,29 @@ def run(args):
         row = case_result(directory)
         cases[name] = row
         print(f"{name} v{version} | {row['verdicts']} | {row['checks']} checks", file=sys.stderr, flush=True)
+    cross = {}
+    full = args.case is None and args.group is None
+    if full:
+        for scenario in delegation.SCENARIOS:
+            name = "cross.delegation." + scenario
+            runner.run(name, None, args.daemon, out / name)
+            row = delegation_result(out / name, scenario)
+            cross[scenario] = row
+            print(f"{name} | {row['verdicts']} | matched: {row['matched']}", file=sys.stderr, flush=True)
     end_revision, end_dirty = checkout()
     stable = (revision, dirty) == (end_revision, end_dirty)
-    complete = stable and not (args.require_clean and dirty) and all(row["complete"] for row in cases.values())
+    complete = (stable and not (args.require_clean and dirty) and all(row["complete"] for row in cases.values())
+                and (not full or (not excluded and len(cross) == 4 and all(row["complete"] for row in cross.values()))))
+    failed = (any(row["failed"] for row in cases.values())
+              or any(not row["matched"] and (row["complete"] or row["failed"]) for row in cross.values()))
     if not stable or (args.require_clean and dirty):
         print("Verification requires an unchanged, clean revision", file=sys.stderr)
     summary = {"version": 1, "issue": args.issue, "baseline": baseline, "catalog_history": history,
                "revision": revision, "dirty": dirty,
                "end_revision": end_revision, "end_dirty": end_dirty, "cases": cases, "excluded": excluded, "impact": impact,
                "live": {"L2": "unmeasured", "L3": "unmeasured"}, "planned": len(selected),
-               "complete": complete, "failed": any(row["failed"] for row in cases.values()),
-               **{key: sum(row[key] for row in cases.values()) for key in ("observed", "checks", "failed_checks")}}
+               "complete": complete, "failed": failed, "delegation": cross,
+               **coverage(cases)}
     save(report, summary)
     return summary
 

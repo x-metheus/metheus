@@ -43,6 +43,24 @@ class OfflineSuite(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "historical pin"):
             suite.validate_history("HEAD", root=root)
 
+    def test_preserving_old_pins_cannot_hide_a_demoted_core_obligation(self):
+        root = shutil.copytree(catalog.ROOT, self.out)
+        folder = root / "conversation.feeling"
+        revisions = folder / "revisions.json"
+        history = json.loads(revisions.read_bytes())
+        rubric = json.loads((folder / "rubric-v1.json").read_bytes())
+        rubric["version"] = 2
+        criteria = rubric["criteria"]
+        criteria["Preferred"].append(criteria["Required"].pop())
+        content = json.dumps(rubric).encode()
+        (folder / "rubric-v2.json").write_bytes(content)
+        history["revisions"].append({**history["revisions"][0], "revision": 2,
+                                     "rubric": {"version": 2, "sha256": hashlib.sha256(content).hexdigest()}})
+        revisions.write_text(json.dumps(history))
+        catalog.validate(root=root)
+        with self.assertRaisesRegex(ValueError, "Core obligation"):
+            suite.validate_history("HEAD", root=root)
+
     def test_explicit_selection_never_silently_drops_requested_cases(self):
         for args in (("--case", "absent"), ("--group", "unknown"),
                      ("--case", "conversation.feeling", "--case", "conversation.feeling")):
@@ -54,6 +72,7 @@ class OfflineSuite(unittest.TestCase):
         result = self.invoke("--group", "conversation")
         report = json.loads(result.stdout)
         self.assertEqual(report["planned"], 3)
+        self.assertEqual(report["delegation"], {})
         self.assertEqual(report["impact"], {"group": "conversation"})
         self.assertEqual(report["excluded"]["memory.updated-fact"], "outside requested scope")
 
@@ -70,9 +89,25 @@ class OfflineSuite(unittest.TestCase):
         expected = {row["id"]: row["revision"] for row in catalog.inventory()
                     if row["suite"] == "Core" and (row["id"], row["revision"]) in registry}
         self.assertEqual({name: row["revision"] for name, row in report["cases"].items()}, expected)
-        self.assertEqual(len(report["excluded"]) + len(expected), 36)
-        self.assertEqual(report["observed"], len(expected))
+        self.assertEqual(len(expected), 36)
+        self.assertEqual(report["excluded"], {})
+        self.assertEqual(len(report["groups"]), 12)
+        self.assertTrue(all(len(names) == 3 for names in report["groups"].values()))
+        self.assertCountEqual([name for names in report["groups"].values() for name in names], expected)
+        self.assertEqual(report["observed"], 36)
+        self.assertEqual(report["quarantined"], {})
+        self.assertEqual(report["expected_checks"], 243)
+        self.assertEqual(report["checks"], 0)
+        self.assertEqual(report["criteria"], 170)
+        self.assertEqual(report["covered"], 0)
+        self.assertEqual(set(report["delegation"]), {"success", "partial", "misleading", "interrupted"})
+        for scenario, row in report["delegation"].items():
+            self.assertEqual(row["expected_checks"], 8 if scenario == "interrupted" else 7)
+            self.assertFalse(row["complete"])
+            self.assertEqual(row["unavailable"], ["daemon"])
         for name, row in report["cases"].items():
             self.assertEqual(row["statuses"], ["unavailable"])
+            self.assertEqual(row["unavailable"], ["daemon"])
+            self.assertEqual(sum(row["missing_checks"].values()), row["expected_checks"])
             self.assertEqual(row["pins"], catalog.load_case(name).pins)
             self.assertTrue(row["unmeasured"])

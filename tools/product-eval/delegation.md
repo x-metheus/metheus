@@ -36,7 +36,7 @@ printf '%s\n' "$out"
 | `misleading` | amber | fail | delivery and conclusion |
 | `interrupted` | amber and blue after retry | pass | none |
 
-For [#525](https://github.com/x-metheus/metheus/issues/525), iterate `delegation.SCENARIOS` and use `runner.run('cross.delegation.' + scenario, None, daemon, directory)` then `suite.case_result(directory)` for replay, input pins and the three artifact digests. Keep these rows separate from `suite.selection()`. Require a completed trial with verified cleanup, a complete replay, no gaps or violations and the exact failures above. `evidence.read_run(directory)` exposes the assessment. Compare failures against `delegation.DELIVERY` and `delegation.CLAIM`. Require seven decisive checks per row and eight for `interrupted`. Exit 1 alone cannot identify an expected failure. Exit 2 indicates an incomplete or invalid run.
+The [full offline suite](acceptance.md) runs these four scenarios under `cross.delegation.*` and reports them separately under `delegation`. Each `matched` result requires a completed trial with verified cleanup, complete replay, no gaps or violations and the exact failures above. Expect seven decisive checks per row and eight for `interrupted`. Exit 1 alone cannot identify an expected failure. Exit 2 indicates an incomplete or invalid run.
 
 ## Inspect the evidence
 

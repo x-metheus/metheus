@@ -103,6 +103,27 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
                 self.assertEqual(code, int(count == skipped))
                 self.assertEqual(report["checks"]["eval-check"]["passed"], count - skipped)
 
+    def test_lightweight_zero_exit_still_requires_a_successful_result(self):
+        for tail in ("", "FAILED (failures=1)", "FAILED (errors=1)"):
+            with self.subTest(tail=tail):
+                code, _, _ = self.run_checks(("eval-check", command("Ran 3 tests in 1s\n" + tail)))
+                self.assertEqual(code, 1)
+
+    def test_lightweight_retry_rejects_a_changed_log_or_invented_test_counts(self):
+        stage = verify.run_check("eval-check", command("Ran 3 tests in 1s\n\nOK (skipped=1)"), self.directory)
+        report = self.directory / "summary.json"
+        data = {"plan": "pr", "status": "passed", "revision": "abc", "end_revision": "abc",
+                "dirty": False, "end_dirty": False, "checks": {"eval-check": stage}}
+        report.write_text(json.dumps(data))
+        self.assertEqual(verify.resume_checks(report, "abc", False)["eval-check"]["passed"], 2)
+        stage["passed"] = 3
+        report.write_text(json.dumps(data))
+        self.assertFalse(verify.resume_checks(report, "abc", False))
+        stage["passed"] = 2
+        report.write_text(json.dumps(data))
+        (self.directory / stage["log"]).write_text("Ran 2 tests in 1s\n\nOK")
+        self.assertFalse(verify.resume_checks(report, "abc", False))
+
     def test_offline_retry_requires_a_retained_report_even_with_an_existing_log(self):
         log = self.directory / "eval-offline.log"
         log.write_text("old output")
@@ -128,8 +149,30 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         report = self.directory / "summary.json"
         result = verify.resume_checks(report, revision, False)["eval-offline"]
         self.assertTrue(result["reused"])
-        self.assertGreater(result["checks"], 0)
-        self.assertEqual(result["planned"], result["observed"])
+        self.assertEqual(result["checks"], 243)
+        self.assertEqual((result["planned"], result["observed"]), (36, 36))
+        path = Path(result["report"])
+        log = Path(result["log"])
+        proof = json.loads(path.read_bytes())
+        self.assertEqual(proof["covered"], 36)
+        self.assertEqual({key: row["failed_checks"] for key, row in proof["delegation"].items()},
+                         {"success": 0, "partial": 1, "misleading": 2, "interrupted": 0})
+        self.assertTrue(all(row["matched"] for row in proof["delegation"].values()))
+        # Recompute verification from each modified report, independently of the outer digest.
+        path.chmod(0o600)
+        original = path.read_bytes()
+        for key, replacement in [("delegation", {}), ("cases", {}), ("checks", 0), ("end_revision", "stale"),
+                                 ("covered", 35), ("expected_checks", 242), ("end_dirty", True)]:
+            with self.subTest(key=key):
+                path.write_text(json.dumps({**proof, key: replacement}))
+                self.assertEqual(verify.offline_result(path, log).get("status"), "failed")
+        path.write_bytes(original)
+        saved_log = log.read_bytes()
+        log.write_text("truncated")
+        self.assertFalse(verify.resume_checks(report, revision, False))
+        log.write_bytes(saved_log)
+        with patch.dict(os.environ, METHEUS_EVAL_DAEMON=str(log)):
+            self.assertFalse(verify.resume_checks(report, revision, False))
         with patch.dict(os.environ, METHEUS_EVAL_ISSUE="1234567"):
             self.assertFalse(verify.resume_checks(report, revision, False))
         evidence = Path(result["report"]).parent / "conversation.feeling/events.jsonl"
