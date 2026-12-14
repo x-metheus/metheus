@@ -23,6 +23,8 @@ See [cross-case Delegation evidence](delegation.md) for success, partial failure
 
 See [Completion and Autonomy](workspace.md) for file organization, CSV analysis, read-only inspection, approval, denial and the completed-write retry.
 
+See [Research](research.md) for the fixed-page comparison, unavailable and conflicting quotes, conditional budget correction and independent trial account checks.
+
 ## Confined Tools cases
 
 `tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.

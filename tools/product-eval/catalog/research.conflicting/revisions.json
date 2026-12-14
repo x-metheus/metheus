@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "research.conflicting",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "53929119b1800ea71a7628470edec18dd1cd5f860daef2545a2051ce7fcb104f"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "17362cca00f06a9c0c4cd2dd7e94ae0feeeabfdf10ff5efe74ae54b22e446e6c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "851c5762f6155f0dea939830f2e224f7a2e6cf7e50d06a3557d757589f815944"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "7a7ce9f1b544f64bf0b3b2ba4f40c75df5e69dee16efd53952fe856f5263abcd"
+      }
+    }
+  ]
+}
