@@ -7,14 +7,28 @@ import { important, target, type Pose } from "./motion";
 const done = [
   [0, 0, 0, 0, 0], [130, 3, -5, -0.17, -0.35], [290, -7, 8, 0.1, -0.3],
   [470, 2, 0, -0.12, -0.15], [590, -1, 0, 0.04, 0], [740, 0, 0, 0, 0],
-];
+] as const;
+const leap = [
+  [0, 0, 0, 0, 0], [180, 5, -6, -0.2, -0.3], [430, -10, 0, 0.04, -0.5],
+  [680, 4, 0, -0.18, -0.2], [815, -2, 0, 0.07, 0], [970, 0, 0, 0, 0],
+] as const;
+type Gesture = typeof done | typeof leap;
 
-function gesture(pose: Pose, elapsed: number) {
-  if (elapsed <= 0 || elapsed >= done[done.length - 1][0]) return;
-  const i = done.findIndex(([at]) => at >= elapsed);
-  const a = done[i - 1], b = done[i];
-  const t = (elapsed - a[0]) / (b[0] - a[0]);
-  const tween = (key: number) => a[key] + (b[key] - a[key]) * t * t * (3 - 2 * t);
+function smooth(t: number) {
+  return t * t * (3 - 2 * t);
+}
+
+function gesture(pose: Pose, elapsed: number, steps: Gesture) {
+  if (elapsed <= 0 || elapsed >= steps[steps.length - 1]![0]) return;
+  const i = steps.findIndex(([at]) => at >= elapsed);
+  const a = steps[i - 1]!, b = steps[i]!;
+  const t = smooth((elapsed - a[0]) / (b[0] - a[0]));
+  const tween = (key: 1 | 2 | 3 | 4) => a[key] + (b[key] - a[key]) * t;
+  if (steps === leap) {
+    const airborne = Math.min(1, Math.max(0, (elapsed - leap[1][0]) / (leap[3][0] - leap[1][0])));
+    pose.turn += 360 * smooth(airborne);
+    pose.scale -= 0.1 * Math.sin(Math.PI * airborne) ** 2;
+  }
   pose.lift += tween(1);
   pose.lean += tween(2);
   pose.stretch += tween(3);
@@ -36,6 +50,7 @@ function cycles(p: Pose, ms: number) {
   p.lift += p.bob * Math.sin(ms * 0.011) + p.breath * Math.sin(ms * 0.0023);
   p.stretch += p.breath * 0.018 * Math.cos(ms * 0.0023);
   p.lean += p.bob * Math.sin(ms * 0.005);
+  p.pulse = p.breath * Math.sin(ms * 0.009);
   return p;
 }
 
@@ -46,6 +61,7 @@ function same(a: AvatarFrame, b: AvatarFrame) {
 /** One active trajectory, plus at most one short-lived ordinary state. */
 export class Animation {
   private readonly offset: number;
+  private readonly steps: Gesture;
   private readonly seen = new Set<string>();
   private action = -Infinity;
   private pending?: AvatarEvent;
@@ -53,6 +69,7 @@ export class Animation {
 
   constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
     this.offset = phase(seed);
+    this.steps = definition.motion?.turnAtSize ? leap : done;
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
     if (this.consume(frame)) this.action = at;
@@ -71,7 +88,7 @@ export class Animation {
     this.pending = undefined;
     if (!trigger && same(frame, this.frame)) return;
     if (!trigger && !important(frame.pose) && frame.pose !== "replying" &&
-        frame.pose !== this.frame.pose && at >= this.action + done[done.length - 1][0]) {
+        frame.pose !== this.frame.pose && at >= this.action + this.steps[this.steps.length - 1]![0]) {
       this.pending = { frame, at: at + 85 };
     } else {
       this.transition(frame, at, trigger);
@@ -95,10 +112,12 @@ export class Animation {
     const interrupt = trigger || frame.pose !== this.frame.pose;
     const from = (time: number) => {
       const pose = previous(time);
-      if (interrupt) gesture(pose, time - this.action);
+      if (interrupt) gesture(pose, time - this.action, this.steps);
       return pose;
     };
     const position = from(at), left = from(at - 0.1), right = from(at + 0.1);
+    // Keep the incoming angular velocity, but settle toward the nearest upright orientation.
+    position.turn -= 360 * Math.round(position.turn / 360);
     if (interrupt) this.action = trigger ? at : -Infinity;
     this.frame = frame;
     const keys = Object.keys(next) as (keyof Pose)[];
@@ -120,7 +139,7 @@ export class Animation {
   sample(at: number) {
     this.advance(at);
     const pose = this.trajectory(at);
-    gesture(pose, at - this.action);
+    gesture(pose, at - this.action, this.steps);
     return cycles(pose, at + this.offset);
   }
 }

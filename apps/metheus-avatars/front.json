@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "id": "metheus",
+  "name": "Metheus",
+  "canvas": 1024,
+  "defaultPalette": "brand",
+  "fixedColors": true,
+  "palettes": {
+    "brand": { "ink": "#000000", "light": "#FFFFFF", "flame": "#FF3301" }
+  },
+  "contrast": [["ink", "light"]],
+  "motion": {
+    "bodyPivot": [512, 512],
+    "turnAtSize": 64,
+    "expressions": {
+      "focused": { "eyes": 1, "smile": 0.64 },
+      "happy": { "mouthOpacity": 1 },
+      "curious": { "mouthOpacity": 1 },
+      "concerned": { "mouthOpacity": 1 }
+    },
+    "states": {
+      "idle": { "mouthOpacity": 0 },
+      "working": { "lean": 7, "bob": 2.2, "gazeY": 0.5 },
+      "waiting": { "lean": -16, "gazeX": -5, "gazeY": -3, "mouthOpacity": 0 },
+      "attention": { "eyes": 1.08, "scale": 1.12, "jaw": 0.45 },
+      "unknown": { "mouthOpacity": 0 }
+    }
+  },
+  "parts": [
+    {
+      "id": "head", "pivot": [512, 512], "motion": { "role": "body" },
+      "paths": [{
+        "fill": "ink", "darkFill": "light",
+        "d": "M512 860 C340 860 232 754 232 608 C232 510 284 434 358 396 C338 360 344 310 388 274 C432 238 452 190 422 138 C510 148 594 206 626 282 C640 316 636 354 618 384 C720 418 792 500 792 608 C792 754 684 860 512 860 Z"
+      }]
+    },
+    {
+      "id": "flame", "pivot": [476, 464], "motion": { "role": "body", "pulse": 0.06 },
+      "paths": [{
+        "fill": "flame",
+        "d": "M476 464 C430 428 420 374 448 328 C470 292 508 266 520 218 C550 250 562 292 548 328 C564 316 576 298 580 276 C598 316 584 366 544 392 C512 414 488 434 476 464 Z"
+      }]
+    },
+    {
+      "id": "left-eye", "pivot": [404, 630], "motion": { "role": "eye" },
+      "paths": [{ "fill": "light", "darkFill": "ink", "d": "M359 630 A45 45 0 1 0 449 630 A45 45 0 1 0 359 630 Z" }]
+    },
+    {
+      "id": "right-eye", "pivot": [620, 630], "motion": { "role": "eye" },
+      "paths": [{ "fill": "light", "darkFill": "ink", "d": "M575 630 A45 45 0 1 0 665 630 A45 45 0 1 0 575 630 Z" }]
+    },
+    {
+      "id": "mouth", "pivot": [512, 732], "motion": { "role": "mouth", "gaze": 0.4, "temporary": true, "jawScale": 2.8 },
+      "paths": [{
+        "fill": "light", "darkFill": "ink",
+        "d": "M456 720 C456 705 480 735 512 735 C544 735 568 705 568 720 C568 734 544 754 512 754 C480 754 456 734 456 720 Z",
+        "frown": "M456 744 C456 730 480 710 512 710 C544 710 568 730 568 744 C568 759 544 729 512 729 C480 729 456 759 456 744 Z"
+      }]
+    }
+  ]
+}

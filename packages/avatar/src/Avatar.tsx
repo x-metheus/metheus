@@ -23,7 +23,8 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   clock, behaviorSeed, mode = "full" }: AvatarProps) {
   const small = detail === "compact" || (detail === "auto" && size <= 24);
   const { canvas } = definition;
-  const { colors, variants } = identity;
+  const { variants } = identity;
+  const colors = definition.fixedColors ? definition.palettes[definition.defaultPalette] : identity.colors;
   const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
   const parts = definition.parts.map(part => ({
     ...part,
@@ -43,15 +44,17 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       mounted.dispose();
     };
   }, [active, definition, clock, behaviorSeed]);
-  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts); });
+  const turn = !small && size >= (definition.motion?.turnAtSize ?? Infinity);
+  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts, turn); });
   return (
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
       {parts.map(part => (
-        <g key={part.id} data-part={part.id}>
-          {part.paths.map(({ d, fill, stroke }, index) => (
-            <path key={`${artwork}-${index}`} d={d} fill={colors[fill]} stroke={stroke && colors[stroke]} strokeLinejoin="round" />
+        <g key={part.id} data-part={part.id} opacity={part.motion?.temporary ? 0 : undefined}>
+          {part.paths.map(({ d, fill, darkFill, stroke }, index) => (
+            <path key={`${artwork}-${index}`} d={d} stroke={stroke && colors[stroke]} strokeLinejoin="round"
+              fill={darkFill ? `light-dark(${colors[fill]}, ${colors[darkFill]})` : colors[fill]} />
           ))}
         </g>
       ))}
