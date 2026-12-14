@@ -33,6 +33,8 @@ def main():
           f"{', '.join(summary['statuses']) or 'missing'} | {', '.join(summary['verdicts']) or 'unassessed'} | "
           f"{'complete' if summary['complete'] else 'incomplete'} | "
           f"{summary['failed_checks']} failed checks", file=sys.stderr)
+    if summary["unmeasured"]:
+        print("Unmeasured | " + ", ".join(summary["unmeasured"]), file=sys.stderr)
     if "diff" in summary:
         diff = summary["diff"]
         print(f"Rubric {summary['rubric']} | {' -> '.join(diff['verdict'])} | "

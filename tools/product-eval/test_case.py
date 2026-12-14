@@ -122,6 +122,8 @@ class CaseCLI(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
                 summary = json.loads(result.stdout)
                 self.assertIn(name, result.stderr)
+                self.assertIn("live tone", result.stderr)
+                self.assertIn("fluency", result.stderr)
                 self.assertEqual((summary["planned"], summary["observed"], summary["complete"]), (1, 1, True))
                 manifest, (trial,), (assessment,), events = read_run(out)
                 packet = catalog.load_case(name)
