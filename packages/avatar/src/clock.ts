@@ -12,6 +12,7 @@ export class AvatarClock {
   private position = 0;
   private running = false;
   private rate = 1;
+  private range: readonly [number, number] | undefined;
   private override: AvatarEmotion | undefined;
   private viewers = 0;
   private stop: (() => void) | undefined;
@@ -39,6 +40,16 @@ export class AvatarClock {
   present(frame: AvatarFrame): AvatarFrame {
     return this.override ? { ...frame, emotion: this.override } : frame;
   }
+  /** Loop playback over [start, end) in milliseconds. Paused seeks and steps remain unrestricted. */
+  get loop() { return this.range; }
+  set loop(value: readonly [number, number] | undefined) {
+    if (value && !(0 <= value[0] && value[0] < value[1] && value[1] <= this.duration)) {
+      throw new RangeError("Expected a non-empty range inside the recording");
+    }
+    this.range = value;
+    if (this.running) this.play();
+    else this.notify();
+  }
   get speed() { return this.rate; }
   set speed(value: number) {
     if (!Number.isFinite(value) || value <= 0) throw new RangeError("Expected a positive playback speed");
@@ -52,7 +63,8 @@ export class AvatarClock {
   }
 
   play() {
-    if (this.position === this.duration) this.position = 0;
+    const [start, end] = this.range ?? [0, this.duration];
+    if (this.position < start || this.position >= end) this.position = start;
     this.running = true;
     this.sync();
     this.notify();
@@ -108,7 +120,13 @@ export class AvatarClock {
         if (time <= last) return;
         const delta = (time - last) * this.rate;
         last = time;
-        this.seek(this.time + delta);
+        const next = this.time + delta;
+        if (this.range && next >= this.range[1]) {
+          const [start, end] = this.range;
+          this.seek(start + (next - end) % (end - start));
+        } else {
+          this.seek(next);
+        }
       });
     }
   }
