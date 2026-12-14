@@ -170,18 +170,19 @@ def _partial_events(key, stream, attempts):
     """Without a final digest, bind metered events to the independent ledger."""
     recorded = set()
     for index, event in enumerate(stream):
-        if "attempt_id" not in event and event["kind"] != "attempt":
+        if "attempt_id" not in event and event["kind"] not in ("attempt", "memory_request"):
             continue
         name = event.get("attempt_id")
         hold = attempts.get(name) if isinstance(name, str) else None
         if not hold or hold["trial_id"] != key:
             return stream[:index]
+        if event["kind"] == "memory_request" and "received_ns" not in hold:
+            return stream[:index]
         # Only the receipt must use the billing role. Memory observations use product roles.
         if event["kind"] != "attempt":
             continue
         if (name in recorded or event.get("status") != hold["status"] or event.get("role") != hold["role"]
-                or hold["status"] == "settled" and (event.get("known_nanos") != hold["charge_nanos"]
-                    or evidence.digest(event.get("receipt")) != hold["receipt_sha256"])):
+                or hold["status"] == "settled" and not budget.matches_settlement(hold, event)):
             return stream[:index]
         recorded.add(name)
     return stream
@@ -212,7 +213,14 @@ def _finalize(out, manifest, activation, state):
                     result.update(status=trial["status"], verdict=score["verdict"])
         if "memory_policy" in row and key in events:
             matrix = manifest["profile"]["controls"]["memory"] == "notebook-matrix"
-            result["memory"] = study_memory.observations(row, events[key], matrix)
+            try:
+                result["memory"] = study_memory.observations(row, events[key], matrix)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                if key in bundles:
+                    raise
+                # A partial observation may lack its projection or worker fields.
+                # Preserve the stream and the ledger without inferring memory results.
+                result["evidence_gap"] = "invalid partial memory observations"
         rows.append(result)
     if activation["inspect"]:
         try:

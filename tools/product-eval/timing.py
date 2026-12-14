@@ -83,9 +83,11 @@ def _scheduled_feedback(events, trigger):
         if (event.get("bot") != before["bot"] or event.get("taskId", trigger["task"]) != trigger["task"]
                 or event.get("tick", trigger["tick"]) != trigger["tick"]):
             continue
-        if kind == "committed":
-            if event.get("background"):
-                yield event
+        if kind == "wait_timeout" and event.get("task") == trigger["task"] and event.get("tick") == trigger["tick"]:
+            yield event
+            break
+        if kind == "committed" and event.get("background"):
+            yield event
         elif kind in ("activity_status", "fragment", "fragment_snapshot"):
             yield event
 
@@ -110,7 +112,8 @@ def _scheduled(events, count, observer, *, feedback=True):
             quiet = not any(end[key] for key in ("commits", "notifications", "errors", "failures"))
             window.append(dict(end, kind="quiet_settled" if quiet else "outcome_verified"))
         sample = measure(window, observer=observer)
-        runs.append(dict(sample, task=task, tick=tick, censored="completion" not in sample["elapsed_ns"]))
+        censored = "completion" not in sample["elapsed_ns"] and not sample.get("timeout")
+        runs.append(dict(sample, task=task, tick=tick, censored=censored))
     return {"runs": runs}
 
 
@@ -211,7 +214,9 @@ def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None, part
     if planned < len(trials) + len(partial):
         raise ValueError("more trials than planned")
     if scheduled_runs:
-        rows = [dict(t, timing=sample) for t in trials for sample in t["timing"]["runs"]]
+        # A trial-level error cannot identify which accepted Run timed out.
+        rows = [dict(trial_id=t["trial_id"], status=t["status"], timing=sample)
+                for t in trials for sample in t["timing"]["runs"]]
         runs = [sample for task in partial for sample in task["runs"]]
         summary = summarize(rows, planned=planned * scheduled_runs, partial=runs)
         # Verdicts apply to the entire trial, not to each scheduled Run.

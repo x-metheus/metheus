@@ -214,8 +214,7 @@ def _presentation(out, key, session, swap, version, holds):
         if hold["status"] != "settled":
             result["attempts"].append(event)
             return result
-        if (hold["receipt_sha256"] != evidence.digest(event["receipt"])
-                or hold["charge_nanos"] != event["known_nanos"] or "received_ns" not in hold):
+        if "received_ns" not in hold or not budget.matches_settlement(hold, event):
             return result
         result["attempts"].append(event)
         saved = json.loads((out / f"{key}-{swap}-judgment.json").read_bytes())

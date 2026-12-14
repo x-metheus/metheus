@@ -4,8 +4,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import MagicMock
 
+import cases_scheduled
 import catalog
+import runner
+import timing
 import study_report
 from evidence import digest, read_run
 from runner import adjudicate, executor, summarize
@@ -13,6 +17,41 @@ from test_case import DAEMON, cli
 
 
 class ScheduledReplay(unittest.TestCase):
+    def test_recovery_timeout_survives_confined_error_mapping_and_is_scoped_to_its_run(self):
+        events = []
+
+        def record(channel, kind, **fields):
+            events.append(dict(seq=len(events) + 1, offset_ns=len(events), channel=channel, kind=kind, **fields))
+
+        record("effects", "snapshot", phase="trigger", bot="bot")
+        record("process", "trigger", task="task", tick=1, status=202)
+        record("effects", "settlement", task="task", tick=1, idle=["task"], commits=0, notifications=0,
+               errors=0, failures=0)
+        schedule = cases_scheduled.Schedule(catalog.load_case("ongoing.recovery"), record, {})
+        schedule.bot, schedule.task = "bot", "task"
+        def snapshot(phase):
+            record("effects", "snapshot", phase=phase, bot="bot")
+            return {"cursor": 1}
+
+        schedule.chat = MagicMock()
+        schedule.chat.snapshot.side_effect = snapshot
+        schedule.chat.subscribe.return_value.__enter__.return_value = iter([{"kind": "scheduled_tasks"}])
+        schedule.trigger = lambda index: 202
+        schedule.interrupt.wait = lambda timeout: False
+        with tempfile.TemporaryDirectory() as root:
+            schedule.root = Path(root)
+            with self.assertRaises(TimeoutError):
+                schedule.check(2, None, None, None)
+        record("process", "executor_error", error="TimeoutError")
+        measured = timing.measure(events, scheduled_runs=2)
+        summary = timing.summarize([dict(trial_id="one", timing=measured, status="error", error="RuntimeError")],
+                                   scheduled_runs=2)
+        self.assertEqual(summary["metrics"]["completion"]["count"], 1)
+        self.assertEqual((summary["timeouts"], summary["censored"]), (1, 0))
+        self.assertNotIn("timeout", measured["runs"][0])
+        self.assertTrue(measured["runs"][1]["timeout"])
+        self.assertFalse(measured["runs"][1]["censored"])
+
     def test_legacy_timing_is_verified_before_enriching_the_summary_only(self):
         plan = {"trial_id": "one", "case_id": "ongoing.change"}
         manifest = dict(version=1, run_id="run", planned=[plan], pins={"id": plan["case_id"], "revision": 1},
@@ -81,12 +120,34 @@ class ScheduledCases(unittest.TestCase):
                         self.assertEqual(run["elapsed_ns"][metric], commit["offset_ns"] - start["offset_ns"])
                 for metric in ("first_feedback", "feedback_terminal", "terminal_commit", "useful_content"):
                     self.assertEqual(summary["metrics"][metric]["count"], sum(e["commits"] for e in outcomes))
+                if name == "ongoing.recovery":
+                    self.check_damaged_commit(out, runs[-1]["evidence"]["terminal_commit"])
                 status = cleanup["webhook_status"]
                 self.assertIn(status, (401, 404))
                 self.assertEqual(self.verdict("source"), "insufficient_evidence")
                 cleanup["webhook_status"] = 202
                 self.assertEqual(self.verdict(), "fail")
                 cleanup["webhook_status"] = status
+
+    def check_damaged_commit(self, out, seq):
+        stream = out / "events.jsonl"
+        records = [json.loads(line) for line in stream.read_bytes().splitlines()]
+        del records[seq - 1]["interim"]
+        stream.chmod(0o600)
+        stream.write_text("".join(json.dumps(e) + "\n" for e in records))
+        with self.assertRaisesRegex(ValueError, "trial source mismatch"):
+            runner.report(out)
+        (out / "report.json").unlink()
+        summary = runner.report(out)
+        report = study_report.read(out)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["verdicts"], [])
+        self.assertEqual(summary["timing"], report["full"]["offline"]["timing"])
+        self.assertEqual(summary["timing"]["metrics"]["completion"]["count"], 1)
+        self.assertEqual(summary["timing"]["censored"], 1)
+        sample, = report["samples"].values()
+        self.assertIsNone(sample["assessment"])
+        self.assertEqual(sample["events"], records[:seq - 1])
 
     def verdict(self, omit=None):
         observations = [e for e in self.events if e["kind"] != omit]

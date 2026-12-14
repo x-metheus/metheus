@@ -1,5 +1,6 @@
 """Synthetic notebook studies through explicit activation and saved evidence."""
 
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -185,3 +186,25 @@ class MemoryStudy(unittest.TestCase):
         self.assertCountEqual(summary["received"], [a["attempt_id"] for a in attempts])
         self.assertEqual(summary["settled_nanos"], sum(a["known_nanos"] for a in attempts))
         self.assertEqual(study_report.read(self.out)["decision"], "abstain")
+
+        # A torn first trial must not prevent reconciliation of the five intact trials.
+        key = summary["rows"][0]["trial_id"]
+        directory = self.out / key
+        for path in (self.out / "study.json", self.out / "summary.json", directory / "report.json"):
+            path.unlink()
+        (directory / "report.json").write_bytes(b'{"trials":')
+        stream = directory / "events.jsonl"
+        records = [json.loads(line) for line in stream.read_bytes().splitlines()]
+        damaged = [event for event in records if event["kind"] == "memory_request"][3]
+        missing_id = damaged.pop("attempt_id")
+        stream.chmod(0o600)
+        stream.write_text("".join(json.dumps(event) + "\n" for event in records))
+        recovered = study.recover(self.out)
+        self.assertFalse(recovered["complete"])
+        self.assertIn(missing_id, recovered["missing_attempt_evidence"])
+        self.assertEqual(recovered["received"], summary["received"])
+        self.assertEqual(recovered["settled_nanos"], summary["settled_nanos"])
+        self.assertEqual(recovered["rows"][1:], summary["rows"][1:])
+        first = study_report.read(self.out)["samples"][key]
+        self.assertEqual(first["events"], records[:damaged["seq"] - 1])
+        self.assertIsNone(first["assessment"])

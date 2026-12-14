@@ -167,6 +167,8 @@ class Schedule:
                 next(e for e in events if e["kind"] == "scheduled_tasks")
         if version is None:
             if not self.interrupt.wait(timeout=10):
+                self.record("process", "wait_timeout", scope="recovery", bot=self.bot, task=self.task,
+                            tick=index, limit_ns=10_000_000_000)
                 raise TimeoutError
             stack.close()
             self.stopped.set()

@@ -37,6 +37,12 @@ class Refused(ValueError):
 class Exhausted(Refused):
     """This send exceeds a hard study limit even without pending reservations."""
 
+def matches_settlement(hold, event):
+    """Check a recorded attempt against the ledger's independent settlement."""
+    return (hold["status"] == "settled" and event.get("known_nanos") == hold["charge_nanos"]
+            and digest(event.get("receipt")) == hold["receipt_sha256"])
+
+
 def _resources(attempts):
     counts = {"requests": len(attempts), "retries": sum(a["retry_of"] is not None for a in attempts),
               "concurrency": sum(a["status"] in _HELD for a in attempts)}

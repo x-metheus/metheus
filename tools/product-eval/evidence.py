@@ -94,6 +94,22 @@ def digest(value):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+# Incomplete streams have no final digest. Check the fields needed by replay
+# before accepting a line, so a damaged milestone cannot erase earlier work.
+_REPLAY_FIELDS = {
+    "committed": {"interim": bool},
+    "trigger": {"tick": int, "task": str, "status": int},
+    "settlement": {"tick": int, "task": str, "idle": list, "commits": int, "notifications": int,
+                   "errors": int, "failures": int},
+    "provider_first_token": {"role": str},
+    "span_start": {"role": str},
+    "span_end": {"start": int},
+    "waiting_for_answer": {"card": dict},
+    "drain_finished": {"limit_ns": int},
+    "memory_request": {"role": str},
+}
+
+
 def _flushed_prefix(path, trial_id):
     """Stop at the first bad line. Never stitch observations across a gap."""
     events, offsets = [], {}
@@ -108,6 +124,14 @@ def _flushed_prefix(path, trial_id):
                 if (not isinstance(event, dict) or type(event.get("seq")) is not int
                         or event["seq"] != len(events) + 1 or not isinstance(event.get("kind"), str)
                         or event.get("trial_id", trial_id) != trial_id):
+                    break
+                fields = _REPLAY_FIELDS.get(event["kind"], {})
+                if any(type(event.get(key)) is not expected for key, expected in fields.items()):
+                    break
+                # A worker request can explicitly have no active turn.
+                if event["kind"] == "memory_request" and "turn" not in event:
+                    break
+                if event["kind"] == "snapshot" and event.get("phase") == "trigger" and not event.get("bot"):
                     break
                 observer = event.get("observer", "collector")
                 if (offset := event.get("offset_ns")) is not None:
