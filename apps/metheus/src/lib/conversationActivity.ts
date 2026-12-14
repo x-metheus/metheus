@@ -93,7 +93,14 @@ export class ConversationActivity {
     }
     if (unknown && !running && !waiting && !queued && !missing) return "unknown";
     if (attention) return "attention";
-    if (running) return "working";
+    if (running) {
+      const kind = this.feed.activityStatus?.kind;
+      switch (kind) {
+        case "thinking": case "searching": case "reading": case "writing": return kind;
+        case "running_command": case "using_computer": return "executing";
+        default: return "working";
+      }
+    }
     if (waiting) return "waiting";
     if (queued) return "queued";
     if (missing || this.failed || (error && error !== this.supersededError)) return "blocked";

@@ -20,6 +20,7 @@ import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } f
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
+import type { Locale } from "../lib/i18n/locale.ts";
 import { approvalOperation, approvalTargetLabel } from "../lib/approvalDisplay.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
@@ -35,6 +36,19 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
+
+function activityLabel(locale: Locale, status: ConversationFeed["activityStatus"]) {
+  if (status?.text) return status.text;
+  switch (status?.kind) {
+    case "using_app": return status.app
+      ? translate(locale, "conversation.activityStatus.usingApp", { app: status.app })
+      : translate(locale, "conversation.activityStatus.unnamedApp");
+    case "thinking": case "searching": case "reading": case "writing": case "delegating":
+    case "running_command": case "using_computer": case "contacting_service":
+      return translate(locale, `conversation.activityStatus.${status.kind}`);
+    default: return translate(locale, "conversation.activityStatus.working");
+  }
+}
 
 const earlierScrollThreshold = 96;
 
@@ -176,7 +190,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               <Marker role="status">
                 <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
                 <MarkerContent className="motion-full:shimmer">
-                  {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
+                  {activityLabel(locale, session.activityStatus)}
                 </MarkerContent>
               </Marker>
             </MessageScrollerItem>}

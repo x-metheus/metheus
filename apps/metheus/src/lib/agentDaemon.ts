@@ -20,7 +20,7 @@ import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.
 import { deviceRevoked } from "./pairing.ts";
 
 export type {
-  ActivityStatus, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
+  ActivityStatus, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
   CardPart as ReplyCard, CardResponse, CardState, Receipt as CardReceipt, ConversationSnapshot, ConversationTimelinePage,
   CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
