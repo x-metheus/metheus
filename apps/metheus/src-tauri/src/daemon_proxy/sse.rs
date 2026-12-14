@@ -114,6 +114,10 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
                 .header(CACHE_CONTROL, "no-store");
             if let Some(cursor) = request.last_event_id {
                 outgoing = outgoing.header("last-event-id", cursor);
+                if request.path.starts_with("/bots/") {
+                    outgoing =
+                        outgoing.header(metheus_protocol::conversation::CATCH_UP_HEADER, "1");
+                }
             }
             let mut response = outgoing.send().await.map_err(daemon_request_error)?;
             let status = response.status();

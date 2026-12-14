@@ -153,8 +153,22 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
         .join("conversation/.metheus/metheus.sqlite3");
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
-    let bot = daemon.create(&client).await;
+    let avatar = json!({
+        "style": "pixelbot", "seed": "draft-1", "palette": "mint",
+        "colors": {"panel": "#152f38", "light": "#86efac", "rim": "#11634c", "accent": "#5edcce"},
+        "variants": {"eyes": "block", "mouth": "grin", "cheeks": "dots"},
+        "personality": "playful"
+    });
+    let bot = daemon
+        .create_with(&client, json!({"name": "Lumen", "avatar": avatar}))
+        .await;
+    assert_eq!(bot["avatar"], avatar);
     let id = bot_id(&bot);
+    let second = http_client();
+    assert_eq!(daemon.read(&second, id).await["bot"], bot);
+    let plain = daemon.create(&client).await;
+    assert!(plain.get("avatar").is_none());
+    assert_eq!(daemon.read(&second, bot_id(&plain)).await["bot"], plain);
     establish_duties(&daemon, &client, &mut provider, id).await;
 
     let text = "Change your ongoing job to ordering new sample labels alphabetically.";
@@ -173,7 +187,7 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let before = daemon.read(&client, id).await;
     assert_eq!(
         before["bot"],
-        json!({"id": id, "name": "Lumen", "duties": revised, "allowAutonomousTaskCreation": true})
+        json!({"id": id, "name": "Lumen", "duties": revised, "allowAutonomousTaskCreation": true, "avatar": avatar})
     );
 
     let mut reply = ReplyStream::new(
@@ -186,6 +200,25 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     assert!(!system_prompt(&call).contains(DUTIES));
     chat_reply(call, &mut reply, "Amber, teal.").await;
     let before_rename = daemon.read(&client, id).await;
+    let snapshot = daemon.snapshot(&second, id).await;
+    let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
+    let mut events = daemon.events(&second, id, cursor).await;
+
+    let mut edited = before_rename["bot"].clone();
+    let avatar = &mut edited["avatar"];
+    avatar["colors"]["accent"] = json!("#dbeafe");
+    avatar["variants"]["eyes"] = json!("arch");
+    avatar["personality"] = json!("calm");
+    let saved = client
+        .patch(format!("{}/bots/{id}", daemon.url))
+        .json(&json!({"avatar": avatar}))
+        .send()
+        .await
+        .expect("edit only the avatar");
+    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(saved.json::<Value>().await.unwrap(), edited);
+    assert_eq!(events.until("bot").await, edited);
+    assert_eq!(daemon.read(&second, id).await["bot"], edited);
 
     let renamed = client
         .patch(format!("{}/bots/{id}", daemon.url))
@@ -197,14 +230,17 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let renamed: Value = renamed.json().await.expect("read renamed Bot profile");
     assert_eq!(
         renamed,
-        json!({"id": id, "name": "Prism", "duties": revised, "allowAutonomousTaskCreation": true})
+        json!({"id": id, "name": "Prism", "duties": revised, "allowAutonomousTaskCreation": true, "avatar": edited["avatar"]})
     );
+    assert_eq!(events.until("bot").await, renamed);
     let expected = json!({"bot": renamed, "messages": before_rename["messages"]});
     assert_eq!(daemon.read(&client, id).await, expected);
     daemon.stop().await;
 
     let daemon = Daemon::start(&db, &provider).await;
     assert_eq!(daemon.read(&client, id).await, expected);
+    assert_eq!(daemon.read(&second, id).await, expected);
+    assert_eq!(daemon.read(&second, bot_id(&plain)).await["bot"], plain);
     let mut reply = ReplyStream::new(
         daemon
             .send(&client, id, "New labels: teal and cobalt.")

@@ -4,6 +4,9 @@ use serde::Serialize;
 use specta::Type;
 use uuid::Uuid;
 
+/// Set to `1` to receive one unnumbered `caught_up` event after Conversation replay.
+pub const CATCH_UP_HEADER: &str = "x-metheus-catch-up";
+
 /// Provisional text for a reply segment, sent as a delta or a reconnect snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]

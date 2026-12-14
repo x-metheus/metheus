@@ -22,6 +22,34 @@ test.each(["provider", "bot"])("back-to-back submits send one %s write while its
   await exerciseOnboarding(`${resource}-double-submit`);
 });
 
+test("creating a Bot can reroll, discard and retry a previewed Metheus avatar", async () => {
+  await exerciseOnboarding("bot-avatar-retry");
+});
+
+test("localized avatar controls support keyboard navigation and changing a single part", async () => {
+  await exerciseOnboarding("bot-avatar-parts");
+});
+
+test("editing an avatar supports cancel and retry and omits unchanged fields on rename", async () => {
+  await exerciseOnboarding("bot-avatar-edit");
+});
+
+test("an older compatible daemon offers an update and still accepts name-only creation", async () => {
+  await exerciseOnboarding("bot-old-peer");
+});
+
+test("Bot Avatars survive live renames and yield to actionable credential alerts in the sidebar", async () => {
+  await exerciseOnboarding("bot-avatars");
+});
+
+test("the Bot list catches up on missed avatar edits when workspace sync reconnects", async () => {
+  await exerciseOnboarding("bot-avatar-sync");
+});
+
+test("late snapshots cannot replace confirmed Bot avatars across sync or connection changes", async () => {
+  await exerciseOnboarding("bot-avatar-races");
+});
+
 test("a failed initial settings fetch shows Retry and then loads the provider form", async () => {
   await exerciseOnboarding("retry");
 });

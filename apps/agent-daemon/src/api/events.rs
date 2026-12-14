@@ -30,6 +30,9 @@ pub(super) async fn read(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let after = event_cursor(&headers)?;
+    let catch_up = headers
+        .get(metheus_protocol::conversation::CATCH_UP_HEADER)
+        .is_some_and(|value| value == "1");
     let store = daemon.store;
     // Subscribe before reading SQLite so a commit at the end of replay wakes the stream.
     let changes = store.watch_events();
@@ -38,8 +41,8 @@ pub(super) async fn read(
     let subscription = store.subscribe_replies(bot).ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
     let durable = stream::try_unfold(
-        (store, changes, deletions, after, page),
-        move |(store, mut changes, mut deletions, mut after, mut page)| async move {
+        (store, changes, deletions, after, page, catch_up),
+        move |(store, mut changes, mut deletions, mut after, mut page, catch_up)| async move {
             loop {
                 let current_deletions = *changes.borrow();
                 if current_deletions != deletions {
@@ -52,12 +55,18 @@ pub(super) async fn read(
                     after = event.id;
                     return Ok(Some((
                         sse_frame(event.into()),
-                        (store, changes, deletions, after, page),
+                        (store, changes, deletions, after, page, catch_up),
                     )));
                 }
                 let events = store.events_after(bot, after).await.map_err(store_error)?;
                 if !events.is_empty() {
                     page = events.into_iter();
+                } else if catch_up {
+                    // Only an empty durable read proves that every replay page has drained.
+                    return Ok(Some((
+                        event("caught_up", ()),
+                        (store, changes, deletions, after, page, false),
+                    )));
                 } else if changes.changed().await.is_err() {
                     return Ok(None);
                 }
@@ -184,6 +193,7 @@ impl LiveEvents {
                     LiveEvent::CredentialRequest(event) => {
                         Event::default().event(event.name).data(event.data)
                     }
+                    LiveEvent::BotProfileChanged { bot, .. } => event("bot_profile_changed", bot),
                 }));
             }
             if let Some(after) = self.after {

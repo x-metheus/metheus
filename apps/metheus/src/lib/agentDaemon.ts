@@ -35,7 +35,7 @@ export type WireConversationSnapshot = Omit<ConversationSnapshot, "items" | "uns
   unsettled: WireTimelineItem[];
 };
 
-export type BotUpdate = Partial<Pick<AgentBot, "name" | "allowAutonomousTaskCreation">>;
+export type BotUpdate = Partial<Pick<AgentBot, "name" | "avatar" | "allowAutonomousTaskCreation">>;
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
 export type BotCardPart = Extract<ReplyCard, { kind: "bot_card" }>;
 export type BotCardValue = string | boolean | number | string[];
@@ -210,6 +210,15 @@ const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?co
 const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
+// The same additive protocol covers creation, profile edits and workspace sync.
+export function supportsBotAvatars(scope: ConnectionScope) {
+  return daemonSupportsProtocol(scope, 14);
+}
+
+function requireAvatarSupport(scope: ConnectionScope, avatar: AgentBot["avatar"]) {
+  if (avatar && !supportsBotAvatars(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+}
+
 export function supportsBotCapabilities(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 11);
 }
@@ -302,7 +311,10 @@ export const agentDaemon = {
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
-  create: (name: string, scope: ConnectionScope) => json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name }) }, scope),
+  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"]) {
+    requireAvatarSupport(scope, avatar);
+    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar }) }, scope);
+  },
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
     const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
     if (snapshot.work?.some(workNeedsProvider)) reportProviderUnconfigured(scope);
@@ -310,8 +322,10 @@ export const agentDaemon = {
   },
   timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope: ConnectionScope) =>
     json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
-  updateBot: (id: string, update: BotUpdate, scope: ConnectionScope) =>
-    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope),
+  async updateBot(id: string, update: BotUpdate, scope: ConnectionScope) {
+    requireAvatarSupport(scope, update.avatar);
+    return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
+  },
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
   async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope) {
     const requestId = crypto.randomUUID();
@@ -449,11 +463,13 @@ type ActivityStatusFrame = { id?: never; event: "activity_status"; data: Activit
 type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; data: boolean };
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
 export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | DiscardedFragmentFrame
-  | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame;
+  | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame
+  | { id?: never; event: "caught_up"; data: null };
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
-  | { event: "caught_up" };
+  | { event: "caught_up" }
+  | { event: "bot_profile_changed"; data: string };
 
 export async function followConversation(
   botId: string,
@@ -480,6 +496,8 @@ export async function followConversation(
       }
       received({ id, event, data: payload });
       cursor = id;
+    } else if (event === "caught_up") {
+      received({ event, data: null });
     } else if (event === "fragment" || event === "fragment_snapshot") {
       received({ event, data: readEventData<ReplyFragment>(data) });
     } else if (event === "fragment_discarded") {
@@ -508,6 +526,7 @@ export async function followConversationSync(
     if (payload.kind !== "event" || payload.id) return;
     const { event, data } = payload;
     if (event === "caught_up") received({ event });
+    else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
     else if (event === "error") readStreamError(data, scope);

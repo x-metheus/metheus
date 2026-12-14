@@ -1,0 +1,36 @@
+{
+  "name": "@metheus/avatar",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "files": ["src"],
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles/*": "./src/styles/*.ts",
+    "./catalog": "./src/catalog.ts",
+    "./schema": "./src/schema.ts"
+  },
+  "scripts": {
+    "test": "bun test test",
+    "build": "tsc --noEmit && vite build && bun run build-schema.ts"
+  },
+  "peerDependencies": {
+    "react": ">=19"
+  },
+  "dependencies": {
+    "@rgrove/parse-xml": "^5.2.0",
+    "svg-pathdata": "^9.0.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "playwright": "^1.66.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

@@ -8,11 +8,12 @@ type FollowConversationSync = (
   received: (frame: ConversationSyncFrame) => void,
 ) => Promise<void>;
 
-/** Follow live Device Notifications and Credential Request status. */
+/** Follow workspace changes for all Bots on the paired daemon. */
 export async function syncConversations(
   follow: FollowConversationSync,
   signal: AbortSignal,
-  { notify, credentials, onProblem, reconnectDelayMs = 1000 }: {
+  { notify, refreshBots, credentials, onProblem, reconnectDelayMs = 1000 }: {
+    refreshBots?: () => void;
     notify?: (notification: DeviceNotification) => void;
     onProblem?: (problem: DisplayProblem | undefined) => void;
     credentials?: {
@@ -35,11 +36,12 @@ export async function syncConversations(
     };
     try {
       await follow(signal, frame => {
-        if (signal.aborted) return;
+        if (catchUpSignal.aborted) return;
         if (frame.event === "caught_up") {
           caughtUp = true;
           onProblem?.(undefined);
           lastNotification = 0n;
+          refreshBots?.();
           if (credentials) void credentials.loadPending(catchUpSignal).then(snapshot => {
             if (catchUpSignal.aborted) return;
             // Live events can arrive after the snapshot was read and before it was delivered.
@@ -51,6 +53,8 @@ export async function syncConversations(
             }
             credentials.attention(new Map(pending));
           }, report);
+        } else if (frame.event === "bot_profile_changed") {
+          if (caughtUp) refreshBots?.();
         } else if (frame.event === "device_notification") {
           if (!caughtUp) return;
           const { sequence } = frame.data;

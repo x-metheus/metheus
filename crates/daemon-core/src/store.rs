@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{Context, Result};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -78,8 +78,36 @@ pub struct Bot {
     pub id: Uuid,
     pub name: String,
     pub duties: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Box<BotAvatar>>,
     #[serde(rename = "allowAutonomousTaskCreation")]
     pub allow_autonomous_task_creation: bool,
+}
+
+/// Resolved visual choices. Artwork and playback state belong to the client.
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct BotAvatar {
+    pub style: String,
+    pub seed: String,
+    pub palette: String,
+    pub colors: HashMap<String, String>,
+    pub variants: HashMap<String, String>,
+    pub personality: AvatarPersonality,
+}
+
+/// Visual motion style of a Bot Avatar. This choice has no effect on Bot duties or decisions.
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum AvatarPersonality {
+    Calm,
+    Curious,
+    Playful,
+    Focused,
+    Energetic,
+    Sleepy,
 }
 
 #[cfg(any(test, feature = "test-util"))]
@@ -518,18 +546,36 @@ impl Store {
     }
 
     pub async fn create_bot(&self, name: String) -> Result<Bot> {
+        self.create_bot_with_avatar(name, None).await
+    }
+
+    /// Stores a new Bot and its optional avatar selection in a single write.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the avatar cannot be serialized or the store cannot save the Bot.
+    pub async fn create_bot_with_avatar(
+        &self,
+        name: String,
+        avatar: Option<BotAvatar>,
+    ) -> Result<Bot> {
         let live = self.live.clone();
         self.run(move |db| {
             let id = Uuid::new_v4();
             db.connection.execute(
-                "INSERT INTO bots (id, name) VALUES (?1, ?2)",
-                params![id.as_bytes().as_slice(), name],
+                "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
+                params![
+                    id.as_bytes().as_slice(),
+                    name,
+                    avatar.as_ref().map(serde_json::to_string).transpose()?
+                ],
             )?;
             live.register_bot(id);
             Ok(Bot {
                 id,
                 name,
                 duties: None,
+                avatar: avatar.map(Box::new),
                 allow_autonomous_task_creation: true,
             })
         })
@@ -569,6 +615,13 @@ impl Store {
                     params![key, name],
                 )?;
                 bot.name = name;
+            }
+            if let Some(avatar) = update.avatar {
+                tx.execute(
+                    "UPDATE bots SET avatar = ?2 WHERE id = ?1",
+                    params![key, serde_json::to_string(&avatar)?],
+                )?;
+                bot.avatar = Some(Box::new(avatar));
             }
             if let Some(allowed) = update.allow_autonomous_task_creation {
                 if allowed {
@@ -1033,11 +1086,12 @@ fn restore_conversation(
 
 pub struct BotUpdate {
     pub name: Option<String>,
+    pub avatar: Option<BotAvatar>,
     pub allow_autonomous_task_creation: Option<bool>,
 }
 
 const BOT_COLUMNS: &str = "id, name, duties, NOT EXISTS (
-    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id)";
+    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar";
 
 fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     Ok(Bot {
@@ -1045,6 +1099,7 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         name: row.get(1)?,
         duties: row.get(2)?,
         allow_autonomous_task_creation: row.get(3)?,
+        avatar: card_responses::read_json(row, 4)?,
     })
 }
 

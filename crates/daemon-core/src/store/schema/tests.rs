@@ -112,6 +112,7 @@ async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::
         )
         .await?;
     let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
+    assert!(snapshot["bot"].get("avatar").is_none());
     let items = &snapshot["items"];
     assert_eq!(items[0]["position"], "4");
     assert_eq!(items[0]["message"]["text"], "Review this");
@@ -132,14 +133,14 @@ async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::
     drop(store);
 
     let mut db = Connection::open(&path)?;
-    assert_eq!(pragma::<i32>(&db, "user_version"), 16);
+    assert_eq!(pragma::<i32>(&db, "user_version"), 17);
     let fresh = super::open_in_memory()?;
     assert_eq!(schema(&db), schema(&fresh));
     let before = fs::read(&path)?;
     assert!(matches!(
         initialize(&mut db, Some(&path), &MIGRATIONS[..13]),
         Err(OpenError::SchemaTooNew {
-            found_version: 16,
+            found_version: 17,
             supported_version: 13
         })
     ));
