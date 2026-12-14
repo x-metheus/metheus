@@ -67,6 +67,16 @@ def checks(plan):
 
 
 def test_counts(lines, name):
+    if name == "eval-check":
+        total = skipped = failed = 0
+        for line in lines:
+            if match := re.match(r"Ran (\d+) tests? in ", line):
+                total = int(match[1])
+            elif line.startswith(("OK", "FAILED")):
+                counts = dict(re.findall(r"(\w+)=(\d+)", line))
+                skipped = int(counts.get("skipped", 0))
+                failed = int(counts.get("errors", 0)) + int(counts.get("failures", 0))
+        return {"passed": max(0, total - skipped - failed), "failed": failed, "skipped": skipped}
     if name.endswith("-tests"):
         counts = {"passed": 0, "failed": 0, "skipped": 0}
         for line in lines:
@@ -140,7 +150,8 @@ def run_check(name, command, directory):
             result.update(offline_result(out / "summary.json", log))
         except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
             result.update(status="failed", reason="Missing or invalid offline evidence")
-    if name.startswith(("test-daemon-", "test-workspace", "test-execution-targets")) or name.endswith("-tests"):
+    if (name.startswith("test-daemon-") or name.endswith("-tests")
+            or name in {"test-workspace", "test-execution-targets", "eval-check"}):
         with log.open(encoding="utf-8", errors="replace") as lines:
             result.update(test_counts(lines, name))
         if not result["passed"]:

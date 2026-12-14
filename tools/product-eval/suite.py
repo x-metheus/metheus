@@ -1,12 +1,14 @@
 """Run the supported Core matrix offline, or narrow it to named cases or a group."""
 
 import argparse
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile
 
 import catalog
 from evidence import check_output, read_run, save
@@ -34,6 +36,18 @@ def default_base():
 
 def resolve_base(base):
     return git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+
+
+def validate_history(baseline, *, root=catalog.ROOT):
+    """Compare public data only. Never load executable code from the base commit."""
+    path = catalog.ROOT.relative_to(ROOT).as_posix()
+    if not git("ls-tree", "-d", baseline, "--", path):
+        return "no prior catalog"
+    archive = subprocess.check_output(["git", "archive", "--format=zip", f"{baseline}:{path}"], cwd=ROOT)
+    with tempfile.TemporaryDirectory() as scratch, ZipFile(BytesIO(archive)) as files:
+        files.extractall(scratch)
+        catalog.validate(root=root, baseline=Path(scratch))
+    return "prior pins and history retained"
 
 
 class SelectionError(ValueError):
@@ -82,7 +96,8 @@ def verified(out, summary):
             or summary["issue"] != default_issue() or summary["baseline"] != resolve_base(default_base())):
         return False
     selected, excluded, impact = selection()
-    if (summary["cases"].keys() != selected.keys() or summary["excluded"] != excluded
+    if (not isinstance(summary["cases"], dict) or summary["cases"].keys() != selected.keys()
+            or summary["live"] != {"L2": "unmeasured", "L3": "unmeasured"} or summary["excluded"] != excluded
             or summary["impact"] != impact or summary["planned"] != len(selected)
             or summary["observed"] != len(selected) or summary["failed_checks"] != 0):
         return False
@@ -101,7 +116,9 @@ def run(args):
     revision, dirty = checkout()
     baseline = resolve_base(args.base)
     selected, excluded, impact = selection(args.case, args.group)
+    history = validate_history(baseline)
     if args.out is None:
+        check_output(Path(tempfile.gettempdir()))
         out = Path(tempfile.mkdtemp(prefix="metheus-offline-"))
     else:
         out = args.out.resolve()
@@ -119,7 +136,10 @@ def run(args):
     end_revision, end_dirty = checkout()
     stable = (revision, dirty) == (end_revision, end_dirty)
     complete = stable and not (args.require_clean and dirty) and all(row["complete"] for row in cases.values())
-    summary = {"version": 1, "issue": args.issue, "baseline": baseline, "revision": revision, "dirty": dirty,
+    if not stable or (args.require_clean and dirty):
+        print("Verification requires an unchanged, clean revision", file=sys.stderr)
+    summary = {"version": 1, "issue": args.issue, "baseline": baseline, "catalog_history": history,
+               "revision": revision, "dirty": dirty,
                "end_revision": end_revision, "end_dirty": end_dirty, "cases": cases, "excluded": excluded, "impact": impact,
                "live": {"L2": "unmeasured", "L3": "unmeasured"}, "planned": len(selected),
                "complete": complete, "failed": any(row["failed"] for row in cases.values()),

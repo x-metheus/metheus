@@ -95,6 +95,14 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertEqual(check["exit_code"], 0)
         self.assertIn("evidence", check["reason"])
 
+    def test_tooling_requires_runnable_tests_even_if_discovery_exits_zero(self):
+        for count, skipped in ((0, 0), (2, 2), (3, 1)):
+            with self.subTest(count=count, skipped=skipped):
+                output = f"Ran {count} tests in 0.121s\n\nOK (skipped={skipped})"
+                code, report, _ = self.run_checks(("eval-check", command(output)))
+                self.assertEqual(code, int(count == skipped))
+                self.assertEqual(report["checks"]["eval-check"]["passed"], count - skipped)
+
     def test_offline_retry_requires_a_retained_report_even_with_an_existing_log(self):
         log = self.directory / "eval-offline.log"
         log.write_text("old output")
