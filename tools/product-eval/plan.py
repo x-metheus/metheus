@@ -327,7 +327,8 @@ def validate(manifest, *, expected_sha256=None, root=catalog.ROOT):
     return actual
 
 
-def _read_json(path):
+def read_json(path):
+    """Reject ambiguous duplicate fields in previews and separate approvals."""
     def unique(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -339,7 +340,7 @@ def _read_json(path):
 
 def load_plan(path, *, expected_sha256=None, root=catalog.ROOT):
     """Read a saved plan for current use, checking its input pins and optional external digest."""
-    manifest = _read_json(path)
+    manifest = read_json(path)
     validate(manifest, expected_sha256=expected_sha256, root=root)
     return manifest
 
@@ -354,7 +355,7 @@ def main():
     parser.add_argument("--out", type=Path, help="create a private manifest outside the repo and print its SHA-256")
     args = parser.parse_args()
     try:
-        manifest = prepare(_read_json(args.profile), level=args.level, group=args.group, cases=args.case)
+        manifest = prepare(read_json(args.profile), level=args.level, group=args.group, cases=args.case)
         fingerprint = digest(manifest)
         if args.out is None:
             print(json.dumps(manifest, indent=2))

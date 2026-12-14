@@ -98,13 +98,18 @@ def summarize(manifest, trials, assessments):
             "verdicts": [score["verdict"] for score in assessments]}
 
 
-def run(case_id, revision, daemon, out):
+def run(case_id, revision, daemon, out, *, study_row=None):
+    """Share capture and scoring with a controlled study that owns its dispatch."""
     packet = _packet(case_id, revision)
     module = executor(packet)
     daemon = daemon.resolve()
     run_id = uuid4().hex
     plan = {"trial_id": run_id + "-1", "case_id": case_id, "arm": "offline",
             "pair_key": f"{case_id}/{packet.pins['revision']}", "goal": packet.case["stop"]}
+    if study_row is not None:
+        run_id, plan = study_row.run_id, study_row.planned
+        if plan["case_id"] != case_id or study_row.pins != packet.pins:
+            raise ValueError("study row and case pins must agree")
     files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
     files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
     timed = getattr(module, "TIMED", False)
@@ -116,6 +121,11 @@ def run(case_id, revision, daemon, out):
     inputs["daemon"] = file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
                 "origin": datetime.now(timezone.utc).isoformat(), "unmeasured": module.UNMEASURED}
+    if study_row is not None:
+        if inputs["daemon"] != study_row.daemon_sha256:
+            raise ValueError("study Daemon changed after approval")
+        manifest["study_sha256"] = study_row.study_sha256
+        inputs.update(study_row.inputs)
     if timed:
         manifest["timed"] = True
     trial = {**plan, "run_id": run_id, "manifest_sha256": digest(manifest), "task_state": "unresolved",
@@ -129,7 +139,9 @@ def run(case_id, revision, daemon, out):
                 record("process", "unavailable", capability="daemon")
                 record("cleanup", "no_dispatch", verified=True)
                 raise Unavailable
-            if hasattr(module, "CAPABILITIES"):
+            if study_row is not None:
+                study_row.execute(module, packet, daemon, record, trial)
+            elif hasattr(module, "CAPABILITIES"):
                 from confined import dispatch
                 dispatch(module.CAPABILITIES, module, packet, daemon, record, trial)
             else:
@@ -142,6 +154,8 @@ def run(case_id, revision, daemon, out):
         except Exception as error:
             # Never copy raw requests, settings keys or paths into a report.
             trial.update(status="error", error=type(error).__name__)
+        if study_row is not None:
+            study_row.reconcile_stop(trial)
     cleanup = [event for event in events if event["channel"] == "cleanup"]
     if cleanup and all(e["verified"] for e in cleanup):
         trial["cleanup"] = "verified"

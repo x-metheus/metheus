@@ -93,6 +93,10 @@ description = "Preview a study plan without dispatch"
 run = "python3 -B tools/product-eval/plan.py"
 run_windows = "python -B tools/product-eval/plan.py"
 
+[tasks.eval-study]
+description = "Run an explicitly authorized synthetic study against a pinned Linux Daemon"
+run = "python3 -B tools/product-eval/study.py"
+
 [tasks.verify-pr]
 description = "Verify contracts, Rust and Bun packages with per-stage logs under target/verify-pr"
 run = "python3 -B tools/verify-daemon/verify.py pr"

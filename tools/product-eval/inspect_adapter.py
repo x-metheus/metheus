@@ -42,6 +42,8 @@ def evaluate(study, logs, dispatch, assess):
     def mechanical():
         async def score(state, target):
             assessment = assess(rows[state.sample_id])
+            if assessment is None:
+                return None  # No product judgment for an unavailable or undispatched row.
             verdict = assessment["verdict"]
             return Score(value=int(verdict == "pass"), answer=verdict,
                          metadata={"assessment_sha256": digest(assessment)})
