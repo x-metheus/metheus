@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use metheus_protocol::conversation::AttachmentWarning;
 pub use metheus_protocol::conversation::{
-    ActivityStatus, ActivityStatusUpdate, ReplyFragment, ReplySegment,
+    ActivityKind, ActivityStatus, ActivityStatusUpdate, ActivityStep, ReplyFragment, ReplySegment,
 };
 use metheus_protocol::{Problem, ProblemBody};
 use rusqlite::{Connection, params};
@@ -42,7 +42,7 @@ pub struct ReplySubscription {
 
 #[derive(Debug, Default)]
 pub struct LiveSnapshot {
-    pub activity_status: Option<ActivityStatus>,
+    pub current_activity: Option<ActivityStatusUpdate>,
     pub native_desktop_consent_pending: bool,
 }
 
@@ -98,22 +98,39 @@ struct BotReplies {
     replies: Option<broadcast::Sender<LiveReply>>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Activity {
+    pub kind: ActivityKind,
+    pub app: Option<String>,
+    pub text: Option<String>,
+}
+
 struct ActivityTurn {
     id: Uuid,
-    text: Option<String>,
+    status: Option<Activity>,
     sources: Vec<i64>,
     waiting: bool,
+}
+
+impl ActivityTurn {
+    fn update(&self) -> ActivityStatusUpdate {
+        ActivityStatusUpdate {
+            turn_id: self.id,
+            text: self.status.as_ref().and_then(|status| status.text.clone()),
+            kind: self.status.as_ref().map(|status| status.kind),
+            app: self.status.as_ref().and_then(|status| status.app.clone()),
+        }
+    }
 }
 
 impl BotReplies {
     fn snapshot(&self) -> LiveSnapshot {
         LiveSnapshot {
-            activity_status: self.activity.as_ref().and_then(|turn| {
-                Some(ActivityStatus {
-                    turn_id: turn.id,
-                    text: turn.text.clone()?,
-                })
-            }),
+            current_activity: self
+                .activity
+                .as_ref()
+                .filter(|turn| turn.status.is_some())
+                .map(ActivityTurn::update),
             native_desktop_consent_pending: self.pending_desktop_consents != 0,
         }
     }
@@ -124,18 +141,11 @@ impl BotReplies {
         }
     }
 
-    fn send_status(&self, turn_id: Uuid, text: Option<String>) {
-        self.send(LiveReply::ActivityStatus(ActivityStatusUpdate {
-            turn_id,
-            text,
-        }));
-    }
-
     fn clear_activity(&mut self) {
-        if let Some(turn) = self.activity.take()
-            && turn.text.is_some()
+        if let Some(mut turn) = self.activity.take()
+            && turn.status.take().is_some()
         {
-            self.send_status(turn.id, None);
+            self.send(LiveReply::ActivityStatus(turn.update()));
         }
     }
 }
@@ -323,9 +333,9 @@ impl Store {
                     turn.id = turn_id;
                     turn.waiting = false;
                     turn.sources.extend(sources);
-                    let text = turn.text.clone();
-                    if text.is_some() {
-                        replies.send_status(turn_id, text);
+                    if turn.status.is_some() {
+                        let update = turn.update();
+                        replies.send(LiveReply::ActivityStatus(update));
                     }
                 }
                 return;
@@ -334,13 +344,13 @@ impl Store {
         replies.clear_activity();
         replies.activity = Some(ActivityTurn {
             id: turn_id,
-            text: None,
+            status: None,
             sources,
             waiting: false,
         });
     }
 
-    pub fn publish_activity_status(&self, bot: Uuid, turn_id: Uuid, text: String) -> bool {
+    pub fn publish_activity_status(&self, bot: Uuid, turn_id: Uuid, status: Activity) -> bool {
         let mut bots = self.live.bots.lock().expect("live replies lock poisoned");
         let Some(replies) = bots.get_mut(&bot) else {
             return false;
@@ -352,9 +362,10 @@ impl Store {
         else {
             return false;
         };
-        if turn.text.as_ref() != Some(&text) {
-            turn.text = Some(text.clone());
-            replies.send_status(turn_id, Some(text));
+        if turn.status.as_ref() != Some(&status) {
+            turn.status = Some(status);
+            let update = turn.update();
+            replies.send(LiveReply::ActivityStatus(update));
         }
         true
     }
@@ -456,9 +467,9 @@ mod tests {
         let mut subscription = store.subscribe_replies(bot).unwrap();
         let phrase = "Reviewing the report";
         store.begin_activity(bot, first, vec![source.message_id], ActivityStart::Message);
-        assert!(store.publish_activity_status(bot, first, phrase.into()));
+        assert!(store.publish_activity_status(bot, first, reading(phrase)));
         expect_status(&mut subscription, first, Some(phrase));
-        assert!(!store.publish_activity_status(bot, scheduled, "Background run".into()));
+        assert!(!store.publish_activity_status(bot, scheduled, reading("Background run")));
         store.live.settle(bot, scheduled, &Ok(((), vec![])));
         store
             .commit_reply(
@@ -478,13 +489,13 @@ mod tests {
         assert_eq!(waiting["work"][0]["status"], "waiting");
         assert_eq!(
             waiting["activityStatus"],
-            json!({"turnId": first, "text": phrase})
+            json!({"turnId": first, "text": phrase, "kind":"reading"})
         );
         assert!(matches!(
             subscription.replies.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
-        assert!(!store.publish_activity_status(bot, first, "Turn already waiting".into()));
+        assert!(!store.publish_activity_status(bot, first, reading("Turn already waiting")));
 
         let report = ReportCoverage {
             named: report,
@@ -498,10 +509,12 @@ mod tests {
         expect_status(&mut subscription, report_turn, Some(phrase));
         let joined = store.subscribe_replies(bot).unwrap();
         assert_eq!(
-            joined.snapshot.activity_status,
-            Some(ActivityStatus {
+            joined.snapshot.current_activity,
+            Some(ActivityStatusUpdate {
                 turn_id: report_turn,
-                text: phrase.into()
+                kind: Some(ActivityKind::Reading),
+                app: None,
+                text: Some(phrase.into())
             })
         );
         store
@@ -525,7 +538,7 @@ mod tests {
             vec![source.message_id + 1],
             ActivityStart::Message,
         );
-        assert!(store.publish_activity_status(bot, latest, "Checking references".into()));
+        assert!(store.publish_activity_status(bot, latest, reading("Checking references")));
         expect_status(&mut subscription, latest, Some("Checking references"));
         store.live.settle(bot, first, &Ok(((), vec![])));
         assert!(matches!(
@@ -533,9 +546,17 @@ mod tests {
             Err(broadcast::error::TryRecvError::Empty)
         ));
         assert_eq!(
-            store.live.snapshot(bot).activity_status.unwrap().turn_id,
+            store.live.snapshot(bot).current_activity.unwrap().turn_id,
             latest
         );
+    }
+
+    fn reading(text: &str) -> Activity {
+        Activity {
+            kind: ActivityKind::Reading,
+            text: Some(text.to_owned()),
+            app: None,
+        }
     }
 
     fn expect_status(subscription: &mut ReplySubscription, turn_id: Uuid, text: Option<&str>) {
@@ -547,13 +568,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snapshot_and_replay_project_one_step_and_deduplicate_the_whole_status() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path()).unwrap();
+        let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+        let turn = Uuid::new_v4();
+        let mut live = store.subscribe_replies(bot).unwrap();
+        store.begin_activity(bot, turn, vec![1], ActivityStart::Message);
+        let mut status = Activity {
+            kind: ActivityKind::Thinking,
+            app: None,
+            text: None,
+        };
+        for (kind, app, text) in [
+            (ActivityKind::Thinking, None, None),
+            (ActivityKind::UsingApp, None, None),
+            (ActivityKind::UsingApp, Some("Calendar"), None),
+            (
+                ActivityKind::UsingApp,
+                Some("Calendar"),
+                Some("Finding a meeting"),
+            ),
+        ] {
+            status.kind = kind;
+            status.app = app.map(str::to_owned);
+            status.text = text.map(str::to_owned);
+            for _ in 0..2 {
+                assert!(store.publish_activity_status(bot, turn, status.clone()));
+            }
+            let LiveReply::ActivityStatus(update) = live.replies.try_recv().unwrap() else {
+                panic!("expected a status")
+            };
+            assert!(live.replies.is_empty());
+            assert_eq!(
+                store
+                    .subscribe_replies(bot)
+                    .unwrap()
+                    .snapshot
+                    .current_activity
+                    .as_ref(),
+                Some(&update)
+            );
+            let snapshot =
+                serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
+            if text.is_some() {
+                assert!(snapshot.get("activityStep").is_none());
+                assert_eq!(snapshot["activityStatus"], json!(update));
+            } else {
+                assert!(snapshot["activityStatus"].is_null());
+                let mut step = json!(update);
+                assert_eq!(
+                    step.as_object_mut().unwrap().remove("text"),
+                    Some(json!(null))
+                );
+                assert_eq!(snapshot["activityStep"], step);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn overlapping_native_consent_gates_pause_without_replacing_the_phrase() {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
         let turn = Uuid::new_v4();
         store.begin_activity(bot, turn, vec![1], ActivityStart::Message);
-        assert!(store.publish_activity_status(bot, turn, "Reviewing".into()));
+        assert!(store.publish_activity_status(bot, turn, reading("Reviewing")));
         let mut subscription = store.subscribe_replies(bot).unwrap();
         let first = store.begin_desktop_consent(bot).unwrap();
         assert!(matches!(
@@ -565,8 +645,8 @@ mod tests {
         let snapshot = store.subscribe_replies(bot).unwrap().snapshot;
         assert!(snapshot.native_desktop_consent_pending);
         assert_eq!(
-            snapshot.activity_status,
-            subscription.snapshot.activity_status
+            snapshot.current_activity,
+            subscription.snapshot.current_activity
         );
         assert!(matches!(
             subscription.replies.try_recv(),
@@ -590,7 +670,7 @@ mod tests {
         };
         let entry = ReplyEntryId(4);
         store.begin_activity(bot, position.turn_id, vec![1], ActivityStart::Message);
-        assert!(store.publish_activity_status(bot, position.turn_id, "Working".into()));
+        assert!(store.publish_activity_status(bot, position.turn_id, reading("Working")));
         let (event, id) = store
             .commit_interim_reply(bot, position, entry, "Progress".into())
             .await
@@ -598,7 +678,10 @@ mod tests {
         let receipt: serde_json::Value = serde_json::from_str(&event.data).unwrap();
         assert_eq!(receipt["replyEntryId"], "m4");
         let live = store.live.snapshot(bot);
-        assert_eq!(live.activity_status.unwrap().text, "Working");
+        assert_eq!(
+            live.current_activity.unwrap().text.as_deref(),
+            Some("Working")
+        );
         let snapshot =
             serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
         assert_eq!(snapshot["provisional"], json!([]));

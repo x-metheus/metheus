@@ -26,16 +26,30 @@ export type ActiveProvider = {
 	source: ProviderSource,
 };
 
+/**  Localizable description of an interactive root's current step. */
+export type ActivityKind = "thinking" | "searching" | "reading" | "writing" | "running_command" | "using_computer" | "using_app" | "contacting_service" | "delegating";
+
 /**  The custom phrase currently displayed for an interactive turn. */
 export type ActivityStatus = {
 	turnId: string,
 	text: string,
+	kind?: ActivityKind,
+	app?: string,
 };
 
-/**  A live phrase or a clear addressed to the turn that owned it. */
+/**  A live step, or a turn-addressed clear when both kind and text are absent. */
 export type ActivityStatusUpdate = {
 	turnId: string,
 	text: string | null,
+	kind?: ActivityKind,
+	app?: string,
+};
+
+/**  A snapshot step without a custom phrase. Protocol 15 requires text on ActivityStatus. */
+export type ActivityStep = {
+	turnId: string,
+	kind: ActivityKind,
+	app?: string,
 };
 
 export type AgentSettings = {
@@ -186,6 +200,7 @@ export type ConversationSnapshot = {
 	work: Work[],
 	provisional: ReplyFragment[],
 	activityStatus: ActivityStatus | null,
+	activityStep?: ActivityStep,
 	nativeDesktopConsentPending: boolean,
 	cursor: string,
 } & ConversationTimelinePage;

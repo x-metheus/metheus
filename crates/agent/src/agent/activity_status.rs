@@ -107,7 +107,15 @@ fn set_status(
             let text = status_text(&phrase, &status_scrubber(values))
                 .map_err(ToolExecutionError::refused)?;
             store
-                .publish_activity_status(bot, turn_id, text)
+                .publish_activity_status(
+                    bot,
+                    turn_id,
+                    metheus_daemon_core::store::events::Activity {
+                        kind: metheus_protocol::conversation::ActivityKind::Thinking,
+                        text: Some(text),
+                        app: None,
+                    },
+                )
                 .then_some(())
                 .ok_or_else(|| ToolExecutionError::refused(UNAVAILABLE))
         },

@@ -75,7 +75,7 @@ pub(super) async fn read(
     );
     let snapshot = subscription.snapshot;
     let initial = [
-        event(ActivityStatusUpdate::NAME, snapshot.activity_status),
+        event(ActivityStatusUpdate::NAME, snapshot.current_activity),
         event(
             "native_desktop_consent",
             snapshot.native_desktop_consent_pending,
