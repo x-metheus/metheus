@@ -10,7 +10,7 @@ from workload import LIMITS, memory_fixture
 
 
 @contextmanager
-def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None):
+def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     api = memory_fixture()
     thresholds = dict.fromkeys(api.POLICY)
@@ -20,7 +20,7 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
         thresholds.update(policy)
     cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **thresholds)
     workload = {"model": "scripted-model", "advertised_model_metadata": metadata or {"scripted-model": LIMITS}}
-    provider = api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond)
+    provider = api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond, observe_stream=observe_stream)
     thread = threading.Thread(target=provider.serve_forever, args=(0.05,), daemon=True)
     thread.start()
     home = None

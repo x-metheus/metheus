@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import catalog
+import timing
 from evidence import capture, check_output, digest, read_run, reconcile, save
 from workload import HERE, MEMORY, file_digest
 
@@ -71,6 +72,10 @@ def summarize(manifest, trials, assessments):
                   if any(row.get(key) != value for key, value in planned.get(row["trial_id"], {}).items())]
     if mismatches:
         summary.update(complete=False, plan_mismatch=mismatches)
+    if manifest.get("timed"):
+        excluded = set(summary["duplicates"] + summary["wrong_run"] + mismatches)
+        matched = [t for t in trials if t["trial_id"] in planned and t["trial_id"] not in excluded]
+        summary["timing"] = timing.summarize(matched, assessments, planned=len(planned))
     return {"version": 1, "case_id": manifest["pins"]["id"], "revision": manifest["pins"]["revision"],
             **summary, "unmeasured": manifest["unmeasured"],
             "statuses": [trial["status"] for trial in trials],
@@ -86,12 +91,17 @@ def run(case_id, revision, daemon, out):
             "pair_key": f"{case_id}/{packet.pins['revision']}", "goal": packet.case["stop"]}
     files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
     files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
+    timed = getattr(module, "TIMED", False)
+    if timed:
+        files.append(HERE / "timing.py")
     if hasattr(module, "CAPABILITIES"):
         files.append(HERE / "confined.py")
     inputs = {str(path.relative_to(HERE.parent)): file_digest(path) for path in files}
     inputs["daemon"] = file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
                 "origin": datetime.now(timezone.utc).isoformat(), "unmeasured": module.UNMEASURED}
+    if timed:
+        manifest["timed"] = True
     trial = {**plan, "run_id": run_id, "manifest_sha256": digest(manifest), "task_state": "unresolved",
              "status": "completed", "error": None, "stop": None, "counts": {}, "cleanup": "unknown"}
     with capture(out, manifest) as (events, append):
@@ -122,6 +132,8 @@ def run(case_id, revision, daemon, out):
     for channel in ("process", "reply", "effects"):
         trial[channel] = [e["seq"] for e in events if e["channel"] == channel]
     trial["events_sha256"] = digest(events)
+    if timed:
+        trial["timing"] = timing.measure(events)
     score = adjudicate(packet, trial, module.checks(packet, trial, events))
     summary = summarize(manifest, [trial], [score])
     save(out / "report.json", {"version": 1, "manifest_sha256": digest(manifest), "trials": [trial],
@@ -137,6 +149,8 @@ def _replay(out):
         raise ValueError("case pins do not match the planned case")
     module = executor(packet)
     summary = summarize(manifest, trials, saved)
+    if "timing" in summary and any(t.get("timing") != timing.measure(events) for t in trials):
+        raise ValueError("timing does not match the saved observations")
     if [e["seq"] for e in events] != list(range(1, len(events) + 1)):
         raise ValueError("invalid observation sequence")
     scores = [adjudicate(packet, trial, module.checks(packet, trial, events)) for trial in trials]

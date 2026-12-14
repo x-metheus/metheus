@@ -848,15 +848,25 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
   const next = { turnId: "current", text: "Checking references" };
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     frame("activity_status", null) + frame("activity_status", next) +
-    frame("native_desktop_consent", true) + frame("activity_status", { turnId: "previous", text: null }),
+    frame("native_desktop_consent", true) + frame("activity_status", { turnId: "previous", text: null }) +
+    frame("fragment", { turnId: next.turnId, segment: 0, text: "Two references" }),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
     const status: (ConversationFeed["activityStatus"])[] = [];
+    const feedback: string[] = [];
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, received => {
-      if (applyConversationFrame(feed, received) && received.event === "activity_status") status.push(feed.activityStatus);
+      if (!applyConversationFrame(feed, received)) return;
+      if (received.event === "activity_status") {
+        status.push(feed.activityStatus);
+        if (feed.activityStatus) feedback.push(received.event);
+      } else if (received.event === "fragment") {
+        feedback.push(received.event);
+      }
     }, daemonScope);
     expect(status).toEqual([null, next]);
+    expect(feedback).toEqual(["activity_status", "fragment"]);
+    expect([...feed.provisional.values()]).toEqual([{ turnId: next.turnId, segment: 0, text: "Two references" }]);
     expect(feed.activityStatus).toEqual(next);
     expect(feed.nativeDesktopConsentPending).toBe(true);
     expect(feed.cursor).toBe("21");

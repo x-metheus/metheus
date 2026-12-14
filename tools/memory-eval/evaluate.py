@@ -230,9 +230,10 @@ def responses_frames(model, delta, finish, usage):
 
 
 class Provider(ThreadingHTTPServer):
-    def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None):
+    def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None, observe_stream=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
         self.scripted_reply = scripted_reply
+        self.observe_stream = observe_stream
         self.observe = observe
         self.cfg = cfg
         self.workload = workload
@@ -330,8 +331,12 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
+                first = True
                 for frame in frames:
                     self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+                    if first and frame.get("delta") and self.server.observe_stream:
+                        self.server.observe_stream("first_token", call)
+                        first = False
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -340,6 +345,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 chunk = {"id": "memory-eval", "object": "chat.completion.chunk", "created": 0,
                          "model": request["model"], "choices": [{"index": 0, "delta": payload, "finish_reason": reason}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                if (payload.get("content") or payload.get("tool_calls")) and self.server.observe_stream:
+                    self.server.observe_stream("first_token", call)
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             call["client_cancelled"] = True
@@ -348,6 +355,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
             self.send_error(502)
         finally:
             call["finished"] = time.monotonic()
+            if self.server.observe_stream:
+                self.server.observe_stream("finished", call)
 
 
 def provider_url(provider):

@@ -59,11 +59,15 @@ async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor(
     let continuation = provider.next().await;
     assert_eq!(latest_result(&continuation), "OK");
 
+    // Observe the Daemon independently, before this subscriber consumes the update.
+    let snapshot = daemon.snapshot(&client, bot).await;
+    assert_eq!(snapshot["work"][0]["status"], "running");
+    assert_eq!(timeline_items(&snapshot).len(), 1);
+    assert_eq!(snapshot["provisional"], json!([]));
     let status = status_frame(&mut live).await;
     let text = status["text"].as_str().unwrap();
     assert!(text.starts_with("Checking reports with [redacted] "));
     assert_eq!(text.chars().count(), 80);
-    let snapshot = daemon.snapshot(&client, bot).await;
     assert_eq!(snapshot["activityStatus"], status);
     assert_eq!(snapshot["cursor"], before["cursor"]);
     assert!(

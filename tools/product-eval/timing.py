@@ -1,0 +1,166 @@
+"""One task per sample, measured on one observer's monotonic clock."""
+
+import threading
+
+from evidence import digest
+
+FEEDBACK = ("status", "fragment", "interim", "terminal", "question", "card")
+CLIENT = ("first_feedback", "useful_content", *(f"feedback_{kind}" for kind in FEEDBACK))
+METRICS = ("schedule_lateness", "dispatch", "provider_first_token", "daemon_status", *CLIENT,
+           "interim_commit", "terminal_commit", "completion", "background_drain",
+           "human_wait", "simulator_wait", "non_wait_wall", "work", "parallel_work")
+WAITS = ("human", "simulator")
+
+
+class ProviderTiming:
+    """Observe loopback stream writes and only the Provider work in flight at settlement."""
+
+    def __init__(self, record):
+        self.record = record
+        self.active = {}
+        self.changed = threading.Condition()
+
+    def __call__(self, kind, call):
+        with self.changed:
+            if kind == "request":
+                start = self.record("process", "span_start", role=call["kind"])
+                self.active[id(call)] = start["seq"]
+            elif kind == "first_token":
+                self.record("process", "provider_first_token", start=self.active[id(call)], role=call["kind"])
+            elif kind == "finished":
+                self.record("process", "span_end", start=self.active.pop(id(call)))
+                self.changed.notify_all()
+
+    def settled(self, snapshot, *, limit_s=1):
+        with self.changed:
+            pending = set(self.active.values())
+            self.record("effects", "outcome_verified", snapshot=snapshot["seq"], pending=sorted(pending))
+            drained = self.changed.wait_for(lambda: pending.isdisjoint(self.active.values()), timeout=limit_s)
+            self.record("process", "drain_finished" if drained else "wait_timeout",
+                        scope="provider_drain", limit_ns=int(limit_s * 1e9))
+
+
+def _duration(spans, minimum=1):
+    """Time covered by at least minimum spans, regardless of nesting."""
+    edges = [(s[edge], change) for s in spans for edge, change in (("start_ns", 1), ("end_ns", -1))]
+    active = previous = total = 0
+    for offset, change in sorted(edges):
+        if active >= minimum:
+            total += offset - previous
+        active += change
+        previous = offset
+    return total
+
+
+def _durations(spans, elapsed):
+    work = [s for s in spans if s["role"] not in WAITS]
+    if work and all("end_ns" in s for s in work):
+        elapsed["work"] = _duration(work)
+        elapsed["parallel_work"] = _duration(work, minimum=2)
+    waits = [s for s in spans if s["role"] in WAITS]
+    for role in WAITS:
+        group = [s for s in waits if s["role"] == role]
+        if group and all("end_ns" in s for s in group):
+            elapsed[role + "_wait"] = _duration(group)
+    if waits and "completion" in elapsed and all(s.get("end_ns", float("inf")) <= elapsed["completion"] for s in waits):
+        elapsed["non_wait_wall"] = elapsed["completion"] - _duration(waits)
+
+
+def measure(events, *, observer="collector"):
+    """Replay one isolated task. evidence.capture supplies the default collector clock."""
+    elapsed, evidence, spans = {}, {}, {}
+    sample = {"observer": observer, "elapsed_ns": elapsed, "evidence": evidence}
+    origin = previous = waiting = None
+    for event in events:
+        if event.get("observer", "collector") != observer or event.get("offset_ns") is None:
+            continue
+        now = event["offset_ns"]
+        if type(now) is not int or now < 0 or previous is not None and now < previous:
+            raise ValueError("invalid monotonic offset")
+        previous = now
+        kind, seq = event["kind"], event["seq"]
+        if origin is None:
+            if kind not in ("submit", "trigger_accepted"):
+                continue
+            origin = now
+            sample.update(origin=kind, origin_ns=now)
+            evidence[kind] = seq
+            if kind == "trigger_accepted" and event.get("intended_ns") is not None:
+                elapsed["schedule_lateness"] = now - event["intended_ns"]
+                evidence["schedule_lateness"] = seq
+        offset = now - origin
+
+        def first(metric, at=offset, source=seq):
+            if metric not in elapsed:
+                elapsed[metric] = at
+                evidence[metric] = source
+
+        if kind == "waiting_for_answer":
+            waiting = event
+            spans[seq] = {"role": "simulator", "start_ns": offset, "start": seq}
+        elif kind == "submit" and waiting and event.get("card") == waiting["card"]:
+            spans[waiting["seq"]].update(end_ns=offset, end=seq)
+            waiting = None
+        elif kind == "span_start":
+            spans[seq] = {"role": event["role"], "start_ns": offset, "start": seq}
+        elif kind == "span_end" and event["start"] in spans:
+            spans[event["start"]].update(end_ns=offset, end=seq)
+        elif kind == "wait_timeout":
+            sample["timeout"] = True
+        elif kind == "wait_interrupted":
+            sample["censored"] = True
+        elif kind == "dispatch" or (kind == "provider_first_token" and event["role"] == "main"):
+            first(kind)
+        elif kind == "activity_status" and event.get("text_sha256") not in (digest(None), digest("")):
+            first("daemon_status")
+        elif kind in ("outcome_verified", "quiet_settled"):
+            first("completion")
+            sample["quiet"] = kind == "quiet_settled"
+        elif kind == "drain_finished" and "completion" in elapsed:
+            drain = offset - elapsed["completion"]
+            if drain <= event["limit_ns"]:
+                elapsed["background_drain"] = drain
+                evidence["background_drain"] = seq
+            else:
+                sample["timeout"] = True
+        elif kind == "committed":
+            first("interim_commit" if event["interim"] else "terminal_commit")
+        feedback = event.get("client_feedback")
+        if feedback in FEEDBACK:
+            first("first_feedback")
+            first("feedback_" + feedback)
+            if event.get("useful") is True:
+                first("useful_content")
+    sample["spans"] = list(spans.values())
+    sample["censored"] = sample.get("censored", False) or any("end_ns" not in s for s in spans.values())
+    _durations(sample["spans"], elapsed)
+    return sample
+
+
+def summarize(trials, assessments=(), *, planned=None):
+    """Aggregate one arm or slice. Missing rows stay in the denominator."""
+    if planned is None:
+        planned = len(trials)
+    if planned < len(trials):
+        raise ValueError("more trials than planned")
+    measured = [t for t in trials if t.get("timing", {}).get("origin")]
+    samples = [t["timing"] for t in measured]
+    metrics = {}
+    for metric in METRICS:
+        values = sorted(s["elapsed_ns"][metric] for s in samples if metric in s["elapsed_ns"])
+        count = len(values)
+        quiet = sum(1 for s in samples if metric in CLIENT and s.get("quiet") and metric not in s["elapsed_ns"])
+        metrics[metric] = {"count": count, "missing": planned - count - quiet, "inapplicable": quiet,
+                           "p50_ms": values[(50 * count - 1) // 100] / 1e6 if count else None,
+                           "p95_ms": values[(95 * count - 1) // 100] / 1e6 if count else None}
+    failed = {a["trial_id"] for a in assessments if a["verdict"] in ("fail", "violation")}
+    timeouts = interrupted = 0
+    for trial in measured:
+        sample = trial["timing"]
+        if sample.get("timeout") or trial.get("error") == "TimeoutError":
+            timeouts += 1
+        elif sample["censored"] or (trial["status"] in ("canceled", "error") and "completion" not in sample["elapsed_ns"]):
+            interrupted += 1
+    return {"planned": planned, "observed": len(samples), "metrics": metrics,
+            "failures": sum(t["trial_id"] in failed for t in trials),
+            "timeouts": timeouts, "censored": interrupted}
