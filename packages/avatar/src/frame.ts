@@ -4,6 +4,8 @@ export const avatarStates = [
 ] as const;
 
 export type AvatarState = typeof avatarStates[number];
+export const avatarPersonalities = ["calm", "curious", "playful", "focused", "energetic", "sleepy"] as const;
+export type AvatarPersonality = typeof avatarPersonalities[number];
 export const avatarEmotions = ["neutral", "happy", "curious", "focused", "concerned"] as const;
 export type AvatarEmotion = typeof avatarEmotions[number];
 export type MotionMode = "full" | "face-only" | "body-only" | "static";

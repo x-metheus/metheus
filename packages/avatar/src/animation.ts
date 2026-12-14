@@ -1,4 +1,5 @@
 import type { AvatarClock, AvatarEvent } from "./clock";
+import type { Personality } from "./behavior";
 import type { AvatarDefinition } from "./definition";
 import type { AvatarFrame } from "./frame";
 import { important, target, type Pose } from "./motion";
@@ -21,38 +22,19 @@ function gesture(pose: Pose, elapsed: number) {
   pose.eyes += tween(4);
 }
 
-function phase(seed: string) {
-  let hash = 2166136261;
-  for (const c of seed) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
-  return (hash >>> 0) / 4294967296 * 3200;
-}
-
-// Keep phase on the instance timeline. Only the amplitudes change during a transition.
-function cycles(p: Pose, ms: number) {
-  const blink = Math.max(0, 1 - Math.abs(ms % 3200 - 1600) / 92);
-  p.eyes *= 1 - 0.93 * p.blink * blink * blink * (3 - 2 * blink);
-  p.gazeX += p.scan * Math.tanh(2 * Math.sin(ms * 0.004));
-  p.jaw += p.speech * (0.32 * Math.sin(ms * 0.026) + 0.13 * Math.sin(ms * 0.039));
-  p.lift += p.bob * Math.sin(ms * 0.011) + p.breath * Math.sin(ms * 0.0023);
-  p.stretch += p.breath * 0.018 * Math.cos(ms * 0.0023);
-  p.lean += p.bob * Math.sin(ms * 0.005);
-  return p;
-}
-
 function same(a: AvatarFrame, b: AvatarFrame) {
   return a.pose === b.pose && a.emotion === b.emotion;
 }
 
 /** One active trajectory, plus at most one short-lived ordinary state. */
 export class Animation {
-  private readonly offset: number;
   private readonly seen = new Set<string>();
   private action = -Infinity;
   private pending?: AvatarEvent;
   private trajectory: (ms: number) => Pose;
 
-  constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
-    this.offset = phase(seed);
+  constructor(private readonly definition: AvatarDefinition, private readonly personality: Personality,
+    private frame: AvatarFrame, at = 0) {
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
     if (this.consume(frame)) this.action = at;
@@ -89,8 +71,9 @@ export class Animation {
     const next = target(this.definition, frame);
     const timing = this.definition.motion?.transitions;
     const urgent = important(frame.pose);
-    const duration = urgent ? timing?.attention ?? 150 : timing?.ordinary ?? 260;
+    const duration = urgent ? timing?.attention ?? 150 : (timing?.ordinary ?? 260) * this.personality.response;
     const omega = 5.8 / duration;
+    const frequency = urgent ? 0 : omega * this.personality.elasticity;
     const previous = this.trajectory;
     const interrupt = trigger || frame.pose !== this.frame.pose;
     const from = (time: number) => {
@@ -102,16 +85,18 @@ export class Animation {
     if (interrupt) this.action = trigger ? at : -Infinity;
     this.frame = frame;
     const keys = Object.keys(next) as (keyof Pose)[];
-    // Closed-form critically damped spring, initialized with the incoming tangent.
+    // Closed-form spring with the incoming tangent. Zero frequency gives critical damping.
     // Keep only the sampled boundary values, never a chain of previous animations.
     this.trajectory = time => {
       const t = time - at;
       const pose = { ...next };
       const decay = Math.exp(-omega * t);
+      const cosine = Math.cos(frequency * t);
+      const sine = frequency ? Math.sin(frequency * t) / frequency : t;
       for (const key of keys) {
         const delta = position[key] - next[key];
         const velocity = (right[key] - left[key]) / 0.2;
-        pose[key] += (delta + (velocity + omega * delta) * t) * decay;
+        pose[key] += (delta * cosine + (velocity + omega * delta) * sine) * decay;
       }
       return pose;
     };
@@ -121,19 +106,19 @@ export class Animation {
     this.advance(at);
     const pose = this.trajectory(at);
     gesture(pose, at - this.action);
-    return cycles(pose, at + this.offset);
+    return pose;
   }
 }
 
 /** Rebuild only on rewinds or edits. Sampling in between events is stateless. */
-export function replay(definition: AvatarDefinition, seed: string, clock: AvatarClock) {
+export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock) {
   let events: readonly AvatarEvent[] | undefined;
   let animation: Animation;
   let index = 0, last = -1;
   return () => {
     if (clock.events !== events || clock.time < last) {
       events = clock.events;
-      animation = new Animation(definition, seed, events[0].frame);
+      animation = new Animation(definition, personality, events[0].frame);
       index = 1;
     }
     last = clock.time;
