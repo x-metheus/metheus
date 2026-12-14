@@ -18,6 +18,7 @@ import re
 from urllib.parse import urlsplit
 
 import catalog
+import contrasts
 import usage
 from evidence import digest, private_output
 from usage_fixtures import examples
@@ -73,7 +74,8 @@ def _validate_roles(arm, recipients, *, grading, memory):
         if any(type(value) is not int or value < 1 for value in policy.values()):
             raise ValueError("expected positive memory thresholds")
     else:
-        _fields(arm, "id", "product_revision", "roles")
+        factors = contrasts.FACTORS.keys() & arm.keys() if isinstance(arm, dict) and not grading else ()
+        _fields(arm, "id", "product_revision", "roles", *factors)
     _revision(arm["product_revision"])
     roles = arm["roles"]
     if not isinstance(roles, dict) or roles.keys() - ROLES or (
@@ -100,7 +102,7 @@ def _settings(arms):
     shared = set.intersection(*(set(arm["roles"]) for arm in arms))
     settings = []
     for arm in arms:
-        fields = {"product_revision": arm["product_revision"]}
+        fields = {k: v for k, v in arm.items() if k not in ("id", "roles", "memory_policy")}
         fields.update({f"memory_policy.{key}": value for key, value in arm.get("memory_policy", {}).items()})
         for name, role in arm["roles"].items():
             if name in shared:
@@ -185,6 +187,7 @@ def _validate(profile):
     for arm in arms:
         _validate_roles(arm, recipients, grading=grading, memory=memory)
     _labels([arm["id"] for arm in arms])
+    contrasts.validate(profile)
     diagnostic = profile["mode"] == "diagnostic"
     if type(profile["repeats"]) is not int or profile["repeats"] < (1 if diagnostic else 3):
         raise ValueError("need a positive repeat count and at least three repeats for comparisons")
@@ -274,7 +277,8 @@ def _trials(profile, cases):
         gaps = [] if case["pins"] else ["missing definition"]
         gaps.extend(f"missing capability: {cap}" for cap in case["capabilities"]
                     if cap not in profile["capabilities"])
-        for language in profile["languages"]:
+        # When language is the treatment each arm supplies its own language in one shared block.
+        for language in ([None] if "request_language" in arms[0] else profile["languages"]):
             for repeat in range(1, profile["repeats"] + 1):
                 cell = {"case_id": name, "language": language, "repeat": repeat, "goal": profile["goal"]}
                 if "wire_limits" in profile["controls"]:
@@ -285,6 +289,7 @@ def _trials(profile, cases):
                     treatment = {"memory_policy": arm["memory_policy"]} if "memory_policy" in arm else {}
                     trials.append({**cell, **treatment, "pair_key": key, "arm": arm["id"], "unavailable": gaps.copy(),
                                    "trial_id": f"{profile['run_id']}-{len(trials) + 1}"})
+                    contrasts.apply(trials[-1], arm)
     return trials
 
 
@@ -335,9 +340,12 @@ def prepare(profile, *, level=None, group=None, cases=None, root=catalog.ROOT):
         "other_suites": {"Extended": "excluded", "Holdout": "excluded"},
     }
     estimate, unknowns = _estimate(profile, len(trials) // len(profile["arms"]))
-    return {"version": 1, "run_id": profile["run_id"], "profile": profile, "interpretation": interpretation,
-            "estimate": estimate, "unknowns": unknowns,
-            "cases": selected, "coverage": coverage, "planned": trials}
+    manifest = {"version": 1, "run_id": profile["run_id"], "profile": profile, "interpretation": interpretation,
+                "estimate": estimate, "unknowns": unknowns,
+                "cases": selected, "coverage": coverage, "planned": trials}
+    if contrasts.FACTORS.keys() & set(profile["differences"]):
+        manifest["unmeasured"] = contrasts.unmeasured(profile)
+    return manifest
 
 
 def validate(manifest, *, expected_sha256=None, root=catalog.ROOT):

@@ -88,6 +88,10 @@ def _from_plan(report, arm, metadata):
                     budgets={k: v for k, v in profile["limits"].items() if k != "currency"},
                     settings=evidence.digest([selected["roles"], profile["controls"], profile["runner_revision"],
                                               profile["mode"], profile["limits"]["currency"]]))
+    # Preserve historical settings digests for arms without a product treatment.
+    treatment = {k: v for k, v in selected.items() if k not in ("id", "roles", "product_revision")}
+    if treatment:
+        defaults["settings"] = evidence.digest([defaults["settings"], treatment])
     if metadata.get("product_revision", defaults["product_revision"]) != defaults["product_revision"]:
         raise ValueError("product revision conflicts with saved arm")
     cells = {_key(spec): spec for spec in metadata.get("cells", [])}
