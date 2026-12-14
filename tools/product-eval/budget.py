@@ -69,6 +69,7 @@ class Ledger:
         manifest = deepcopy(manifest)
         self._sha = plan.validate(manifest)
         self._limits = manifest["profile"]["limits"]
+        self._recipients = manifest["profile"]["recipients"]
         self._arms = {arm["id"]: arm["roles"] for arm in manifest["profile"]["arms"]}
         self._trials = {t["trial_id"]: t["arm"] for t in manifest["planned"] if not t["unavailable"]}
         self._priced = {(r["arm"], r["role"]) for r in manifest["estimate"]["roles"]
@@ -99,8 +100,16 @@ class Ledger:
         with self._transaction() as db:
             return self._snapshot(db)
 
+    def route(self, trial_id, role):
+        """Return a detached copy of the planned route. This does not admit a request."""
+        arm = self._trials.get(trial_id)
+        if (arm, role) not in self._priced:
+            raise Refused("unavailable trial, unplanned role or unknown price")
+        settings = self._arms[arm][role]
+        return deepcopy(settings), deepcopy(self._recipients[settings["recipient"]])
+
     def reserve(self, attempt_id, trial_id, role, *, spend_nanos, input_tokens, output_tokens,
-                seconds, turns, tool_calls, retry_of=None):
+                seconds, turns, tool_calls, retry_of=None, request_sha256=None):
         """Commit a unique hold or raise Refused. Counts are increments for this send."""
         if not isinstance(attempt_id, str) or not attempt_id.strip():
             raise Refused("expected a distinct attempt_id")
@@ -121,6 +130,15 @@ class Ledger:
             previous = {a["attempt_id"]: a for a in state["attempts"]}
             if attempt_id in previous:
                 raise Refused("duplicate attempt_id")
+            # Bind implicit repeats under the same write lock as admission, even
+            # across multiple forwarding processes or a reopened ledger.
+            if request_sha256 is not None:
+                prior = next((a for a in reversed(state["attempts"]) if a["trial_id"] == trial_id
+                              and a["role"] == role and a.get("request_sha256") == request_sha256), None)
+                if prior:
+                    if prior["status"] in _HELD:
+                        raise Refused("cannot replay an outstanding request")
+                    retry_of = prior["attempt_id"]
             if retry_of is not None:
                 parent = previous.get(retry_of)
                 if not parent or parent["trial_id"] != trial_id or parent["role"] != role:
@@ -129,6 +147,8 @@ class Ledger:
                 raise Refused("spend_nanos limit")
             record = dict(attempt_id=attempt_id, trial_id=trial_id, role=role, status="reserved",
                           retry_of=retry_of, **bounds)
+            if request_sha256 is not None:
+                record["request_sha256"] = request_sha256
             costs = _resources([record])
             for key, amount in costs.items():
                 if state["resources"][key] + amount > self._limits[key]:

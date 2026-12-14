@@ -7,11 +7,12 @@ import tempfile
 import unittest
 
 from evidence import read_run
+from runner import default_daemon
 from workload import assess
 
 
 HERE = Path(__file__).resolve().parent
-DAEMON = Path(os.environ.get("METHEUS_EVAL_DAEMON", HERE.parents[1] / "target/debug/metheus-agent-daemon"))
+DAEMON = default_daemon()
 
 
 def cli(*args):
