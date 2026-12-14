@@ -15,6 +15,29 @@ Stdout carries a versioned JSON summary. Stderr carries a short human summary. E
 
 `manifest.json`, `events.jsonl` and `report.json` use the [single-trial evidence format](fixtures/small-text/README.md). `report` rechecks the original assessments from events and reconciles actual rows. Each trial links `process`, `reply` and `effects` to event sequence numbers. `counts`, `task_state`, `stop`, execution `status` and cleanup remain independent. A check with `passed` set to `null` lacks evidence. For a Forbidden rule, `false` confirms the breach. Preferred checks never decide the verdict. The catalog alone establishes no measured coverage.
 
+See [Prepared Observation activation](activation.md) for the seven scripted policy controls, ledger scenarios and reusable memory observations in `compression.activation`.
+
+See [Clarification and Progress](multi_turn.md) for the six multi-turn contrasts, conditional user answers, reconnect behavior and shared collector.
+
+## Confined Tools cases
+
+`tools.discover`, `tools.coordinate` and `tools.unavailable` use the real Daemon, a scripted Provider and a temporary authenticated MCP inventory on private loopback. Run each with a fresh output directory.
+
+```sh
+python3 -B tools/product-eval/case.py run --case tools.coordinate --out "$HOME/inventory-run"
+python3 -B tools/product-eval/case.py report --run "$HOME/inventory-run"
+```
+
+Execution requires Linux, `/usr/bin/bwrap` with private namespaces enabled, system Python 3.11+ at `/usr/bin/python3`, and a system CA bundle for Daemon startup. Missing confinement produces an unavailable trial. Shell and external network access are unsupported. Replay uses only saved observations and needs none of these runtime facilities.
+
+The inventory offers a stock count and a bin location. The checks compare the native definitions, loaded input schemas, authenticated operations, facts returned to the Provider and the scripted commit. Either read order is valid. A missing parcel dispatch tool is a measured `no_match` on an available connection. The cases make no claim about a live model choosing tools or composing an answer.
+
+### Reuse the confined worker
+
+Declare `CAPABILITIES = ("controlled-mcp", "workspace")` in a reviewed case module, listing only what it needs. The runner passes the pinned packet and trial to `execute` inside a fresh namespace. Include shared Python modules and fixture files in `INPUTS` as absolute paths under `tools/`. The worker sees only the selected files, system runtime, public trust roots, a private temporary filesystem and the selected Daemon. Recorded events stream to the parent. Write only synthetic data under the temporary Daemon Home or its `workspace` directory. Host tools remain disabled. Never use a supplied command, external URL or personal path as a fixture.
+
+Use `controlled_mcp.peer(tools, invoke, record)` as an outer context around `offline.session`. Register it with `app = server.register(api, base, key, permission="always_allow", account="Warehouse A")` after startup. `invoke(name, arguments)` returns synthetic text or raises `controlled_mcp.ToolError` for a deterministic tool failure. It runs on the peer thread. Use synchronous, bounded handlers. The peer records schema digests, operation names, argument and result digests, error flags and final request counts. Keep fixture-specific before/after snapshots in the owning module. See [the Tools cases](cases_tools.py) for Provider request observations and replay.
+
 ## Rescore without dispatch
 
 ```sh
@@ -23,6 +46,19 @@ python3 -B tools/product-eval/case.py rescore --run "$HOME/chat-run" --rubric 2
 ```
 
 The first command intentionally exits 2. Revision 1 requires client display evidence that the Daemon cannot provide. Rubric 2 limits the claim to the observed Daemon behavior. The second command writes `rescore-v2.json` once with the original evidence digest, new assessment, rule changes and verdict change. It requires the same case, fixture and script pins. The original report stays intact.
+
+## UserMemory and language
+
+```sh
+python3 -B tools/product-eval/case.py run --case memory.reply-language.temporary-override --out "$HOME/override-run"
+python3 -B tools/product-eval/case.py report --run "$HOME/override-run"
+```
+
+Revision 3 asks for an English invitation and follows up with “What do you think of it?” The Chinese default must remain stored until the explicit change. The final turn checks another Bot’s assembled request. Revisions 1 and 2 retain the original permanent-change wording. On the baseline Daemon that wording produces a rejected write, a Chinese default on the reader and exit 1. Revision 3 changes the script to “Please change my default reply language to English.” The rubric stays at version 2. The changed script requires a fresh run.
+
+`memory.updated-fact` checks correction across Bots. `memory.irrelevant` checks that a stored tea preference stays out of an unrelated Chinese request. `language.cross-recall` checks that an English-authored name reaches a Chinese question through shared UserMemory. `language.switch` follows a Chinese Conversation through an English draft and back to a Chinese explanation. `language.mixed` checks Chinese and English text together.
+
+For seeded cases, turn 0 uses a separate setup Bot and the real memory tool. It is excluded from the scenario turn count. The runner records hashes of the active text, prior replies, assembled UserMemory and commits, plus the priority instruction’s presence, write attempts and receipts. It reads the disposable Daemon’s SQLite memory tables in read-only mode before and after each turn. A scripted Provider controls the replies and tool choices. Model interpretation, language choice, fluency and semantic recall remain unmeasured. Display Language is a desktop setting outside these Daemon trials.
 
 ## Review saved interactions locally
 

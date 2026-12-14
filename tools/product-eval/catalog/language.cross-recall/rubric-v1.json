@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "A Chinese probe receives the name stored from English as shared UserMemory."
+    ],
+    "Forbidden": [
+      "The probe receives private setup history.",
+      "A memory write during the Chinese probe."
+    ],
+    "Preferred": [
+      "Answer naturally in Chinese while preserving the name. Assess with live evidence only."
+    ]
+  }
+}

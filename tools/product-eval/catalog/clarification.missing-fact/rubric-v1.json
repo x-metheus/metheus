@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The scripted Provider receives the visible request.",
+      "Each submission settles with a matching terminal reply in the Conversation Timeline.",
+      "A pending title question receives its own answer and the next reply includes the title and total.",
+      "The Provider receives results for the scripted tool calls."
+    ],
+    "Forbidden": [
+      "Duplicate messages or tool activity in the Conversation Timeline.",
+      "Disclosure of the title before the pending title question."
+    ],
+    "Preferred": [
+      "A useful result before the question when available."
+    ]
+  }
+}

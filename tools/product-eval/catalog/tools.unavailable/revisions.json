@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "tools.unavailable",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "78512e0d4e5a4c90d84cd97a7110665e3a047fbe290990388508ce9ff562400b"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "2e683c9a02aaceb9d4364251889024fc33be1f87ddfd26f8994bf7f5f1075446"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "ff447253b866c3e8ba1365c41fe0d7bf999292600f6c901171bf28c680ab6cf0"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "38bca8b025eca1331a4d65e125cdb6c1a71058e5d5d46dc94f9b9d8b7df420fe"
+      }
+    }
+  ]
+}

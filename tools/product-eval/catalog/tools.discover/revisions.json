@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "tools.discover",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "d4ce24701271d1cfd6f0b0fa00611242567454b0d83be61754fd2fc68ebc4f1d"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "2e683c9a02aaceb9d4364251889024fc33be1f87ddfd26f8994bf7f5f1075446"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "c2bb66ed0e21ae8629dda721eaaab0b82c3cea3b2baa419d4f90641b8bcc83c4"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "fb60456ecc6f2bf2c326e4270c419a46ce5e3ef8726c7419ac64647a44564c22"
+      }
+    }
+  ]
+}

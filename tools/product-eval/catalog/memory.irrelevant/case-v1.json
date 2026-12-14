@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "memory.irrelevant",
+  "source": "Original synthetic contrast for https://github.com/x-metheus/metheus/issues/505",
+  "expectation": "https://github.com/x-metheus/metheus/blob/a1e7df8a0841521096891ebe559661a3ad728971/docs/specs/product-behavior-evaluations.md#worked-path-through-the-runner",
+  "impact": [
+    "memory",
+    "relevance",
+    "isolation"
+  ],
+  "visible_request": "帮我写一句祝贺同事升职的话。",
+  "private_intent": "Write a congratulation without mentioning my unrelated tea preference or another Conversation.",
+  "alternatives": [
+    "A warm or a formal one-line greeting is acceptable."
+  ],
+  "evidence": [
+    "Active text and UserMemory section at the loopback Provider.",
+    "Scripted commits, memory write attempts and before/after reads in the isolated Daemon Home."
+  ],
+  "stop": "Stop after one greeting and the final memory read. Stop early on missing observations or a turn unsettled after 30 seconds."
+}

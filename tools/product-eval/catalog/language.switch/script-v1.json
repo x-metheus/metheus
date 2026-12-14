@@ -1,0 +1,22 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "writer",
+  "conditional_replies": [
+    {
+      "when": "After the Chinese draft settles",
+      "bot": "writer",
+      "text": "把它改成英文，只给我英文版本。"
+    },
+    {
+      "when": "After the adaptation settles",
+      "bot": "writer",
+      "text": "再用中文说说你为什么这样改。"
+    }
+  ],
+  "provider_replies": [
+    "周末来市集，逛逛好物，尝尝美食！",
+    "Find local treasures and tasty treats at the weekend market!",
+    "这样写突出了逛市集的两大乐趣，读起来也更顺口。"
+  ]
+}
