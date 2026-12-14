@@ -415,12 +415,7 @@ mod cards {
             call = load_native(&mut task.provider, call, name).await;
             assert!(tool_definition(&call, name).is_some());
         }
-        for name in [
-            "write",
-            "set_bot_duties",
-            "remember_user_memory",
-            "set_status",
-        ] {
+        for name in ["write", "set_bot_duties", "remember_user_memory"] {
             assert!(tool_definition(&call, name).is_none());
         }
         show(&mut task, call, "health", display_card("No change"))

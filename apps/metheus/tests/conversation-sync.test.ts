@@ -139,6 +139,28 @@ test.each([
   expect(blocked).not.toContain("data-part=");
 });
 
+test("Activity Status restores a kind, prefers purpose and handles turn-addressed clears", () => {
+  const feed = createConversationFeed();
+  const turnId = "current";
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), work: [{ messageId: user.id, status: "running" }],
+    activityStep: { turnId, kind: "using_app", app: "Calendar" },
+  });
+  expect(conversationMarkup(feed)).toContain("Using Calendar…");
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId, kind: "searching", text: "Finding a train" } });
+  expect(conversationMarkup(feed, "ja")).toContain("Finding a train");
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId, kind: "using_app", text: null } });
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId: "previous", text: null } });
+  expect(conversationMarkup(feed)).toContain("Using an app…");
+  const future = JSON.parse('{"turnId":"current","kind":"future_kind","text":null}');
+  applyConversationFrame(feed, { event: "activity_status", data: future });
+  expect(conversationMarkup(feed)).toContain("Working…");
+  applyConversationFrame(feed, { event: "activity_status", data: { ...future, text: "Checking the timetable" } });
+  expect(conversationMarkup(feed)).toContain("Checking the timetable");
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId, text: null } });
+  expect(conversationMarkup(feed)).toContain("Working…");
+});
+
 test("a legacy Conversation Snapshot shows only committed messages", () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, conversationSnapshot);
@@ -873,7 +895,16 @@ test("the Bot Avatar follows work through an Interim Reply and ignores legacy sn
     const working = session().avatar;
     await receive({ id: "24", event: "committed", data: { turnId: "draft", segment: 0, interim: true } });
     expect(session().avatar).toBe(working);
+    for (const [kind, pose] of [
+      ["thinking", "thinking"], ["searching", "searching"], ["reading", "reading"], ["writing", "writing"],
+      ["using_computer", "executing"], ["using_app", "working"], ["contacting_service", "working"],
+      ["delegating", "working"], ["running_command", "executing"],
+    ] as const) {
+      await receive({ event: "activity_status", data: { turnId: "draft", kind, text: null } });
+      expect(session().avatar.pose).toBe(pose);
+    }
     await receive(work("25", "waiting"));
+    expect(session().avatar.pose).toBe("waiting");
     await receive({ event: "activity_status", data: { turnId: "draft", text: "Searching for approvals" } });
     expect(session().avatar).toEqual({ pose: "waiting" });
     expect(session().activityStatus?.text).toBe("Searching for approvals");

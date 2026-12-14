@@ -9,7 +9,7 @@ import {
   MessageSendUnconfirmed,
   probePairedDaemonProtocol,
   workNeedsProvider,
-  type ActivityStatus,
+  type ActivityStatusUpdate,
   type AgentBot,
   type AgentMessage,
   type AgentWork,
@@ -91,7 +91,7 @@ export interface ConversationFeed {
   approvals: Map<string, BotApproval>;
   computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
-  activityStatus: ActivityStatus | null;
+  activityStatus: ActivityStatusUpdate | null;
   nativeDesktopConsentPending: boolean;
   error: { problem: DisplayProblem; messageId?: number } | undefined;
   draft: string;
@@ -186,8 +186,9 @@ export function applyConversationFrame(
     }
     if (frame.event === "activity_status") {
       const status = frame.data;
-      if (status !== null && status.text === null && feed.activityStatus?.turnId !== status.turnId) return false;
-      feed.activityStatus = status !== null && status.text !== null ? { turnId: status.turnId, text: status.text } : null;
+      const clear = status !== null && status.text === null && !status.kind;
+      if (clear && feed.activityStatus?.turnId !== status.turnId) return false;
+      feed.activityStatus = clear ? null : status;
       return true;
     }
     if (frame.event === "native_desktop_consent") {
@@ -332,7 +333,7 @@ export function reconcileConversationSnapshot(
   feed.work.clear();
   feed.approvals.clear();
   feed.computerHelp.clear();
-  feed.activityStatus = snapshot.activityStatus;
+  feed.activityStatus = snapshot.activityStatus ?? (snapshot.activityStep ? { ...snapshot.activityStep, text: null } : null);
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
   if (feed.error?.problem.code !== "turn_result_unsaved") feed.error = undefined;
 

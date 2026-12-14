@@ -101,7 +101,8 @@ export const conversationSnapshot = {
   ],
   "activityStatus": {
     "turnId": "00000000-0000-0000-0000-000000000006",
-    "text": "Reviewing the draft"
+    "text": "Reviewing the draft",
+    "kind": "reading"
   },
   "nativeDesktopConsentPending": false,
   "cursor": "9223372036854775807"

@@ -52,11 +52,15 @@ fn started(
     calls: Query<(&Effect, &ForAgent, &ToolRequest, Option<&Target>)>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     mut executions: ResMut<ToolExecutions>,
+    mut status: super::activity_status::ToolStarts,
 ) {
     let Ok((effect, &ForAgent(agent), request, target)) = calls.get(started.entity) else {
         return;
     };
     let name = request.call.function.name.as_str();
+    if agents.get(agent).is_ok_and(|(root, _)| root.is_some()) {
+        status.select(started.entity, agent, effect, name);
+    }
     // MCP logs its actual dispatch inside the registry.
     if name == metheus_daemon_core::mcp::CALL {
         return;

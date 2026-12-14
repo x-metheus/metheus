@@ -231,13 +231,19 @@ async fn the_ninth_distinct_load_evicts_the_oldest_preference() {
             .await,
     );
     let mut call = provider.next().await;
+    for (id, query) in [("removed", "set_status"), ("old_alias", "更新进度")] {
+        let (next, result) = search(&mut provider, call, id, json!({"query":query})).await;
+        assert!(!result.to_string().contains("set_status"));
+        assert!(tool_definition(&next, "set_status").is_none());
+        call = next;
+    }
     for target in [
         "web_search",
         "recall",
         "message",
         "wait",
         "show_card",
-        "set_status",
+        "ask_question",
         "work_status",
         "http_request",
     ] {

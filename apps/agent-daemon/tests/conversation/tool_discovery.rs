@@ -144,6 +144,16 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
         Connection::Inventory => CORE_WITH_INVENTORY,
     };
     assert_eq!(native_names(call), expected, "{api:?} {connection:?}");
+    assert!(!instructions.join(" ").contains("set_status"));
+    for tool in body["tools"].as_array().unwrap() {
+        let tool = tool.get("function").unwrap_or(tool);
+        let schema = tool.get("parameters").unwrap_or(&tool["input_schema"]);
+        assert_eq!(
+            schema["properties"]["purpose"].is_object(),
+            matches!(tool["name"].as_str(), Some("task" | "mcp_call")),
+            "{tool}"
+        );
+    }
     // Guidance can mention a deferred name in prose. No system message may carry
     // a schema, including a definition serialized inside a text block.
     let system_text = instructions.concat().replace("\\\"", "\"");

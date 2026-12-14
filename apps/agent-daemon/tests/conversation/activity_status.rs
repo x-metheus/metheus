@@ -7,7 +7,41 @@ use super::{
     http_client, settings_json, timeline_items, transcript, turn_id,
 };
 
-async fn status_frame(stream: &mut ReplyStream) -> Value {
+// Protocol 15 requires snapshot text and treats null live text as a matching clear.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyPhrase {
+    turn_id: String,
+    text: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacySnapshot {
+    activity_status: Option<LegacyPhrase>,
+}
+
+impl LegacySnapshot {
+    fn apply(&mut self, update: &Value) {
+        if update["text"].is_string() {
+            self.activity_status = Some(serde_json::from_value(update.clone()).unwrap());
+        } else if self
+            .activity_status
+            .as_ref()
+            .is_some_and(|phrase| phrase.turn_id == update["turnId"])
+        {
+            self.activity_status = None;
+        }
+    }
+
+    fn label(&self) -> &str {
+        self.activity_status
+            .as_ref()
+            .map_or("Working…", |phrase| phrase.text.as_str())
+    }
+}
+
+pub(super) async fn status_frame(stream: &mut ReplyStream) -> Value {
     timeout(DEADLINE, async {
         loop {
             let (event, data) = stream
@@ -24,11 +58,16 @@ async fn status_frame(stream: &mut ReplyStream) -> Value {
 }
 
 #[tokio::test]
-async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor() {
+async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor() {
     let mut provider = Provider::start().await;
     let profile = tempfile::tempdir().unwrap();
     let db = profile.path().join(".metheus/metheus.sqlite3");
-    let daemon = Daemon::start(&db, &provider).await;
+    let daemon = super::web_search::configured(&db, &provider).await;
+    super::host_tools::set_permissions(
+        &daemon,
+        json!({"mode":"run_all", "alwaysAsk":["Ask before Web Search"], "allowWithoutAsking":[]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
@@ -52,12 +91,32 @@ async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor(
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Check the report.").await);
     let call = provider.next().await;
     let before = daemon.snapshot(&client, bot).await;
-    let call = super::tool_discovery_search::load_native(&mut provider, call, "set_status").await;
+    let thinking = status_frame(&mut live).await;
+    assert_eq!(
+        thinking,
+        json!({"turnId":thinking["turnId"],"text":null,"kind":"thinking"})
+    );
+    assert_eq!(before["activityStatus"], Value::Null);
+    let mut legacy: LegacySnapshot = serde_json::from_value(before.clone()).unwrap();
+    assert_eq!(legacy.label(), "Working…");
+    assert_eq!(
+        before["activityStep"],
+        json!({"turnId":thinking["turnId"],"kind":"thinking"})
+    );
+    let mut initial = daemon.events(&client, bot, 0).await;
+    assert_eq!(status_frame(&mut initial).await, thinking);
+    let call = super::tool_discovery_search::load_native(&mut provider, call, "web_search").await;
     let phrase = format!("  Checking\r\nreports with {secret} {}  ", "🧪".repeat(100));
-    call.tools(&[("show-phase", "set_status", json!({"text": phrase}))])
-        .await;
-    let continuation = provider.next().await;
-    assert_eq!(latest_result(&continuation), "OK");
+    call.tools(&[(
+        "search",
+        "web_search",
+        json!({"query":"reports", "purpose": phrase}),
+    )])
+    .await;
+    assert_eq!(
+        status_frame(&mut live).await,
+        json!({"turnId":thinking["turnId"],"kind":"searching","text":null})
+    );
 
     let status = status_frame(&mut live).await;
     let text = status["text"].as_str().unwrap();
@@ -65,6 +124,10 @@ async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor(
     assert_eq!(text.chars().count(), 80);
     let snapshot = daemon.snapshot(&client, bot).await;
     assert_eq!(snapshot["activityStatus"], status);
+    legacy.apply(&status);
+    assert_eq!(legacy.label(), text);
+    let mut restored: LegacySnapshot = serde_json::from_value(snapshot.clone()).unwrap();
+    assert_eq!(restored.label(), text);
     assert_eq!(snapshot["cursor"], before["cursor"]);
     assert!(
         timeline_items(&snapshot)
@@ -75,6 +138,32 @@ async fn set_status_is_scrubbed_and_synced_without_advancing_the_durable_cursor(
     let mut joined = daemon.events(&client, bot, cursor).await;
     assert_eq!(status_frame(&mut joined).await, status);
 
+    let review = super::host_tools::review(
+        &mut provider,
+        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
+    )
+    .await;
+    assert_eq!(
+        review["proposed_call"]["arguments"],
+        json!({"query":"reports","provider":"brave"})
+    );
+    let approval = super::host_tools::approval(&mut live).await;
+    let id = approval["id"].as_str().unwrap();
+    let response = client
+        .post(format!("{}/bots/{bot}/approvals/{id}", daemon.url))
+        .bearer_auth(super::SETTINGS_TOKEN)
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let continuation = provider.next().await;
+    assert!(latest_result(&continuation).contains("denied"));
+    let resumed = status_frame(&mut live).await;
+    assert_eq!(resumed, thinking);
+    assert_eq!(status_frame(&mut joined).await, thinking);
+    restored.apply(&resumed);
+    assert_eq!(restored.label(), "Working…");
     chat_reply(continuation, &mut reply, "The report is ready.").await;
     let cleared = json!({"turnId": status["turnId"], "text": null});
     assert_eq!(status_frame(&mut live).await, cleared);
@@ -111,25 +200,30 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     assert!(status_frame(&mut live).await.is_null());
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Review the draft.").await);
     let call = provider.next().await;
+    assert_eq!(status_frame(&mut live).await["kind"], "thinking");
     let progress = "I found two inconsistent totals.";
     call.text_and_tools(
         progress,
         &[
+            ("unmapped", "vault_list", json!({})),
+            // No query. Rig refuses this call before Started.
+            ("refused", "web_search", json!({"purpose":"Must not win"})),
             (
                 "phase-1",
-                "set_status",
-                json!({"text": "Checking the totals"}),
+                "web_fetch",
+                json!({"url": "invalid", "purpose": "Checking the totals"}),
             ),
             (
                 "phase-2",
-                "set_status",
-                json!({"text": "Checking the footnotes"}),
+                "web_fetch",
+                json!({"url": "invalid", "purpose": "Checking the footnotes"}),
             ),
         ],
     )
     .await;
 
     let status = status_frame(&mut live).await;
+    assert_eq!(status["kind"], "reading");
     let snapshot = daemon.snapshot(&client, bot).await;
     let interim = reply.expect("committed").await;
     let interim_id = reply.cursor.expect("Interim Reply has a durable event ID");
@@ -157,14 +251,13 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
             .count(),
         1
     );
-    assert_eq!(latest_result(&continuation), "OK");
     continuation
         .text_and_tools(
             "Still working",
             &[(
                 "phase-3",
-                "set_status",
-                json!({"text": "Checking references"}),
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "Still working"}),
             )],
         )
         .await;
@@ -175,10 +268,14 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
         &[
             (
                 "phase-4",
-                "set_status",
-                json!({"text": "  Checking quotations"}),
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "Finishing"}),
             ),
-            ("phase-5", "set_status", json!({"text": "Finishing"})),
+            (
+                "phase-5",
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "  Checking quotations"}),
+            ),
         ],
     )
     .await;
@@ -224,6 +321,8 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
     assert!(status_frame(&mut live).await.is_null());
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Review the draft.").await);
     let call = provider.next().await;
+    let thinking = status_frame(&mut live).await;
+    assert_eq!(thinking["kind"], "thinking");
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
@@ -236,13 +335,13 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
         &[
             (
                 "phase-1",
-                "set_status",
-                json!({"text": "This tool must not start"}),
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "This tool must not start"}),
             ),
             (
                 "phase-2",
-                "set_status",
-                json!({"text": "Nor should its sibling"}),
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "Nor should its sibling"}),
             ),
         ],
     )
@@ -252,10 +351,13 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
     assert!(reply.next().await.is_none());
     loop {
         let (event, data) = live.next_frame().await.unwrap();
-        assert_ne!(
-            event, "activity_status",
-            "a sibling ran before the commit: {data}"
-        );
+        if event == "activity_status" {
+            assert_eq!(
+                data,
+                json!({"turnId":thinking["turnId"],"text":null}),
+                "a sibling ran before the commit"
+            );
+        }
         if event == "error" {
             assert_eq!(data, error);
             break;
@@ -296,13 +398,13 @@ async fn a_question_stays_staged_through_an_interim_reply_and_commits_without_fi
         &[
             (
                 "phase-1",
-                "set_status",
-                json!({"text": "Preparing summary"}),
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "Preparing summary"}),
             ),
             (
                 "phase-2",
-                "set_status",
-                json!({"text": "Preparing question"}),
+                "web_fetch",
+                json!({"url":"invalid", "purpose": "Preparing question"}),
             ),
         ],
     )

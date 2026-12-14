@@ -440,7 +440,7 @@ async fn takeover_drops_late_browser_reads_and_fences_pending_and_dispatched_cli
     );
     let mut call = provider.next().await;
     for (step, name) in [("read", READ), ("pending", CLICK), ("sent", CLICK)] {
-        let mut args = json!({"page":Uuid::new_v4(),"url":"https://supplier.test/form", "account":"demo","identity_path":"/account"});
+        let mut args = json!({"page":Uuid::new_v4(),"url":"https://supplier.test/form", "account":"demo","identity_path":"/account", "purpose":"Checking the supplier form"});
         if name == CLICK {
             // A restored tool definition alone cannot make the old form current.
             load_native(&mut provider, call, READ)
@@ -451,6 +451,7 @@ async fn takeover_drops_late_browser_reads_and_fences_pending_and_dispatched_cli
             assert_eq!(inspection["tool"], READ);
             decide(&daemon, id, &inspection, "approve").await;
             let read = executor.expect(id, "web_read").await;
+            assert!(!read.0.to_string().contains("Checking the supplier form"));
             let revision = read.0["revision"].clone();
             let element = Uuid::new_v4();
             read.reply(json!({"status":"available","revision":revision,"screen":"active","browser_actions":true,"web":{"text":"Submit once","elements":[{"kind":"button","label":"Submit","element":element}]}})).await;
@@ -492,6 +493,7 @@ async fn takeover_drops_late_browser_reads_and_fences_pending_and_dispatched_cli
                     },
                 )
                 .await;
+            assert!(!request.0.to_string().contains("Checking the supplier form"));
             let revision = request.0["revision"].clone();
             session.takeover(&mut executor, id).await;
             let web = if name == CLICK {

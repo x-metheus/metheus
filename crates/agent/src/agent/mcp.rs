@@ -92,7 +92,7 @@ fn list_called(
 }
 
 fn call_called(
-    called: On<ToolCalled<CallArgs>>,
+    called: On<ToolCalled<super::activity_status::WithPurpose<CallArgs>>>,
     registry: Res<Connections>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
@@ -116,7 +116,7 @@ fn call_called(
             sources.get(called.call).ok(),
         ),
         owner: owners.for_call(called.call, called.agent, execution),
-        args: called.args.clone(),
+        args: called.args.operation.clone(),
         mode: execution.map(|scope| scope.mode).unwrap_or_default(),
     };
     let registry = registry.0.clone();
