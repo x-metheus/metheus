@@ -30,8 +30,8 @@ function expressionPath(path: Element, d: string, end: string) {
 }
 
 /** Bind once per artwork change. React owns the paths, the engine owns their motion. */
-export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: number) {
-  const layout = createLayout(parts, canvas);
+export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: number, bodyPivot?: [number, number]) {
+  const layout = createLayout(parts, canvas, bodyPivot);
   const draw = parts.flatMap((part, index) => {
     if (part.fixed || (!part.parent && !part.motion && !part.spring)) return [];
     const node = svg.children[index]!;
@@ -46,6 +46,7 @@ export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: n
       }];
     });
     return [(transforms: (string | undefined)[], pose?: Sample, mode?: MotionMode) => {
+      if (part.motion?.temporary) node.setAttribute("opacity", String(pose && mode !== "body-only" ? pose.mouthOpacity : 0));
       const transform = transforms[index];
       if (transform) node.setAttribute("transform", transform);
       else node.removeAttribute("transform");

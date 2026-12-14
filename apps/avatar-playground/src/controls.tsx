@@ -1,7 +1,7 @@
 import { createContext, useContext, useReducer, type Dispatch, type ReactNode } from "react";
 import type { AvatarDefinition, AvatarIdentity } from "@metheus/avatar";
 import { useAppearance } from "./useAppearance";
-import { catalog } from "@metheus/avatar/catalog";
+import { catalog } from "@metheus/brand-avatars/catalog";
 
 export const backgrounds = ["Light", "Dark", "Checkerboard"] as const;
 export const referenceSizes = [16, 24, 32, 48, 96] as const;

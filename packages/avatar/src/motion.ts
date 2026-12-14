@@ -3,9 +3,9 @@ import type { AvatarEmotion, AvatarFrame, AvatarState } from "./frame";
 
 // Translations use hundredths of the canvas. Angles use degrees.
 const rest = {
-  gazeX: 0, gazeY: 0, eyes: 1, smile: 1, jaw: 0,
-  lean: 0, lift: 0, scale: 1, stretch: 1,
-  scan: 0, bob: 0, speech: 0, blink: 1, breath: 1,
+  gazeX: 0, gazeY: 0, eyes: 1, smile: 1, jaw: 0, mouthOpacity: 1,
+  lean: 0, turn: 0, lift: 0, scale: 1, stretch: 1,
+  scan: 0, bob: 0, speech: 0, blink: 1, breath: 1, pulse: 0,
 };
 export type Pose = typeof rest;
 type State = Partial<Pose> & { emotion: AvatarEmotion };
