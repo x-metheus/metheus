@@ -17,13 +17,13 @@ from gi.repository import GLib, Gtk, WebKit2
 # Scenario, mounted rows, rows given live activity, expected moving rows.
 CASES = [
     ("header", 1, 1, 1),
-    ("sidebar", 20, 1, 1),
-    ("all live", 20, 20, 20),
-    ("mixed", 120, 120, 20),
+    ("sidebar", 10, 1, 1),
+    ("all live", 10, 10, 10),
+    ("mixed", 110, 110, 10),
     ("offscreen", 100, 100, 0),
-    ("still", 20, 0, 0),
-    ("hidden", 20, 20, 0),
-    ("restored", 20, 20, 20),
+    ("still", 10, 0, 0),
+    ("hidden", 10, 10, 0),
+    ("restored", 10, 10, 10),
     ("unmounted", 0, 0, 0),
 ]
 

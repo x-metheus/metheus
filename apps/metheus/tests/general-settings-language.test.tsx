@@ -890,7 +890,7 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
     const colors = avatarColors(header, 32);
     expect(colors).toContain(metheusAvatar.colors.flame);
     const selected = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
-    expect(avatarColors(selected, 24)).toEqual(colors);
+    expect(avatarColors(selected, 52)).toEqual(colors);
     await act(async () => setTasksOpen(true));
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
     expect(avatarColors(drawer, 48)).toEqual(colors);
@@ -907,7 +907,7 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
     await start(["en"]);
     const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
-    expect(avatarColors(restored, 24)).toEqual(colors);
+    expect(avatarColors(restored, 52)).toEqual(colors);
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 
