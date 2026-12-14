@@ -15,11 +15,23 @@ const state = expression.extend({
   scan: z.number().optional(), bob: z.number().optional(),
 });
 
+// A clip starts and ends at rest. Intermediate poses use the same units as states.
+const clip = z.strictObject({
+  duration: z.number().positive(),
+  keyframes: z.array(z.strictObject({
+    at: z.number().positive(),
+    pose: state.pick({ lean: true, lift: true, scale: true, stretch: true, gazeX: true, gazeY: true }),
+  })).min(1),
+});
+
 const id = z.string().regex(/^[a-z][a-z0-9-]*$/);
 const paint = {
   fill: id,
   stroke: id.optional(),
   when: z.record(id, id).optional(),
+};
+const pathPaint = {
+  ...paint,
   // A simplified silhouette replaces fine outlines at small sizes.
   compact: z.string().min(1).optional(),
   // Opposite ends of a smile morph use the same path commands.
@@ -27,8 +39,9 @@ const paint = {
   compactFrown: z.string().min(1).optional(),
 };
 const path = z.union([
-  z.strictObject({ ...paint, d: z.string().min(1) }),
-  z.strictObject({ ...paint, svg: z.string().endsWith(".svg") }),
+  z.strictObject({ ...pathPaint, d: z.string().min(1) }),
+  z.strictObject({ ...pathPaint, svg: z.string().endsWith(".svg") }),
+  z.strictObject({ ...paint, circle: z.strictObject({ cx: z.number(), cy: z.number(), r: z.number().positive() }) }),
 ]);
 
 // Parts are painted in document order, in the same square coordinate space.
@@ -37,8 +50,10 @@ export const definitionSchema = z.strictObject({
   id,
   name: z.string().trim().min(1),
   canvas: z.number().positive(),
+  origin: z.tuple([z.number(), z.number()]).optional(),
   defaultPalette: id,
   motion: z.strictObject({
+    clips: z.record(id, clip).optional(),
     expressions: z.partialRecord(z.enum(avatarEmotions), expression).optional(),
     states: z.partialRecord(z.enum(avatarStates), state).optional(),
     transitions: z.strictObject({ ordinary: z.number().positive(), attention: z.number().positive() }).optional(),

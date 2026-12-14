@@ -2,6 +2,7 @@ import type { AvatarClock, AvatarEvent } from "./clock";
 import type { AvatarDefinition } from "./definition";
 import type { AvatarFrame } from "./frame";
 import { important, target, type Pose } from "./motion";
+import { spring } from "./spring";
 
 // at (ms), lift, lean, stretch, eyelid change. Anticipation, jump, landing, settle.
 const done = [
@@ -90,7 +91,6 @@ export class Animation {
     const timing = this.definition.motion?.transitions;
     const urgent = important(frame.pose);
     const duration = urgent ? timing?.attention ?? 150 : timing?.ordinary ?? 260;
-    const omega = 5.8 / duration;
     const previous = this.trajectory;
     const interrupt = trigger || frame.pose !== this.frame.pose;
     const from = (time: number) => {
@@ -98,23 +98,9 @@ export class Animation {
       if (interrupt) gesture(pose, time - this.action);
       return pose;
     };
-    const position = from(at), left = from(at - 0.1), right = from(at + 0.1);
+    this.trajectory = spring(from, next, at, duration);
     if (interrupt) this.action = trigger ? at : -Infinity;
     this.frame = frame;
-    const keys = Object.keys(next) as (keyof Pose)[];
-    // Closed-form critically damped spring, initialized with the incoming tangent.
-    // Keep only the sampled boundary values, never a chain of previous animations.
-    this.trajectory = time => {
-      const t = time - at;
-      const pose = { ...next };
-      const decay = Math.exp(-omega * t);
-      for (const key of keys) {
-        const delta = position[key] - next[key];
-        const velocity = (right[key] - left[key]) / 0.2;
-        pose[key] += (delta + (velocity + omega * delta) * t) * decay;
-      }
-      return pose;
-    };
   }
 
   sample(at: number) {

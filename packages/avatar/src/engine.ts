@@ -1,5 +1,6 @@
 import { Animation, replay } from "./animation";
 import type { AvatarClock } from "./clock";
+import { playClip, type ClipCue, type Playback } from "./clip";
 import type { AvatarDefinition, AvatarPart } from "./definition";
 import type { AvatarFrame, MotionMode } from "./frame";
 import { target } from "./motion";
@@ -16,12 +17,23 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   let frame: AvatarFrame | undefined;
   let mode: MotionMode = "full";
   let animation: Animation | undefined;
+  let playback: Playback | undefined;
   let stop: (() => void) | undefined;
   let inView: boolean | undefined;
   let disposed = false;
   let stillFrame: AvatarFrame | undefined;
 
   function draw(now: number) {
+    if (playback) {
+      if (reduced.matches || mode === "static" || now >= playback.end) {
+        paint();
+        stop?.();
+        stop = undefined;
+      } else {
+        paint(playback.sample(now), mode);
+      }
+      return;
+    }
     const input = clock?.frame ?? frame;
     if (!input) return;
     if (reduced.matches || mode === "static") {
@@ -39,8 +51,8 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
     stop?.();
     stop = undefined;
     if (disposed || document.hidden || !inView) return;
-    draw(performance.now());
     if (!reduced.matches && mode !== "static") stop = clock ? clock.observe() : onFrame(draw);
+    draw(performance.now());
   }
 
   const observer = new IntersectionObserver(entries => {
@@ -55,8 +67,10 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   });
 
   return {
-    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[]) {
-      const changed = mode !== nextMode || artwork !== key;
+    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[], clip?: ClipCue) {
+      const trigger = clip && (clip.name !== playback?.cue.name || clip.id !== playback.cue.id);
+      if (trigger) playback = playClip(definition, clip, performance.now(), playback);
+      const changed = trigger || mode !== nextMode || artwork !== key;
       if (artwork !== key) {
         paint = createPainter(svg, parts, definition.canvas);
         artwork = key;

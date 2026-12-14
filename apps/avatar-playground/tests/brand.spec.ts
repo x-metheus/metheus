@@ -1,0 +1,67 @@
+import { expect, test } from "@playwright/test";
+
+test("the side logo is a separate brand preview and keeps its theme colors", async ({ page }) => {
+  await page.goto("/");
+  const brand = page.getByRole("region", { name: "Metheus logo" });
+  const logo = brand.locator("svg");
+  await expect(logo).toHaveAttribute("viewBox", "88 88 848 848");
+  await expect(page.getByRole("navigation", { name: "Characters" }).getByText(/logo/i)).toHaveCount(0);
+  const colors = () => logo.evaluate(svg => [...svg.querySelectorAll("path, circle")].map(node => getComputedStyle(node).fill));
+  const light = await colors();
+  await page.getByRole("button", { name: "Dark", exact: true }).click();
+  const dark = await colors();
+  expect(light[0]).toBe("rgb(255, 51, 1)");
+  expect(dark[0]).toBe(light[0]);
+  expect(dark[1]).not.toBe(light[1]);
+  expect(dark[2]).not.toBe(light[2]);
+});
+
+test("entrance springs back to still, replays, and yields to focus without resetting the character", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.goto("/");
+  const brand = page.getByRole("region", { name: "Metheus logo" });
+  const logo = brand.locator("svg");
+  const play = (name: string) => brand.getByRole("button", { name }).click();
+  const mark = () => logo.evaluate(node => node.innerHTML);
+  const preview = page.getByRole("img", { name: "Pixelbot preview" });
+  const character = () => preview.evaluate(node => node.innerHTML);
+  const timeline = page.getByRole("slider", { name: "Motion timeline" });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:10Z"));
+  const still = await mark();
+  await page.getByRole("button", { name: "Replay", exact: true }).click();
+  await page.clock.runFor(400);
+  const working = await character();
+  expect(await mark()).toBe(still);
+  await play("Entrance");
+  await page.clock.runFor(128);
+  const pressed = await mark();
+  expect(pressed).not.toBe(still);
+  expect(await character()).not.toBe(working);
+  // The flame tip and base sit close to opposite edges in the original canvas.
+  await page.clock.runFor(208);
+  const inside = await logo.evaluate(svg => {
+    const bounds = svg.getBoundingClientRect();
+    const body = svg.querySelector('path[fill="currentColor"]') as SVGPathElement;
+    const transform = body.getScreenCTM()!;
+    for (let i = 0; i < body.getTotalLength(); i += 2) {
+      const { x, y } = body.getPointAtLength(i).matrixTransform(transform);
+      if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return false;
+    }
+    return true;
+  });
+  expect(inside).toBe(true);
+  await page.clock.runFor(432);
+  expect(await mark()).toBe(still);
+  await play("Entrance");
+  await page.clock.runFor(128);
+  expect(await mark()).toBe(pressed);
+  await play("Focus");
+  expect(await mark()).toBe(pressed);
+  await page.clock.runFor(256);
+  const focus = await mark();
+  expect(focus).not.toBe(still);
+  expect(focus).not.toBe(pressed);
+  await page.clock.runFor(320);
+  expect(await mark()).toBe(still);
+  expect(Number(await timeline.getAttribute("aria-valuenow"))).toBeGreaterThan(1600);
+});

@@ -57,8 +57,8 @@ export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: n
   const draw = parts.flatMap((part, index) => {
     if (part.fixed || !part.motion) return [];
     const node = svg.children[index];
-    const morphs = part.paths.flatMap(({ d, frown }, i) =>
-      frown ? [expressionPath(node.children[i], d, frown)] : []);
+    const morphs = part.paths.flatMap((path, i) =>
+      "d" in path && path.frown ? [expressionPath(node.children[i], path.d, path.frown)] : []);
     return [(pose?: Pose, mode: MotionMode = "full") => {
       if (pose) node.setAttribute("transform", partTransform(part, pose, mode, canvas / 100));
       else node.removeAttribute("transform");
