@@ -8,6 +8,7 @@
         "@base-ui/react": "^1.9.0",
         "@fontsource-variable/geist": "^5.2.8",
         "@metheus/avatar": "file:../../packages/avatar",
+        "@metheus/brand-avatars": "file:../metheus-avatars",
         "class-variance-authority": "^0.7.1",
         "cn": "^0.5.2",
         "lucide-react": "^1.83.0",
@@ -119,6 +120,8 @@
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
     "@metheus/avatar": ["@metheus/avatar@file:../../packages/avatar", { "dependencies": { "@rgrove/parse-xml": "^5.2.0", "svg-pathdata": "^9.0.0", "zod": "^4.3.6" }, "devDependencies": { "@types/bun": "^1.4.5", "@types/react": "^19.3.3", "@types/react-dom": "^19.3.0", "playwright": "^1.66.0", "react": "^19.3.1", "react-dom": "^19.3.1", "typescript": "^7.0.2", "vite": "^8.3.8" }, "peerDependencies": { "react": ">=19" } }],
+
+    "@metheus/brand-avatars": ["@metheus/brand-avatars@file:../metheus-avatars", { "peerDependencies": { "@metheus/avatar": "*", "cn": "^0.5.2", "react": ">=19" } }],
 
     "@modelcontextprotocol/core": ["@modelcontextprotocol/core@2.5.0", "", { "dependencies": { "zod": "^4.2.0" } }, "sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A=="],
 

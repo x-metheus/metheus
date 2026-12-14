@@ -19,6 +19,15 @@ test("Pixelbot reproduces a seed, defaults to the reference and accepts a saved 
   expect(resolveIdentity(pixelbot, JSON.parse(JSON.stringify(chosen)))).toEqual(chosen);
 });
 
+test("a style can suggest a personality without changing the seeded artwork or a saved choice", () => {
+  const style = loadDefinition({ ...source, defaultPersonality: "curious" });
+  const original = resolveIdentity(pixelbot, { seed: "orbit" });
+  expect(resolveIdentity(style, { seed: "orbit" })).toEqual({ ...original, personality: "curious" });
+  expect(resolveIdentity(style, original)).toEqual(original);
+  expect(() => loadDefinition({ ...source, defaultPersonality: "invalid" })).toThrow(/defaultPersonality/);
+  expect(() => resolveIdentity(style, JSON.parse('{"personality":"invalid"}'))).toThrow(/personality/);
+});
+
 test("designed palettes and saved colors keep facial features legible against the panel", () => {
   expect(Object.keys(pixelbot.palettes).length).toBeGreaterThanOrEqual(8);
   for (const [palette, colors] of Object.entries(pixelbot.palettes)) {
@@ -29,6 +38,13 @@ test("designed palettes and saved colors keep facial features legible against th
   expect(() => resolveIdentity(pixelbot, { colors: lowContrast })).toThrow(/contrast.*light.*panel/i);
   expect(() => resolveIdentity(pixelbot, { colors: { light: "red" } })).toThrow(/light/);
   expect(resolveIdentity(pixelbot, { colors: { light: "#ffffff" } }).colors.light).toBe("#ffffff");
+});
+
+test("fixed colors survive saved identities without permitting a recolor", () => {
+  const fixed = loadDefinition({ ...source, fixedColors: true, palettes: { mint: source.palettes.mint } });
+  const saved = resolveIdentity(fixed, { seed: "orbit" });
+  expect(resolveIdentity(fixed, { ...saved, colors: { ...saved.colors, light: "#86EFAC" } })).toEqual(saved);
+  expect(() => resolveIdentity(fixed, { colors: { light: "#ffffff" } })).toThrow(/light.*fixed/);
 });
 
 test("adding a cheek choice leaves eyes, mouth and palette alone and conflicts respect explicit locks", () => {

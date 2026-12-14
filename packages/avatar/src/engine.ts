@@ -1,46 +1,88 @@
 import { Animation, replay } from "./animation";
+import { createBehavior, type AvatarBehavior, type Personality } from "./behavior";
 import type { AvatarClock } from "./clock";
+import { playClip, type ClipCue, type Playback } from "./clip";
 import type { AvatarDefinition, AvatarPart } from "./definition";
 import type { AvatarFrame, MotionMode } from "./frame";
 import { target } from "./motion";
+import { bindPointer, type AvatarInteraction } from "./interaction";
 import { createPainter } from "./paint";
 import { onFrame } from "./scheduler";
 
+interface Settings {
+  seed: string;
+  turn: boolean;
+  personality: Personality;
+  behavior: AvatarBehavior | undefined;
+  interaction: AvatarInteraction | undefined;
+  clip: ClipCue | undefined;
+}
+
 /** React supplies new inputs. Only this binding subscribes to time and writes to SVG. */
-export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, seed: string, clock?: AvatarClock) {
+export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, clock?: AvatarClock) {
   let paint: ReturnType<typeof createPainter>;
   let artwork: string | undefined;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const recorded = clock && replay(definition, seed, clock);
+  let settings: Settings;
+  let recorded: ReturnType<typeof replay> | undefined;
+  let cycles: ReturnType<typeof createBehavior>;
+  let pointer: ReturnType<typeof bindPointer> | undefined;
   const start = performance.now();
   let frame: AvatarFrame | undefined;
   let mode: MotionMode = "full";
   let animation: Animation | undefined;
+  let playback: Playback | undefined;
   let stop: (() => void) | undefined;
   let inView: boolean | undefined;
   let disposed = false;
   let stillFrame: AvatarFrame | undefined;
 
   function draw(now: number) {
+    if (playback) {
+      if (reduced.matches || mode === "static" || now >= playback.end) {
+        paint();
+        stop?.();
+        stop = undefined;
+      } else {
+        paint(playback.sample(now), mode);
+      }
+      return;
+    }
     const input = clock?.frame ?? frame;
     if (!input) return;
     if (reduced.matches || mode === "static") {
-      if (stillFrame?.pose !== input.pose || stillFrame.emotion !== input.emotion) {
-        paint(target(definition, input), mode);
-        stillFrame = input;
+      const still = clock ? clock.present(input) : input;
+      if (stillFrame?.pose !== still.pose || stillFrame.emotion !== still.emotion) {
+        paint(target(definition, still), mode);
+        stillFrame = still;
       }
       return;
     }
     stillFrame = undefined;
-    paint(recorded ? recorded() : animation!.sample(now - start), mode);
+    const at = clock?.time ?? now - start;
+    const pose = cycles(recorded ? recorded() : animation!.sample(at), at, settings.behavior);
+    if (settings.turn) pose.lean += pose.turn;
+    pointer?.apply(pose, input.pose, settings.personality.amplitude);
+    paint(pose, mode);
   }
 
   function refresh() {
     stop?.();
     stop = undefined;
+    pointer?.dispose();
+    pointer = undefined;
     if (disposed || document.hidden || !inView) return;
-    draw(performance.now());
-    if (!reduced.matches && mode !== "static") stop = clock ? clock.observe() : onFrame(draw);
+    const now = performance.now();
+    draw(now);
+    if (reduced.matches || mode === "static" || (playback && now >= playback.end)) return;
+    const { interaction } = settings;
+    if (!playback && (interaction?.trackPointer || interaction?.hover || interaction?.press)) {
+      pointer = bindPointer(svg, interaction, () => {
+        // A paused recording has no scheduled frame to pick up the pointer change.
+        if (clock && !clock.playing) draw(performance.now());
+      });
+    }
+    stop = clock ? clock.observe() : onFrame(draw);
   }
 
   const observer = new IntersectionObserver(entries => {
@@ -55,30 +97,43 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   });
 
   return {
-    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[]) {
-      const changed = mode !== nextMode || artwork !== key;
+    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[], next: Settings) {
+      const { personality, seed, interaction, behavior, clip } = next;
+      const trigger = clip && (clip.name !== playback?.cue.name || clip.id !== playback.cue.id);
+      if (trigger) playback = playClip(definition, clip, performance.now(), playback);
+      const previous = settings?.interaction;
+      const changed = trigger || mode !== nextMode || artwork !== key || settings?.turn !== next.turn ||
+        previous?.trackPointer !== interaction?.trackPointer || previous?.hover !== interaction?.hover ||
+        previous?.press !== interaction?.press;
+      const recalculate = settings?.personality !== personality || settings.seed !== seed;
+      const movementChanged = recalculate || settings.behavior?.blink !== behavior?.blink ||
+        settings.behavior?.gaze !== behavior?.gaze || settings.behavior?.breathing !== behavior?.breathing;
+      if (recalculate) cycles = createBehavior(seed, personality);
+      if (clock && settings?.personality !== personality) recorded = replay(definition, personality, clock);
+      settings = next;
       if (artwork !== key) {
-        paint = createPainter(svg, parts, definition.canvas);
+        paint = createPainter(svg, parts, definition.canvas, definition.motion?.bodyPivot);
         artwork = key;
       }
       mode = nextMode;
       if (input && !clock) {
         const at = performance.now() - start;
-        if (animation) animation.update(input, at);
-        else animation = new Animation(definition, seed, input, at);
+        if (animation) animation.update(input, at, personality);
+        else animation = new Animation(definition, personality, input, at);
       }
       frame = input;
       if (changed) {
         stillFrame = undefined;
         refresh();
       }
-      if (inView === undefined || (!changed && inView && !document.hidden && (reduced.matches || mode === "static"))) {
+      if (inView === undefined || (!changed && inView && !document.hidden && (movementChanged || reduced.matches || mode === "static"))) {
         draw(performance.now());
       }
     },
     dispose() {
       disposed = true;
       stop?.();
+      pointer?.dispose();
       unsubscribe?.();
       observer.disconnect();
       reduced.removeEventListener("change", refresh);

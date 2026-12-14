@@ -1,4 +1,4 @@
-import type { AvatarFrame } from "./frame";
+import type { AvatarEmotion, AvatarFrame } from "./frame";
 import { onFrame } from "./scheduler";
 
 /** Milliseconds from the start of a recording. */
@@ -12,6 +12,7 @@ export class AvatarClock {
   private position = 0;
   private running = false;
   private rate = 1;
+  private override: AvatarEmotion | undefined;
   private viewers = 0;
   private stop: (() => void) | undefined;
   private recording: readonly AvatarEvent[];
@@ -28,6 +29,16 @@ export class AvatarClock {
   get events() { return this.recording; }
   get time() { return this.position; }
   get playing() { return this.running; }
+  /** Preview one emotion across the recording without editing the original frames. */
+  get emotion() { return this.override; }
+  set emotion(value: AvatarEmotion | undefined) {
+    if (this.override === value) return;
+    this.override = value;
+    this.notify();
+  }
+  present(frame: AvatarFrame): AvatarFrame {
+    return this.override ? { ...frame, emotion: this.override } : frame;
+  }
   get speed() { return this.rate; }
   set speed(value: number) {
     if (!Number.isFinite(value) || value <= 0) throw new RangeError("Expected a positive playback speed");

@@ -1,5 +1,6 @@
 import { contrastErrors, hexColor } from "./contrast";
 import { DefinitionError, type AvatarDefinition } from "./definition";
+import { avatarPersonalities, type AvatarPersonality } from "./frame";
 
 /** Serializable appearance, independent of activity, size and playback time. */
 export interface AvatarIdentity {
@@ -8,7 +9,7 @@ export interface AvatarIdentity {
   palette: string;
   colors: Record<string, string>;
   variants: Record<string, string>;
-  personality: "calm" | "curious" | "playful" | "focused" | "energetic" | "sleepy";
+  personality: AvatarPersonality;
 }
 
 // FNV-1a over UTF-16 code units. Each axis starts its own sequence.
@@ -53,6 +54,8 @@ function resolveVariants(definition: AvatarDefinition, seed: string, explicit: A
 
 export function resolveIdentity(definition: AvatarDefinition, choices: Partial<AvatarIdentity> = {}): AvatarIdentity {
   const seed = choices.seed ?? "";
+  const personality = choices.personality ?? definition.defaultPersonality ?? "calm";
+  if (!avatarPersonalities.includes(personality)) throw new DefinitionError([`Unknown personality ${personality}`]);
   const palettes = Object.keys(definition.palettes);
   const seededPalette = seed ? palettes[startIndex(`${definition.id}:palette:${seed}`, palettes.length)] : undefined;
   const palette = choices.palette ?? seededPalette ?? definition.defaultPalette;
@@ -62,7 +65,10 @@ export function resolveIdentity(definition: AvatarDefinition, choices: Partial<A
   if (choices.colors) {
     for (const [name, color] of Object.entries(choices.colors)) {
       if (!Object.hasOwn(colors, name) || !hexColor.test(color)) throw new DefinitionError([`Invalid ${name} color ${color}`]);
-      colors[name] = color;
+      if (!definition.fixedColors) colors[name] = color;
+      else if (color.toLowerCase() !== colors[name]?.toLowerCase()) {
+        throw new DefinitionError([`The ${name} color is fixed`]);
+      }
     }
     const errors = contrastErrors(palette, colors, definition.contrast);
     if (errors.length) throw new DefinitionError(errors);
@@ -73,6 +79,6 @@ export function resolveIdentity(definition: AvatarDefinition, choices: Partial<A
     palette,
     colors,
     variants,
-    personality: choices.personality ?? "calm",
+    personality,
   };
 }

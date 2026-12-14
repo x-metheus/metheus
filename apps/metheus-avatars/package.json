@@ -1,0 +1,9 @@
+{
+  "name": "@metheus/brand-avatars",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": { "./catalog": "./catalog.ts", "./logo": "./logo.tsx" },
+  "peerDependencies": { "@metheus/avatar": "*", "cn": "^0.5.2", "react": ">=19" }
+}

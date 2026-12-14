@@ -6,7 +6,7 @@ import { definitionSchema } from "./schema";
 
 type Source = z.infer<typeof definitionSchema>;
 type PartSource = Source["parts"][number];
-type Path = Extract<PartSource["paths"][number], { d: string }>;
+type Path = Exclude<PartSource["paths"][number], { svg: string }>;
 export type AvatarPart = Omit<PartSource, "paths"> & { paths: Path[] };
 export type AvatarDefinition = Omit<Source, "parts"> & { parts: AvatarPart[] };
 
@@ -56,6 +56,13 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
       errors.push(`Incompatible defaults. ${reason}`);
     }
   }
+  for (const [name, clip] of Object.entries(result.data.motion?.clips ?? {})) {
+    let previous = 0;
+    for (const { at } of clip.keyframes) {
+      if (at <= previous || at >= clip.duration) errors.push(`${name} keyframes must increase within the clip duration`);
+      previous = at;
+    }
+  }
   const ids = new Set<string>();
   const resolved = parts.map(part => {
     if (ids.has(part.id)) errors.push(`Duplicate part ${part.id}`);
@@ -63,10 +70,11 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
     const paths = part.paths.map(path => {
       if (path.when) checkCondition(path.when, part.id);
       for (const [name, colors] of Object.entries(palettes)) {
-        for (const key of [path.fill, path.stroke]) {
+        for (const key of [path.fill, path.darkFill, path.stroke]) {
           if (key && !Object.hasOwn(colors, key)) errors.push(`${part.id} needs ${name}.${key}`);
         }
       }
+      if ("circle" in path) return path;
       const file = "svg" in path ? path.svg : "inline";
       if ("svg" in path && !Object.hasOwn(artwork, path.svg)) {
         throw new DefinitionError([`${part.id} needs artwork ${path.svg}`]);
@@ -77,13 +85,13 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
         }
-        const { fill, stroke, when, compact, frown, compactFrown } = path;
+        const { fill, darkFill, stroke, when, compact, frown, compactFrown } = path;
         if (frown) morphPaths(d, frown);
         if (compactFrown) {
           if (!compact) throw new Error("compactFrown requires a compact path");
           morphPaths(compact, compactFrown);
         }
-        return { fill, stroke, when, compact, frown, compactFrown, d };
+        return { fill, darkFill, stroke, when, compact, frown, compactFrown, d };
       } catch (error) {
         throw new DefinitionError([`${part.id} (${file}) invalid SVG path. ${error}`]);
       }
