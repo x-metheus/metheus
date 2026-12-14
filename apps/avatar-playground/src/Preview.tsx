@@ -1,4 +1,5 @@
-import { Avatar } from "@metheus/avatar";
+import { useState } from "react";
+import { Avatar, AvatarClock, workSequence, type MotionMode } from "@metheus/avatar";
 import { Grid2x2, Moon, RotateCcw, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -29,7 +30,7 @@ function BackgroundControl() {
 function SizeControl() {
   const { controls, update } = useControls();
   return (
-    <div className="flex items-center gap-3 border-b bg-background px-4 py-3">
+    <div className="flex items-center gap-3 border-b bg-background px-4 py-2">
       <span className="text-muted-foreground">Size</span>
       <Slider min={16} max={512} value={[controls.size]} thumbLabel="Preview size"
         onValueChange={value => update({ size: Array.isArray(value) ? value[0] : value })} />
@@ -41,16 +42,17 @@ function SizeControl() {
   );
 }
 
-function Comparison() {
+function Comparison({ clock, mode }: { clock: AvatarClock; mode: MotionMode }) {
   const { definition, identity, controls } = useControls();
   return (
-    <section aria-label="Size comparison" className="flex flex-col gap-3">
+    <section aria-label="Size comparison" className="flex flex-col gap-2">
       <h3 className="font-medium">Desktop sizes</h3>
       <div data-background={controls.background} className="flex flex-wrap justify-around gap-4 rounded-2xl border px-3 py-3">
         {referenceSizes.map(size => (
           <figure key={size} className="flex flex-col items-center gap-2">
             <div className="grid h-24 place-items-center">
-              <Avatar definition={definition} identity={identity} label={`${definition.name} at ${size} px`} size={size} />
+              <Avatar definition={definition} identity={identity} label={`${definition.name} at ${size} px`}
+                clock={clock} mode={mode} behaviorSeed="preview" size={size} />
             </div>
             <figcaption className="text-xs font-medium tabular-nums">{size} px</figcaption>
           </figure>
@@ -62,8 +64,10 @@ function Comparison() {
 
 export function Preview() {
   const { definition, identity, controls } = useControls();
+  const [clock] = useState(() => new AvatarClock(workSequence, 9000));
+  const [mode, setMode] = useState<MotionMode>("full");
   return (
-    <main className="flex min-w-0 flex-col gap-4 bg-muted/40 p-4 md:px-6">
+    <main className="flex min-w-0 flex-col gap-3 bg-muted/40 p-3 md:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold tracking-tight">{definition.name}</h2>
         <BackgroundControl />
@@ -73,12 +77,12 @@ export function Preview() {
         <section aria-label="Canvas" data-background={controls.background} className="grid min-h-72 grow overflow-auto">
           <div className="m-auto p-4">
             {controls.visible && <Avatar definition={definition} identity={identity}
-              label={`${definition.name} preview`} size={controls.size} />}
+              clock={clock} mode={mode} behaviorSeed="preview" label={`${definition.name} preview`} size={controls.size} />}
           </div>
         </section>
-        <Playback />
+        <Playback clock={clock} mode={mode} setMode={setMode} />
       </div>
-      <Comparison />
+      <Comparison clock={clock} mode={mode} />
     </main>
   );
 }

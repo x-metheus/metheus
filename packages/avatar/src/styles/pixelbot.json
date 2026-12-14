@@ -3,6 +3,11 @@
   "id": "pixelbot",
   "name": "Pixelbot",
   "canvas": 96,
+  "motion": {
+    "expressions": { "focused": { "smile": 0.48, "eyes": 0.8 } },
+    "states": { "waiting": { "gazeX": -5, "lean": -10 }, "attention": { "eyes": 1.18 } },
+    "transitions": { "ordinary": 260, "attention": 150 }
+  },
   "defaultPalette": "mint",
   "palettes": {
     "mint": { "panel": "#152f38", "light": "#86efac", "rim": "#11634c" }
@@ -16,18 +21,21 @@
     },
     {
       "id": "left-eye", "pivot": [28, 36],
+      "motion": { "role": "eye" },
       "paths": [
         { "fill": "light", "stroke": "rim", "d": "M24 24h8v8h-8zM16 32h8v8h-8zM24 32h8v8h-8zM32 32h8v8h-8zM24 40h8v8h-8z" }
       ]
     },
     {
       "id": "right-eye", "pivot": [68, 36],
+      "motion": { "role": "eye" },
       "paths": [
         { "fill": "light", "stroke": "rim", "d": "M64 24h8v8h-8zM56 32h8v8h-8zM64 32h8v8h-8zM72 32h8v8h-8zM64 40h8v8h-8z" }
       ]
     },
     {
       "id": "mouth", "pivot": [48, 64],
+      "motion": { "role": "mouth", "body": 0.65, "gaze": 0.36, "pixel": 8 },
       "paths": [
         { "fill": "light", "stroke": "rim", "d": "M32 56h8v8h-8zM40 64h8v8h-8zM48 64h8v8h-8zM56 56h8v8h-8z" }
       ]
