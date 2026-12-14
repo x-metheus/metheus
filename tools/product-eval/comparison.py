@@ -134,6 +134,9 @@ def _comparison(arms, control, candidate, seed):
         first = next(iter(slot.values()))
         record = {"pair_key": key, "case_id": first["case_id"], "language": first["language"],
                   "repeat": first["repeat"], "trial_ids": {arm: row["trial_id"] for arm, row in slot.items()}}
+        if "request_language" in first:
+            record["languages"] = {arm: row["language"] for arm, row in slot.items()}
+            record["language"] = " → ".join(record["languages"].values())
         reasons = {}
         for arm in matched:
             if arm not in slot:

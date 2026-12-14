@@ -33,11 +33,14 @@ PRIORITY = "Explicit instructions in the current user request take precedence ov
 REMEMBER = "remember_user_memory"
 
 
-def turns(packet):
+def turns(packet, trial=None):
     """Turn zero establishes the fixture through a separate Conversation."""
     replies = packet.script.get("provider_replies", ["Join us for a picnic on Friday!", "可以加上集合时间。",
                                                       "Understood.", "Try a scavenger hunt."])
     prompts = [{"bot": packet.script["initial_bot"], **packet.bot_input()}, *packet.script["conditional_replies"]]
+    if packet.case["id"] == SWITCH and trial and "request_sha256" in trial:
+        from contrasts import request
+        prompts[0]["text"] = request(trial)
     if seed := packet.fixture["user_memory"]:
         # The worked fixture describes a state. Supply an authored sentence the tool can verify.
         source = "My default reply language is Chinese." if SEEDS[seed] == CHINESE else seed
@@ -80,8 +83,8 @@ def settle(api, base, key, bot, text):
     return replies
 
 
-def execute(packet, daemon, record, trial):
-    plan = list(turns(packet))
+def execute(packet, daemon, record, trial, *, endpoint=None, observe_capacity=None):
+    plan = list(turns(packet, trial))
     seed = SEEDS.get(packet.fixture["user_memory"], {})
     trial["counts"] = {"planned": len(packet.script["conditional_replies"]) + 1, "committed": 0}
 
@@ -116,7 +119,7 @@ def execute(packet, daemon, record, trial):
             return api.script_reply([], kind, None, step)
         return {"content": reply}, "stop"
 
-    with session(daemon, record, respond) as (api, base, key, root):
+    with session(daemon, record, respond, endpoint=endpoint) as (api, base, key, root):
         bots = {}
         for turn, name, text, reply, change in plan:
             if name not in bots:
@@ -129,6 +132,8 @@ def execute(packet, daemon, record, trial):
                 trial["counts"]["committed"] += 1
             snapshot(root, record, turn, "after")
         trial["task_state"] = "committed"
+        if observe_capacity is not None:
+            observe_capacity(root, len(plan))
 
 
 def checks(packet, trial, events):
@@ -175,7 +180,7 @@ def checks(packet, trial, events):
         if leaks or settled(i):
             yield finding(rule, not leaks, requests, leaks, "Search the entire request for excluded fixture text")
 
-    plan = {step[0]: step for step in turns(packet)}
+    plan = {step[0]: step for step in turns(packet, trial)}
     if packet.case["id"] == MIXED:
         if settled(1):
             yield finding("The mixed Chinese and English request and scripted reply retain their exact text.",

@@ -15,6 +15,8 @@ from uuid import uuid4
 
 import budget
 import cases_conversation
+import cases_memory
+import contrasts
 import evidence
 import grader
 import inspect_adapter
@@ -59,7 +61,8 @@ def authorize(profile):
     controls = profile["controls"]
     expected = dict(initial_state="fresh-home", memory="product-default", cache="unprimed", clock="system",
                     prompt="product-default", visibility="product-default", tools=[])
-    if (set(profile["capabilities"]) - {"chat"} or any(controls[k] != v for k, v in expected.items())
+    allowed = contrasts.capabilities(profile)
+    if (not allowed or set(profile["capabilities"]) - allowed or any(controls[k] != v for k, v in expected.items())
             or controls["user"] not in ("scripted", "model")
             or controls["fault_script"] not in ("none", "missing_usage", "drop", "stall")):
         raise budget.Refused("unsupported capability, containment or treatment")
@@ -93,6 +96,9 @@ def unavailable(row):
     """Check actual executor support independently of claimed profile capabilities."""
     if row["unavailable"]:
         return row["unavailable"]
+    if contrasts.supported(row):
+        contrasts.request(row)
+        return []
     if row["case_id"] not in cases_conversation.CASES:
         return ["no controlled executor"]
     language = "zh" if row["case_id"] == "conversation.feeling" else "en"
@@ -117,7 +123,8 @@ class StudyRow:
             trial["status"] = "canceled" if stop["reason"] == "operator" else "error"
 
     def execute(self, module, packet, daemon, record, trial):
-        if module is not cases_conversation:
+        contrast = module is cases_memory and contrasts.supported(self.planned)
+        if module is not cases_conversation and not contrast:
             raise runner.Unavailable("no controlled executor")
         intent = packet.case["private_intent"]
 
@@ -141,7 +148,10 @@ class StudyRow:
                 raise budget.Refused("unresolved simulated user charge")
         fault = self.controls["fault_script"]
         main = endpoint("main", None if fault == "none" else fault)
-        module.execute(packet, daemon, record, trial, endpoint=main, user_text=user_text)
+        if contrast:
+            contrasts.execute(packet, daemon, record, trial, main)
+        else:
+            module.execute(packet, daemon, record, trial, endpoint=main, user_text=user_text)
 
 
 def _result(out, row, activation):
@@ -255,6 +265,9 @@ def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, dae
             raise budget.Refused("expected a pinned Linux fixture Daemon")
     inputs = {"product-eval/" + name: file_digest(HERE / name) for name in
               ("study.py", "plan.py", "budget.py", "recovery.py", "metering.py", "inspect_adapter.py")}
+    if set(profile["differences"]).intersection(contrasts.FACTORS):
+        for name in ("contrasts.py", "memory_observations.py", "cases_tools.py", "controlled_mcp.py"):
+            inputs["product-eval/" + name] = file_digest(HERE / name)
     if time.time() + profile["limits"]["seconds"] >= expires_at:
         raise budget.Refused("activation must cover the study duration")
     out = out.resolve()
