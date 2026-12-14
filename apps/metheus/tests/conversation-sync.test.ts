@@ -16,6 +16,8 @@ import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
+import { MotionProvider } from "../src/lib/MotionProvider.tsx";
+import { setMotion } from "../src/lib/appUiStore.ts";
 import { removeCardDrafts } from "../src/lib/botCardDrafts.ts";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
@@ -1600,6 +1602,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 
 test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
   { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "per-item list drafts" },
+  { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "reordered metrics" },
   { ...botCardVectors.find(vector => vector.name === "independent actions")!, name: "withdrawn actions" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
@@ -1616,7 +1619,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   const container = element as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const originalWindow = environment.window;
+  let resizeCard: ((height: number) => void) | undefined;
   const browserGlobals = {
+    ...(vector.name === "withdrawn actions" && { ResizeObserver: class {
+      constructor(private readonly notify: (entries: { contentRect: { height: number } }[]) => void) {}
+      observe() { resizeCard = height => this.notify([{ contentRect: { height } }]); }
+      disconnect() { resizeCard = undefined; }
+    } }),
     customElements: browser.customElements,
     MutationObserver: browser.MutationObserver,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
@@ -1683,6 +1692,18 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
+    if (vector.name === "bounded storage report") {
+      const components = displayCard.messages[1]!.updateComponents!.components;
+      components[0]!.children = ["limit", "count", "status", "trend", "quota", "backup"];
+      components.push({ id: "count", component: "Metric", label: "Count", value: 2, "@catalogId": extension.catalogId });
+    }
+    if (vector.name === "reordered metrics") {
+      const components = displayCard.messages[1]!.updateComponents!.components;
+      components.find(component => component.id === "email")!.children = ["subject", "note", "archive", "score"];
+      components.push({ id: "score", component: "Metric", label: "Score", value: { "@path": "score" }, "@catalogId": extension.catalogId });
+      const data = displayCard.messages[2]!.updateDataModel!.value as Record<string, object[]>;
+      data["mail/items"] = data["mail/items"]!.map((row, index) => ({ ...row, score: index + 1 }));
+    }
     if (vector.name === "per-item list drafts") {
       displayCard.responses = displayCard.responses!.map(rule => rule.componentId === "archive"
         ? { ...rule, lifetime: "single_use_per_item", blocking: false }
@@ -1705,7 +1726,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
     const render = async (scope = daemonScope, botId = bot.id, language = "en") => {
-      await act(async () => root.render(inLanguage(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
+      const children = createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind !== "question" && createElement(BotCard, {
@@ -1713,7 +1734,9 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
           })));
-      })), language)));
+      }));
+      const content = ["bounded storage report", "build table"].includes(vector.name) ? createElement(MotionProvider, { children }) : children;
+      await act(async () => root.render(inLanguage(content, language)));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
     const before = await render();
@@ -1749,6 +1772,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       ["chart only", checkChart],
       ["bounded storage report", checkStorageReport],
       ["per-item list drafts", checkItemDrafts],
+      ["reordered metrics", checkReorderedMetrics],
       ["empty templated list", checkEmptyList],
       ["local list functions", checkListFunctions],
       ["batch form", checkBatchForm],
@@ -1899,6 +1923,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const revised = structuredClone(displayCard);
       const components = revised.messages[1]!.updateComponents!.components;
       const items = components.find(component => component.id === "items")!;
+      (components[0]!.children as string[]).push("preview");
+      components.push({ id: "preview", component: "Metric", label: "Preview", value: { "@path": "/form/note" }, "@catalogId": extension.catalogId });
       const options = items.options as { label: unknown }[];
       options[0]!.label = { "@call": "formatString", args: { value: "Washers for ${/destination}" } };
       components.find(component => component.id === "note")!.label = { "@path": "/title" };
@@ -1918,7 +1944,14 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         note().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
         washers().click();
       });
+      expect(container.querySelector("dd")?.textContent).toBe("Local edit");
+      expect(container.querySelector("[data-card-highlight]")).toBeNull();
+      note().focus();
+      note().setSelectionRange(2, 4);
       await refresh("Atlas", "Note");
+      expect(container.querySelector("[data-card-highlight]")).toBeNull();
+      expect(container.ownerDocument.activeElement === note()).toBe(true);
+      expect(note().selectionStart).toBe(2);
       expect(warnings()).toHaveLength(0);
       await refresh("Orion", "Note");
       expect(container.textContent).toContain("Washers for Orion");
@@ -1926,6 +1959,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(washers().getAttribute("aria-checked")).toBe("false");
       await refresh("Orion", "Delivery note");
       expect(warnings()).toHaveLength(2);
+      expect(container.ownerDocument.activeElement === note()).toBe(true);
       expect(note().value).toBe("Local edit");
       expect(submitted).toHaveLength(0);
     }
@@ -2260,11 +2294,15 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       reconcileConversationSnapshot(feed, messageSnapshot([message]));
       await render();
       expect(button("Try again")).toBeDefined();
+      resizeCard!(180);
+      expect(container.querySelector('[style*="height: 180px"]')).toBeNull();
       const withdrawn: AgentMessage = { ...message, cards: [{ kind: "withdrawn", id: surfaceId, revision: 2,
         reason: "Release canceled.", messages: [{ version: "1.0", deleteSurface: { surfaceId } }] }] };
       applyConversationFrame(feed, messageFrame("22", "1", withdrawn));
       await render();
       expect(container.textContent).toContain("Release canceled.");
+      resizeCard!(72);
+      expect(container.querySelector('[style*="height: 180px"]')?.textContent).toContain("Release canceled.");
       expect(container.querySelector("button")).toBeNull();
       expect(feed.cardSubmissions.size).toBe(0);
       expect(feed.cardResponseFeedback.size).toBe(0);
@@ -2401,8 +2439,72 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(bar?.getAttribute("aria-valuemin")).toBe("10");
       expect(bar?.getAttribute("aria-valuemax")).toBe("110");
       expect(bar?.getAttribute("aria-valuetext")).toContain("35 GB");
+      const highlights = () => container.querySelectorAll("[data-card-highlight]");
+      const count = () => container.querySelectorAll("dd")[1]!;
+      expect(highlights()).toHaveLength(0);
+      expect(count().textContent).toBe("2");
+      const revise = async (revision: number, value: number, max = 110) => {
+        const revised = structuredClone(displayCard);
+        revised.revision = revision;
+        const components = revised.messages[1]!.updateComponents!.components;
+        Object.assign(components.find(item => item.id === "count")!, { value });
+        Object.assign(components.find(item => item.id === "quota")!, { max });
+        Object.assign(components.find(item => item.id === "limit")!, { value: "12 GB" });
+        revised.messages[2]!.updateDataModel!.value = { ...dataModel, used: value, backup: 10 };
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
+        await render();
+      };
+      await revise(2, 50);
+      expect(highlights()).toHaveLength(4);
+      expect(count().querySelector('[aria-hidden="true"]')?.textContent).toBe("2");
+      expect(count().querySelector(".sr-only")?.textContent).toBe("50");
+      expect(container.querySelector('dd')?.textContent).toBe("12 GB");
+      expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("50");
+      expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuetext")).toContain("50 GB");
+      expect(container.querySelector('[data-slot="progress-indicator"]')?.getAttribute("style")).toContain("25%");
+      await revise(3, 60, 210);
+      expect(highlights()).toHaveLength(2);
+      expect(container.querySelector('[data-slot="progress-indicator"]')?.getAttribute("style")).toContain("25%");
+      try {
+        await act(async () => setMotion("reduced"));
+        expect(count().textContent).toBe("60");
+        await revise(4, 70, 210);
+        expect(count().textContent).toBe("70");
+        expect(highlights()).toHaveLength(2);
+        await act(async () => setMotion("off"));
+        expect(highlights()).toHaveLength(0);
+        await revise(5, 80, 210);
+        expect(count().textContent).toBe("80");
+        expect(highlights()).toHaveLength(0);
+      } finally {
+        await act(async () => setMotion("full"));
+      }
+      expect(count().textContent).toBe("80");
+      expect(highlights()).toHaveLength(0);
+      await revise(6, 80, 210);
+      expect(highlights()).toHaveLength(0);
       expect(submitted).toHaveLength(0);
       return;
+    }
+    async function checkReorderedMetrics() {
+      const rows = () => [...container.querySelectorAll("ul > li")];
+      expect(rows().map(row => row.querySelector("dd")?.textContent)).toEqual(["1", "2"]);
+      rows()[1]!.querySelector("button")!.focus();
+      const changed = structuredClone(displayCard);
+      changed.revision++;
+      const items = (changed.messages[2]!.updateDataModel!.value as Record<string, object[]>)["mail/items"]!;
+      items.reverse();
+      Object.assign(items[0]!, { score: 7 });
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [changed] }]));
+      await render();
+      expect(container.ownerDocument.activeElement === rows()[0]!.querySelector("button")).toBe(true);
+      expect(rows()[0]!.querySelector('dd [aria-hidden="true"]')?.textContent).toBe("2");
+      expect(rows()[0]!.querySelector("dd .sr-only")?.textContent).toBe("7");
+      expect(rows()[1]!.querySelector("dd")?.textContent).toBe("1");
+      expect(container.querySelectorAll("[data-card-highlight]")).toHaveLength(1);
+      await render(daemonScope, "different-bot");
+      expect(container.querySelectorAll("[data-card-highlight]")).toHaveLength(0);
+      expect(rows()[0]!.querySelector("dd")?.textContent).toBe("7");
     }
     async function checkItemDrafts() {
       const rows = () => [...container.querySelectorAll("ul > li")];
@@ -2808,6 +2910,10 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await act(async () => receipt.reject(new DaemonError(400, { code: "card_item_unavailable" })));
       await render();
       expect(container.textContent).toContain("This item is no longer available");
+      expect(container.textContent).toContain("No matching rows");
+      expect(before!.querySelector("tbody button")).toBeNull();
+      expect(before!.querySelector("[inert] button")).toBeNull();
+      await search("");
       expect(container.textContent).toContain("Gamma");
       expect(submitted).toHaveLength(3);
       // On reconnect, an earlier chat message cannot skip a newly added request.
@@ -2861,6 +2967,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.ownerDocument.activeElement).toBe(sort);
       expect(headers[1]!.getAttribute("aria-sort")).toBe("ascending");
       expect(names()).toEqual(["Gamma", "Beta"]);
+      expect(before!.querySelector<HTMLElement>("tbody tr")?.style.opacity).toBe("0");
+      expect(before!.querySelector('[inert][aria-hidden="true"]')?.textContent).toContain("Alpha");
       await act(async () => sort.click());
       expect(headers[1]!.getAttribute("aria-sort")).toBe("descending");
       expect(names()).toEqual(["Alpha", "Beta"]);
@@ -2883,7 +2991,25 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       });
       await search("fAiLed");
       expect(names()).toEqual(["Beta", "Gamma"]);
-      await search("12.5%");
+      // The DOM fixture has no layout engine. Give Gamma its second-row offset,
+      // then sort it to the top without remounting the row.
+      const gamma = before!.querySelectorAll<HTMLElement>("tbody tr")[1]!;
+      Object.defineProperty(gamma, "offsetTop", { get: () => gamma.previousElementSibling ? 36 : 0 });
+      await search("failed ");
+      await act(async () => sort.click());
+      expect(gamma.style.transform).toBe("translateY(36px)");
+      try {
+        await act(async () => setMotion("reduced"));
+        expect(gamma.style.transform).toBe("");
+        await act(async () => sort.click());
+        expect(gamma.style.transform).toBe("");
+        await act(async () => setMotion("off"));
+        await search("12.5%");
+        expect(before!.querySelector("[inert]")).toBeNull();
+      } finally {
+        await act(async () => setMotion("full"));
+      }
+      expect(before!.querySelector<HTMLElement>("tbody tr")?.style.opacity).toBe("");
       expect(names()).toEqual(["Alpha"]);
       await search("missing");
       expect(before!.textContent).toContain("No matching rows");
@@ -2898,10 +3024,33 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(filter.value).toBe("");
       expect(headers[1]!.hasAttribute("aria-sort")).toBe(false);
       expect(names()).toEqual(["Alpha", "Beta"]);
+      await act(async () => sort.click());
+      await search("a");
       await act(async () => button("Next page").click());
+      filter.focus();
+      filter.setSelectionRange(0, 1);
       expect(displayCard).toEqual(committed);
+      const reordered = structuredClone(displayCard);
+      reordered.revision++;
+      const columns = reordered.messages[1]!.updateComponents!.components[0]!.columns as unknown[];
+      columns.reverse();
+      reordered.messages.push({ version: "1.0", updateDataModel: { surfaceId, path: "/builds", value: [
+        { id: "d", name: "Delta", status: "Ready" }, { id: "a", name: "Alpha", checks: 1001, rate: 0.125, date: "2026-12-01", status: "Ready" },
+        { id: "c", name: "Gamma", checks: 2 }, { id: "b", name: "Beta", checks: 10 },
+      ] } });
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [reordered] }]));
+      const revised = (await render())!;
+      const searchBox = revised.querySelector<HTMLInputElement>('input[type="search"]')!;
+      expect(searchBox.value).toBe("a");
+      expect(container.ownerDocument.activeElement).toBe(searchBox);
+      expect(searchBox.selectionStart).toBe(0);
+      expect(revised.querySelector('[aria-sort="ascending"]')?.textContent).toBe("Checks");
+      expect(revised.textContent).toContain("Page 2 of 2");
+      expect([...revised.querySelectorAll("tbody tr td:last-child")].map(cell => cell.textContent)).toEqual(["Alpha", "Delta"]);
+      expect(revised.querySelectorAll("[data-card-highlight]")).toHaveLength(1);
+      expect(revised.querySelector("[data-card-highlight]")?.closest("td")?.textContent).toBe("1,001");
       const refreshed = structuredClone(displayCard);
-      refreshed.revision++;
+      refreshed.revision = 3;
       refreshed.messages.push({ version: "1.0", updateDataModel: {
         surfaceId, path: "/builds", value: [{ id: "b", name: "Beta", checks: 0, rate: 0 }],
       } });
@@ -2929,6 +3078,12 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await act(async () => image.dispatchEvent(new browser.Event("error") as unknown as Event));
       expect(before?.querySelector('[role="status"]')?.textContent).toBe("Content unavailable");
       expect(before?.querySelector("img")).toBeNull();
+      chart!.focus();
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [{ ...displayCard, revision: 2 }] }]));
+      await render();
+      const selected = before!.querySelector('[role="tab"][aria-selected="true"]');
+      expect(selected?.textContent).toBe("Chart");
+      expect(container.ownerDocument.activeElement === selected).toBe(true);
       return;
     }
     async function checkRefusedImage() {

@@ -28,12 +28,15 @@ import { parseHttpsImageUrl } from "../lib/remoteImageUrl.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../lib/generated/bindings.ts";
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
-import { BotCardBoundary, UnavailableCard, trackRendererErrors, useRendererFailed, type CardDiagnostics } from "./BotCardBoundary.tsx";
+import {
+  BotCardBoundary, CardLayout, CardRevision, Highlight, Reading, UnavailableCard, trackRendererErrors,
+  usePreviousReading, useRendererFailed, type CardDiagnostics, type CardValues, type CommittedValues,
+} from "./BotCardBoundary.tsx";
 import { BotCardChart, validChartPoints } from "./BotCardChart.tsx";
 import { BotCardField, BotCardForm, displayFieldValue } from "./BotCardForm.tsx";
 import { BotCardIcon } from "./BotCardIcon.tsx";
 import { BotCardProgress, validProgress } from "./BotCardProgress.tsx";
-import { BotCardTable, validTable, type TableProps } from "./BotCardTable.tsx";
+import { BotCardTable, validTable, type TableProps, type TableView } from "./BotCardTable.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { RemoteImageElement } from "./RemoteImageElement.tsx";
 
@@ -108,6 +111,9 @@ type BotCardProps = ConversationCard<BotCardPart> & Pick<CardControls, "disabled
 type CardModel = NonNullable<ReturnType<typeof cardSurface>>;
 const CardActions = createContext<(BotCardProps & {
   model: CardModel;
+  tableViews: Map<string, TableView>;
+  selectedTabs: Map<string, string>;
+  history: Map<string, CommittedValues>;
   noticeId: string | undefined;
   reportVisibleProblem: (problem: DisplayProblem, visible: boolean) => void;
 }) | null>(null);
@@ -139,7 +145,7 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
   const override = record(props["@accessibility"])?.label;
   const visibleLabelId = override && override !== button.label ? labelId : undefined;
   if (button.kind === "link") return <>
-    <Button ref={accessibilityRef} type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout}
+    <Button ref={accessibilityRef} data-card-focus={instanceKey(id, itemKey)} type="button" size="sm" variant={buttonVariants[variant]} className={buttonLayout}
       aria-describedby={[visibleLabelId, help?.id].filter(Boolean).join(" ") || undefined} onClick={async event => {
         if (!event.isTrusted || navigator.userActivation?.isActive === false) return;
         setLinkError(undefined);
@@ -170,7 +176,7 @@ function CardButton({ id, itemKey, variant, props, accessibilityRef }: {
   const retrying = retry && !disabled;
   const describedBy = [controls.noticeId, retrying ? undefined : visibleLabelId, help?.id, errors.length ? errorId : undefined]
     .filter(Boolean).join(" ");
-  const actionButton = <Button ref={accessibilityRef} type="button" size="sm" variant={buttonVariants[variant]}
+  const actionButton = <Button ref={accessibilityRef} data-card-focus={instanceKey(id, itemKey)} type="button" size="sm" variant={buttonVariants[variant]}
     className={buttonLayout} disabled={disabled || !pending || (Boolean(attempt) && !retry)}
     aria-labelledby={retrying ? labelId : undefined} aria-describedby={describedBy || undefined}
     onClick={() => {
@@ -229,7 +235,7 @@ function ValidatedField({ id, itemKey, kind, props, properties, accessibilityRef
     return () => reportVisibleProblem(problem, false);
   }, [problem, reportVisibleProblem]);
   const invalid = errors.length > 0 || Boolean(problem);
-  return <div className="flex flex-col gap-1">
+  return <div className="flex flex-col gap-1" data-card-focus={instanceKey(id, itemKey)}>
     {help?.content}
     <BotCardField id={id} itemKey={itemKey} kind={kind} props={props} properties={properties}
       accessibilityRef={accessibilityRef} helpId={[help?.id, conflict && conflictId].filter(Boolean).join(" ") || undefined} errorId={invalid ? errorId : undefined} />
@@ -239,6 +245,28 @@ function ValidatedField({ id, itemKey, kind, props, properties, accessibilityRef
       {problem && <ProblemDisplay problem={problem} variant="field" />}
     </div>}
   </div>;
+}
+
+function Revision({ id, children }: { id: string; children: React.ReactNode }) {
+  const { model, history, card } = useContext(CardActions)!;
+  const key = instanceKey(id, useContext(ItemKey));
+  return <CardRevision key={card.revision} id={key} revision={card.revision} values={model.values.get(key)} history={history}>
+    {children}
+  </CardRevision>;
+}
+
+function Metric({ label, value }: { label: unknown; value: unknown }) {
+  const previous = usePreviousReading("Metric", value);
+  const display = (v: unknown) => typeof v === "number" || typeof v === "string" ? String(v) : "";
+  const changed = Boolean(previous && display(previous.value) !== display(value));
+  const from = previous?.value;
+  return <dl className="flex min-w-0 flex-col gap-1">
+    <dt className="text-xs text-muted-foreground">{typeof label === "string" ? label : ""}</dt>
+    <dd className="text-lg font-semibold tabular-nums"><Highlight changed={changed}>
+      {changed && typeof from === "number" && Number.isFinite(from) && typeof value === "number" && Number.isFinite(value)
+        ? <Reading previous={from} value={value} format={String} /> : display(value)}
+    </Highlight></dd>
+  </dl>;
 }
 
 const implementations = [
@@ -284,25 +312,38 @@ const implementations = [
   }),
   createComponentImplementation(component("Badge"), ({ props }) =>
     <Badge variant={props.variant} className="h-auto max-w-full whitespace-normal wrap-anywhere">{typeof props.label === "string" ? props.label : ""}</Badge>),
-  createComponentImplementation(component("Progress"), ({ props }) => <BotCardProgress {...props} />),
-  createComponentImplementation(component("Chart"), ({ props }) => <BotCardChart {...props} />),
-  createComponentImplementation(component("Metric"), ({ props }) => <dl className="flex min-w-0 flex-col gap-1">
-    <dt className="text-xs text-muted-foreground">{typeof props.label === "string" ? props.label : ""}</dt>
-    <dd className="text-lg font-semibold tabular-nums">{["string", "number"].includes(typeof props.value) ? props.value : ""}</dd>
-  </dl>),
-  createComponentImplementation(component("Table"), ({ props, buildChild }) =>
-    <BotCardTable {...props as TableProps} renderAction={(id, key) =>
-      <ItemKey.Provider key={id} value={key}>{buildChild(id)}</ItemKey.Provider>} />),
-  createComponentImplementation(component("Tabs"), ({ props, buildChild, accessibilityRef }) => {
+  createComponentImplementation(component("Progress"), ({ props, context }) =>
+    <Revision id={context.componentModel.id}><BotCardProgress {...props} /></Revision>),
+  createComponentImplementation(component("Chart"), ({ props, context }) =>
+    <Revision id={context.componentModel.id}>
+      <div className="contents" data-card-focus={instanceKey(context.componentModel.id, useContext(ItemKey))}><BotCardChart {...props} /></div>
+    </Revision>),
+  createComponentImplementation(component("Metric"), ({ props, context }) =>
+    <Revision id={context.componentModel.id}><Metric label={props.label} value={props.value} /></Revision>),
+  createComponentImplementation(component("Table"), ({ props, context, buildChild }) => {
+    const id = instanceKey(context.componentModel.id, useContext(ItemKey));
+    const controls = useContext(CardActions)!;
+    return <Revision id={context.componentModel.id}><BotCardTable {...props as TableProps} id={id} views={controls.tableViews} renderAction={(id, key) =>
+      <ItemKey.Provider key={id} value={key}>{buildChild(id)}</ItemKey.Provider>} /></Revision>;
+  }),
+  createComponentImplementation(component("Tabs"), ({ props, context, buildChild, accessibilityRef }) => {
     const tabs = props.tabs as CardTab[];
-    return <Tabs defaultValue={0} className="min-w-0">
+    const id = instanceKey(context.componentModel.id, useContext(ItemKey));
+    const { selectedTabs } = useContext(CardActions)!;
+    const definitions = context.componentModel.properties.tabs as CardTab[];
+    const initial = Math.max(0, definitions.findIndex(tab => tab.child === selectedTabs.get(id)));
+    return <Tabs defaultValue={initial} onValueChange={value => {
+      const selected = definitions[Number(value)];
+      if (selected) selectedTabs.set(id, selected.child);
+    }} className="min-w-0">
       <TabsList ref={accessibilityRef} className="max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto">
-        {tabs.map(({ title }, index) => <TabsTrigger key={index} value={index}
+        {tabs.map(({ title }, index) => <TabsTrigger key={index} value={index} data-card-focus={JSON.stringify([id, "tab", definitions[index]!.child])}
           className="h-auto min-h-7 max-w-full flex-auto whitespace-normal wrap-anywhere">
           <CardTabTitle title={title} index={index} />
         </TabsTrigger>)}
       </TabsList>
-      {tabs.map(({ child }, index) => <TabsContent key={index} value={index} className="min-w-0 rounded-lg focus-visible:ring-3 focus-visible:ring-ring/50">
+      {tabs.map(({ child }, index) => <TabsContent key={index} value={index} data-card-focus={JSON.stringify([id, "panel", definitions[index]!.child])}
+        className="min-w-0 rounded-lg focus-visible:ring-3 focus-visible:ring-ring/50">
         {buildChild(child)}
       </TabsContent>)}
     </Tabs>;
@@ -407,14 +448,31 @@ function cardSurface(card: BotCardPart, catalog: ReturnType<typeof localizedCata
   const surface = processor.model.surfacesMap.get(surfaceId);
   if (!surface || surface.componentsModel.validateReferences({ maxDepth: 49 }).length) return;
 
-  // Resolve only this field's visible text against the committed surface before
-  // applying edits. A row reorder or another record's changes must not conflict.
+  // Resolve revision values and field baselines before applying any local edits.
+  // Repeated components follow the record key, independent of display order.
   const context = new DataContext(surface, "");
+  const values = new Map<string, CardValues>();
+  const tabChildren = new Map<string, string[]>();
   for (const { id, component, ...props } of components) {
     const field = fields.get(id);
+    const placement = graph.placements.get(id)!;
+    const template = placement.template;
+    if (component === "Tabs") {
+      const children = (props.tabs as CardTab[]).map(tab => tab.child);
+      if (placement.outside) tabChildren.set(id, children);
+      template?.keys.forEach(key => tabChildren.set(instanceKey(id, key), children));
+    }
+    if (["Metric", "Progress", "Chart", "Table"].includes(component)) {
+      const capture = (row: DataContext, key?: string) => {
+        const property = component === "Chart" ? "points" : component === "Table" ? "rows" : "value";
+        const resolved = getValue(row.resolveSignal(props[property]));
+        values.set(instanceKey(id, key), { [component]: { ...props, [property]: resolved } });
+      };
+      if (placement.outside) capture(context);
+      if (template?.rowKey) template.keys.forEach((key, index) => capture(context.nested(`${template.path}/${index}`, index), key));
+    }
     if (!field) continue;
     const owner = owners.get(id)!;
-    const template = graph.placements.get(id)!.template;
     for (const [index, key] of (template?.keys ?? [undefined]).entries()) {
       const row = template ? context.nested(`${template.path}/${index}`, index) : context;
       const text = (value: unknown) => {
@@ -432,7 +490,7 @@ function cardSurface(card: BotCardPart, catalog: ReturnType<typeof localizedCata
       });
     }
   }
-  return { processor, surface, buttons, data: dataModel, fields, draftFields, graph, owners, errors: trackRendererErrors(surface) };
+  return { processor, surface, buttons, values, tabChildren, data: dataModel, fields, draftFields, graph, owners, errors: trackRendererErrors(surface) };
 }
 
 type ActionResponse = CardResponse & { botAuthored: Extract<CardResponse["botAuthored"], { actionName: string }> };
@@ -532,17 +590,18 @@ export function BotCard({ card, scope, botId, ...props }: Omit<BotCardProps, "ca
     if (card.messages[0]?.deleteSurface?.surfaceId === card.id) processor.current?.processMessagesWithErrors(card.messages);
     processor.current = undefined;
   }, [card, storageKey]);
-  if (card.kind === "withdrawn") return <Card role="status" size="sm">
-    <CardHeader>
-      <CardTitle>{translate(locale, "conversation.card.withdrawn")}</CardTitle>
-      <CardDescription className="whitespace-pre-wrap wrap-anywhere">{card.reason}</CardDescription>
-    </CardHeader>
-  </Card>;
-  if (!supportsBotCardCatalog(card)) return <DegradedBotCard {...props} card={card} />;
   const fallback = <UnavailableCard key={card.revision} surfaceId={card.id} reportError={props.reportError} />;
-  return <BotCardBoundary revision={card.revision} fallback={fallback}>
-    <CurrentBotCard key={storageKey} storageKey={storageKey} {...props} card={card} processor={processor} fallback={fallback} />
-  </BotCardBoundary>;
+  return <CardLayout key={storageKey}>
+    {card.kind === "withdrawn" ? <Card role="status" size="sm">
+      <CardHeader>
+        <CardTitle>{translate(locale, "conversation.card.withdrawn")}</CardTitle>
+        <CardDescription className="whitespace-pre-wrap wrap-anywhere">{card.reason}</CardDescription>
+      </CardHeader>
+    </Card> : !supportsBotCardCatalog(card) ? <DegradedBotCard {...props} card={card} />
+      : <BotCardBoundary revision={card.revision} fallback={fallback}>
+        <CurrentBotCard storageKey={storageKey} {...props} card={card} processor={processor} fallback={fallback} />
+      </BotCardBoundary>}
+  </CardLayout>;
 }
 
 function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: React.ReactNode; processor: React.RefObject<MessageProcessor | undefined> }) {
@@ -553,6 +612,14 @@ function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: Re
   const model = useMemo(() => cardSurface(card, catalog), [card, catalog]);
   useLayoutEffect(() => { processor.current = model?.processor; }, [processor, model]);
   const failed = useRendererFailed(model?.errors);
+  const [tableViews] = useState(() => new Map<string, TableView>());
+  const [history] = useState(() => new Map<string, CommittedValues>());
+  const [selectedTabs] = useState(() => new Map<string, string>());
+  useLayoutEffect(() => {
+    for (const id of tableViews.keys()) if (!model?.values.get(id)?.Table) tableViews.delete(id);
+    for (const id of history.keys()) if (!model?.values.has(id)) history.delete(id);
+    for (const [id, child] of selectedTabs) if (!model?.tabChildren.get(id)?.includes(child)) selectedTabs.delete(id);
+  }, [model, tableViews, history, selectedTabs]);
   const descriptionId = useId();
   const { active, removed, conflicts, change, discard } = useCardDraft(props.storageKey, model?.draftFields, props.decisions);
   const [visibleProblems, setVisibleProblems] = useState(() => new Set<DisplayProblem>());
@@ -598,7 +665,7 @@ function CurrentBotCard(props: BotCardProps & { storageKey: string; fallback: Re
   return <section aria-label={card.summary} data-skipped={skipped ? "" : undefined}
     className="flex w-full max-w-full min-w-0 flex-col gap-2 wrap-anywhere data-[skipped]:opacity-60">
     {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
-    <CardActions.Provider value={{ ...props, respond, model, noticeId, reportVisibleProblem }}>
+    <CardActions.Provider value={{ ...props, respond, model, tableViews, selectedTabs, history, noticeId, reportVisibleProblem }}>
       <BotCardForm.Provider value={{ data: model.data,
         value: (id, key) => skipped ? undefined : active.get(instanceKey(id, key))?.value,
         disabled: (id, itemKey) => {
