@@ -16,7 +16,7 @@ use super::duties::{self, DutyTurn};
 use super::execution_permissions::ExecutionScopes;
 use super::host_tools::WorkspaceRoot;
 use super::memory::{ContextRefusal, LiveSources};
-use super::model_failure::{StreamProgress, classify_model_error};
+use super::model_failure::classify_model_error;
 use super::providers;
 use super::recovery::{DeliveredReports, Journal};
 use super::scheduled_tasks::{self, Alarm};
@@ -34,7 +34,7 @@ use metheus_daemon_core::store::{
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
-use metheus_protocol::conversation::{ReplyFragment, ReplySegment};
+use metheus_protocol::conversation::ReplySegment;
 
 #[cfg(test)]
 mod tests;
@@ -158,7 +158,6 @@ impl TurnDelivery {
 #[derive(Component, Clone, Copy)]
 pub(super) struct ReplyTurn {
     pub(super) id: Uuid,
-    streamed: bool,
     started_reports: usize,
     model: Option<ModelStep>,
     last_interim: Option<MessageId>,
@@ -174,6 +173,7 @@ impl ReplyTurn {
         if self.model.is_some_and(|step| step.effect == effect) {
             return;
         }
+        // Protocol 15 reads the model step number on committed Interim Replies.
         let segment = self.model.map_or(0, |step| step.position.segment + 1);
         self.model = Some(ModelStep {
             effect,
@@ -243,10 +243,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
     .add_observer(on_model_call_settled)
     .add_observer(on_settled)
     .add_systems(PreUpdate, deliver)
-    .add_systems(
-        BetweenStages,
-        (stream_deltas, commit_interim_replies).chain(),
-    )
+    .add_systems(BetweenStages, commit_interim_replies)
     .add_systems(
         AgentPass,
         super::staged_reply::accept_empty_completion.in_set(ReviewSystems::Edit),
@@ -855,7 +852,6 @@ fn on_turn(
         commands.entity(added.entity).insert((
             ReplyTurn {
                 id: Uuid::new_v4(),
-                streamed: false,
                 started_reports: 0,
                 model: None,
                 last_interim: None,
@@ -889,15 +885,6 @@ fn on_model_request(
     let subscribers = delivery
         .as_ref()
         .map_or(0, |delivery| delivery.streams.len());
-    if let Some(previous) = reply.model.filter(|step| step.effect != effect.id()) {
-        // Steering can replace a streamed step before it commits an answer or any tools.
-        let streams = delivery
-            .as_ref()
-            .map_or(&[][..], |delivery| delivery.admitted_streams(previous));
-        journal
-            .store
-            .discard_reply_segment(bot, previous.position, streams);
-    }
     reply.begin_model_step(effect.id(), subscribers);
     let new_reports = reports.map_or(&[][..], |reports| &reports.0[reply.started_reports..]);
     let new_sources = delivery
@@ -996,28 +983,22 @@ fn on_tool_request(
 struct ModelTurnFailure(TurnFailure);
 
 type CurrentModelCall = (With<ModelRequest>, Without<SupersededBy>);
-type CurrentTurnCall = (With<TurnCall>, Without<SupersededBy>);
 type NewReplyCall = (Added<InReply>, Without<Admitted>);
 
 fn on_model_call_settled(
     added: On<Add<Settled>>,
-    calls: Query<(&ForAgent, &CallOf, &Outcome, Has<super::StreamedModelCall>), CurrentModelCall>,
+    calls: Query<(&ForAgent, &CallOf, &Outcome), CurrentModelCall>,
     roots: Query<(), With<BotAgent>>,
     mut commands: Commands,
 ) {
-    let Ok((&ForAgent(agent), &CallOf(turn), outcome, streamed)) = calls.get(added.entity) else {
+    let Ok((&ForAgent(agent), &CallOf(turn), outcome)) = calls.get(added.entity) else {
         return;
     };
     if roots.get(agent).is_err() {
         return;
     }
-    let progress = if streamed {
-        StreamProgress::AfterOutput
-    } else {
-        StreamProgress::BeforeOutput
-    };
     let failure = match &outcome.0 {
-        Err(error) => Some(classify_model_error(error, progress)),
+        Err(error) => Some(classify_model_error(error)),
         Ok(Answered::Completion(response)) if turn_delivered_no_answer(&response.choice) => {
             Some(TurnFailure::EmptyModelReply)
         }
@@ -1083,41 +1064,6 @@ fn on_settled(
     conversations.settled.push((added.entity, started));
 }
 
-fn stream_deltas(
-    mut deltas: MessageReader<StreamDelta>,
-    calls: Query<(&CallOf, &ForAgent, &Effect), CurrentTurnCall>,
-    roots: Query<&BotAgent>,
-    mut turns: Query<(&mut ReplyTurn, Option<&TurnDelivery>)>,
-    journal: Res<Journal>,
-) {
-    for delta in deltas.read() {
-        let (StreamEvent::Text { text, .. }, Ok((&CallOf(turn), &ForAgent(agent), effect))) =
-            (&delta.event, calls.get(delta.effect))
-        else {
-            continue;
-        };
-        let (Ok(&BotAgent(bot)), Ok((mut turn, delivery))) =
-            (roots.get(agent), turns.get_mut(turn))
-        else {
-            continue;
-        };
-        let Some(step) = turn.model.filter(|step| step.effect == effect.id()) else {
-            continue;
-        };
-        if text.is_empty() {
-            continue;
-        }
-        turn.streamed = true;
-        let fragment = ReplyFragment {
-            turn_id: step.position.turn_id,
-            segment: step.position.segment,
-            text: text.clone(),
-        };
-        let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
-        journal.store.publish_fragment(bot, fragment, streams);
-    }
-}
-
 #[derive(Component)]
 struct InterimReplySaveFailed;
 
@@ -1129,7 +1075,6 @@ fn commit_interim_replies(
     mut roots: Query<(&BotAgent, &Conversation, &mut LiveSources)>,
     scopes: ExecutionScopes,
     writer: Res<Writer>,
-    journal: Res<Journal>,
     mut commands: Commands,
 ) {
     for (call, &CallOf(turn_entity), &ForAgent(agent), effect, place) in &calls {
@@ -1162,9 +1107,6 @@ fn commit_interim_replies(
         };
         let streams = delivery.map_or(&[][..], |delivery| delivery.admitted_streams(step));
         let Some(text) = interim_text(message) else {
-            journal
-                .store
-                .discard_reply_segment(bot, step.position, streams);
             continue;
         };
         let entry = reply_entry_id(at.reply);
@@ -1365,11 +1307,6 @@ fn finish_turns(world: &mut World) {
                     streams,
                     executions,
                 });
-            } else if let Some(turn) = turn.filter(|turn| turn.streamed) {
-                world
-                    .resource::<Writer>()
-                    .0
-                    .settle_provisional(bot, turn.id);
             }
         }
     });

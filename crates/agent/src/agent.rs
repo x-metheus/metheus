@@ -47,7 +47,7 @@ use tokio::task::AbortHandle;
 
 #[cfg(test)]
 use runtime::headless_app;
-use runtime::{ShutdownState, StreamedModelCall, Writer};
+use runtime::{ShutdownState, Writer};
 
 /// Aborts an in-flight Tokio task when the owning Rig tool call or future is dropped.
 struct AbortOnDrop(AbortHandle);

@@ -187,12 +187,10 @@ async fn withdrawal_checks_scope_revision_and_reason_and_discards_failed_or_inte
     call.tools(&[("failed", "show_card", valid.clone())]).await;
     let call = provider.next().await;
     expect_tool_result(&call, "failed", "staged");
-    call.text("Unfinished").await;
-    failed.expect("fragment").await;
-    drop(call);
+    call.exhaust_retries(&mut provider).await;
     assert_eq!(
         failed.expect("error").await["code"],
-        "turn_stream_truncated"
+        "turn_provider_unavailable"
     );
     let snapshot = daemon.snapshot(&client, id).await;
     assert_eq!(
@@ -311,7 +309,6 @@ async fn answer_during_withdrawal_keeps_its_work_receipt_and_keyed_history_after
         serde_json::from_str(next.last_message()["content"].as_str().unwrap()).unwrap();
     assert_eq!(delivered, receipt["cardResponse"]);
     next.text("Recorded B.").await;
-    next.finish().await;
     daemon
         .events(&client, id, cursor)
         .await

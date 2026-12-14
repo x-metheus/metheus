@@ -69,7 +69,6 @@ async fn lookup(provider: &mut Provider, call: ProviderCall, prompt: &str) -> Pr
 
 async fn reply(call: ProviderCall, text: &str) {
     call.text(text).await;
-    call.finish().await;
 }
 
 async fn wait_for_reply(daemon: &Daemon, client: &reqwest::Client, bot: &str, text: &str) -> Value {
@@ -291,10 +290,10 @@ async fn progress_and_ambiguity_preserve_work_until_a_targeted_cancel() {
         assert_eq!(root.last_message()["content"], ambiguous);
         chat_reply(root, &mut stream, question).await;
         assert!(
-            !alder_lookup.frames.is_closed(),
+            !alder_lookup.response.is_closed(),
             "Alder is still in progress"
         );
-        assert!(!birch.frames.is_closed(), "Birch is still in progress");
+        assert!(!birch.response.is_closed(), "Birch is still in progress");
     }
 
     let mut cancel = ReplyStream::new(daemon.send(&client, id, CANCEL).await);
@@ -312,11 +311,11 @@ async fn progress_and_ambiguity_preserve_work_until_a_targeted_cancel() {
             .to_string()
             .contains("Stop requested for Locate parcel Alder")
     );
-    timeout(super::DEADLINE, alder_lookup.frames.closed())
+    timeout(super::DEADLINE, alder_lookup.response.closed())
         .await
         .expect("Rig closed the cancelled lookup's in-flight model stream");
     assert!(
-        !birch.frames.is_closed(),
+        !birch.response.is_closed(),
         "the independent lookup is still running"
     );
     chat_reply(

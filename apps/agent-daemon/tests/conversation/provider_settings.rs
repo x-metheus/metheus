@@ -90,7 +90,7 @@ impl Upstream {
         assert_eq!(call.uri.path(), format!("/{service}/responses"));
         assert_auth(&call.headers, key);
         assert_eq!(call.body["model"], model);
-        assert_eq!(call.body["stream"], true);
+        assert_ne!(call.body["stream"], true);
         call
     }
 
@@ -133,7 +133,7 @@ fn assert_auth(headers: &HeaderMap, key: Option<&str>) {
 async fn responses_failure(uri: Uri, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     assert_auth(&headers, Some(OPENAI_KEY));
     assert_eq!(body["model"], MODEL);
-    assert_eq!(body["stream"], true);
+    assert_ne!(body["stream"], true);
     let status = match uri.path() {
         "/auth-failure/responses" => StatusCode::UNAUTHORIZED,
         "/rate-limit/responses" => StatusCode::TOO_MANY_REQUESTS,
@@ -167,14 +167,23 @@ async fn retry_budget_failure(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    // Record the request through the same fixture used for streamed replies.
-    drop(completion(state, uri, headers, body).await);
+    let State((calls, observers)) = state;
+    let state = State(super::ProviderState {
+        calls,
+        observers,
+        capture: None,
+    });
+    drop(
+        super::capture_request(state, uri, headers, body)
+            .await
+            .unwrap(),
+    );
     retry_now_response()
 }
 
 async fn responses_reply(call: ProviderCall, stream: &mut ReplyStream, text: &str) {
     send_responses_reply(call, text).await;
-    assert_eq!(stream.expect("fragment").await["text"], text);
+
     assert_eq!(stream.expect("committed").await["text"], text);
     assert!(stream.next().await.is_none());
 }
@@ -186,21 +195,7 @@ pub(super) async fn send_responses_reply(call: ProviderCall, text: &str) {
     });
     let reasoning = json!({"type": "reasoning", "id": REASONING_ID,
         "summary": [], "encrypted_content": REASONING_BLOB});
-    for frame in [
-        json!({"type": "response.output_item.done", "output_index": 0, "item": reasoning}),
-        json!({"type": "response.output_item.added", "output_index": 1, "item": {
-            "type": "message", "id": "msg_fixture", "role": "assistant", "content": []
-        }}),
-        json!({"type": "response.output_text.delta", "output_index": 1, "content_index": 0, "item_id": "msg_fixture", "delta": text}),
-        json!({"type": "response.output_item.done", "output_index": 1, "item": item}),
-        json!({"type": "response.completed", "response": {
-            "id": "resp_fixture", "object": "response", "model": call.body["model"],
-            "status": "completed", "output": [reasoning, item],
-            "usage": {"input_tokens": 9, "output_tokens": 2, "total_tokens": 11}
-        }}),
-    ] {
-        call.frame(frame.to_string()).await;
-    }
+    call.responses(json!([reasoning, item])).await;
 }
 
 async fn responses_tool(call: ProviderCall, name: &str) {
@@ -216,20 +211,7 @@ pub(super) async fn send_responses_tool(
 ) {
     let tool = json!({"type": "function_call", "id": item, "call_id": id,
         "name": name, "arguments": args.to_string(), "status": "completed"});
-    for frame in [
-        json!({"type": "response.output_item.added", "output_index": 0, "item": {
-            "type": "function_call", "id": item, "call_id": id,
-            "name": name, "arguments": ""
-        }}),
-        json!({"type": "response.function_call_arguments.delta", "output_index": 0, "delta": args.to_string()}),
-        json!({"type": "response.output_item.done", "output_index": 0, "item": tool}),
-        json!({"type": "response.completed", "response": {
-            "id": "resp_tool_fixture", "object": "response", "model": call.body["model"],
-            "status": "completed", "output": [tool]
-        }}),
-    ] {
-        call.frame(frame.to_string()).await;
-    }
+    call.responses(json!([tool])).await;
 }
 
 fn request(client: &Client, daemon: &Daemon, method: Method, path: &str) -> RequestBuilder {
@@ -1120,7 +1102,7 @@ async fn retry_failed_message(
 }
 
 #[tokio::test]
-async fn model_call_retries_at_most_twice_before_streaming() {
+async fn model_call_retries_at_most_twice() {
     let service = "retry-budget";
     let (_directory, mut upstream, daemon, client) = start_retry_fixture(service).await;
     let bot = daemon.create(&client).await;
@@ -1128,7 +1110,7 @@ async fn model_call_retries_at_most_twice_before_streaming() {
     let mut alerts = daemon.notifications(&client, &token).await;
     let mut reply = ReplyStream::new(
         daemon
-            .send(&client, super::bot_id(&bot), "Retry before streaming.")
+            .send(&client, super::bot_id(&bot), "Retry on unavailable.")
             .await,
     );
     for _ in 0..3 {
@@ -1153,55 +1135,20 @@ async fn model_call_retries_at_most_twice_before_streaming() {
 }
 
 #[tokio::test]
-async fn model_call_does_not_retry_after_streaming() {
+async fn model_call_retries_publish_only_the_accepted_response() {
     let (_directory, mut upstream, daemon, client) = start_retry_fixture("retry").await;
     let bot = daemon.create(&client).await;
-    let token = super::host_tools::pair(&daemon, &client, "Retry desktop").await;
-    let mut alerts = daemon.notifications(&client, &token).await;
     let mut reply = ReplyStream::new(
         daemon
-            .send(&client, super::bot_id(&bot), "Stream a partial reply.")
+            .send(&client, super::bot_id(&bot), "Try again.")
             .await,
     );
-    let call = upstream.turn("retry", None, MODEL).await;
-    call.frame(
-        json!({"type": "response.output_text.delta", "output_index": 0,
-        "content_index": 0, "item_id": "msg_fixture", "delta": "Partial reply."})
-        .to_string(),
-    )
-    .await;
-    assert_eq!(reply.expect("fragment").await["text"], "Partial reply.");
-    call.server_error().await;
-    let failure =
-        expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
-    let mut events =
-        retry_failed_message(&daemon, &client, super::bot_id(&bot), &mut alerts, failure).await;
-    send_responses_reply(upstream.turn("retry", None, MODEL).await, "Recovered.").await;
-    assert_eq!(events.until("committed").await["text"], "Recovered.");
-
-    let bot = daemon.create(&client).await;
-    let mut reply = ReplyStream::new(
-        daemon
-            .send(&client, super::bot_id(&bot), "Stream a partial tool call.")
-            .await,
-    );
-    let call = upstream.turn("retry", None, MODEL).await;
-    call.frame(
-        json!({"type": "response.output_item.added", "output_index": 0, "item": {
-            "type": "function_call", "id": TOOL_ITEM_ID, "call_id": TOOL_CALL_ID,
-            "name": "inspect_user_memory", "arguments": ""
-        }})
-        .to_string(),
-    )
-    .await;
-    call.frame(
-        json!({"type": "response.function_call_arguments.delta", "output_index": 0,
-        "item_id": TOOL_ITEM_ID, "delta": "{"})
-        .to_string(),
-    )
-    .await;
-    call.server_error().await;
-    expect_model_call_failure(&mut upstream, &mut reply, "turn_stream_truncated").await;
+    let first = upstream.turn("retry", None, MODEL).await;
+    let original = first.body.clone();
+    first.server_error().await;
+    let retry = upstream.turn("retry", None, MODEL).await;
+    assert_eq!(retry.body, original);
+    responses_reply(retry, &mut reply, "Recovered.").await;
     daemon.stop().await;
 }
 

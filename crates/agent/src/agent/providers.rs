@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use reqwest::StatusCode;
 use rig_core::catalog::{Catalog, ModelSpec};
-use rig_core::completion::{Accepts, ReplayTarget};
+use rig_core::completion::{Accepts, ReplayTarget, UnsupportedOption};
 use rig_core::driver::{DynModel, Model};
+use rig_core::effect::{EffectKind, HandlerDescriptor};
 use rig_core::error::ProviderError;
 use rig_core::http_client::{
     self, Bytes, HttpClientExt, LazyBody, Method, MultipartForm, Request, Response,
@@ -24,7 +25,7 @@ use rig_core::operation::Completion;
 use rig_core::providers::anthropic::AnthropicConfig;
 use rig_core::providers::openai::{OpenAI, OpenAIConfig, wire::Auth};
 use rig_core::providers::registry::ProviderId;
-use rig_core::serve::{ErasedHandler, Serve, adapters::ModelAdapter};
+use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ModelAdapter};
 use rig_ecs::{effects::Handler, model::Connection as RigConnection};
 use rig_reqwest::ReqwestClient;
 use serde_json::{Map, Value};
@@ -451,6 +452,28 @@ fn model_connection<H: Serve + 'static>(
     let handler = handler(spec.reference());
     RigConnection {
         spec: spec.into(),
-        handler: Handler(ErasedHandler::new(handler)),
+        handler: Handler(ErasedHandler::new(WholeCompletions(handler))),
+    }
+}
+
+// Rig's ECS always requests a stream, but accepts a complete Outcome for that dispatch.
+struct WholeCompletions<H>(H);
+
+impl<H: Serve> Serve for WholeCompletions<H> {
+    type Family = H::Family;
+
+    fn descriptor(&self) -> HandlerDescriptor {
+        self.0.descriptor()
+    }
+
+    fn check(&self, kind: &EffectKind) -> Vec<UnsupportedOption> {
+        self.0.check(kind)
+    }
+
+    async fn serve(&self, mut kind: EffectKind, dispatch: Dispatch) -> Reply {
+        if let EffectKind::Completion { stream, .. } = &mut kind {
+            *stream = false;
+        }
+        self.0.serve(kind, dispatch).await
     }
 }

@@ -546,7 +546,8 @@ fn load(
         page,
         unsettled,
         work,
-        provisional: snapshot.provisional,
+        // Protocol 15 requires this field even when no reply is pending.
+        provisional: Vec::new(),
         activity_status: snapshot.activity_status,
         native_desktop_consent_pending: snapshot.native_desktop_consent_pending,
         cursor: cursor.to_string(),

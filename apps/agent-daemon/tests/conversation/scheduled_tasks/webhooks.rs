@@ -112,8 +112,7 @@ async fn a_run_retry_keeps_the_delegated_correction_for_this_occurrence_only() {
     reply(action, "Build 1 failed.").await;
     let revised = provider.next().await;
     assert!(revised.last_message().to_string().contains(CORRECTION));
-    revised.text("Partial Action output").await;
-    drop(revised);
+    revised.exhaust_retries(&mut provider).await;
     let retry = provider.next().await;
     assert!(run_brief(&retry).contains("Retry this Action"));
     assert!(run_brief(&retry).contains(CORRECTION));
@@ -292,7 +291,6 @@ async fn stopping_a_webhook_run_preserves_pending_payloads() {
 
     webhook.accept(&daemon, &client, &json!({"build":1})).await;
     let active = provider.next().await;
-    active.text("This partial report must be discarded.").await;
     webhook.accept(&daemon, &client, &json!({"build":2})).await;
     let stop = "Stop only the current build report.";
     let mut stream = ReplyStream::new(daemon.send(&client, id, stop).await);
@@ -310,7 +308,7 @@ async fn stopping_a_webhook_run_preserves_pending_payloads() {
         json!({"agent":work[0]["agent"], "evidence":stop}),
     )])
     .await;
-    timeout(DEADLINE, active.frames.closed())
+    timeout(DEADLINE, active.response.closed())
         .await
         .expect("the active Run stops");
 
@@ -329,10 +327,14 @@ async fn stopping_a_webhook_run_preserves_pending_payloads() {
         "Reported build 2."
     );
     let history = daemon.read(&client, id).await;
-    assert!(
-        transcript(&history)
-            .iter()
-            .all(|(_, text)| !text.contains("This partial report"))
+    let messages = transcript(&history);
+    assert_eq!(
+        &messages[2..],
+        &[
+            ("user", stop),
+            ("assistant", "The active build report was stopped."),
+            ("assistant", "Reported build 2."),
+        ]
     );
     daemon.stop().await;
 }
@@ -364,7 +366,7 @@ async fn disabling_or_deleting_a_webhook_task_clears_pending_payloads() {
         toggle(false).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    timeout(DEADLINE, active.frames.closed())
+    timeout(DEADLINE, active.response.closed())
         .await
         .expect("disabling stops the active Run");
     assert_eq!(toggle(true).await.unwrap().status(), StatusCode::NO_CONTENT);
@@ -393,7 +395,7 @@ async fn disabling_or_deleting_a_webhook_task_clears_pending_payloads() {
         client.delete(&control).send().await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    timeout(DEADLINE, active.frames.closed())
+    timeout(DEADLINE, active.response.closed())
         .await
         .expect("deleting stops the active Run");
     assert!(plans(&daemon, &client, id).await.is_empty());

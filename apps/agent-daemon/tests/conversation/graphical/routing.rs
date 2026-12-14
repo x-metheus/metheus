@@ -64,15 +64,16 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
     let id = bot_id(&bot);
     let mut reply = send(&daemon,id,&sender,"Read Documents/order.txt on this computer, then write copy.txt in the Agent Workspace with those contents.").await;
     let first = provider.next().await;
-    first.text("Checking the sender.").await;
-    tool(
-        first,
-        1,
-        "read",
-        json!({"target":"Laptop","path":"Documents/order.txt"}),
-    )
-    .await;
-    reply.expect("fragment").await;
+    first
+        .text_and_tools(
+            "Checking the sender.",
+            &[(
+                "call_fixture_1",
+                "read",
+                json!({"target":"Laptop","path":"Documents/order.txt"}),
+            )],
+        )
+        .await;
     reply.expect("committed").await;
     let held = provider.next().await;
     assert!(latest_result(&held).contains("Laptop is offline"));
@@ -129,7 +130,6 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
     assert!(!dir.path().join("workspace/copy.txt").exists());
     assert!(executor.actions.lock().unwrap().is_empty());
     call.text("The original device is still offline.").await;
-    call.finish().await;
     daemon.stop().await;
 }
 

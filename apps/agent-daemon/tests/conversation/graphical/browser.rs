@@ -479,7 +479,6 @@ async fn download(socket: &Path, executor: Option<&Executor>) {
         }
     }
     call.text("The report is downloaded.").await;
-    call.finish().await;
     events.until("committed").await;
     daemon.stop().await;
 }

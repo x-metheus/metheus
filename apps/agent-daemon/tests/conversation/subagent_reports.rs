@@ -11,7 +11,6 @@ use super::{
 
 async fn answer(call: ProviderCall, text: &str) {
     call.text(text).await;
-    call.finish().await;
 }
 
 async fn timeline_page_before(daemon: &Daemon, client: &Client, bot: &str, before: i64) -> Value {
@@ -77,10 +76,11 @@ async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited(
             .to_string()
             .contains("Recorded the daily tally.")
     );
-    report.text("The tally was").await;
-    events.until("fragment").await;
-    drop(report);
-    assert_eq!(events.until("error").await["code"], "turn_stream_truncated");
+    report.exhaust_retries(&mut provider).await;
+    assert_eq!(
+        events.until("error").await["code"],
+        "turn_provider_unavailable"
+    );
 
     let retried = client
         .post(format!("{}/bots/{id}/work/{message}/retry", daemon.url))
@@ -317,12 +317,10 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
     let token = super::host_tools::pair(&daemon, &client, "Report desktop").await;
     let mut alerts = daemon.notifications(&client, &token).await;
     let mut reports = daemon.events(&client, id, correction.cursor.unwrap()).await;
-    receipt.text("Unpublished receipt details").await;
-    receipt.server_error().await;
+    receipt.exhaust_retries(&mut provider).await;
     let report = provider.next().await;
     let messages = report.body["messages"].to_string();
     assert!(messages.contains("Failed:"));
-    assert!(!messages.contains("Unpublished receipt details"));
     super::assert_secret_free(messages.as_bytes());
     answer(report, "The receipt check failed.").await;
     assert_eq!(

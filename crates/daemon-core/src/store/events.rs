@@ -15,7 +15,6 @@ use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use super::Store;
-use crate::conversation_writer::ReplySink;
 use crate::stream_event::StreamEvent;
 
 pub struct ConversationEvent {
@@ -43,16 +42,12 @@ pub struct ReplySubscription {
 
 #[derive(Debug, Default)]
 pub struct LiveSnapshot {
-    pub provisional: Vec<ReplyFragment>,
-    pub closed_segments: Vec<ReplySegment>,
     pub activity_status: Option<ActivityStatus>,
     pub native_desktop_consent_pending: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum LiveReply {
-    Fragment(ReplyFragment),
-    SegmentDiscarded(ReplySegment),
     ActivityStatus(ActivityStatusUpdate),
     NativeDesktopConsent(bool),
     Unsaved(TurnEvent<ProblemBody>),
@@ -61,10 +56,6 @@ pub enum LiveReply {
 impl From<LiveReply> for StreamEvent {
     fn from(reply: LiveReply) -> Self {
         match reply {
-            LiveReply::Fragment(fragment) => Self::json(ReplyFragment::NAME, fragment),
-            LiveReply::SegmentDiscarded(position) => {
-                Self::json(ReplySegment::DISCARDED_NAME, position)
-            }
             LiveReply::ActivityStatus(status) => Self::json(ActivityStatusUpdate::NAME, status),
             LiveReply::NativeDesktopConsent(pending) => {
                 Self::json("native_desktop_consent", pending)
@@ -94,8 +85,7 @@ impl TurnEvent<ProblemBody> {
     }
 }
 
-// A slow subscriber can miss fragments while the durable reply remains available.
-const FRAGMENT_BUFFER: usize = 128;
+const LIVE_BUFFER: usize = 128;
 
 pub(super) struct LiveReplies {
     bots: Mutex<HashMap<Uuid, BotReplies>>,
@@ -103,8 +93,6 @@ pub(super) struct LiveReplies {
 
 #[derive(Default)]
 struct BotReplies {
-    provisional: Vec<ReplyFragment>,
-    closed_segments: HashMap<Uuid, u32>,
     activity: Option<ActivityTurn>,
     pending_desktop_consents: usize,
     replies: Option<broadcast::Sender<LiveReply>>,
@@ -120,12 +108,6 @@ struct ActivityTurn {
 impl BotReplies {
     fn snapshot(&self) -> LiveSnapshot {
         LiveSnapshot {
-            provisional: self.provisional.clone(),
-            closed_segments: self
-                .closed_segments
-                .iter()
-                .map(|(&turn_id, &segment)| ReplySegment { turn_id, segment })
-                .collect(),
             activity_status: self.activity.as_ref().and_then(|turn| {
                 Some(ActivityStatus {
                     turn_id: turn.id,
@@ -134,17 +116,6 @@ impl BotReplies {
             }),
             native_desktop_consent_pending: self.pending_desktop_consents != 0,
         }
-    }
-
-    fn close_segment(&mut self, position: ReplySegment) {
-        let closed = self
-            .closed_segments
-            .entry(position.turn_id)
-            .or_insert(position.segment);
-        *closed = (*closed).max(position.segment);
-        let through = *closed;
-        self.provisional
-            .retain(|reply| reply.turn_id != position.turn_id || reply.segment > through);
     }
 
     fn send(&self, frame: LiveReply) {
@@ -212,24 +183,17 @@ impl LiveReplies {
         }
     }
 
-    pub(super) fn settle<T>(
-        &self,
-        bot: Uuid,
-        turn_id: Uuid,
-        result: &Result<(T, ActivitySettlement)>,
-    ) {
+    pub(super) fn settle<T>(&self, bot: Uuid, turn_id: Uuid, result: &Result<(T, Vec<i64>)>) {
         if let Some(replies) = self
             .bots
             .lock()
             .expect("live replies lock poisoned")
             .get_mut(&bot)
         {
-            replies.provisional.retain(|reply| reply.turn_id != turn_id);
-            replies.closed_segments.remove(&turn_id);
             if let Some(turn) = &mut replies.activity
                 && turn.id == turn_id
             {
-                if let Ok((_, ActivitySettlement::WorkFinished(finished))) = result {
+                if let Ok((_, finished)) = result {
                     turn.sources.retain(|id| !finished.contains(id));
                     turn.waiting = true;
                     if turn.sources.is_empty() {
@@ -248,17 +212,6 @@ impl LiveReplies {
         }
     }
 
-    pub(super) fn commit_segment(&self, bot: Uuid, position: ReplySegment) {
-        if let Some(replies) = self
-            .bots
-            .lock()
-            .expect("live replies lock poisoned")
-            .get_mut(&bot)
-        {
-            replies.close_segment(position);
-        }
-    }
-
     pub(super) fn discard_bot(&self, bot: Uuid) {
         self.bots
             .lock()
@@ -272,11 +225,6 @@ impl LiveReplies {
 pub enum ActivityStart {
     Message,
     DelegatedReport,
-}
-
-pub(super) enum ActivitySettlement {
-    WorkFinished(Vec<i64>),
-    Clear,
 }
 
 /// Tracks native consent for one dispatched desktop request until it is approved or dropped.
@@ -345,7 +293,7 @@ impl Store {
             snapshot: replies.snapshot(),
             replies: replies
                 .replies
-                .get_or_insert_with(|| broadcast::Sender::new(FRAGMENT_BUFFER))
+                .get_or_insert_with(|| broadcast::Sender::new(LIVE_BUFFER))
                 .subscribe(),
         })
     }
@@ -422,79 +370,6 @@ impl Store {
             live: self.live.clone(),
             bot,
         })
-    }
-
-    /// Append provisional text and fan out a fragment with only the in-memory lock.
-    pub fn publish_fragment(&self, bot: Uuid, fragment: ReplyFragment, streams: &[ReplySink]) {
-        let mut live = self.live.bots.lock().expect("live replies lock poisoned");
-        let Some(replies) = live.get_mut(&bot) else {
-            return;
-        };
-        let position = fragment.position();
-        if replies
-            .closed_segments
-            .get(&position.turn_id)
-            .is_some_and(|closed| position.segment <= *closed)
-        {
-            return;
-        }
-        if let Some(reply) = replies
-            .provisional
-            .iter_mut()
-            .find(|reply| reply.turn_id == position.turn_id && reply.segment == position.segment)
-        {
-            reply.text.push_str(&fragment.text);
-        } else {
-            replies.provisional.push(fragment.clone());
-        }
-        let reply = LiveReply::Fragment(fragment);
-        if streams.is_empty() {
-            replies.send(reply);
-        } else {
-            replies.send(reply.clone());
-            drop(live);
-            ReplySink::send_all(streams, reply.into());
-        }
-    }
-
-    /// Clear suppressed model text without settling its Turn.
-    pub fn discard_reply_segment(
-        &self,
-        bot: Uuid,
-        position: ReplySegment,
-        streams: &[ReplySink],
-    ) -> bool {
-        let mut live = self.live.bots.lock().expect("live replies lock poisoned");
-        let Some(replies) = live.get_mut(&bot) else {
-            return false;
-        };
-        if !replies
-            .provisional
-            .iter()
-            .any(|reply| reply.turn_id == position.turn_id && reply.segment <= position.segment)
-        {
-            return false;
-        }
-        replies.close_segment(position);
-        let reply = LiveReply::SegmentDiscarded(position);
-        replies.send(reply.clone());
-        drop(live);
-        if !streams.is_empty() {
-            ReplySink::send_all(streams, reply.into());
-        }
-        true
-    }
-
-    /// Clear provisional text for a Turn that settled without a reply or work to report.
-    pub(crate) async fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) -> Result<()> {
-        self.run_turn_settlement(bot, turn_id, move |db| {
-            let data = serde_json::json!({ "turnId": turn_id }).to_string();
-            append(&db.connection, bot, "settled", data)?;
-            Ok(((), ActivitySettlement::Clear))
-        })
-        .await?;
-        self.events_changed();
-        Ok(())
     }
 
     pub async fn events_after(&self, bot: Uuid, after: i64) -> Result<Vec<ConversationEvent>> {
@@ -584,7 +459,7 @@ mod tests {
         assert!(store.publish_activity_status(bot, first, phrase.into()));
         expect_status(&mut subscription, first, Some(phrase));
         assert!(!store.publish_activity_status(bot, scheduled, "Background run".into()));
-        store.settle_provisional(bot, scheduled).await.unwrap();
+        store.live.settle(bot, scheduled, &Ok(((), vec![])));
         store
             .commit_reply(
                 bot,
@@ -652,7 +527,7 @@ mod tests {
         );
         assert!(store.publish_activity_status(bot, latest, "Checking references".into()));
         expect_status(&mut subscription, latest, Some("Checking references"));
-        store.settle_provisional(bot, first).await.unwrap();
+        store.live.settle(bot, first, &Ok(((), vec![])));
         assert!(matches!(
             subscription.replies.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
@@ -716,31 +591,24 @@ mod tests {
         let entry = ReplyEntryId(4);
         store.begin_activity(bot, position.turn_id, vec![1], ActivityStart::Message);
         assert!(store.publish_activity_status(bot, position.turn_id, "Working".into()));
-        let fragment = |segment, text: &str| ReplyFragment {
-            turn_id: position.turn_id,
-            segment,
-            text: text.into(),
-        };
-        store.publish_fragment(bot, fragment(0, "Progress"), &[]);
-        store.publish_fragment(bot, fragment(1, "Later"), &[]);
         let (event, id) = store
             .commit_interim_reply(bot, position, entry, "Progress".into())
             .await
             .unwrap();
         let receipt: serde_json::Value = serde_json::from_str(&event.data).unwrap();
         assert_eq!(receipt["replyEntryId"], "m4");
-        store.publish_fragment(bot, fragment(0, "Late fragment"), &[]);
         let live = store.live.snapshot(bot);
         assert_eq!(live.activity_status.unwrap().text, "Working");
-        assert_eq!(live.provisional.len(), 1);
-        assert_eq!(live.provisional[0].text, "Later");
+        let snapshot =
+            serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
+        assert_eq!(snapshot["provisional"], json!([]));
 
         store
             .fail_work(
                 bot,
                 position.turn_id,
                 Settlement::default(),
-                super::super::work::TurnFailure::StreamTruncated,
+                super::super::work::TurnFailure::ProviderUnavailable,
             )
             .await
             .unwrap();
@@ -758,26 +626,5 @@ mod tests {
         assert_eq!(items[0]["message"]["text"], "Progress");
         assert_eq!(items[0]["settled"], true);
         assert_eq!(snapshot["provisional"], json!([]));
-    }
-
-    #[tokio::test]
-    async fn late_fragments_do_not_recreate_reply_state_for_a_deleted_bot() {
-        let database = tempfile::NamedTempFile::new().unwrap();
-        let store = Store::open(database.path()).unwrap();
-        let bot = store.create_bot("Streamer".into()).await.unwrap().id;
-        drop(store);
-
-        let store = Store::open(database.path()).unwrap();
-        let fragment = ReplyFragment {
-            turn_id: Uuid::new_v4(),
-            segment: 0,
-            text: "Partial reply".into(),
-        };
-        store.publish_fragment(bot, fragment.clone(), &[]);
-        assert_eq!(store.live.snapshot(bot).provisional[0].text, fragment.text);
-        assert!(store.delete_bot(bot).await.unwrap());
-
-        store.publish_fragment(bot, fragment, &[]);
-        assert!(!store.live.bots.lock().unwrap().contains_key(&bot));
     }
 }

@@ -60,10 +60,7 @@ async fn requested_examples_commit_through_the_advertised_reply_tools() {
         call.tools(&[("example", tool, args.clone())]).await;
         let call = provider.next().await;
         let intro = "Choose where to receive alerts.";
-        if name == "question" {
-            call.text(intro).await;
-        }
-        call.finish().await;
+        call.text(if name == "question" { intro } else { "" }).await;
         let reply = stream.until("committed").await;
         assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
         let card = &reply["cards"][0];
@@ -158,7 +155,6 @@ async fn small_card_gets_only_the_requested_schemas_and_their_dependencies() {
     );
     assert!(result.get("functionArguments").is_none());
     call.text("Done.").await;
-    call.finish().await;
     stream.until("committed").await;
     daemon.stop().await;
 }
@@ -288,7 +284,6 @@ async fn bound_form_can_extend_a_lookup_without_repeating_visible_definitions() 
                 && message["content"].as_str().unwrap().contains("FieldString"))
     );
     call.text("Done.").await;
-    call.finish().await;
     stream.until("committed").await;
     daemon.stop().await;
 }

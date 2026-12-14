@@ -235,7 +235,6 @@ pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     )
     .unwrap();
     reviewer.text(response).await;
-    reviewer.finish().await;
     input
 }
 
@@ -1168,9 +1167,9 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         }
         let mut stream = send(&daemon, &client, &bot, text).await;
         let first = provider.next().await;
-        first.text(interim).await;
-        tool(first, 1, name, original.clone()).await;
-        assert_eq!(stream.expect("fragment").await["text"], interim);
+        first
+            .text_and_tools(interim, &[("call_fixture_1", name, original.clone())])
+            .await;
         let published = stream.expect("committed").await;
         assert_eq!(published["interim"], true);
         let held = provider.next().await;
@@ -1189,14 +1188,12 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
             daemon = Daemon::launch(command).await;
             "turn_daemon_interrupted"
         } else {
-            held.text("Finishing the update").await;
-            stream.expect("fragment").await;
-            drop(held);
+            held.exhaust_retries(&mut provider).await;
             assert_eq!(
                 stream.expect("error").await["code"],
-                "turn_stream_truncated"
+                "turn_provider_unavailable"
             );
-            "turn_stream_truncated"
+            "turn_provider_unavailable"
         };
         let snapshot = daemon.snapshot(&client, id).await;
         assert_eq!(
@@ -1262,7 +1259,6 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         let call = provider.next().await;
         call.text("The marker was already added.").await;
-        call.finish().await;
         loop {
             if events.until("committed").await["text"] == "The marker was already added." {
                 break;
@@ -1464,17 +1460,12 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
         super::ANTHROPIC_KEY,
     );
     assert!(super::scheduled_tasks::tool_definition(&call, "read").is_none());
-    for event in [
-        json!({"type": "message_start", "message": {"id": "msg_fixture", "type": "message", "role": "assistant", "model": "claude-haiku-4-5", "content": [], "stop_reason": null, "stop_sequence": null, "usage": {"input_tokens": 3, "output_tokens": 1}}}),
-        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_fixture_read", "name": "read", "input": {}}}),
-        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json!({"target":"host", "path": "pixel.png"}).to_string()}}),
-        json!({"type": "content_block_stop", "index": 0}),
-        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 2}}),
-        json!({"type": "message_stop"}),
-    ] {
-        call.frame(event.to_string()).await;
-    }
-    drop(call);
+    call.tools(&[(
+        "toolu_fixture_read",
+        "read",
+        json!({"target":"host", "path":"pixel.png"}),
+    )])
+    .await;
 
     let reviewer = provider.next().await;
     reviewer.assert_request(
@@ -1503,7 +1494,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
         "type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}
     })));
     continued.messages_reply("Red.").await;
-    assert_eq!(reply.expect("fragment").await["text"], "Red.");
+
     assert_eq!(reply.expect("committed").await["text"], "Red.");
     daemon.stop().await;
 }
@@ -1587,12 +1578,11 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
         [("user", "Attach both files.")]
     );
     final_call
-        .chunk(
+        .chat(
             json!({"role": "assistant", "reasoning_content": "Both files are attached."}),
-            None,
+            "stop",
         )
         .await;
-    final_call.finish().await;
     let committed = reply.expect("committed").await;
     assert_eq!(committed["text"], "");
     let images = committed["attachments"].as_array().unwrap();
@@ -1759,8 +1749,7 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     assert!(latest_result(&call).contains("at most 20"));
     let markdown = "![Remote chart](https://images.example/chart.png)";
     call.text(markdown).await;
-    call.finish().await;
-    assert_eq!(stream.expect("fragment").await["text"], markdown);
+
     let committed = stream.expect("committed").await;
     assert_eq!(committed["text"], markdown);
     let attachments = committed["attachments"].as_array().unwrap();

@@ -255,7 +255,7 @@ async fn cancelled_run_discards_its_staged_question() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    timeout(DEADLINE, cancelled.frames.closed())
+    timeout(DEADLINE, cancelled.response.closed())
         .await
         .expect("the cancelled model call stops");
     let messages = task.daemon.read(&task.client, &task.bot).await;
@@ -621,7 +621,7 @@ mod cards {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        timeout(DEADLINE, cancelled.frames.closed())
+        timeout(DEADLINE, cancelled.response.closed())
             .await
             .expect("the cancelled model call stops");
         let messages = task.daemon.read(&task.client, &task.bot).await;
