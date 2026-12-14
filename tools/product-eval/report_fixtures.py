@@ -27,7 +27,9 @@ def population(*, gap=True):
                 if gap and trial_id == "B-3-2":
                     verdict = "insufficient_evidence"
                 observations.append((base + index * 70 + repeat * 55, verdict))
-    manifest = {"version": 1, "run_id": run, "synthetic": True, "planned": planned}
+    manifest = {"version": 1, "run_id": run, "synthetic": True, "planned": planned,
+                "question": "Does switching models improve recall of corrections after compression?",
+                "scope": "Four memory cases, three repeats each", "differences": ["main model"]}
     source = digest(manifest)
     trials, assessments = [], []
     for row, (latency, verdict) in zip(planned, observations, strict=True):

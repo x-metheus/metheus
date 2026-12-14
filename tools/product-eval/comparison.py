@@ -181,7 +181,7 @@ def _check_slots(planned):
         seen.add((row["arm"], cell))
 
 
-def compare(manifest, trials, assessments, *, links=None, seed=0, k=2):
+def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None):
     """Summarize each arm independently before selecting matched populations.
 
     Accept current plan.prepare manifests and v1 replay records. Preserve saved
@@ -202,13 +202,25 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2):
         _check_slots(manifest["planned"])
         source = evidence.digest(manifest)
     observed = {t["trial_id"]: t for t in trials}
+    trial_manifests = trial_manifests or {}
+    if trial_manifests.keys() - observed.keys():
+        raise ValueError("unexpected trial manifest")
     judged = {a["trial_id"]: a for a in assessments}
     arms = defaultdict(list)
     for planned in manifest["planned"]:
         key = planned["trial_id"]
         trial = observed.get(key, {})
         score = judged.get(key, {})
-        if trial and (trial.get("manifest_sha256") != source or any(
+        # Inspect and other per-trial captures pin a child manifest to the study.
+        expected = source
+        if key in trial_manifests:
+            child = trial_manifests[key]
+            if (type(child.get("version")) is not int or child["version"] != 1
+                    or child.get("study_sha256") != source or child.get("run_id") != manifest["run_id"]
+                    or child.get("planned") != [planned]):
+                raise ValueError("trial manifest differs from frozen study")
+            expected = evidence.digest(child)
+        if trial and (trial.get("manifest_sha256") != expected or any(
                 trial.get(field) != planned.get(field) for field in ("arm", "case_id", "goal", "language", "repeat"))):
             raise ValueError(f"trial differs from frozen plan: {key}")
         if score.get("goal", planned["goal"]) != planned["goal"]:
