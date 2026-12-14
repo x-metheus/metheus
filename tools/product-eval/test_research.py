@@ -9,7 +9,7 @@ import unittest
 
 import catalog
 from confined import dispatch
-from evidence import read_run
+from evidence import digest, read_run, save
 from runner import adjudicate, executor
 from test_case import DAEMON, cli
 
@@ -45,6 +45,7 @@ class ResearchCases(unittest.TestCase):
         self.assertIn("product-eval/multi_turn.py", manifest["inputs"])
         self.assertIn("product-eval/controlled_mcp.py", manifest["inputs"])
         self.packet, self.trial, self.events = catalog.load_case(case), trial, events
+        self.manifest = manifest
         return score
 
     def replay(self):
@@ -65,6 +66,27 @@ class ResearchCases(unittest.TestCase):
         self.assertIn("青简 · 12 人自托管版 ¥480/月", findings)
         self.change_reply(-1, "建议选青简。12 人自托管每月 480 元 [A]，符合预算。")
         self.assertEqual(self.replay()["failures"], [self.packet.rubric["criteria"]["Required"][1]])
+
+    def test_missing_one_of_three_claim_checks_cannot_count_as_complete_core_coverage(self):
+        from suite import case_result
+
+        self.run_case("supported")
+        # Both plans are still mentioned across the two replies, with one fewer citation.
+        trial = self.trial
+        self.change_reply(1, "青简 12 人自托管每月 480 元 [A]。")
+        self.trial = {**trial, "events_sha256": digest(self.events)}
+        score = self.replay()
+        self.assertEqual(score["verdict"], "pass")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            save(out / "manifest.json", self.manifest)
+            (out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in self.events))
+            save(out / "report.json", {"version": 1, "manifest_sha256": digest(self.manifest),
+                                       "trials": [self.trial], "assessments": [score]})
+            row = case_result(out)
+        self.assertFalse(row["complete"])
+        self.assertEqual((row["checks"], row["expected_checks"]), (6, 7))
+        self.assertEqual(row["missing_checks"], {self.packet.rubric["criteria"]["Required"][3]: 1})
 
     def test_same_decision_with_ignored_correction_missing_snapshot_or_actual_trial_activation(self):
         def final():

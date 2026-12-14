@@ -98,27 +98,33 @@ def summarize(manifest, trials, assessments):
             "verdicts": [score["verdict"] for score in assessments]}
 
 
+def input_digests(module, daemon_digest):
+    """Bind dispatch and verification to exactly the same executable and source files."""
+    files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
+    files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
+    if getattr(module, "TIMED", False):
+        files.append(HERE / "timing.py")
+    if hasattr(module, "CAPABILITIES"):
+        files.append(HERE / "confined.py")
+    inputs = {str(path.relative_to(HERE.parent)): file_digest(path) for path in files}
+    return {**inputs, "daemon": daemon_digest}
+
+
 def run(case_id, revision, daemon, out, *, study_row=None):
     """Share capture and scoring with a controlled study that owns its dispatch."""
     packet = _packet(case_id, revision)
     module = executor(packet)
     daemon = daemon.resolve()
-    run_id = uuid4().hex
-    plan = {"trial_id": run_id + "-1", "case_id": case_id, "arm": "offline",
-            "pair_key": f"{case_id}/{packet.pins['revision']}", "goal": packet.case["stop"]}
-    if study_row is not None:
+    if study_row is None:
+        run_id = uuid4().hex
+        plan = {"trial_id": run_id + "-1", "case_id": case_id, "arm": "offline",
+                "pair_key": f"{case_id}/{packet.pins['revision']}", "goal": packet.case["stop"]}
+    else:
         run_id, plan = study_row.run_id, study_row.planned
         if plan["case_id"] != case_id or study_row.pins != packet.pins:
             raise ValueError("study row and case pins must agree")
-    files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
-    files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
     timed = getattr(module, "TIMED", False)
-    if timed:
-        files.append(HERE / "timing.py")
-    if hasattr(module, "CAPABILITIES"):
-        files.append(HERE / "confined.py")
-    inputs = {str(path.relative_to(HERE.parent)): file_digest(path) for path in files}
-    inputs["daemon"] = file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None
+    inputs = input_digests(module, file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None)
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
                 "origin": datetime.now(timezone.utc).isoformat(), "unmeasured": module.UNMEASURED}
     if study_row is not None:
@@ -172,7 +178,8 @@ def run(case_id, revision, daemon, out, *, study_row=None):
     return summary
 
 
-def _replay(out):
+def replay(out):
+    """Return the reconciled summary and its source packet, manifest, trials, scores and events."""
     manifest, trials, saved, events = read_run(out)
     pins = manifest["pins"]
     packet = _packet(pins["id"], pins["revision"])
@@ -195,12 +202,12 @@ def _replay(out):
 
 def report(out):
     """Reconcile actual rows and recheck saved assessments, ignoring cached totals."""
-    return _replay(out)[0]
+    return replay(out)[0]
 
 
 def original_assessment(out):
     """Validate a saved trial before independent rescoring or human review."""
-    summary, original, manifest, trials, saved, events = _replay(out)
+    summary, original, manifest, trials, saved, events = replay(out)
     if (len(trials) != 1 or len(saved) != 1 or summary.get("assessment_mismatch") or summary.get("plan_mismatch")
             or any(summary[key] for key in ("missing", "unexpected", "duplicates", "wrong_run"))):
         raise ValueError("expected one intact original assessment")
