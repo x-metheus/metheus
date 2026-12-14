@@ -1,7 +1,14 @@
 import { z } from "zod";
+import { hexColor } from "./contrast";
 
 const id = z.string().regex(/^[a-z][a-z0-9-]*$/);
-const paint = { fill: id, stroke: id.optional() };
+const paint = {
+  fill: id,
+  stroke: id.optional(),
+  when: z.record(id, id).optional(),
+  // A simplified silhouette replaces fine outlines at small sizes.
+  compact: z.string().min(1).optional(),
+};
 const path = z.union([
   z.strictObject({ ...paint, d: z.string().min(1) }),
   z.strictObject({ ...paint, svg: z.string().endsWith(".svg") }),
@@ -14,7 +21,16 @@ export const definitionSchema = z.strictObject({
   name: z.string().trim().min(1),
   canvas: z.number().positive(),
   defaultPalette: id,
-  palettes: z.record(id, z.record(id, z.string().regex(/^#[0-9a-fA-F]{6}$/))),
+  palettes: z.record(id, z.record(id, z.string().regex(hexColor))),
+  contrast: z.array(z.tuple([id, id])).default([]),
+  variants: z.record(id, z.strictObject({
+    default: id,
+    choices: z.array(id).min(1),
+  })).default({}),
+  conflicts: z.array(z.strictObject({
+    when: z.record(id, id),
+    reason: z.string().trim().min(1),
+  })).default([]),
   parts: z.array(z.strictObject({
     id,
     fixed: z.boolean().optional(),

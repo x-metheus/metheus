@@ -1,6 +1,7 @@
 import { parseXml, XmlElement } from "@rgrove/parse-xml";
 import { SVGPathData } from "svg-pathdata";
 import type { z } from "zod";
+import { contrastErrors } from "./contrast";
 import { definitionSchema } from "./schema";
 
 type Source = z.infer<typeof definitionSchema>;
@@ -31,14 +32,36 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
   if (!result.success) {
     throw new DefinitionError(result.error.issues.map(issue => `${issue.path.join(".")} ${issue.message}`));
   }
-  const { palettes, defaultPalette, parts } = result.data;
+  const { palettes, defaultPalette, parts, variants, conflicts } = result.data;
   const errors: string[] = [];
   if (!Object.hasOwn(palettes, defaultPalette)) errors.push(`Unknown defaultPalette ${defaultPalette}`);
+  for (const [name, colors] of Object.entries(palettes)) {
+    errors.push(...contrastErrors(name, colors, result.data.contrast));
+  }
+  for (const [axis, spec] of Object.entries(variants)) {
+    if (axis === "palette") errors.push("The palette axis is reserved for color selection");
+    if (!spec.choices.includes(spec.default)) errors.push(`Unknown default ${axis} ${spec.default}`);
+    if (new Set(spec.choices).size !== spec.choices.length) errors.push(`Duplicate choice for ${axis}`);
+  }
+  function checkCondition(when: Record<string, string>, context: string) {
+    for (const [axis, choice] of Object.entries(when)) {
+      if (!Object.hasOwn(variants, axis) || !variants[axis].choices.includes(choice)) {
+        errors.push(`${context} refers to unknown ${axis} ${choice}`);
+      }
+    }
+  }
+  for (const { when, reason } of conflicts) {
+    checkCondition(when, "Conflict");
+    if (Object.entries(when).every(([axis, choice]) => variants[axis]?.default === choice)) {
+      errors.push(`Incompatible defaults. ${reason}`);
+    }
+  }
   const ids = new Set<string>();
   const resolved = parts.map(part => {
     if (ids.has(part.id)) errors.push(`Duplicate part ${part.id}`);
     ids.add(part.id);
     const paths = part.paths.map(path => {
+      if (path.when) checkCondition(path.when, part.id);
       for (const [name, colors] of Object.entries(palettes)) {
         for (const key of [path.fill, path.stroke]) {
           if (key && !Object.hasOwn(colors, key)) errors.push(`${part.id} needs ${name}.${key}`);
@@ -50,9 +73,11 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
       }
       try {
         const d = "d" in path ? path.d : readPath(artwork[path.svg]);
-        const commands = SVGPathData.parse(d);
-        if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
-        return { fill: path.fill, stroke: path.stroke, d };
+        for (const geometry of path.compact ? [d, path.compact] : [d]) {
+          const commands = SVGPathData.parse(geometry);
+          if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
+        }
+        return { fill: path.fill, stroke: path.stroke, when: path.when, compact: path.compact, d };
       } catch (error) {
         throw new DefinitionError([`${part.id} (${file}) invalid SVG path. ${error}`]);
       }
