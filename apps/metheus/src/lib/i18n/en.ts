@@ -271,6 +271,7 @@ export const en = {
   "conversation.nav.chooseBotName": "Choose a name for your assistant.",
   "conversation.nav.botName": "Bot name",
   "avatar.preview": "{style} avatar preview",
+  "avatar.edit": "Edit avatar",
   "avatar.style": "Avatar style",
   "avatar.style.pixelbot": "Pixelbot",
   "avatar.style.moods": "Moods",

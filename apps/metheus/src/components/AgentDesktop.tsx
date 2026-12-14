@@ -1,11 +1,9 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, CircleAlertIcon, EllipsisIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { BotIcon, CircleAlertIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -13,16 +11,16 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, supportsBotAvatars, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
-  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setAboutOpen, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
+  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
-  activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeDaemonHealthProtocol, subscribeProtocolMismatch,
+  activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
 import { daemonQueries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
@@ -43,14 +41,15 @@ import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
-import { BotAvatarPicker, newAvatarDraft } from "./BotAvatarPicker.tsx";
+import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
+import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
 import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 import { ProtocolUpgrade } from "./ProtocolUpgrade.tsx";
-import { ScheduledTasks } from "./ScheduledTasks.tsx";
 import { SettingsDialog, useSettingsDialog } from "./settings/Settings.tsx";
 
 function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings: AgentSettings | undefined,
@@ -254,7 +253,6 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const firstBotButton = useRef<HTMLButtonElement>(null);
   const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
   const tasksOpen = useAppUi(state => state.tasksOpen);
-  const tasksButton = useRef<HTMLButtonElement>(null);
   const refreshTasks = useCallback((botId: string) => {
     void queryClient.invalidateQueries({ queryKey: daemonQueries.scheduledTasks(scope, botId).queryKey });
   }, [scope, queryClient]);
@@ -366,6 +364,17 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
   }, [baseUrl, cacheAvailable, feeds, queryClient, scope]);
 
+  async function cacheSavedBot(changed: AgentBot, created = false) {
+    const queryKey = daemonQueries.bots(scope).queryKey;
+    await queryClient.cancelQueries({ queryKey });
+    if (!isCurrentConnection(scope)) return;
+    queryClient.setQueryData(queryKey, current => created && !current?.some(candidate => candidate.id === changed.id)
+      ? [...(current ?? []), changed]
+      : current?.map(candidate => candidate.id === changed.id ? changed : candidate));
+    if (created) select(changed.id);
+    void queryClient.invalidateQueries({ queryKey });
+  }
+
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <SidebarProvider style={{ "--sidebar-width-icon": collapsedSidebarWidth } as CSSProperties}
@@ -373,62 +382,36 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
-    <SidebarInset className="min-w-0 overflow-hidden">
-      <header className="flex min-h-16 shrink-0 items-center gap-3 border-b border-sidebar-border px-4 sm:px-6">
-        <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
-        {bot ? <>
-          <BotAvatar key={bot.id} botId={bot.id} avatar={bot.avatar} size={32} frame={avatarFrame} interactive />
-          <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
-          <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "botScreen.drawer")} title={translate(locale, "botScreen.drawer")}
-            aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
-            onClick={() => setTasksOpen(!tasksOpen)}><MonitorIcon /></Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={translate(locale, "conversation.nav.actions")}
-              title={translate(locale, "conversation.nav.actions")} />}>
-              <EllipsisIcon />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => setBotAction({ kind: "edit", bot })}><PencilIcon /> {translate(locale, "conversation.nav.editBot")}</DropdownMenuItem>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuItem variant="destructive" onClick={() => setBotAction({ kind: "delete", bot })}><Trash2Icon /> {translate(locale, "conversation.nav.deleteBot")}</DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </> : <h1 className="text-base font-semibold">{translate(locale, "conversation.nav.title")}</h1>}
-      </header>
-      {pairingProblem}
-      {shellProblems}
-      {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
-      {missingBot && <ProblemDisplay problem={missingBot} />}
-      {syncProblem && <ProblemDisplay problem={syncProblem} />}
-      <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1">
-        {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
-          unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
-          onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
-          <div className="grid h-full place-items-center overflow-auto p-4">
-            {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p>
-              : bots.isError ? <ProblemDisplay problem={problemFromError(bots.error)} actions={{ retry: () => void bots.refetch() }} busy={bots.isFetching} />
-              : <Empty>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
-                  <EmptyTitle>{translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
-                  <EmptyDescription>{translate(locale, unconfiguredSettings ? "providerGuard.createBot" : "conversation.nav.firstBotHint")}</EmptyDescription>
-                </EmptyHeader>
-                <EmptyContent>{unconfiguredSettings ? <ProviderSetupAction writable={unconfiguredSettings.writable} returnFocus={() => firstBotButton.current} />
-                  : <Button ref={firstBotButton} onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button>}
-                </EmptyContent>
-              </Empty>}
-          </div>}
+    <SidebarInset className="min-w-0 flex-row overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {pairingProblem}
+        {shellProblems}
+        {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
+        {missingBot && <ProblemDisplay problem={missingBot} />}
+        {syncProblem && <ProblemDisplay problem={syncProblem} />}
+        <div className="relative min-h-0 flex-1">
+          <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} />
+          {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
+            unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
+            onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
+            <div className="grid h-full place-items-center overflow-auto p-4">
+              {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p>
+                : bots.isError ? <ProblemDisplay problem={problemFromError(bots.error)} actions={{ retry: () => void bots.refetch() }} busy={bots.isFetching} />
+                : <Empty>
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
+                    <EmptyTitle>{translate(locale, "conversation.nav.firstBot")}</EmptyTitle>
+                    <EmptyDescription>{translate(locale, unconfiguredSettings ? "providerGuard.createBot" : "conversation.nav.firstBotHint")}</EmptyDescription>
+                  </EmptyHeader>
+                  <EmptyContent>{unconfiguredSettings ? <ProviderSetupAction writable={unconfiguredSettings.writable} returnFocus={() => firstBotButton.current} />
+                    : <Button ref={firstBotButton} onClick={create}><PlusIcon data-icon="inline-start" /> {translate(locale, "conversation.nav.newBot")}</Button>}
+                  </EmptyContent>
+                </Empty>}
+            </div>}
         </div>
-        {bot && tasksOpen && <ScheduledTasks key={bot.id} scope={scope} botId={bot.id} avatar={bot.avatar} close={() => {
-          setTasksOpen(false);
-          tasksButton.current?.focus();
-        }} />}
       </div>
+      {bot && tasksOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} reload={() => void bots.refetch()}
+        saveAvatar={async avatar => cacheSavedBot(await agentDaemon.updateBot(bot.id, { avatar }, scope))} />}
     </SidebarInset>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
@@ -442,13 +425,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         forget(action.bot.id);
       } else {
         const changed = action.kind === "create" ? await agentDaemon.create(name, scope, avatar) : await agentDaemon.updateBot(action.bot.id, update, scope);
-        await queryClient.cancelQueries({ queryKey: daemonQueries.bots(scope).queryKey });
-        if (!isCurrentConnection(scope)) return;
-        queryClient.setQueryData(daemonQueries.bots(scope).queryKey, current => action.kind === "create" && !current?.some(candidate => candidate.id === changed.id)
-          ? [...(current ?? []), changed]
-          : current?.map(candidate => candidate.id === changed.id ? changed : candidate));
-        if (action.kind === "create") select(changed.id);
-        void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
+        await cacheSavedBot(changed, action.kind === "create");
       }
       setBotAction(undefined, action);
     }} />}
@@ -535,6 +512,7 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
           </SidebarMenuButton>
         </SidebarMenuItem>
       </SidebarMenu>
+      {!isMobile && <SidebarTrigger label={translate(locale, "conversation.nav.toggleSidebar")} />}
     </SidebarFooter>
   </Sidebar>;
 }
@@ -549,7 +527,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
 }) {
   const { locale } = useDisplayLanguage();
   const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
-  const avatarSupported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotAvatars(scope));
+  const avatarSupported = useBotAvatarSupport(scope);
   const [initialAvatar] = useState(() => action.kind === "create" ? newAvatarDraft()
     : action.kind === "edit" ? botAppearance(action.bot.id, action.bot.avatar).identity : undefined);
   const [avatar, setAvatar] = useState(initialAvatar);
@@ -616,14 +594,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
           </Field>
           {avatarSupported && avatar
             ? <BotAvatarPicker draft={avatar} onChange={setAvatar} disabled={busy} />
-            : <Alert>
-              <CircleAlertIcon />
-              <AlertDescription className="flex flex-col gap-2">
-                {translate(locale, "avatar.updateRequired")}
-                <Button type="button" size="sm" variant="outline" className="w-fit" aria-haspopup="dialog"
-                  onClick={() => setAboutOpen(true)}>{translate(locale, "connection.upgrade.daemonTitle")}</Button>
-              </AlertDescription>
-            </Alert>}
+            : <AvatarUpdateRequired />}
           {action.kind === "edit" && <Field orientation="horizontal" data-disabled={busy}>
             <FieldContent>
               <FieldLabel htmlFor="bot-autonomous-tasks">{translate(locale, "conversation.nav.allowAutonomousTaskCreation")}</FieldLabel>

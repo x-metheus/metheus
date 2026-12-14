@@ -880,7 +880,7 @@ test("the Credential Vault formats the last-used date in the Display Language", 
   }, <CredentialVault scope={scope} />);
 });
 
-test("sidebar, header and picker avatars react locally to hovering, tracking and pressing", async () => {
+test("sidebar, floating trigger and picker avatars react locally to hovering, tracking and pressing", async () => {
   const bot = { ...planner, avatar: metheusAvatar };
   const other = { ...bot, id: "writer", name: "Writer" };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
@@ -903,7 +903,7 @@ test("sidebar, header and picker avatars react locally to hovering, tracking and
     await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])');
     time = performance.now() + 500;
     await new Promise(requestAnimationFrame);
-    for (const selector of ['nav [aria-label="Planner"]', 'nav [aria-label="Writer"]', 'header', '[role="img"]']) {
+    for (const selector of ['nav [aria-label="Planner"]', 'nav [aria-label="Writer"]', 'h1 button', '[role="img"]']) {
       const svg = browser.document.querySelector(`${selector} [data-part]`)!.closest("svg")!;
       const size = Number(svg.getAttribute("width"));
       svg.getBoundingClientRect = () => new browser.DOMRect(0, 0, size, size);
@@ -925,7 +925,29 @@ test("sidebar, header and picker avatars react locally to hovering, tracking and
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 
-test("the workspace keeps the same Bot Avatar in the sidebar, header and Scheduled Tasks drawer across themes", async () => {
+test("the empty mobile workspace keeps its title accessible and returns Settings focus to the floating sidebar toggle", async () => {
+  await withSettingsResponses({
+    "/health": daemonHealth,
+    "/bots": [],
+    "/settings": configuredSettings,
+  }, async (browser, start) => {
+    browser.happyDOM.setInnerWidth(390);
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    await waitForSettingsElement(browser, 'main [data-slot="empty-title"]');
+    expect(browser.document.querySelector("main h1.sr-only")?.textContent).toBe("Bots");
+    expect(browser.document.querySelector("main header, main h1 button")).toBeNull();
+    const toggle = browser.document.querySelector<BrowserButton>('main button[aria-label="Toggle Sidebar"]')!;
+    await act(async () => toggle.click());
+    const settings = await waitForSettingsElement(browser, 'button[aria-label="Settings"]') as BrowserButton;
+    await act(async () => settings.click());
+    const close = await waitForSettingsElement(browser, 'button[aria-label="Close Settings"]') as BrowserButton;
+    await act(async () => close.click());
+    expect(browser.document.activeElement).toBe(toggle);
+  }, workspace());
+});
+
+test("the Bot trigger yields to the drawer, restores focus on close and matches the sidebar avatar across themes", async () => {
   const { setAppearanceMode, setTasksOpen } = await import("../src/lib/appUiStore.ts");
   const bot = { id: "planner", name: "Planner", duties: null, avatar: metheusAvatar };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
@@ -938,22 +960,25 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
-    const toggle = await waitForSettingsElement(browser, 'button[aria-label="Bot Screen and Scheduled Tasks"]');
+    const trigger = 'button[aria-label="Bot Screen and Scheduled Tasks"]';
+    const toggle = await waitForSettingsElement(browser, trigger) as BrowserButton;
+    expect(toggle.textContent).toBe("Planner");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.closest("h1")?.getAttribute("title")).toBe("Planner");
     await act(async () => setAppearanceMode("light"));
-    const header = toggle.closest("header")!;
-    const colors = avatarColors(header, 32);
+    const colors = avatarColors(toggle, 32);
     expect(colors).toContain(metheusAvatar.colors.flame);
     const selected = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
     expect(avatarColors(selected, 52)).toEqual(colors);
-    await act(async () => setTasksOpen(true));
+    await act(async () => toggle.click());
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
     expect(avatarColors(drawer, 48)).toEqual(colors);
     expect(drawer.querySelector("[data-part][transform]")).toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(browser.document.querySelector(trigger)).toBeNull();
+    expect(drawer.querySelector("h1")?.textContent).toBe("Planner");
+    expect(drawer.querySelector('button[aria-label="Bot actions"]')).toBeTruthy();
     await act(async () => setAppearanceMode("dark"));
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
-    expect(avatarColors(header, 32)).toEqual(colors);
     expect(avatarColors(drawer, 48)).toEqual(colors);
     const wrapper = browser.document.querySelector<BrowserElement>('[data-slot="sidebar-wrapper"]')!;
     expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("5.5rem");
@@ -964,8 +989,22 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
     expect(avatarColors(selected, 48)).toEqual(colors);
     expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
     expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
-    await act(async () => (toggle as BrowserElement).click());
-    expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBe(sidebar);
+    const expectRestored = () => {
+      expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+      const restored = browser.document.querySelector<BrowserButton>(trigger)!;
+      expect(browser.document.activeElement).toBe(restored);
+      expect(avatarColors(restored, 32)).toEqual(colors);
+      return restored;
+    };
+    await act(async () => drawer.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!.click());
+    await act(async () => expectRestored().click());
+    await act(async () => {
+      browser.document.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await act(async () => expectRestored().click());
+    await act(async () => setTasksOpen(false));
+    expectRestored();
     await start(["en"]);
     const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
     expect(avatarColors(restored, 52)).toEqual(colors);

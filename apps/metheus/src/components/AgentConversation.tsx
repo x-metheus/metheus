@@ -130,8 +130,9 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
     }
   }
 
+  const topInset = connection === "offline";
   return <section aria-label={translate(locale, "conversation.withBot", { name })} className="flex h-full min-h-0 flex-col">
-    {connection === "offline" && <div className="mx-auto w-full max-w-3xl px-4 pt-3 sm:px-8">
+    {topInset && <div className="mx-auto w-full max-w-3xl px-4 pt-14 sm:px-8">
       <div className="flex flex-col gap-2">
         {session.connectionProblem && <ProblemDisplay problem={session.connectionProblem} actions={{ reload: session.reloadConversation }} />}
         <Alert role="status"><CircleAlertIcon /><AlertDescription>{translate(locale, "conversation.reconnecting")}</AlertDescription></Alert>
@@ -140,7 +141,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1">
         <MessageScrollerViewport aria-label={translate(locale, "conversation.timeline")} role="region" tabIndex={0} preserveScrollOnPrepend
-          className="flex flex-col"
+          className="flex scroll-pt-14 flex-col"
           onScroll={event => {
             const top = event.currentTarget.scrollTop;
             if (top < lastScrollTop.current && top <= earlierScrollThreshold) loadEarlier();
@@ -154,10 +155,11 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home")) loadEarlier();
           }}>
           {/* Keep the duties header outside the rows so the scroller can detect prepends. */}
-          {duties && <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-6 sm:px-8">
+          {duties && <div className={`mx-auto w-full max-w-3xl shrink-0 px-4 sm:px-8 ${topInset ? "pt-4" : "pt-14"}`}>
             <Marker><MarkerIcon><BotIcon /></MarkerIcon><MarkerContent className="wrap-break-word">{duties}</MarkerContent></Marker>
           </div>}
-          <MessageScrollerContent role="log" aria-label={translate(locale, "conversation.messages")} className="mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 py-6 sm:px-8">
+          <MessageScrollerContent role="log" aria-label={translate(locale, "conversation.messages")}
+            className={`mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 pb-6 sm:px-8 ${duties || topInset ? "pt-6" : "pt-14"}`}>
             {timeline.length === 0 && pending.length === 0 && provisional.size === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>

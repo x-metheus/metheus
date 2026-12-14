@@ -1,0 +1,39 @@
+import type { AvatarFrame } from "@metheus/avatar";
+import { useLayoutEffect, useRef, type RefObject } from "react";
+import { Button } from "@/components/ui/button";
+import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import type { AgentBot } from "../lib/agentDaemon.ts";
+import { setTasksOpen, useAppUi } from "../lib/appUiStore.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+import { BotAvatar } from "./BotAvatar.tsx";
+
+export function ConversationTopChrome({ bot, avatarFrame, sidebarButton }: {
+  bot: AgentBot | undefined;
+  avatarFrame: AvatarFrame | undefined;
+  sidebarButton: RefObject<HTMLButtonElement | null>;
+}) {
+  const { locale } = useDisplayLanguage();
+  const { isMobile } = useSidebar();
+  const open = useAppUi(state => state.tasksOpen);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (wasOpen.current && !open) trigger.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+
+  return <>
+    {isMobile && <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")}
+      className="absolute top-3 left-3 z-10 size-10 rounded-full border-sidebar-border bg-background/85 shadow-sm backdrop-blur" />}
+    {!bot ? <h1 className="sr-only">{translate(locale, "conversation.nav.title")}</h1> : !open &&
+      <h1 title={bot.name} aria-label={bot.name} className="absolute top-3 right-3 z-10 flex max-w-[min(20rem,calc(100%-5rem))]">
+        <Button ref={trigger} variant="ghost" aria-label={translate(locale, "botScreen.drawer")} aria-expanded={false}
+          className="h-auto max-w-full gap-2 rounded-full border-sidebar-border bg-background/85 py-1 pr-4 pl-1 shadow-sm backdrop-blur [&_svg]:pointer-events-auto"
+          onClick={() => setTasksOpen(true)}>
+          <BotAvatar key={bot.id} botId={bot.id} avatar={bot.avatar} size={32} frame={avatarFrame} interactive />
+          <span className="truncate font-semibold">{bot.name}</span>
+        </Button>
+      </h1>}
+  </>;
+}

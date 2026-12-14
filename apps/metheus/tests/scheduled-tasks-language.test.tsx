@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLButtonElement as BrowserButton, type HTMLCanvasElement as BrowserCanvas } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { BotDrawer } from "../src/components/BotDrawer.tsx";
 import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { createConversationFeed } from "../src/lib/conversationSession.ts";
@@ -51,7 +52,8 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
       <QueryClientProvider client={query}>
         <DisplayLanguageProvider preferredLanguages={[language]}>
           <ChooseJapanese />
-          {content ?? <ScheduledTasks scope={connection} botId={id} close={() => {}} />}
+          {content ?? <BotDrawer key={id} scope={connection} bot={{ id, name: id, duties: null, allowAutonomousTaskCreation: true }}
+            saveAvatar={async () => {}} reload={() => {}} />}
         </DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
@@ -510,10 +512,11 @@ test.each(["bot", "connection"])("a %s change clears the preview and rejects an 
       try {
         await switchPanel(change === "bot" ? "other" : botId, next);
         expect(signal?.aborted).toBe(true);
-        expect(panel.querySelector("img") === null).toBe(true);
+        const current = browser.document.querySelector("aside")!;
+        expect(current.querySelector("img")).toBeNull();
         await act(async () => late.resolve(Response.json({ botComputer: "available", jpeg: "/9j/Qg==" })));
-        expect(panel.querySelector("img") === null).toBe(true);
-        expect(panel.textContent).toContain("does not provide a Bot Computer");
+        expect(current.querySelector("img")).toBeNull();
+        expect(current.textContent).toContain("does not provide a Bot Computer");
       } finally { reset(); }
     }, undefined, "en", 11);
   } finally {
@@ -624,7 +627,8 @@ test("the open Scheduled Tasks panel updates its text and accessible names when 
     await act(async () => browser.document.querySelector("button")!.click());
     expect(panel.querySelector("#scheduled-tasks-title")?.textContent).toBe("スケジュールタスク");
     expect(panel.querySelector("h2")?.textContent).toBe("Bot の画面");
-    expect(panel.querySelector("button")?.getAttribute("aria-label")).toBe("サイドパネルを閉じる");
+    expect(panel.querySelector('button[aria-label="サイドパネルを閉じる"]')).toBeTruthy();
+    expect(panel.querySelector('button[aria-label="アバターを編集"]')).toBeTruthy();
     expect(panel.textContent).toContain("スケジュールタスクはありません。");
   });
 });
@@ -733,7 +737,7 @@ test("a retained failure opens the Credential Vault and dismisses only the selec
     .mockResolvedValueOnce(Response.json({ plans: [], failures: [newer] }));
   try {
     await withPanel({ plans: [], failures: [terminalFailure] }, async browser => {
-      const old = browser.document.querySelector("aside li")!;
+      const old = browser.document.querySelector("li")!;
       expect(old.textContent).toContain("The one-time plan was removed.");
       expect(old.textContent).toContain("A required Vault Credential or field is missing.");
       const shortcut = old.querySelector<BrowserButton>("button")!;
@@ -742,13 +746,13 @@ test("a retained failure opens the Credential Vault and dismisses only the selec
       await act(async () => closeSettings());
       const dismiss = old.querySelector<BrowserButton>("button[aria-label]")!;
       await act(async () => dismiss.click());
-      await waitForText(() => browser.document.querySelector("aside li time")?.getAttribute("datetime") ?? "", "2026-04-01T00:00:01.000Z");
-      expect(browser.document.querySelectorAll("aside li")).toHaveLength(1);
+      await waitForText(() => browser.document.querySelector("li time")?.getAttribute("datetime") ?? "", "2026-04-01T00:00:01.000Z");
+      expect(browser.document.querySelectorAll("li")).toHaveLength(1);
       expect(fetcher.mock.calls.map(([input, options]) => [input, options?.method ?? "GET"])).toEqual([
         [`${baseUrl}/bots/${botId}/scheduled-tasks/failures/old-run`, "DELETE"],
         [`${baseUrl}/bots/${botId}/scheduled-tasks`, "GET"],
       ]);
-    }, <><ScheduledTasks scope={scope} botId={botId} close={() => {}} /><SettingsSection /></>);
+    }, <><ScheduledTasks scope={scope} botId={botId} /><SettingsSection /></>);
   } finally {
     fetcher.mockRestore();
     restoreNative();
