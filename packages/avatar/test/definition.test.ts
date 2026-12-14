@@ -14,6 +14,7 @@ test("a registered Pixelbot has a stationary panel and independently addressable
       { id: "left-eye" },
       { id: "right-eye" },
       { id: "mouth" },
+      { id: "cheeks" },
     ],
   });
   expect(loadDefinition(source)).toEqual(pixelbot);
@@ -26,6 +27,17 @@ test("authoring diagnostics identify invalid fields, broken palette references a
   expect(() => loadDefinition({ ...source, defaultPalette: "missing" })).toThrow(/defaultPalette.*missing/);
   expect(() => loadDefinition({ ...source, palettes: { mint: { panel: "#152f38" } } })).toThrow(/left-eye.*mint.*light/);
   expect(() => createCatalog(pixelbot, pixelbot)).toThrow(/duplicate.*pixelbot/i);
+});
+
+test("authors see conflicts in the default selection and broken variant references", () => {
+  const invalid = structuredClone(source);
+  invalid.variants.mouth.default = "grin";
+  invalid.variants.cheeks.default = "bars";
+  expect(() => loadDefinition(invalid)).toThrow(/incompatible defaults.*grin/i);
+  invalid.variants.eyes.choices.pop();
+  expect(() => loadDefinition(invalid)).toThrow(/left-eye.*unknown eyes arch/);
+  const variants = { ...source.variants, palette: source.variants.eyes };
+  expect(() => loadDefinition({ ...source, variants })).toThrow(/palette.*reserved/i);
 });
 
 test("split JSON and local SVG artwork assemble into the same definition as inline paths", () => {

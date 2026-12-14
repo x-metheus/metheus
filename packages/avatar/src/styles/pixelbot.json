@@ -10,8 +10,24 @@
   },
   "defaultPalette": "mint",
   "palettes": {
-    "mint": { "panel": "#152f38", "light": "#86efac", "rim": "#11634c" }
+    "mint": { "panel": "#152f38", "light": "#86efac", "rim": "#11634c", "accent": "#5edcce" },
+    "ice": { "panel": "#162c50", "light": "#a7ecff", "rim": "#25568c", "accent": "#71b5ff" },
+    "honey": { "panel": "#392915", "light": "#ffea82", "rim": "#88511c", "accent": "#ffad54" },
+    "lilac": { "panel": "#2f2450", "light": "#e2caff", "rim": "#634694", "accent": "#f698e2" },
+    "matcha": { "panel": "#243818", "light": "#e1fa86", "rim": "#496a22", "accent": "#87de88" },
+    "ink": { "panel": "#e2eff6", "light": "#142347", "rim": "#a1bcd1", "accent": "#4467a0" },
+    "berry": { "panel": "#ffdfec", "light": "#571539", "rim": "#dd97b8", "accent": "#ab2e69" },
+    "peach": { "panel": "#422432", "light": "#ffcf98", "rim": "#874653", "accent": "#ff9496" }
   },
+  "contrast": [["light", "panel"], ["accent", "panel"]],
+  "variants": {
+    "eyes": { "default": "spark", "choices": ["spark", "block", "arch"] },
+    "mouth": { "default": "smile", "choices": ["smile", "slot", "grin"] },
+    "cheeks": { "default": "clear", "choices": ["clear", "dots", "bars"] }
+  },
+  "conflicts": [
+    { "when": { "mouth": "grin", "cheeks": "bars" }, "reason": "The wide grin overlaps the cheek bars. Choose dots or clear cheeks." }
+  ],
   "parts": [
     {
       "id": "panel", "fixed": true, "pivot": [48, 48],
@@ -23,21 +39,53 @@
       "id": "left-eye", "pivot": [28, 36],
       "motion": { "role": "eye" },
       "paths": [
-        { "fill": "light", "stroke": "rim", "d": "M24 24h8v8h-8zM16 32h8v8h-8zM24 32h8v8h-8zM32 32h8v8h-8zM24 40h8v8h-8z" }
+        { "when": { "eyes": "spark" }, "fill": "light", "stroke": "rim",
+          "d": "M24 24h8v8h-8zM16 32h8v8h-8zM24 32h8v8h-8zM32 32h8v8h-8zM24 40h8v8h-8z",
+          "compact": "M23 24h10v7h7v10h-7v7H23v-7h-7V31h7z" },
+        { "when": { "eyes": "block" }, "fill": "light", "stroke": "rim",
+          "d": "M20 24h16v24H20z", "compact": "M19 24h18v24H19z" },
+        { "when": { "eyes": "arch" }, "fill": "light", "stroke": "rim",
+          "d": "M16 32h6v-6h12v6h6v12h-8V34h-8v10h-8z", "compact": "M16 30h6v-6h12v6h6v14h-8V34h-8v10h-8z" }
       ]
     },
     {
       "id": "right-eye", "pivot": [68, 36],
       "motion": { "role": "eye" },
       "paths": [
-        { "fill": "light", "stroke": "rim", "d": "M64 24h8v8h-8zM56 32h8v8h-8zM64 32h8v8h-8zM72 32h8v8h-8zM64 40h8v8h-8z" }
+        { "when": { "eyes": "spark" }, "fill": "light", "stroke": "rim",
+          "d": "M64 24h8v8h-8zM56 32h8v8h-8zM64 32h8v8h-8zM72 32h8v8h-8zM64 40h8v8h-8z",
+          "compact": "M63 24h10v7h7v10h-7v7H63v-7h-7V31h7z" },
+        { "when": { "eyes": "block" }, "fill": "light", "stroke": "rim",
+          "d": "M60 24h16v24H60z", "compact": "M59 24h18v24H59z" },
+        { "when": { "eyes": "arch" }, "fill": "light", "stroke": "rim",
+          "d": "M56 32h6v-6h12v6h6v12h-8V34h-8v10h-8z", "compact": "M56 30h6v-6h12v6h6v14h-8V34h-8v10h-8z" }
       ]
     },
     {
       "id": "mouth", "pivot": [48, 64],
-      "motion": { "role": "mouth", "body": 0.65, "gaze": 0.36, "pixel": 8 },
+      "motion": { "role": "mouth", "body": 0.65, "gaze": 0.36 },
       "paths": [
-        { "fill": "light", "stroke": "rim", "d": "M32 56h8v8h-8zM40 64h8v8h-8zM48 64h8v8h-8zM56 56h8v8h-8z" }
+        { "when": { "mouth": "smile" }, "fill": "light", "stroke": "rim",
+          "d": "M32 56h8v8h-8zM40 64h8v8h-8zM48 64h8v8h-8zM56 56h8v8h-8z",
+          "frown": "M32 64h8v8h-8zM40 56h8v8h-8zM48 56h8v8h-8zM56 64h8v8h-8z",
+          "compact": "M32 56h9v7h14v-7h9v9h-7v8H39v-8h-7z",
+          "compactFrown": "M32 64h7v-8h18v8h7v9h-9v-7H41v7h-9z" },
+        { "when": { "mouth": "slot" }, "fill": "light", "stroke": "rim",
+          "d": "M36 60h6v0h12v0h6v8h-6v0H42v0h-6z", "frown": "M36 64h6v-8h12v8h6v8h-6v-8H42v8h-6z",
+          "compact": "M36 60h6v0h12v0h6v10h-6v0H42v0h-6z", "compactFrown": "M36 64h6v-8h12v8h6v10h-6v-8H42v8h-6z" },
+        { "when": { "mouth": "grin" }, "fill": "light", "stroke": "rim",
+          "d": "M24 56h48v8h-8v8H32v-8h-8zM36 62v4h24v-4z",
+          "frown": "M32 56h32v8h8v8H24v-8h8zM36 62v4h24v-4z",
+          "compact": "M24 56h48v8h-8v8H32v-8h-8z", "compactFrown": "M32 56h32v8h8v8H24v-8h8z" }
+      ]
+    },
+    {
+      "id": "cheeks", "pivot": [48, 59],
+      "paths": [
+        { "when": { "cheeks": "dots" }, "fill": "accent", "stroke": "rim",
+          "d": "M12 54h8v8h-8zM76 54h8v8h-8z", "compact": "M12 54h8v9h-8zM76 54h8v9h-8z" },
+        { "when": { "cheeks": "bars" }, "fill": "accent", "stroke": "rim",
+          "d": "M12 55h16v6H12zM68 55h16v6H68z", "compact": "M12 54h16v8H12zM68 54h16v8H68z" }
       ]
     }
   ]

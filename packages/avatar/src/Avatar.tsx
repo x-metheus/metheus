@@ -14,27 +14,36 @@ export interface AvatarProps {
   behaviorSeed?: string;
   mode?: MotionMode;
   size: number;
+  detail?: "auto" | "compact" | "full";
   /** Omit for a decorative avatar next to an existing accessible name. */
   label?: string;
 }
 
-export function Avatar({ definition, identity = resolveIdentity(definition), frame, size, label,
+export function Avatar({ definition, identity = resolveIdentity(definition), frame, size, detail = "auto", label,
   clock, behaviorSeed, mode = "full" }: AvatarProps) {
-  const { canvas, parts } = definition;
-  const { colors } = identity;
+  const small = detail === "compact" || (detail === "auto" && size <= 24);
+  const { canvas } = definition;
+  const { colors, variants } = identity;
+  const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
+  const parts = definition.parts.map(part => ({
+    ...part,
+    paths: part.paths.filter(({ when }) => !when || Object.entries(when).every(([axis, value]) => variants[axis] === value))
+      .map(path => small && path.compact
+        ? { ...path, d: path.compact, stroke: undefined, frown: path.compactFrown } : path),
+  }));
   const svg = useRef<SVGSVGElement>(null);
   const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
   const active = !!(frame || clock);
   useLayoutEffect(() => {
     if (!active) return;
-    const mounted = mountAvatar(svg.current!, definition, parts, behaviorSeed ?? String(Math.random()), clock);
+    const mounted = mountAvatar(svg.current!, definition, behaviorSeed ?? String(Math.random()), clock);
     engine.current = mounted;
     return () => {
       engine.current = null;
       mounted.dispose();
     };
-  }, [active, definition, parts, clock, behaviorSeed]);
-  useLayoutEffect(() => { engine.current?.update(frame, mode); });
+  }, [active, definition, clock, behaviorSeed]);
+  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts); });
   return (
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}
@@ -42,7 +51,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       {parts.map(part => (
         <g key={part.id} data-part={part.id}>
           {part.paths.map(({ d, fill, stroke }, index) => (
-            <path key={index} d={d} fill={colors[fill]} stroke={stroke && colors[stroke]} strokeLinejoin="round" />
+            <path key={`${artwork}-${index}`} d={d} fill={colors[fill]} stroke={stroke && colors[stroke]} strokeLinejoin="round" />
           ))}
         </g>
       ))}

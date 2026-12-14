@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { avatarStates, type AvatarClock, type AvatarFrame, type AvatarProps } from "../src";
+import { avatarStates, type AvatarClock, type AvatarFrame, type AvatarIdentity, type AvatarProps } from "../src";
 import { withOfflineHost } from "./offline";
 import { workSequence } from "../src/replay";
 
 declare global {
   interface Window {
     AvatarClock: typeof AvatarClock;
-    show(size: number, frame?: AvatarFrame, options?: Partial<AvatarProps>): void;
+    show(size: number, frame?: AvatarFrame, choices?: Partial<AvatarIdentity>, detail?: AvatarProps["detail"],
+      options?: Partial<AvatarProps>): void;
     hide(): void;
   }
 }
@@ -32,6 +33,47 @@ test("reduced motion holds readable poses and gives requests and failures priori
     expect(poses.get("waiting")!.normal.eyes).not.toEqual(poses.get("attention")!.normal.eyes);
     expect(poses.get("blocked")!.normal.mouth).not.toEqual(poses.get("unknown")!.normal.mouth);
     expect(new Set(stills.map(s => JSON.stringify(s.normal))).size).toBe(avatarStates.length);
+  });
+}, 15000);
+
+test("mouth variants keep their distinct silhouettes while changing expression at full and compact sizes", async () => {
+  await withOfflineHost(async page => {
+    const results = await page.evaluate(() => {
+      const samples = [];
+      for (const size of [16, 96]) {
+        for (const emotion of ["happy", "concerned"] as const) {
+          samples.push(["smile", "slot", "grin"].map(mouth => {
+            window.show(size, { pose: "working", emotion }, { variants: { mouth } }, undefined, { mode: "static" });
+            return document.querySelector('[data-part="mouth"] path')!.getAttribute("d");
+          }));
+        }
+      }
+      return samples;
+    });
+    for (const group of results) expect(new Set(group).size).toBe(3);
+    for (let i = 0; i < 3; i++) {
+      expect(results[0][i]).not.toEqual(results[1][i]);
+      expect(results[2][i]).not.toEqual(results[3][i]);
+    }
+  });
+}, 15000);
+
+test("the wide grin stays below the eyes during speech, attention and completion", async () => {
+  await withOfflineHost(async page => {
+    const gap = await page.evaluate(sequence => {
+      const clock = new window.AvatarClock(sequence, 9000);
+      let minimum = Infinity;
+      for (const detail of ["compact", "full"] as const) {
+        window.show(96, undefined, { variants: { mouth: "grin", eyes: "block" } }, detail, { clock, behaviorSeed: "preview" });
+        const bounds = (id: string) => document.querySelector(`[data-part="${id}"]`)!.getBoundingClientRect();
+        for (let i = 0; i < 9000; i += 16) {
+          clock.seek(i);
+          minimum = Math.min(minimum, bounds("mouth").top - bounds("left-eye").bottom);
+        }
+      }
+      return minimum;
+    }, workSequence);
+    expect(gap).toBeGreaterThan(1);
   });
 }, 15000);
 
@@ -68,7 +110,7 @@ test("live updates keep phase and stop scheduling when still, offscreen, hidden 
       const hidden = await running();
       Reflect.deleteProperty(document, "hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      window.show(96, frame, { mode: "static" });
+      window.show(96, frame, undefined, undefined, { mode: "static" });
       const still = await running();
       window.show(96);
       const identity = await running();
@@ -87,7 +129,7 @@ test("the same visible trajectory survives backward seeks, rapid updates and int
   await withOfflineHost(async page => {
     const result = await page.evaluate(sequence => {
       const clock = new window.AvatarClock(sequence, 9000);
-      window.show(96, undefined, { clock, behaviorSeed: "studio" });
+      window.show(96, undefined, undefined, undefined, { clock, behaviorSeed: "studio" });
       const svg = document.querySelector("svg")!;
       const part = (id: string) => svg.querySelector<SVGGElement>(`[data-part="${id}"]`)!;
       const panel = part("panel").outerHTML;

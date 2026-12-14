@@ -7,9 +7,9 @@ import { createPainter } from "./paint";
 import { onFrame } from "./scheduler";
 
 /** React supplies new inputs. Only this binding subscribes to time and writes to SVG. */
-export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, parts: AvatarPart[],
-  seed: string, clock?: AvatarClock) {
-  const paint = createPainter(svg, parts, definition.canvas);
+export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, seed: string, clock?: AvatarClock) {
+  let paint: ReturnType<typeof createPainter>;
+  let artwork: string | undefined;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const recorded = clock && replay(definition, seed, clock);
   const start = performance.now();
@@ -47,8 +47,12 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, pa
   });
 
   return {
-    update(input: AvatarFrame | undefined, nextMode: MotionMode) {
-      const changed = mode !== nextMode || Boolean(frame) !== Boolean(input);
+    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[]) {
+      const changed = mode !== nextMode || artwork !== key;
+      if (artwork !== key) {
+        paint = createPainter(svg, parts, definition.canvas);
+        artwork = key;
+      }
       mode = nextMode;
       if (input && !clock) {
         const at = performance.now() - start;

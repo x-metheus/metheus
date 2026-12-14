@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hexColor } from "./contrast";
 import { avatarEmotions, avatarStates } from "./frame";
 
 const expression = z.strictObject({
@@ -15,7 +16,16 @@ const state = expression.extend({
 });
 
 const id = z.string().regex(/^[a-z][a-z0-9-]*$/);
-const paint = { fill: id, stroke: id.optional() };
+const paint = {
+  fill: id,
+  stroke: id.optional(),
+  when: z.record(id, id).optional(),
+  // A simplified silhouette replaces fine outlines at small sizes.
+  compact: z.string().min(1).optional(),
+  // Opposite ends of a smile morph use the same path commands.
+  frown: z.string().min(1).optional(),
+  compactFrown: z.string().min(1).optional(),
+};
 const path = z.union([
   z.strictObject({ ...paint, d: z.string().min(1) }),
   z.strictObject({ ...paint, svg: z.string().endsWith(".svg") }),
@@ -28,19 +38,27 @@ export const definitionSchema = z.strictObject({
   name: z.string().trim().min(1),
   canvas: z.number().positive(),
   defaultPalette: id,
-  palettes: z.record(id, z.record(id, z.string().regex(/^#[0-9a-fA-F]{6}$/))),
   motion: z.strictObject({
     expressions: z.partialRecord(z.enum(avatarEmotions), expression).optional(),
     states: z.partialRecord(z.enum(avatarStates), state).optional(),
     transitions: z.strictObject({ ordinary: z.number().positive(), attention: z.number().positive() }).optional(),
   }).optional(),
+  palettes: z.record(id, z.record(id, z.string().regex(hexColor))),
+  contrast: z.array(z.tuple([id, id])).default([]),
+  variants: z.record(id, z.strictObject({
+    default: id,
+    choices: z.array(id).min(1),
+  })).default({}),
+  conflicts: z.array(z.strictObject({
+    when: z.record(id, id),
+    reason: z.string().trim().min(1),
+  })).default([]),
   parts: z.array(z.strictObject({
     id,
     fixed: z.boolean().optional(),
     motion: z.strictObject({
       role: z.enum(["eye", "mouth", "body"]),
       body: z.number().optional(), gaze: z.number().optional(),
-      pixel: z.number().positive().optional(),
     }).optional(),
     pivot: z.tuple([z.number(), z.number()]),
     paths: z.array(path).min(1),

@@ -1,22 +1,29 @@
 import { SVGPathData } from "svg-pathdata";
-import type { AvatarPart } from "./definition";
+import { morphPaths, type AvatarPart } from "./definition";
 import type { MotionMode } from "./frame";
 import type { Pose } from "./motion";
 
-// Interpolate each pixel contour from the authored smile to a level row,
-// then through to a frown. Keep the edges of each individual cell straight.
-function pixelMouth(path: SVGPathElement, d: string, center: number, pixel: number) {
-  const { commands } = new SVGPathData(d).toAbs();
-  let row = 0;
-  const points = commands.flatMap(command => {
-    if (command.type === SVGPathData.MOVE_TO) row = command.y + pixel / 2 - center;
-    return "y" in command ? [{ command, y: command.y, row }] : [];
-  });
-  let previous = 1;
+function expressionPath(path: Element, d: string, frown: string) {
+  const { from, to } = morphPaths(d, frown);
+  const commands = from.map(command => ({ ...command }));
+  let previous: number | undefined;
   return (smile: number) => {
     if (smile === previous) return;
     previous = smile;
-    for (const point of points) point.command.y = point.y + point.row * (smile - 1);
+    const t = (1 - smile) / 2;
+    for (let i = 0; i < commands.length; i++) {
+      const a = from[i], b = to[i], point = commands[i];
+      if ("x" in a && "x" in b && "x" in point) point.x = a.x + (b.x - a.x) * t;
+      if ("y" in a && "y" in b && "y" in point) point.y = a.y + (b.y - a.y) * t;
+      if ("x1" in a && "x1" in b && "x1" in point) {
+        point.x1 = a.x1 + (b.x1 - a.x1) * t;
+        point.y1 = a.y1 + (b.y1 - a.y1) * t;
+      }
+      if ("x2" in a && "x2" in b && "x2" in point) {
+        point.x2 = a.x2 + (b.x2 - a.x2) * t;
+        point.y2 = a.y2 + (b.y2 - a.y2) * t;
+      }
+    }
     path.setAttribute("d", smile === 1 ? d : SVGPathData.encode(commands));
   };
 }
@@ -37,7 +44,8 @@ export function partTransform(part: AvatarPart, pose: Pose, mode: MotionMode, un
     if (role === "eye") sy *= Math.max(0.07, pose.eyes);
     if (role === "mouth") {
       sx *= 1 - 0.52 * pose.jaw;
-      sy *= 1 + 1.15 * pose.jaw;
+      sy *= 1 + 0.45 * pose.jaw;
+      y += 2 * pose.jaw;
     }
   }
   const [cx, cy] = part.pivot;
@@ -49,9 +57,8 @@ export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: n
   const draw = parts.flatMap((part, index) => {
     if (part.fixed || !part.motion) return [];
     const node = svg.children[index];
-    const { role, pixel } = part.motion;
-    const morphs = role === "mouth" && pixel ? part.paths.map(({ d }, i) =>
-      pixelMouth(node.children[i] as SVGPathElement, d, part.pivot[1], pixel)) : [];
+    const morphs = part.paths.flatMap(({ d, frown }, i) =>
+      frown ? [expressionPath(node.children[i], d, frown)] : []);
     return [(pose?: Pose, mode: MotionMode = "full") => {
       if (pose) node.setAttribute("transform", partTransform(part, pose, mode, canvas / 100));
       else node.removeAttribute("transform");

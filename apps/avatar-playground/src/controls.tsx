@@ -1,5 +1,6 @@
-import { createContext, useContext, useMemo, useReducer, type Dispatch, type ReactNode } from "react";
-import { resolveIdentity, type AvatarDefinition, type AvatarIdentity } from "@metheus/avatar";
+import { createContext, useContext, useReducer, type Dispatch, type ReactNode } from "react";
+import type { AvatarDefinition, AvatarIdentity } from "@metheus/avatar";
+import { useAppearance } from "./useAppearance";
 import { catalog } from "@metheus/avatar/catalog";
 
 export const backgrounds = ["Light", "Dark", "Checkerboard"] as const;
@@ -23,13 +24,16 @@ const Context = createContext<{
   update: Dispatch<Partial<Controls>>;
   definition: AvatarDefinition;
   identity: AvatarIdentity;
+  appearance: ReturnType<typeof useAppearance>;
 } | null>(null);
 
 export function ControlsProvider({ children }: { children: ReactNode }) {
   const [controls, update] = useReducer(reducer, defaults);
   const definition = catalog.get(controls.style)!;
-  const identity = useMemo(() => resolveIdentity(definition), [definition]);
-  return <Context.Provider value={{ controls, update, definition, identity }}>{children}</Context.Provider>;
+  const appearance = useAppearance(definition);
+  return <Context.Provider value={{ controls, update, definition, appearance, identity: appearance.identity }}>
+    {children}
+  </Context.Provider>;
 }
 
 export function useControls() {
