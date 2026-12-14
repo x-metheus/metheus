@@ -1,3 +1,4 @@
+import type { AvatarFrame } from "@metheus/avatar";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, EllipsisIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
@@ -261,6 +262,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const bot = bots.data?.find(candidate => candidate.id === selected) ?? bots.data?.[0];
   const botId = bot?.id;
   const feed = bot && conversationFeed(feeds, bot.id);
+  const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
+  const updateAvatar = useCallback((frame: AvatarFrame) => {
+    if (feed) setPresentation({ feed, frame });
+  }, [feed]);
+  const avatar = presentation && presentation.feed === feed ? presentation.frame : undefined;
   const cache = useMemo(() => {
     if (!cacheAvailable || !botId || !feed) return;
     return desktopTimelineCache.forBot({ daemon: baseUrl, bot: botId }, () =>
@@ -346,14 +352,14 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <SidebarProvider className="relative h-full min-h-0 overflow-hidden">
-    <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select}
+    <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatar={avatar}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
     <SidebarInset className="min-w-0 overflow-hidden">
       <header className="flex min-h-16 shrink-0 items-center gap-3 border-b px-4 sm:px-6">
         <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")} />
         {bot ? <>
-          <BotAvatar botId={bot.id} size={32} />
+          <BotAvatar key={bot.id} botId={bot.id} size={32} frame={avatar} />
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold" title={bot.name}>{bot.name}</h1>
           <Button ref={tasksButton} variant="ghost" size="icon" aria-label={translate(locale, "botScreen.drawer")} title={translate(locale, "botScreen.drawer")}
             aria-expanded={tasksOpen} aria-controls={tasksOpen ? "scheduled-tasks" : undefined}
@@ -384,7 +390,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         <div className="min-w-0 flex-1">
         {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
           unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
-          onBotChanged={updateBotProfile} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
+          onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
           <div className="grid h-full place-items-center overflow-auto p-4">
             {bots.isPending ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> {translate(locale, "conversation.nav.loadingBots")}</p>
               : bots.isError ? <ProblemDisplay problem={problemFromError(bots.error)} actions={{ retry: () => void bots.refetch() }} busy={bots.isFetching} />
@@ -431,8 +437,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   </SidebarProvider>;
 }
 
-function AgentBotNav({ bots, selected, select, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests }: {
+function AgentBotNav({ bots, selected, select, avatar, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests }: {
   bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
+  avatar: AvatarFrame | undefined;
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
   settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void;
 }) {
@@ -472,7 +479,7 @@ function AgentBotNav({ bots, selected, select, create, createDisabled, settingsB
                 <SidebarMenuButton className="py-1" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
                   aria-label={label} title={request ? label : undefined} tooltip={label}
                   onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
-                  {request ? <CircleAlertIcon /> : <BotAvatar botId={bot.id} size={avatarSize} />}<span>{bot.name}</span>
+                  {request ? <CircleAlertIcon /> : <BotAvatar botId={bot.id} size={avatarSize} frame={bot.id === selected ? avatar : undefined} />}<span>{bot.name}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>;
             })}</SidebarMenu>
