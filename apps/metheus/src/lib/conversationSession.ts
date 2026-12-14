@@ -1,5 +1,5 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { maxAttachments, type DraftAttachment } from "./agentAttachments.ts";
 import {
   agentDaemon,
@@ -68,11 +68,12 @@ export interface CardControls {
 
 const timelinePageSize = 30;
 
-type ConversationTimelinePart =
+type ConversationTimelinePart = { liveArrival?: true } & (
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
   | { kind: "approval"; approval: BotApproval }
   | { kind: "computer_help"; help: ComputerHelp }
-  | { kind: "credential_request"; request: CredentialRequest };
+  | { kind: "credential_request"; request: CredentialRequest }
+);
 
 type ItemPlacement = { position: bigint; outsidePage?: true };
 type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<WireTimelinePage>;
@@ -174,6 +175,7 @@ export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, r
 
 export function applyConversationFrame(
   feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: WireTimelineItem) => void,
+  activity?: ConversationActivity,
 ): boolean {
   if (frame.id === undefined) {
     if (frame.event === "caught_up") return true;
@@ -216,7 +218,11 @@ export function applyConversationFrame(
       if (clearedError) feed.error = undefined;
       // Updates for an unsettled item outside the page keep it in the pending area.
       // A settled item outside the page will be shown in its place when paged in.
-      if (outsidePage && item.settled && !feed.placements.has(timelineItemId(item))) return clearedError;
+      const id = timelineItemId(item);
+      if (!feed.placements.has(id)) {
+        if (outsidePage && item.settled) return clearedError;
+        if (!outsidePage) activity?.recordArrival(id);
+      }
       placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
       return true;
     }
@@ -404,13 +410,16 @@ function selectUserInput(feed: ConversationFeed, timeline = selectConversationTi
   return { waitingForUser, attention: waitingForUser || timeline.some(needsAnswer) || pending.some(needsAnswer) };
 }
 
-export function selectConversationTimeline(feed: ConversationFeed, area: "page" | "pending" = "page"): ConversationTimelinePart[] {
+export function selectConversationTimeline(
+  feed: ConversationFeed, area: "page" | "pending" = "page", arrivals?: ReadonlySet<string | number>,
+): ConversationTimelinePart[] {
   if (!feed.placements.size) return [];
   const entries: { placement: ItemPlacement; part: ConversationTimelinePart }[] = [];
   function add(key: string | number, part: ConversationTimelinePart, pending: boolean) {
     const placement = feed.placements.get(key);
     if (!placement) return;
     if (area === "page" ? !placement.outsidePage : placement.outsidePage && pending) {
+      if (arrivals?.has(key)) part.liveArrival = true;
       entries.push({ placement, part });
     }
   }
@@ -591,7 +600,7 @@ export function useConversationSession(
       frame => {
         if (signal.aborted || !following) return;
         if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
-        if (applyConversationFrame(feed, frame, recordItem)) {
+        if (applyConversationFrame(feed, frame, recordItem, live)) {
           // Check requests at completion, before a later delivery in the same render can close them.
           const completed = live?.observe(frame);
           if (completed && live?.pose(selectUserInput(feed).attention) === "idle") {
@@ -632,7 +641,9 @@ export function useConversationSession(
     void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal), cache);
   }, [activeTransport, botId, cache, connection, feed]);
 
-  const timeline = selectConversationTimeline(feed);
+  const timeline = selectConversationTimeline(feed, "page", activity?.arrivals);
+  // Keep first deliveries through batched updates, even when work settles immediately.
+  useLayoutEffect(() => { activity?.arrivals.clear(); });
   const pending = selectConversationTimeline(feed, "pending");
   const targetAnchor = target && [...timeline, ...pending].some(part =>
     part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId)

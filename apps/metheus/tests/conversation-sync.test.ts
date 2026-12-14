@@ -883,6 +883,59 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 }
 
+test("only first live Timeline deliveries enter, including batched work and settlement", async () => {
+  await withConversationSession(async open => {
+    const { session, receive } = await open(messageSnapshot([user]), {
+      follow: async (_, _cursor, signal, connected) => {
+        connected();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    const arrivals = () => session().timeline.flatMap(part => part.liveArrival && part.kind === "message" ? [part.message.id] : []);
+    expect(arrivals()).toEqual([]);
+    await receive(messageFrame("22", "2", reply));
+    expect(arrivals()).toEqual([]);
+    await receive({ event: "caught_up", data: null }, messageFrame("23", "1", user), messageFrame("24", "2", reply));
+    expect(arrivals()).toEqual([]);
+    const work = (id: string, status: string) => messageFrame(id, "3", plain, { messageId: plain.id, status });
+    await receive(work("25", "queued"), work("26", "running"));
+    expect(arrivals()).toEqual([plain.id]);
+    await receive(work("26", "running"), work("27", "completed"));
+    expect(arrivals()).toEqual([]);
+    await receive(messageFrame("28", "4", question), messageFrame("29", "5", answer));
+    expect(arrivals()).toEqual([question.id, answer.id]);
+    await receive(itemFrame("30", { ...answeredItem(), position: "4" }));
+    expect(arrivals()).toEqual([]);
+  });
+});
+
+test("pending promotion, earlier history and Bot Card revisions never enter", async () => {
+  const snapshot = messageSnapshot([plain]);
+  snapshot.hasEarlier = true;
+  snapshot.items[0]!.position = "3";
+  const pending = { kind: "message", position: "2", message: question, settled: false } as const;
+  snapshot.unsettled.push(pending);
+  await withConversationSession(async open => {
+    const { session, receive, scrollEarlier } = await open(snapshot, {
+      timelinePage: async () => ({ items: [...messageSnapshot([user]).items, pending], hasEarlier: false }),
+    });
+    expect(session().pending[0]?.liveArrival).toBeUndefined();
+    await receive(itemFrame("22", pending));
+    expect(session().pending[0]?.liveArrival).toBeUndefined();
+    await scrollEarlier();
+    expect(session().pending).toHaveLength(0);
+    expect(session().timeline).toHaveLength(3);
+    expect(session().timeline.some(part => part.liveArrival)).toBe(false);
+    const revision = (revision: number): AgentMessage => ({ ...reply, cards: [{
+      kind: "bot_card", id: "summary", summary: "Totals", catalogVersion: 1, revision, messages: [],
+    }] });
+    await receive(messageFrame("23", "4", revision(1)));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
+    await receive(messageFrame("24", "4", revision(2)));
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+  });
+});
+
 test("the Bot Avatar follows work through an Interim Reply and ignores legacy snapshot text", async () => {
   await withConversationSession(async open => {
     const { receive, session, gestures } = await open({ ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
@@ -915,11 +968,13 @@ test("the Bot Avatar follows work through an Interim Reply and ignores legacy sn
       },
     });
     await receive(approval("26", "2", "pending"));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     await receive(approval("27", "3", "pending"));
     await receive(approval("28", "2", "allowed"));
     expect(session().avatar).toEqual({ pose: "attention" });
     expect(session().waitingForUser).toBe(true);
     await receive(approval("29", "3", "allowed"));
+    expect(session().timeline.some(part => part.liveArrival)).toBe(false);
     expect(session().avatar).toEqual({ pose: "waiting" });
     expect(session().waitingForUser).toBe(false);
     await receive({ id: "30", event: "settled", data: { turnId: "draft" } });
@@ -976,6 +1031,7 @@ test("cancelled computer help settles work without playing done, even in one del
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const help = { id: "verification", reason: { kind: "verification" } } as const;
     await receive(itemFrame("23", { kind: "computer_help", position: "2", settled: false, help: { ...help, status: "pending" } }));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     expect(session().avatar.pose).toBe("attention");
     await receive(
       itemFrame("24", { kind: "computer_help", position: "2", settled: true, help: { ...help, status: "cancelled" } }),
@@ -1148,12 +1204,16 @@ test("changing connection generation or Bot forgets live batches and ignores the
     const first = await open(messageSnapshot([]));
     await first.receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const scope = { ...daemonScope, connectionGeneration: "1" };
-    const next = await open(messageSnapshot([]), { scope });
+    expect(first.session().timeline[0]?.liveArrival).toBe(true);
+    const next = await open(messageSnapshot([user]), { scope });
+    expect(next.session().timeline[0]?.liveArrival).toBeUndefined();
     await first.receive(messageFrame("23", "1", user, { messageId: user.id, status: "running" }));
     expect(next.session().avatar.pose).toBe("idle");
     await next.receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     await next.receive(messageFrame("24", "2", plain, { messageId: plain.id, status: "queued" }));
-    const other = await open({ ...messageSnapshot([]), bot: { ...bot, id: "other" } }, { scope });
+    expect(next.session().timeline.at(-1)?.liveArrival).toBe(true);
+    const other = await open({ ...messageSnapshot([plain]), bot: { ...bot, id: "other" } }, { scope });
+    expect(other.session().timeline[0]?.liveArrival).toBeUndefined();
     await next.receive(messageFrame("25", "2", plain, { messageId: plain.id, status: "completed" }));
     expect(other.session().avatar).toEqual({ pose: "idle" });
     expect(other.gestures).toEqual([]);
@@ -1188,6 +1248,7 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
         if (firstAttempt) {
           firstAttempt = false;
           stale = received;
+          received({ event: "caught_up", data: null });
           await first.promise;
           return;
         }
@@ -1195,6 +1256,8 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
         await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
       },
     });
+    await receive(messageFrame("22", "2", reply));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     await act(async () => first.reject(new DaemonError(200, { code: "shell_daemon_response_invalid" })));
     expect(session().connection).toBe("offline");
     expect(session().connectionProblem).toEqual({ code: "shell_daemon_response_invalid" });
@@ -1204,7 +1267,9 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
     expect(session().connectionProblem).toBeUndefined();
     await act(async () => stale(messageFrame("22", "1", user, { messageId: user.id, status: "completed" })));
     expect(session().avatar.pose).toBe("working");
-    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "completed" }));
+    await receive(messageFrame("22", "2", reply));
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+    await receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     expect(session().avatar.pose).toBe("idle");
     expect(gestures).toEqual([]);
   });
