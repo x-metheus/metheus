@@ -31,6 +31,12 @@ def _conversation(run):
                        {"seq": turn["seq"], "kind": "final", "text": reply}]}, packet
 
 
+def compatible(candidates):
+    baseline = candidates[0]["pins"]
+    return (len({c["trial"]["trial_id"] for c in candidates}) == len(candidates)
+            and all(c["pins"][k] == baseline[k] for c in candidates for k in ("case", "fixture", "script")))
+
+
 def prepare(out, *, example=None, runs=()):
     check_output(out)
     if example and not runs:
@@ -38,8 +44,7 @@ def prepare(out, *, example=None, runs=()):
     elif not example and len(runs) in (1, 2):
         candidates, packets = zip(*(_conversation(run) for run in runs))
         candidates = list(candidates)
-        if (len({c["trial"]["trial_id"] for c in candidates}) != len(candidates)
-                or any(p.pins[k] != packets[0].pins[k] for p in packets for k in ("case", "fixture", "script"))):
+        if not compatible(candidates):
             raise ValueError("expected distinct trials with equivalent context")
         bot = packets[0].script["initial_bot"]
         language = "zh" if packets[0].pins["id"] == "conversation.feeling" else "en"
@@ -63,7 +68,7 @@ def _session(out):
     return session
 
 
-def _form(session, swap):
+def presentation(session, swap):
     order = session["candidates"]
     if swap and len(order) != 2:
         raise ValueError("a swap needs two candidates")
@@ -76,7 +81,7 @@ def _form(session, swap):
 
 
 def form(out, *, swap=False):
-    return _form(_session(out), swap)
+    return presentation(_session(out), swap)
 
 
 def _required(text):
@@ -112,16 +117,15 @@ def _records(out, session):
     return records
 
 
-def _active(records):
+def current(records):
     superseded = {r["override"] for r in records}
     return [r for r in records if r["id"] not in superseded]
 
 
-def submit(out, ballot, *, override=None):
-    check_output(out)
-    session = _session(out)
+def decision(session, ballot):
+    """Validate against the frozen presentation and normalize preference to original order."""
     swap = session["presentations"].index(ballot["presentation"])
-    expected = _form(session, swap)
+    expected = presentation(session, swap)
     _required(ballot["reviewer"])
     _required(ballot["reason"])
     if ballot["preference"] not in (session["choices"] or [None]):
@@ -136,26 +140,37 @@ def submit(out, ballot, *, override=None):
         template.update(sides[label])
     if digest(expected) != digest(ballot):
         raise ValueError("review inputs changed")
-    records = _records(out, session)
-    active = _active(records)
-    if override is not None and (type(override) is not int or override not in {r["id"] for r in active}):
-        raise ValueError("override must identify a current review")
-    if any(r["reviewer"] == fields["reviewer"] and r["swapped"] == swap and r["id"] != override for r in active):
-        raise ValueError("reviewer already rated this presentation")
     preference = fields["preference"]
     if swap:
         preference = {"A better": "B better", "B better": "A better"}.get(preference, preference)
+    return dict(swapped=bool(swap), normalized=preference, sides=sides, **fields)
+
+
+def snapshot(out):
+    session = _session(out)
+    return session, _records(out, session)
+
+
+def submit(out, ballot, *, override=None):
+    check_output(out)
+    session, records = snapshot(out)
+    fields = decision(session, ballot)
+    active = current(records)
+    if override is not None and (type(override) is not int or override not in {r["id"] for r in active}):
+        raise ValueError("override must identify a current review")
+    if any(r["reviewer"] == fields["reviewer"] and r["swapped"] == fields["swapped"] and r["id"] != override
+           for r in active):
+        raise ValueError("reviewer already rated this presentation")
     row = {"version": 1, "id": len(records) + 1, "scorer": "human-v1", "rubric_sha256": digest(session["rubric"]),
            "evidence_sha256": digest(session), "previous": digest(records[-1] if records else session),
-           "swapped": bool(swap), "normalized": preference, "override": override, "sides": sides, **fields}
+           "override": override, **fields}
     save(out / f"record-{row['id']:06}.json", {"record": row, "sha256": digest(row)})
     return row["id"]
 
 
 def report(out):
-    session = _session(out)
-    records = _records(out, session)
-    active = _active(records)
+    session, records = snapshot(out)
+    active = current(records)
     counts = Counter(r["normalized"] for r in active)
     candidates = dict(zip("AB", session["candidates"]))
     ratings = {label: {key: Counter() for key in session["rubric"]["anchors"]} for label in candidates}
