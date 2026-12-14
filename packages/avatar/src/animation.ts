@@ -8,14 +8,15 @@ import { spring } from "./spring";
 const done = [
   [0, 0, 0, 0, 0], [130, 3, -5, -0.17, -0.35], [290, -7, 8, 0.1, -0.3],
   [470, 2, 0, -0.12, -0.15], [590, -1, 0, 0.04, 0], [740, 0, 0, 0, 0],
-];
+] as const;
+const doneDuration = done[done.length - 1]![0];
 
 function gesture(pose: Pose, elapsed: number) {
-  if (elapsed <= 0 || elapsed >= done[done.length - 1][0]) return;
+  if (elapsed <= 0 || elapsed >= doneDuration) return;
   const i = done.findIndex(([at]) => at >= elapsed);
-  const a = done[i - 1], b = done[i];
+  const a = done[i - 1]!, b = done[i]!;
   const t = (elapsed - a[0]) / (b[0] - a[0]);
-  const tween = (key: number) => a[key] + (b[key] - a[key]) * t * t * (3 - 2 * t);
+  const tween = (key: 1 | 2 | 3 | 4) => a[key] + (b[key] - a[key]) * t * t * (3 - 2 * t);
   pose.lift += tween(1);
   pose.lean += tween(2);
   pose.stretch += tween(3);
@@ -49,7 +50,7 @@ export class Animation {
   private readonly offset: number;
   private readonly seen = new Set<string>();
   private action = -Infinity;
-  private pending?: AvatarEvent;
+  private pending: AvatarEvent | undefined;
   private trajectory: (ms: number) => Pose;
 
   constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
@@ -72,7 +73,7 @@ export class Animation {
     this.pending = undefined;
     if (!trigger && same(frame, this.frame)) return;
     if (!trigger && !important(frame.pose) && frame.pose !== "replying" &&
-        frame.pose !== this.frame.pose && at >= this.action + done[done.length - 1][0]) {
+        frame.pose !== this.frame.pose && at >= this.action + doneDuration) {
       this.pending = { frame, at: at + 85 };
     } else {
       this.transition(frame, at, trigger);
@@ -119,13 +120,15 @@ export function replay(definition: AvatarDefinition, seed: string, clock: Avatar
   return () => {
     if (clock.events !== events || clock.time < last) {
       events = clock.events;
-      animation = new Animation(definition, seed, events[0].frame);
+      animation = new Animation(definition, seed, events[0]!.frame);
       index = 1;
     }
     last = clock.time;
-    while (index < events.length && events[index].at <= last) {
-      const { at, frame } = events[index++];
+    while (index < events.length) {
+      const { at, frame } = events[index]!;
+      if (at > last) break;
       animation.update(frame, at);
+      index++;
     }
     return animation.sample(last);
   };

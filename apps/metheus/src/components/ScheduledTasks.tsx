@@ -14,6 +14,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { Locale } from "../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { problemControls, problemFromError, renderProblem } from "../lib/problems.ts";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { BotScreen } from "./BotScreen.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
@@ -52,7 +53,8 @@ export function ScheduledTasks({ scope, botId, close }: {
   return <aside id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
     className="flex w-72 max-w-[52%] shrink-0 flex-col border-l bg-background">
     <div className="flex items-center justify-between gap-2 border-b px-3 py-2 sm:px-4">
-      <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
+      <BotAvatar botId={botId} size={48} />
+      <h2 className="min-w-0 flex-1 wrap-break-word text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
       <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "botScreen.close")} onClick={close}><XIcon /></Button>
     </div>
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3 sm:p-4">

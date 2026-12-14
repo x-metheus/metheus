@@ -43,7 +43,12 @@ export function target(definition: AvatarDefinition, frame: AvatarFrame): Pose {
   const { motion } = definition;
   const { emotion, ...state } = { ...states[frame.pose], ...motion?.states?.[frame.pose] };
   const override = !important(frame.pose) && frame.emotion;
-  const name = override || emotion;
+  const name = override || emotion || states[frame.pose].emotion;
   const face = { ...expressions[name], ...motion?.expressions?.[name] };
-  return override ? { ...rest, ...state, ...face } : { ...rest, ...face, ...state };
+  const changes = override ? { ...state, ...face } : { ...face, ...state };
+  const pose = { ...rest };
+  for (const key of Object.keys(rest) as (keyof Pose)[]) {
+    pose[key] = changes[key] ?? rest[key];
+  }
+  return pose;
 }
