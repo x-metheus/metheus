@@ -189,13 +189,14 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         checks = json.loads(report.read_bytes())["checks"]
         result = checks["eval-offline"]
         self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
-        self.assertEqual(code, int(result["merge_blocked"]))
-        if code:
-            self.assertEqual(result["owner_disposition"], "pending")
-            self.assertTrue(all(row["failed"] for row in result["historical"].values()))
-            self.assertFalse(verify.resume_checks(report, revision, False))
-        else:
-            self.assertTrue(verify.resume_checks(report, revision, False)["eval-offline"]["reused"])
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["merge_blocked"])
+        self.assertIsNone(result["owner_disposition"])
+        self.assertEqual(len(result["historical"]), 2)
+        for row in result["historical"].values():
+            self.assertTrue(row["complete"])
+            self.assertEqual(row["verdicts"], ["pass"])
+        self.assertTrue(verify.resume_checks(report, revision, False)["eval-offline"]["reused"])
         self.assertEqual(result["checks"], 243)
         self.assertEqual((result["planned"], result["observed"]), (36, 36))
         path = Path(result["report"])
@@ -208,7 +209,8 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         # Recompute verification from each modified report, independently of the outer digest.
         path.chmod(0o600)
         original = path.read_bytes()
-        for key, replacement in [("delegation", {}), ("cases", {}), ("checks", 0), ("end_revision", "stale"),
+        for key, replacement in [("delegation", {}), ("cases", {}), ("historical", {}), ("checks", 0),
+                                 ("end_revision", "stale"),
                                  ("covered", 35), ("expected_checks", 242), ("end_dirty", True)]:
             with self.subTest(key=key):
                 path.write_text(json.dumps({**proof, key: replacement}))
@@ -219,7 +221,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertFalse(verify.resume_checks(report, revision, False))
         log.write_bytes(saved_log)
         with patch.dict(os.environ, METHEUS_EVAL_DAEMON=str(log)):
-            self.assertEqual(bool(verify.resume_checks(report, revision, False)), not code)
+            self.assertTrue(verify.resume_checks(report, revision, False))
         with patch.dict(os.environ, METHEUS_EVAL_ISSUE="1234567"):
             self.assertFalse(verify.resume_checks(report, revision, False))
         evidence = Path(result["report"]).parent / "conversation.feeling/events.jsonl"

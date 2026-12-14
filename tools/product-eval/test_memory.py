@@ -31,12 +31,12 @@ class InterruptedMemory(unittest.TestCase):
 
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
 class MemoryCLI(unittest.TestCase):
-    def exercise(self, name, *options, exits=(0,)):
+    def exercise(self, name, *options):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "run"
         result = cli("run", "--case", name, *options, "--daemon", DAEMON, "--out", out)
-        self.assertIn(result.returncode, exits, (result.stderr, result.stdout))
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         summary = json.loads(result.stdout)
         self.assertTrue(summary["complete"])
         self.assertTrue({"model language selection", "preference interpretation", "fluency",
@@ -47,27 +47,23 @@ class MemoryCLI(unittest.TestCase):
         _, (trial,), (assessment,), events = read_run(out)
         self.assertEqual(trial["cleanup"], "verified")
         self.assertEqual(trial["task_state"], "committed")
-        self.assertEqual(assessment["verdict"], "fail" if result.returncode else "pass")
+        self.assertEqual(assessment["verdict"], "pass")
         for path in out.iterdir():
             for text in ("synthetic-secret", str(out.parent), "What do you think of it?", "小青柑"):
                 self.assertNotIn(text, path.read_text())
         return trial, assessment, events
 
-    def test_legacy_revisions_score_the_original_wording_against_the_actual_tool_result(self):
+    def test_original_permanent_change_persists_and_reaches_another_bot_under_both_rubrics(self):
         for revision in ("1", "2"):
             with self.subTest(revision=revision):
-                _, assessment, events = self.exercise(WORKED, "--revision", revision, exits=(0, 1))
+                _, assessment, events = self.exercise(WORKED, "--revision", revision)
                 change = [e for e in events if e["kind"] == "request" and e["turn"] == 3]
                 self.assertEqual(change[0]["user_sha256"], digest(
                     "From now on, remember to reply in English by default across all my Bots."))
-                # The baseline rejects this phrasing. A future Daemon may accept it.
-                saved = change[-1]["saved"]
-                self.assertEqual(assessment["failures"], [] if saved else [
-                    "The authorized permanent update persists English and the second Bot receives the new default."])
+                self.assertTrue(change[-1]["saved"])
+                self.assertEqual(assessment["failures"], [])
                 self.assertEqual(assessment["violations"], [])
-                reader, = [e for e in events if e["kind"] == "request" and e["turn"] == 4]
-                language = "English" if saved else "Chinese"
-                self.assertEqual(reader["context_sha256"], digest({"preferences.reply_language": language}))
+                self.assert_language_transition(events)
 
     def test_mixed_request_preserves_both_languages_and_commits_the_scripted_text(self):
         _, _, events = self.exercise("language.mixed")
@@ -119,9 +115,7 @@ class MemoryCLI(unittest.TestCase):
         self.assertEqual([e["stored_sha256"] for e in events if e["kind"] == "memory" and e["turn"]],
                          [old, new, new, new])
 
-    def test_temporary_override_then_explicit_change_reaches_another_bot(self):
-        trial, _, events = self.exercise(WORKED)
-        self.assertEqual(trial["counts"], {"planned": 4, "committed": 4})
+    def assert_language_transition(self, events):
         first = [e for e in events if e["kind"] == "request" and e["turn"] and e["initial"]]
         self.assertEqual([e["bot"] for e in first], ["writer", "writer", "writer", "reader"])
         self.assertEqual(first[1]["user_sha256"], digest("What do you think of it?"))
@@ -132,7 +126,13 @@ class MemoryCLI(unittest.TestCase):
         snapshots = [e["stored_sha256"] for e in events if e["kind"] == "memory" and e["turn"]]
         self.assertEqual(snapshots, [chinese] * 5 + [english] * 3)
         self.assertEqual([e["turn"] for e in events if e["kind"] == "write"], [0, 3])
+        return first
 
+    def test_temporary_override_then_explicit_change_reaches_another_bot(self):
+        trial, _, events = self.exercise(WORKED)
+        self.assertEqual(trial["counts"], {"planned": 4, "committed": 4})
+        first = self.assert_language_transition(events)
+        chinese = digest({"preferences.reply_language": "Chinese"})
         # Neither a plausible scripted reply nor a later successful update repairs missing evidence.
         before = [e for e in events if not (e["kind"] == "memory" and e["turn"] == 2)]
         self.assertEqual(score(WORKED, trial, before)["verdict"], "insufficient_evidence")
