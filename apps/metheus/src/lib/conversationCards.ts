@@ -27,6 +27,10 @@ function key(cardId: string, groupId?: string, itemKey?: string) {
   return groupId === undefined ? cardId : JSON.stringify([cardId, groupId, itemKey]);
 }
 
+export function isQuestionResponse(response: CardResponse | undefined) {
+  return response !== undefined && !("actionName" in response.botAuthored);
+}
+
 function responseKey({ card, selection }: CardResponse, rule?: Rule) {
   if (!("groupId" in selection)) return key(card.cardId);
   return key(card.cardId, selection.groupId, scope(rule, selection.itemKey));

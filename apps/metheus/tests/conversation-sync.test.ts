@@ -305,6 +305,16 @@ test.each([
   expect(markup).not.toContain("Operator diagnostic");
 });
 
+test("a Bot Question selection is confirmed only on the original card", () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([question, answer]));
+  const markup = conversationMarkup(feed);
+  expect(selectOrderedMessages(feed)).toEqual([question, answer]);
+  expect(selectConversationTimeline(feed)).toHaveLength(1);
+  expect(markup.match(/>Formal</g)).toHaveLength(1);
+  expect(markup).not.toContain('aria-label="User message"');
+});
+
 test("a committed Bot Question can be answered or skipped by the next user input", () => {
   const feed = createConversationFeed();
   applyConversationFrame(feed, messageFrame("21", "6", question));
@@ -325,8 +335,8 @@ test("a committed Bot Question can be answered or skipped by the next user input
   applyConversationFrame(feed, messageFrame("22", "3", answer, { messageId: answer.id, status: "queued" }));
   applyConversationFrame(feed, messageFrame("23", "3", answer, { messageId: answer.id, status: "interrupted" }));
   const answered = conversationMarkup(feed);
-  expect(answered.match(/>Formal</g)).toHaveLength(2);
-  expect(answered.match(/aria-label="User message"/g)).toHaveLength(2);
+  expect(answered.match(/>Formal</g)).toHaveLength(1);
+  expect(answered.match(/aria-label="User message"/g)).toHaveLength(1);
   expect(answered).not.toContain("Casual");
   expect(answered).not.toContain(answer.text);
   expect(answered).toContain(enProblemControls.retry);
@@ -521,9 +531,10 @@ test("tapping a Bot Question submits immediately and retrying a lost acknowledgm
     expect(requests).toHaveLength(2);
     expect(requests[0]).toEqual({ ...selection, requestId: expect.stringMatching(/^[a-f\d-]{36}$/) });
     expect(requests[1]).toEqual(requests[0]);
-    expect(conversationMarkup(feed)).toContain(">Formal<");
+    expect(conversationMarkup(feed).match(/>Formal</g)).toHaveLength(1);
     applyConversationFrame(feed, messageFrame("22", "2", answer));
     expect(selectOrderedMessages(feed)).toEqual([question, answer]);
+    expect(conversationMarkup(feed).match(/>Formal</g)).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
     Object.assign(globalThis, previous);
@@ -689,7 +700,9 @@ test("a Bot Question form validates answers, filters options, and collapses when
     expect(container.textContent).toContain("Print");
     expect(container.textContent).not.toContain("First draft");
     expect(container.textContent).not.toContain("PDF");
-    expect(selectConversationTimeline(feed).filter(item => item.kind === "message")).toHaveLength(1);
+    applyConversationFrame(feed, messageFrame("21", "2", formResponse));
+    expect(selectConversationTimeline(feed)).toHaveLength(1);
+    expect(conversationMarkup(feed).match(/>Release notes</g)).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
     environment.window = originalWindow;

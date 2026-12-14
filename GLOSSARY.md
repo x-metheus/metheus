@@ -161,7 +161,7 @@ A **Bot Card** with at least one open question the **Bot** needs answered to con
 
 **Card Response**
 
-The user's answer to a **Bot Question** or a single decision on a **Bot Card**. The same record supplies feedback on the original item and one user entry in the **Conversation Timeline**. Unsubmitted edits stay on the user's device. Any approval required for a subsequent operation remains separate.
+The user's answer to a **Bot Question** or a single decision on a **Bot Card**. A **Bot Question** shows the answer in place. A **Bot Card** shows the decision on the card and as a user entry in the **Conversation Timeline**. Unsubmitted edits stay on the user's device. Any approval required for a subsequent operation remains separate.
 _Avoid_: card submission, card reply
 
 **Device Notification**
