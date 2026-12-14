@@ -11,7 +11,8 @@ import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
 import renameProject from "../../agent-daemon/tests/fixtures/bot-card-action.json";
 import extension from "../../../crates/daemon-core/src/cards/metheus-v1.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
-import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
+import { MessageScrollerContent, MessageScrollerProvider, MessageScrollerViewport } from "../src/components/ui/message-scroller.tsx";
+import { AgentConversationView, BotQuestionCard, ConversationMessage, ConversationRows } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
@@ -42,6 +43,7 @@ import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
@@ -818,7 +820,7 @@ type OpenConversation = (snapshot: WireConversationSnapshot, options?: SessionOp
   scrollEarlier: () => Promise<void>;
 }>;
 
-async function withConversationSession(run: (open: OpenConversation) => Promise<void>) {
+async function withConversationSession(run: (open: OpenConversation) => Promise<void>, render?: (session: Session) => ReactNode) {
   const browser = new Window();
   const container = browser.document.createElement("div") as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -843,7 +845,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
     current = useConversationSession(botId, feed, { scope, transport, cache, onMissing: unexpected, target, onBotChanged });
     const { avatar } = current;
     useLayoutEffect(() => { if (avatar.cue) gestures.push(avatar.cue.kind); }, [avatar]);
-    return null;
+    return render?.(current) ?? null;
   }
 
   try {
@@ -883,6 +885,277 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 }
 
+type Entrance = {
+  node: HTMLElement; frames: Keyframe[]; timing: KeyframeAnimationOptions; cancelled: boolean; onfinish?: () => void;
+};
+
+async function withConversationRows(run: (open: OpenConversation, effects: Entrance[], viewport: () => HTMLElement) => Promise<void>) {
+  const effects: Entrance[] = [];
+  let viewport!: HTMLElement;
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: "static" } } });
+  client.setQueryData(daemonQueries.vault(daemonScope).queryKey, []);
+  await withConversationSession(async open => {
+    const previousElement = globalThis.HTMLElement;
+    globalThis.HTMLElement = window.HTMLElement;
+    const prototype = window.HTMLElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "animate");
+    Object.defineProperty(prototype, "animate", { configurable: true, value(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+      const effect = { node: this, frames, timing, cancelled: false, cancel() { this.cancelled = true; } };
+      effects.push(effect);
+      return effect;
+    } });
+    try {
+      await run(open, effects, () => viewport);
+    } finally {
+      globalThis.HTMLElement = previousElement;
+      if (original) Object.defineProperty(prototype, "animate", original);
+      else Reflect.deleteProperty(prototype, "animate");
+      await act(async () => setMotion("full"));
+      client.clear();
+    }
+  }, session => inEnglish(createElement(QueryClientProvider, { client }, createElement(MotionProvider, {
+    children: createElement(MessageScrollerProvider, { autoScroll: true }, createElement(MessageScrollerViewport, {
+      ref: node => { if (node) viewport = node; },
+    }, createElement(MessageScrollerContent, {}, createElement(ConversationRows, { session, bot, scope: daemonScope })))),
+  }))));
+}
+
+test("live replies stagger inner content at Full, fade at Reduced and stop at Off", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive } = await open(messageSnapshot([user]));
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("22", "2", { ...question, text: reply.text }));
+    const row = viewport().querySelector('[data-message-id="10"]')!;
+    expect(row.className).toContain("[content-visibility:auto]");
+    expect(effects).toHaveLength(2);
+    expect(effects[0]!.node.textContent).toContain(reply.text);
+    expect(effects[1]!.node.textContent).toContain(card.question.prompt);
+    expect(effects[1]!.timing.delay).toBeGreaterThan(Number(effects[0]!.timing.delay));
+    for (const { node, frames } of effects) {
+      expect(row.contains(node) && row !== node).toBe(true);
+      expect(frames[0]?.opacity).toBe(0);
+      expect(frames[0]?.transform).toContain("translateY");
+    }
+    await act(async () => setMotion("reduced"));
+    expect(effects.every(effect => effect.cancelled)).toBe(true);
+    await receive(messageFrame("23", "3", plain));
+    expect(effects.at(-1)?.frames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    await act(async () => setMotion("off"));
+    expect(effects.at(-1)?.cancelled).toBe(true);
+    await receive(messageFrame("24", "4", reply));
+    await act(async () => setMotion("full"));
+    expect(effects).toHaveLength(3);
+  });
+});
+
+test("Activity Status crossfades phrases, kinds and clears, then hands off to a batched final reply", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive, gestures } = await open(messageSnapshot([]));
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    const turnId = "review";
+    const status = () => viewport().querySelector('[role="status"]');
+    await receive(work("22", "running"));
+    expect(status()?.textContent).toBe("Working…");
+    const text = "Checking the draft";
+    for (const kind of ["reading", "searching"] as const) {
+      effects.length = 0;
+      await receive({ event: "activity_status", data: { turnId, kind, text } });
+      expect(status()?.textContent).toContain(text);
+      expect(effects.map(effect => effect.frames)).toContainEqual([{ opacity: 0 }, { opacity: 1 }]);
+      const exit = effects.find(effect => effect.frames[0]?.opacity === 1);
+      expect(exit?.frames).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+      await act(async () => exit!.onfinish!());
+      expect(status()?.textContent).toBe(text);
+    }
+    await receive({ event: "activity_status", data: { turnId, text: null } });
+    expect(status()?.textContent).toContain("Working…");
+    await receive({ id: "23", event: "committed", data: { turnId, segment: 0 } }, { id: "24", event: "settled", data: { turnId } });
+    expect(status()).not.toBeNull();
+    expect(gestures).toEqual([]);
+    effects.length = 0;
+    await receive(messageFrame("25", "2", reply), work("26", "completed"));
+    expect(status()).toBeNull();
+    expect(viewport().querySelector('[data-message-id="activity-status"]')).toBeNull();
+    const exit = effects.find(effect => effect.frames[0]?.opacity === 1);
+    expect(exit?.node.textContent).toBe("Working…");
+    expect(exit?.node.getAttribute("aria-hidden")).toBe("true");
+    expect(exit?.node.closest('[data-message-id]')?.getAttribute("data-message-id")).toBe("9");
+    expect(effects.some(effect => effect.node.textContent === reply.text)).toBe(true);
+    expect(gestures).toEqual(["done"]);
+    await act(async () => setMotion("off"));
+    expect(viewport().textContent).not.toContain("Working…");
+  });
+});
+
+test("separate Interim Reply and empty completion keep Activity Status tied to work", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive, gestures } = await open(messageSnapshot([user]));
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    await receive(work("22", "running"));
+    await receive(messageFrame("23", "2", reply));
+    expect(effects[0]?.node.textContent).toBe(reply.text);
+    expect(viewport().textContent).toContain("Working…");
+    await receive({ id: "24", event: "committed", data: { background: true } });
+    expect(viewport().textContent).toContain("Working…");
+    expect(gestures).toEqual([]);
+    await receive(work("25", "completed"));
+    expect(viewport().textContent).not.toContain("Working…");
+    expect(effects).toHaveLength(1);
+    expect(gestures).toEqual(["done"]);
+  });
+});
+
+test("unavailable animations leave final content and a failure ends Activity Status immediately", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    Object.defineProperty(window.HTMLElement.prototype, "animate", { configurable: true, value: undefined });
+    const { receive, gestures } = await open(messageSnapshot([]));
+    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+    await receive({ event: "activity_status", data: { turnId: "draft", text: "Reading the draft" } });
+    expect(viewport().textContent).toContain(user.text);
+    expect(viewport().querySelector('[role="status"]')?.textContent).toBe("Reading the draft");
+    await receive(messageFrame("23", "1", user, { messageId: user.id, status: "failed" }));
+    expect(viewport().textContent).not.toContain("Reading the draft");
+    expect(effects).toHaveLength(0);
+    expect(gestures).toEqual([]);
+  });
+});
+
+test("scrolled-away arrivals stay still when returning to the end", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive } = await open(messageSnapshot([user]));
+    const view = viewport();
+    const row = view.querySelector<HTMLElement>('[data-message-id="5"]')!;
+    Object.defineProperty(view, "clientHeight", { value: 200 });
+    row.getBoundingClientRect = () => new window.DOMRect(0, -view.scrollTop, 400, 800);
+    await act(async () => {
+      view.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: -300 }));
+      view.scrollTop = 300;
+      view.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(view.dataset.scrollable).toContain("end");
+    await receive(messageFrame("22", "2", reply));
+    expect(view.scrollTop).toBe(300);
+    await act(async () => {
+      view.scrollTop = 600;
+      view.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(view.dataset.scrollable).not.toContain("end");
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("23", "3", plain));
+    expect(effects).toHaveLength(1);
+    expect(effects[0]?.node.textContent).toBe(plain.text);
+  });
+});
+
+test("a live Credential Request delivered immediately after catch-up enters only once", async () => {
+  await withConversationRows(async (open, effects) => {
+    const credentialRequest: CredentialRequest = {
+      id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
+      label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+    };
+    const item = { kind: "credential_request", position: "1", settled: false, credentialRequest } as const;
+    const { receive } = await open(messageSnapshot([]), {
+      follow: async (_, _cursor, signal, connected, deliver) => {
+        connected();
+        deliver({ event: "caught_up", data: null });
+        deliver(itemFrame("22", item));
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    expect(effects).toHaveLength(1);
+    await receive(itemFrame("23", { ...item, settled: true, credentialRequest: { ...credentialRequest, status: "declined" } }));
+    expect(effects).toHaveLength(1);
+  });
+});
+
+test("following the end survives a live reply, status removal and late measurement", async () => {
+  const original = globalThis.ResizeObserver;
+  let measure!: () => void;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly resize: () => void) {}
+    observe(node: HTMLElement) { if (node.getAttribute("role") === "log") measure = this.resize; }
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  try {
+    await withConversationRows(async (open, _effects, viewport) => {
+      const { receive } = await open(messageSnapshot([user]));
+      const view = viewport();
+      Object.defineProperty(view, "clientHeight", { value: 200 });
+      const resize = async (height: number) => {
+        Object.defineProperty(view, "scrollHeight", { configurable: true, value: height });
+        await act(async () => {
+          measure();
+          await new Promise(resolve => window.requestAnimationFrame(resolve));
+        });
+        expect(view.scrollTop).toBe(height - 200);
+      };
+      await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+      await resize(400);
+      await receive(messageFrame("23", "2", reply));
+      await resize(1200);
+      await receive(messageFrame("24", "1", user, { messageId: user.id, status: "completed" }));
+      await resize(1150);
+      await resize(1600);
+    });
+  } finally {
+    if (original) globalThis.ResizeObserver = original;
+    else Reflect.deleteProperty(globalThis, "ResizeObserver");
+  }
+});
+
+test("only first live Timeline deliveries enter, including batched work and settlement", async () => {
+  await withConversationSession(async open => {
+    const { session, receive } = await open(messageSnapshot([user]), {
+      follow: async (_, _cursor, signal, connected) => {
+        connected();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    const arrivals = () => session().timeline.flatMap(part => part.liveArrival && part.kind === "message" ? [part.message.id] : []);
+    expect(arrivals()).toEqual([]);
+    await receive(messageFrame("22", "2", reply));
+    expect(arrivals()).toEqual([]);
+    await receive({ event: "caught_up", data: null }, messageFrame("23", "1", user), messageFrame("24", "2", reply));
+    expect(arrivals()).toEqual([]);
+    const work = (id: string, status: string) => messageFrame(id, "3", plain, { messageId: plain.id, status });
+    await receive(work("25", "queued"), work("26", "running"));
+    expect(arrivals()).toEqual([plain.id]);
+    await receive(work("26", "running"), work("27", "completed"));
+    expect(arrivals()).toEqual([]);
+    await receive(messageFrame("28", "4", question), messageFrame("29", "5", answer));
+    expect(arrivals()).toEqual([question.id, answer.id]);
+    await receive(itemFrame("30", { ...answeredItem(), position: "4" }));
+    expect(arrivals()).toEqual([]);
+  });
+});
+
+test("pending promotion, earlier history and Bot Card revisions never enter", async () => {
+  const snapshot = messageSnapshot([plain]);
+  snapshot.hasEarlier = true;
+  snapshot.items[0]!.position = "3";
+  const pending = { kind: "message", position: "2", message: question, settled: false } as const;
+  snapshot.unsettled.push(pending);
+  await withConversationSession(async open => {
+    const { session, receive, scrollEarlier } = await open(snapshot, {
+      timelinePage: async () => ({ items: [...messageSnapshot([user]).items, pending], hasEarlier: false }),
+    });
+    expect(session().pending[0]?.liveArrival).toBeUndefined();
+    await receive(itemFrame("22", pending));
+    expect(session().pending[0]?.liveArrival).toBeUndefined();
+    await scrollEarlier();
+    expect(session().pending).toHaveLength(0);
+    expect(session().timeline).toHaveLength(3);
+    expect(session().timeline.some(part => part.liveArrival)).toBe(false);
+    const revision = (revision: number): AgentMessage => ({ ...reply, cards: [{
+      kind: "bot_card", id: "summary", summary: "Totals", catalogVersion: 1, revision, messages: [],
+    }] });
+    await receive(messageFrame("23", "4", revision(1)));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
+    await receive(messageFrame("24", "4", revision(2)));
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+  });
+});
+
 test("the Bot Avatar follows work through an Interim Reply and ignores legacy snapshot text", async () => {
   await withConversationSession(async open => {
     const { receive, session, gestures } = await open({ ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
@@ -915,11 +1188,13 @@ test("the Bot Avatar follows work through an Interim Reply and ignores legacy sn
       },
     });
     await receive(approval("26", "2", "pending"));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     await receive(approval("27", "3", "pending"));
     await receive(approval("28", "2", "allowed"));
     expect(session().avatar).toEqual({ pose: "attention" });
     expect(session().waitingForUser).toBe(true);
     await receive(approval("29", "3", "allowed"));
+    expect(session().timeline.some(part => part.liveArrival)).toBe(false);
     expect(session().avatar).toEqual({ pose: "waiting" });
     expect(session().waitingForUser).toBe(false);
     await receive({ id: "30", event: "settled", data: { turnId: "draft" } });
@@ -976,6 +1251,7 @@ test("cancelled computer help settles work without playing done, even in one del
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const help = { id: "verification", reason: { kind: "verification" } } as const;
     await receive(itemFrame("23", { kind: "computer_help", position: "2", settled: false, help: { ...help, status: "pending" } }));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     expect(session().avatar.pose).toBe("attention");
     await receive(
       itemFrame("24", { kind: "computer_help", position: "2", settled: true, help: { ...help, status: "cancelled" } }),
@@ -1148,12 +1424,16 @@ test("changing connection generation or Bot forgets live batches and ignores the
     const first = await open(messageSnapshot([]));
     await first.receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const scope = { ...daemonScope, connectionGeneration: "1" };
-    const next = await open(messageSnapshot([]), { scope });
+    expect(first.session().timeline[0]?.liveArrival).toBe(true);
+    const next = await open(messageSnapshot([user]), { scope });
+    expect(next.session().timeline[0]?.liveArrival).toBeUndefined();
     await first.receive(messageFrame("23", "1", user, { messageId: user.id, status: "running" }));
     expect(next.session().avatar.pose).toBe("idle");
     await next.receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     await next.receive(messageFrame("24", "2", plain, { messageId: plain.id, status: "queued" }));
-    const other = await open({ ...messageSnapshot([]), bot: { ...bot, id: "other" } }, { scope });
+    expect(next.session().timeline.at(-1)?.liveArrival).toBe(true);
+    const other = await open({ ...messageSnapshot([plain]), bot: { ...bot, id: "other" } }, { scope });
+    expect(other.session().timeline[0]?.liveArrival).toBeUndefined();
     await next.receive(messageFrame("25", "2", plain, { messageId: plain.id, status: "completed" }));
     expect(other.session().avatar).toEqual({ pose: "idle" });
     expect(other.gestures).toEqual([]);
@@ -1188,6 +1468,7 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
         if (firstAttempt) {
           firstAttempt = false;
           stale = received;
+          received({ event: "caught_up", data: null });
           await first.promise;
           return;
         }
@@ -1195,6 +1476,8 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
         await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
       },
     });
+    await receive(messageFrame("22", "2", reply));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     await act(async () => first.reject(new DaemonError(200, { code: "shell_daemon_response_invalid" })));
     expect(session().connection).toBe("offline");
     expect(session().connectionProblem).toEqual({ code: "shell_daemon_response_invalid" });
@@ -1204,7 +1487,9 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
     expect(session().connectionProblem).toBeUndefined();
     await act(async () => stale(messageFrame("22", "1", user, { messageId: user.id, status: "completed" })));
     expect(session().avatar.pose).toBe("working");
-    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "completed" }));
+    await receive(messageFrame("22", "2", reply));
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+    await receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     expect(session().avatar.pose).toBe("idle");
     expect(gestures).toEqual([]);
   });

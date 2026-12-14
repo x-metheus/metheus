@@ -14,6 +14,8 @@ function failed(work: AgentWork) {
 export class ConversationActivity {
   private readonly pending = new Set<number>();
   private caughtUp = false;
+  // Only the first placements awaiting this stream's next React commit.
+  readonly arrivals = new Set<string | number>();
   private eligible = false;
   private supersededError: ConversationFeed["error"];
   private failed: boolean;
@@ -27,6 +29,10 @@ export class ConversationActivity {
       if (!latest || item.messageId > latest.messageId) latest = item;
     }
     this.failed = !!latest && failed(latest);
+  }
+
+  recordArrival(id: string | number) {
+    if (this.caughtUp) this.arrivals.add(id);
   }
 
   observe(frame: ConversationFrame): string | undefined {
