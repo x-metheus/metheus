@@ -1,5 +1,5 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, CircleAlertIcon, EllipsisIcon, MonitorIcon, PencilIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -368,7 +368,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <SidebarProvider className="conversation-theme relative h-full min-h-0 overflow-hidden bg-background text-foreground">
+  return <SidebarProvider style={{ "--sidebar-width-icon": collapsedSidebarWidth } as CSSProperties}
+    className="conversation-theme relative h-full min-h-0 overflow-hidden bg-background text-foreground">
     <AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />
@@ -454,6 +455,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   </SidebarProvider>;
 }
 
+// 88px icon rail with 56px rounded tiles and 48px avatars (full detail above the 24px compact threshold).
+const collapsedSidebarWidth = "5.5rem";
+const expandedSidebarAvatarSize = 52;
+const collapsedSidebarAvatarSize = 48;
+
 function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests }: {
   bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
   avatarFrame: AvatarFrame | undefined;
@@ -462,8 +468,8 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
 }) {
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
-  // 52px fills ~80% of a 64px row, the avatar-led proportion of chat-list sidebars; the icon rail keeps 16px.
-  const avatarSize = isMobile || state === "expanded" ? 52 : 16;
+  const collapsed = !isMobile && state === "collapsed";
+  const avatarSize = collapsed ? collapsedSidebarAvatarSize : expandedSidebarAvatarSize;
   const newBot = translate(locale, "conversation.nav.newBot");
   const title = translate(locale, "conversation.nav.title");
   function navigate(action: () => void) {
@@ -472,35 +478,39 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
   }
   return <Sidebar collapsible="icon" className="absolute h-full border-sidebar-border" mobileTitle={translate(locale, "conversation.nav.sidebar")}
     mobileDescription={translate(locale, "conversation.nav.sidebarDescription")}>
-    <SidebarHeader>
-      <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:p-0">
-        <MetheusLogo className="size-8" />
+    <SidebarHeader className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-4 group-data-[collapsible=icon]:pb-2">
+      <div className="flex min-w-0 items-center gap-2 p-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0">
+        <div className="flex shrink-0 items-center justify-center group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl group-data-[collapsible=icon]:bg-muted">
+          <MetheusLogo className="size-8 group-data-[collapsible=icon]:size-9" />
+        </div>
         <p className="min-w-0 flex-1 truncate text-sm font-semibold group-data-[collapsible=icon]:hidden">Metheus</p>
-        <Tooltip>
+        {!collapsed && <Tooltip>
           <TooltipTrigger render={<Button variant="outline" size="icon" aria-label={newBot} disabled={createDisabled}
             onClick={() => navigate(create)} />}>
             <PlusIcon />
           </TooltipTrigger>
           <TooltipContent side="right" hidden={isMobile}>{newBot}</TooltipContent>
-        </Tooltip>
+        </Tooltip>}
       </div>
     </SidebarHeader>
     <SidebarContent>
-      <SidebarGroup>
+      <SidebarGroup className="group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-1">
         <SidebarGroupLabel>{title}</SidebarGroupLabel>
         <SidebarGroupContent>
           <nav aria-label={title}>
-            <SidebarMenu>{bots.map(bot => {
+            <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1.5">{bots.map(bot => {
               const request = credentialRequests.get(bot.id);
               const label = request ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
               return <SidebarMenuItem key={bot.id}>
-                <SidebarMenuButton className="h-16 gap-3 pl-2.5 text-[15px] data-active:bg-secondary data-active:hover:bg-secondary" render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
+                <SidebarMenuButton
+                  className="h-16 gap-3 pl-2.5 text-[15px] data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl"
+                  render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
                   aria-label={label} title={request ? label : undefined} tooltip={label}
                   onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
                   {request
                     ? <span className="flex shrink-0 items-center justify-center" style={{ width: avatarSize, height: avatarSize }}><CircleAlertIcon /></span>
                     : <BotAvatar botId={bot.id} avatar={bot.avatar} size={avatarSize}
-                    frame={bot.id === selected ? avatarFrame : undefined} />}<span>{bot.name}</span>
+                    frame={bot.id === selected ? avatarFrame : undefined} />}<span className="group-data-[collapsible=icon]:hidden">{bot.name}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>;
             })}</SidebarMenu>
@@ -508,13 +518,23 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
         </SidebarGroupContent>
       </SidebarGroup>
     </SidebarContent>
-    <SidebarFooter>
-      <SidebarMenu><SidebarMenuItem>
-        <SidebarMenuButton ref={settingsButton} type="button" isActive={settingsOpen} aria-haspopup="dialog" aria-expanded={settingsOpen}
-          aria-label="Settings" tooltip="Settings" onClick={() => navigate(showSettings)}>
-          <SettingsIcon /><span>Settings</span>
-        </SidebarMenuButton>
-      </SidebarMenuItem></SidebarMenu>
+    <SidebarFooter className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-2 group-data-[collapsible=icon]:pb-3">
+      <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1">
+        {collapsed && <SidebarMenuItem>
+          <SidebarMenuButton type="button" className="group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:[&_svg]:size-5"
+            aria-label={newBot} tooltip={newBot} disabled={createDisabled} onClick={() => navigate(create)}>
+            <PlusIcon />
+          </SidebarMenuButton>
+        </SidebarMenuItem>}
+        <SidebarMenuItem>
+          <SidebarMenuButton ref={settingsButton} type="button"
+            className="group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:[&_svg]:size-5"
+            isActive={settingsOpen} aria-haspopup="dialog" aria-expanded={settingsOpen}
+            aria-label="Settings" tooltip="Settings" onClick={() => navigate(showSettings)}>
+            <SettingsIcon /><span className="group-data-[collapsible=icon]:hidden">Settings</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      </SidebarMenu>
     </SidebarFooter>
   </Sidebar>;
 }

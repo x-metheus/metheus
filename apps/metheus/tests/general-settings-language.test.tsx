@@ -900,14 +900,21 @@ test("the workspace keeps the same Bot Avatar in the sidebar, header and Schedul
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
     expect(avatarColors(header, 32)).toEqual(colors);
     expect(avatarColors(drawer, 48)).toEqual(colors);
+    const wrapper = browser.document.querySelector<BrowserElement>('[data-slot="sidebar-wrapper"]')!;
+    expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("5.5rem");
+    expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
+    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="New Bot"]')).toBeNull();
     const sidebar = browser.document.querySelector<BrowserButton>('button[aria-label="Toggle Sidebar"]')!;
     await act(async () => sidebar.click());
-    expect(avatarColors(selected, 16)).toEqual(colors);
+    expect(avatarColors(selected, 48)).toEqual(colors);
+    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
+    expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
     await act(async () => (toggle as BrowserElement).click());
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
     await start(["en"]);
     const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
     expect(avatarColors(restored, 52)).toEqual(colors);
+    expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 
