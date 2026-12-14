@@ -44,7 +44,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   }
 
   const observer = new IntersectionObserver(entries => {
-    inView = entries[entries.length - 1].isIntersecting;
+    inView = entries.at(-1)?.isIntersecting;
     refresh();
   });
   observer.observe(svg);

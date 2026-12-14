@@ -13,13 +13,13 @@ export class AvatarClock {
   private running = false;
   private rate = 1;
   private viewers = 0;
-  private stop?: () => void;
+  private stop: (() => void) | undefined;
   private recording: readonly AvatarEvent[];
   private readonly listeners = new Set<() => void>();
 
   constructor(events: readonly AvatarEvent[], readonly duration: number) {
     if (!Number.isFinite(duration) || duration <= 0 || events[0]?.at !== 0 ||
-        events.some(({ at }, i) => !Number.isFinite(at) || at > duration || (i > 0 && at <= events[i - 1].at))) {
+        events.some(({ at }, i) => !Number.isFinite(at) || at > duration || (i > 0 && at <= events[i - 1]!.at))) {
       throw new RangeError("Provide ordered events from zero through the recording duration");
     }
     this.recording = events;
@@ -36,8 +36,8 @@ export class AvatarClock {
   }
   get frame() {
     let i = this.events.length - 1;
-    while (i > 0 && this.events[i].at > this.time) i--;
-    return this.events[i].frame;
+    while (i > 0 && this.events[i]!.at > this.time) i--;
+    return this.events[i]!.frame;
   }
 
   play() {

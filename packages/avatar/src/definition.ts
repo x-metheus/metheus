@@ -97,7 +97,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
 export function morphPaths(start: string, end: string) {
   const normalize = (path: string) => new SVGPathData(path).toAbs().normalizeHVZ().normalizeST().qtToC().aToC().commands;
   const from = normalize(start), to = normalize(end);
-  if (from.length !== to.length || from.some((command, i) => command.type !== to[i].type)) {
+  if (from.length !== to.length || from.some((command, i) => command.type !== to[i]?.type)) {
     throw new Error("Expression paths need matching commands");
   }
   return { from, to };
