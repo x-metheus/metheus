@@ -5,7 +5,9 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLTextAreaElement } from "happy-dom";
 import { act } from "react";
 import type { AgentBot, AgentSettings, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
+import type { CredentialRequest } from "../../src/lib/credentialRequests.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
+import { avatarColors } from "./bot-avatar.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
 const emptySettings: AgentSettings = { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true };
@@ -44,8 +46,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
+  const avatars = scenario === "bot-avatars";
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
-    : providerRemoval || loginAutostartRetry || scenario === "bot-double-submit" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+    : providerRemoval || loginAutostartRetry || avatars || scenario === "bot-double-submit" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
@@ -53,8 +56,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const writeResponse = Promise.withResolvers<void>();
   let botCreates = 0;
   const discoveries: unknown[] = [];
-  const bots = scenario === "skip" ? [otherBot, notifiedBot] : (providerRemoval || scenario === "provider-refetch-error") ? [otherBot] : [];
-  let conversationStream: Channel<StreamFrame> | undefined;
+  const bots = scenario === "skip" || avatars ? [otherBot, notifiedBot] : (providerRemoval || scenario === "provider-refetch-error") ? [otherBot] : [];
+  const request = {
+    id: "capture", bot: notifiedBot.id, status: "pending", kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+  } satisfies CredentialRequest;
+  const streams = new Map<string, Channel<StreamFrame>>();
   let pollSettings: (() => void) | undefined;
   if (scenario === "provider-removal-poll") {
     const { timeoutManager } = await import("@tanstack/react-query");
@@ -131,10 +138,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           return reply(created);
         }
         if (path === "/bots") return reply(bots);
-        if (path === "/credential-requests" || path.endsWith("/credential-requests")) return reply([]);
+        if (path.endsWith("/credential-requests") || path.endsWith("/credential-requests?status=pending")) return reply([]);
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot) return reply({
-          bot, cursor: "0", hasEarlier: false, items: [], unsettled: [], work: [], provisional: [],
+          bot, cursor: "0", hasEarlier: false, items: avatars && bot.id === request.bot ? [
+            { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
+          ] : [], unsettled: [], work: [], provisional: [],
           activityStatus: null, nativeDesktopConsentPending: false,
         } satisfies ConversationSnapshot);
         throw new Error(`Unexpected daemon request ${method} ${path}`);
@@ -142,7 +151,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       case "stream_daemon_events": {
         const { connectionGeneration } = args.handle as CancellationHandle;
         assert.equal(connectionGeneration, current.connectionGeneration);
-        if ((args.request as { path: string }).path === `/bots/${otherBot.id}/events`) conversationStream = args.frames as Channel<StreamFrame>;
+        streams.set((args.request as { path: string }).path, args.frames as Channel<StreamFrame>);
         (args.frames as Channel<StreamFrame>).onmessage({ connectionGeneration, sequence: 0, payload: { kind: "connected" } });
         return new Promise<JsonResponse>(() => {});
       }
@@ -188,6 +197,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     await until(() => step() === "Connect to an Agent Daemon", "Step 1 after disconnect");
   };
 
+  async function checkCreatedBot() {
+    const selected = await element('nav [aria-current="page"][aria-label="First Bot"]');
+    assert.equal(selected.textContent, "First Bot");
+    assert.deepEqual(avatarColors(selected, 24), avatarColors(await element('header:has(h1[title="First Bot"])'), 32));
+  }
+
   async function submitTwice(input: string) {
     const form = (await element(input)).closest("form");
     assert.ok(form);
@@ -209,6 +224,40 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await element(`${newBot}:not([disabled])`);
       break;
     }
+    case "bot-avatars": {
+      const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
+      const other = await element('nav button[aria-label="Notification Bot"]:not([aria-current])');
+      const colors = avatarColors(selected, 24);
+      const otherColors = avatarColors(other, 24);
+      const face = selected.querySelector("svg")!.innerHTML;
+      assert.notEqual(face, other.querySelector("svg")!.innerHTML);
+      const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+        kind: "event", id: "1", event: "bot", data: JSON.stringify({ ...otherBot, name: "Renamed Bot" }),
+      } }));
+      const header = await element('header:has(h1[title="Renamed Bot"])');
+      assert.deepEqual(avatarColors(header, 32), colors);
+      const renamed = await element('nav [aria-current="page"][aria-label="Renamed Bot"]');
+      assert.equal(renamed.querySelector("svg")!.innerHTML, face);
+
+      const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
+      await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+        kind: "event", id: null, event: "caught_up", data: "",
+      } }));
+      await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 2, payload: {
+        kind: "event", id: null, event: "credential_request", data: JSON.stringify(request),
+      } }));
+      const label = "Notification Bot · Credential requested";
+      const alert = await element(`nav button[aria-label="${label}"]`);
+      assert.equal(alert.querySelectorAll("svg").length, 1);
+      assert.equal(alert.querySelector("[data-part]"), null);
+      assert.equal(streams.has("/bots/notified/events"), false);
+      await click(label);
+      await element('nav [aria-current="page"][aria-label="Notification Bot · Credential requested"]');
+      assert.deepEqual(avatarColors(header, 32), otherColors);
+      await until(() => browser.document.activeElement?.id === "credential-request-capture", "focused credential request");
+      break;
+    }
     case "bot-double-submit": {
       const create = await element(`${newBot}:not([disabled])`) as HTMLButtonElement;
       await act(async () => create.click());
@@ -216,7 +265,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await submitTwice("#bot-name");
       assert.equal(botCreates, 1, "number of POST /bots requests");
       await act(async () => writeResponse.resolve());
-      await until(() => root.querySelector('nav [aria-current="page"]')?.textContent === "First Bot", "newly created Bot");
+      await checkCreatedBot();
       break;
     }
     case "save": {
@@ -234,7 +283,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => (create as HTMLButtonElement).click());
       await fill("#bot-name", "First Bot");
       await click("Create Bot");
-      await until(() => root.querySelector('nav [aria-current="page"]')?.textContent === "First Bot", "newly created Bot");
+      await checkCreatedBot();
       assert.equal(step(), undefined);
       assert.deepEqual(saved, [{ provider: "openai", model: "fixture-model", apiKey: "fixture-key" }]);
       break;
@@ -358,8 +407,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         await act(async () => pollSettings!());
       }
       if (scenario === "provider-removal-event") {
+        const conversationStream = streams.get(`/bots/${otherBot.id}/events`);
         assert.ok(conversationStream);
-        await act(async () => conversationStream!.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+        await act(async () => conversationStream.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
           kind: "event", id: "1", event: "item", data: JSON.stringify({ kind: "message", position: "1", settled: false,
             message: { id: 1, role: "user", text: "Queued" }, work: { messageId: 1, status: "queued", reason: "provider_unconfigured" },
           }),

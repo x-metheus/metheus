@@ -24,7 +24,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   const small = detail === "compact" || (detail === "auto" && size <= 24);
   const { canvas } = definition;
   const { variants } = identity;
-  const colors = definition.fixedColors ? definition.palettes[definition.defaultPalette] : identity.colors;
+  const colors = definition.fixedColors ? definition.palettes[identity.palette]! : identity.colors;
   const artwork = [small, ...Object.keys(definition.variants).map(axis => variants[axis])].join("/");
   const parts = definition.parts.map(part => ({
     ...part,

@@ -52,8 +52,8 @@ test("mouth variants keep their distinct silhouettes while changing expression a
     });
     for (const group of results) expect(new Set(group).size).toBe(3);
     for (let i = 0; i < 3; i++) {
-      expect(results[0][i]).not.toEqual(results[1][i]);
-      expect(results[2][i]).not.toEqual(results[3][i]);
+      expect(results[0]![i]).not.toEqual(results[1]![i]);
+      expect(results[2]![i]).not.toEqual(results[3]![i]);
     }
   });
 }, 15000);

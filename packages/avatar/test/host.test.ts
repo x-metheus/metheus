@@ -13,7 +13,8 @@ test("a minimal React host can mount, resize, unmount and remount Pixelbot offli
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d")!;
       ctx.drawImage(image, 0, 0);
-      return [[0, 0], [48, 16], [28, 36], [68, 36], [44, 68]].map(([x, y]) =>
+      const points = [[0, 0], [48, 16], [28, 36], [68, 36], [44, 68]] as const;
+      return points.map(([x, y]) =>
         Array.from(ctx.getImageData(x, y, 1, 1).data));
     });
     const mint = [134, 239, 172, 255];

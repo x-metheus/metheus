@@ -21,7 +21,7 @@ function startIndex(key: string, count: number) {
 function resolveVariants(definition: AvatarDefinition, seed: string, explicit: AvatarIdentity["variants"] = {}) {
   const variants = { ...explicit };
   for (const [axis, value] of Object.entries(explicit)) {
-    if (!Object.hasOwn(definition.variants, axis) || !definition.variants[axis].choices.includes(value)) {
+    if (!Object.hasOwn(definition.variants, axis) || !definition.variants[axis]?.choices.includes(value)) {
       throw new DefinitionError([`Unknown ${axis} choice ${value}`]);
     }
   }
@@ -35,12 +35,13 @@ function resolveVariants(definition: AvatarDefinition, seed: string, explicit: A
         return false;
       }
     }
-    if (index === pending.length) return true;
-    const [axis, spec] = pending[index];
+    const next = pending[index];
+    if (!next) return true;
+    const [axis, spec] = next;
     const count = spec.choices.length;
     const first = seed ? startIndex(`${definition.id}:${axis}:${seed}`, count) : spec.choices.indexOf(spec.default);
     for (let offset = 0; offset < count; offset++) {
-      variants[axis] = spec.choices[(first + offset) % count];
+      variants[axis] = spec.choices[(first + offset) % count]!;
       if (complete(index + 1)) return true;
     }
     delete variants[axis];
@@ -53,15 +54,15 @@ function resolveVariants(definition: AvatarDefinition, seed: string, explicit: A
 export function resolveIdentity(definition: AvatarDefinition, choices: Partial<AvatarIdentity> = {}): AvatarIdentity {
   const seed = choices.seed ?? "";
   const palettes = Object.keys(definition.palettes);
-  const palette = choices.palette ?? (seed
-    ? palettes[startIndex(`${definition.id}:palette:${seed}`, palettes.length)] : definition.defaultPalette);
+  const seededPalette = seed ? palettes[startIndex(`${definition.id}:palette:${seed}`, palettes.length)] : undefined;
+  const palette = choices.palette ?? seededPalette ?? definition.defaultPalette;
   if (!Object.hasOwn(definition.palettes, palette)) throw new DefinitionError([`Unknown palette ${palette}`]);
   const variants = resolveVariants(definition, seed, choices.variants);
   const colors = { ...definition.palettes[palette] };
   if (choices.colors) {
     for (const [name, color] of Object.entries(choices.colors)) {
       if (!Object.hasOwn(colors, name) || !hexColor.test(color)) throw new DefinitionError([`Invalid ${name} color ${color}`]);
-      if (definition.fixedColors && color.toLowerCase() !== colors[name].toLowerCase()) {
+      if (definition.fixedColors && color.toLowerCase() !== colors[name]?.toLowerCase()) {
         throw new DefinitionError([`The ${name} color is fixed`]);
       }
       colors[name] = color;

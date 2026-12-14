@@ -19,7 +19,7 @@ function smooth(t: number) {
 }
 
 function gesture(pose: Pose, elapsed: number, steps: Gesture) {
-  if (elapsed <= 0 || elapsed >= steps[steps.length - 1]![0]) return;
+  if (elapsed <= 0 || elapsed >= steps.at(-1)![0]) return;
   const i = steps.findIndex(([at]) => at >= elapsed);
   const a = steps[i - 1]!, b = steps[i]!;
   const t = smooth((elapsed - a[0]) / (b[0] - a[0]));
@@ -64,7 +64,7 @@ export class Animation {
   private readonly steps: Gesture;
   private readonly seen = new Set<string>();
   private action = -Infinity;
-  private pending?: AvatarEvent;
+  private pending: AvatarEvent | undefined;
   private trajectory: (ms: number) => Pose;
 
   constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
@@ -88,7 +88,7 @@ export class Animation {
     this.pending = undefined;
     if (!trigger && same(frame, this.frame)) return;
     if (!trigger && !important(frame.pose) && frame.pose !== "replying" &&
-        frame.pose !== this.frame.pose && at >= this.action + this.steps[this.steps.length - 1]![0]) {
+        frame.pose !== this.frame.pose && at >= this.action + this.steps.at(-1)![0]) {
       this.pending = { frame, at: at + 85 };
     } else {
       this.transition(frame, at, trigger);
@@ -118,6 +118,7 @@ export class Animation {
     const position = from(at), left = from(at - 0.1), right = from(at + 0.1);
     // Keep the incoming angular velocity, but settle toward the nearest upright orientation.
     position.turn -= 360 * Math.round(position.turn / 360);
+    right.turn -= 360 * Math.round((right.turn - left.turn) / 360);
     if (interrupt) this.action = trigger ? at : -Infinity;
     this.frame = frame;
     const keys = Object.keys(next) as (keyof Pose)[];
@@ -152,13 +153,15 @@ export function replay(definition: AvatarDefinition, seed: string, clock: Avatar
   return () => {
     if (clock.events !== events || clock.time < last) {
       events = clock.events;
-      animation = new Animation(definition, seed, events[0].frame);
+      animation = new Animation(definition, seed, events[0]!.frame);
       index = 1;
     }
     last = clock.time;
-    while (index < events.length && events[index].at <= last) {
-      const { at, frame } = events[index++];
+    while (index < events.length) {
+      const { at, frame } = events[index]!;
+      if (at > last) break;
       animation.update(frame, at);
+      index++;
     }
     return animation.sample(last);
   };
