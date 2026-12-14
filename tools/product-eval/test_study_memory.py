@@ -145,6 +145,20 @@ class MemoryStudy(unittest.TestCase):
         self.assertNotIn("unknown", controls["unknown"]["facts"])
         self.assertEqual(study_report.read(self.out)["source_summary"]["rows"], summary["rows"])
 
+        # The observer and reflector use product labels distinct from their billing roles.
+        for name in ("study.json", "summary.json"):
+            (self.out / name).unlink()
+        report = self.out / row["trial_id"] / "report.json"
+        report.chmod(0o600)
+        report.write_bytes(b'{"trials":')
+        recovered = study.recover(self.out)
+        self.assertFalse(recovered["complete"])
+        self.assertEqual(recovered["missing_attempt_evidence"], [])
+        self.assertEqual(recovered["settled_nanos"], summary["settled_nanos"])
+        sample, = study_report.read(self.out)["samples"].values()
+        self.assertEqual(sample["events"], events)
+        self.assertIsNone(sample["assessment"])
+
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_paired_batch_treatment_uses_the_actual_switch_and_both_metered_workers(self):
         profile = study_memory.example_profile()

@@ -174,8 +174,9 @@ def _partial_events(key, stream, attempts):
             continue
         name = event.get("attempt_id")
         hold = attempts.get(name) if isinstance(name, str) else None
-        if not hold or hold["trial_id"] != key or event.get("role", hold["role"]) != hold["role"]:
+        if not hold or hold["trial_id"] != key:
             return stream[:index]
+        # Only the receipt must use the billing role. Memory observations use product roles.
         if event["kind"] != "attempt":
             continue
         if (name in recorded or event.get("status") != hold["status"] or event.get("role") != hold["role"]
