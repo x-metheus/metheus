@@ -7,7 +7,7 @@ import type { AvatarClock } from "./clock";
 import type { ClipCue } from "./clip";
 import type { AvatarFrame, MotionMode } from "./frame";
 import { resolveIdentity, type AvatarIdentity } from "./identity";
-import type { AvatarInteraction } from "./interaction";
+import { hasInteraction, type AvatarInteraction } from "./interaction";
 
 export interface AvatarProps {
   definition: AvatarDefinition;
@@ -19,6 +19,7 @@ export interface AvatarProps {
   clock?: AvatarClock;
   behaviorSeed?: string;
   behavior?: AvatarBehavior;
+  /** Without a frame or clock, react to the pointer without starting an animation loop. */
   interaction?: AvatarInteraction;
   mode?: MotionMode;
   /** Omit when the host sizes the SVG with CSS. */
@@ -46,7 +47,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   const initial = parts.some(part => part.parent || part.initial) ? createLayout(parts, canvas)() : [];
   const svg = useRef<SVGSVGElement>(null);
   const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
-  const active = frame || clock ? "activity" : clip ? "clip" : undefined;
+  const active = frame || clock ? "activity" : clip ? "clip" : hasInteraction(interaction) ? "pointer" : undefined;
   useLayoutEffect(() => {
     if (!active) return;
     const mounted = mountAvatar(svg.current!, definition, clock);

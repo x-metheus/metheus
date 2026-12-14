@@ -8,6 +8,10 @@ export interface AvatarInteraction {
   press?: boolean;
 }
 
+export function hasInteraction(options: AvatarInteraction | undefined): options is AvatarInteraction {
+  return !!(options?.trackPointer || options?.hover || options?.press);
+}
+
 const events = ["pointerenter", "pointermove", "pointerdown", "pointerup", "pointerleave", "pointercancel"] as const;
 const clamp = (value: number) => Math.max(-1, Math.min(1, value));
 
@@ -29,9 +33,9 @@ export function bindPointer(svg: SVGSVGElement, options: AvatarInteraction, redr
     apply(pose: Pose, state: AvatarState, amplitude: number) {
       if (important(state)) {
         inside = pressed = false;
-        return;
+        return false;
       }
-      if (!inside) return;
+      if (!inside) return false;
       if (options.trackPointer) {
         // Aim at the pointer instead of adding its displacement to an ongoing scan.
         pose.gazeX = 3.5 * x * amplitude;
@@ -44,6 +48,7 @@ export function bindPointer(svg: SVGSVGElement, options: AvatarInteraction, redr
         pose.lift -= 1.2 * amplitude;
         pose.scale *= 1 + 0.03 * amplitude;
       }
+      return true;
     },
     dispose() {
       for (const type of events) svg.removeEventListener(type, handle);

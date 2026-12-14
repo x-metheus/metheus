@@ -9,7 +9,7 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { catalogs, translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { useBotAvatarMotion } from "./BotAvatar.tsx";
+import { botAvatarInteraction, useBotAvatarMotion } from "./BotAvatar.tsx";
 
 const generatedStyles = Array.from(styles.values());
 
@@ -85,7 +85,8 @@ export const BotAvatarPicker = memo(function BotAvatarPicker({ draft, onChange, 
     <div className="flex items-center gap-3 @min-[21rem]/field-group:gap-4">
       <div className="flex shrink-0 flex-col items-center gap-2">
         <div className="rounded-2xl bg-muted p-2" role="img" aria-label={translate(locale, "avatar.preview", { style: styleLabel(draft.style) })}>
-          <Avatar definition={definition} identity={draft} size={96} frame={{ pose: "idle" }} mode={motion} />
+          <Avatar definition={definition} identity={draft} size={96} frame={{ pose: "idle" }} mode={motion}
+            interaction={botAvatarInteraction} />
         </div>
         <Button type="button" variant="outline" size="sm" disabled={disabled} aria-label={translate(locale, "avatar.reroll")} onClick={() => {
           previous.current.clear();

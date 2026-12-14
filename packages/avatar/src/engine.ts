@@ -4,8 +4,8 @@ import type { AvatarClock } from "./clock";
 import { playClip, type ClipCue, type Playback } from "./clip";
 import type { AvatarDefinition, AvatarPart } from "./definition";
 import type { AvatarFrame, MotionMode } from "./frame";
-import { target, type Pose } from "./motion";
-import { bindPointer, type AvatarInteraction } from "./interaction";
+import { rest, target, type Pose } from "./motion";
+import { bindPointer, hasInteraction, type AvatarInteraction } from "./interaction";
 import { createPainter } from "./paint";
 import { onFrame } from "./scheduler";
 
@@ -50,7 +50,13 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       return;
     }
     const input = clock?.frame ?? frame;
-    if (!input) return;
+    if (!input) {
+      // Unselected avatars return to their original artwork as soon as the pointer leaves.
+      const pose = { ...rest, mouthOpacity: 0 };
+      if (pointer?.apply(pose, "idle", settings.personality.amplitude)) paint(pose, mode);
+      else paint();
+      return;
+    }
     if (reduced.matches || mode === "static") {
       const still = clock ? clock.present(input) : input;
       if (stillFrame?.pose !== still.pose || stillFrame.emotion !== still.emotion) {
@@ -77,13 +83,14 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     draw(now);
     if (reduced.matches || mode === "static" || (playback && now >= playback.end)) return;
     const { interaction } = settings;
-    if (!playback && (interaction?.trackPointer || interaction?.hover || interaction?.press)) {
+    if (!playback && hasInteraction(interaction)) {
       pointer = bindPointer(svg, interaction, () => {
-        // A paused recording has no scheduled frame to pick up the pointer change.
-        if (clock && !clock.playing) draw(performance.now());
+        // Still avatars and paused recordings have no scheduled frame to pick up the change.
+        if (clock ? !clock.playing : !frame) draw(performance.now());
       });
     }
-    stop = clock ? clock.observe() : onFrame(draw);
+    if (clock) stop = clock.observe();
+    else if (frame || playback) stop = onFrame(draw);
   }
 
   const observer = new IntersectionObserver(entries => {

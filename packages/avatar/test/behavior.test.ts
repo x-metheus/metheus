@@ -58,6 +58,8 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
         });
         observer.observe(svg);
       });
+      // The engine's observer may run after this test's observer in the same delivery cycle.
+      await tick();
       const target: EventTarget = svg;
       const listeners = new Set<string>();
       const add = target.addEventListener.bind(target), remove = target.removeEventListener.bind(target);
@@ -111,6 +113,35 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
       await new Promise(requestAnimationFrame);
       return before === svg.innerHTML;
     })).toBe(true);
+  });
+}, 15000);
+
+test("without a live frame, pointer reactions restore the original artwork and never start playback", async () => {
+  await withOfflineHost(async page => {
+    await page.evaluate(() => {
+      const interaction = { trackPointer: true, hover: true, press: true };
+      window.show(48, undefined, undefined, undefined, { interaction });
+      const request = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = callback => {
+        document.body.dataset.requested = "true";
+        return request(callback);
+      };
+    });
+    const avatar = page.getByRole("img", { name: "Preview" });
+    const before = await avatar.innerHTML();
+    await avatar.hover({ position: { x: 6, y: 24 } });
+    const left = await avatar.innerHTML();
+    expect(left).not.toBe(before);
+    await avatar.hover({ position: { x: 42, y: 24 } });
+    const right = await avatar.innerHTML();
+    expect(right).not.toBe(left);
+    await page.mouse.down();
+    expect(await avatar.innerHTML()).not.toBe(right);
+    await page.mouse.up();
+    expect(await avatar.innerHTML()).toBe(right);
+    await page.mouse.move(100, 100);
+    expect(await avatar.innerHTML()).toBe(before);
+    expect(await page.evaluate(() => document.body.dataset.requested)).toBeUndefined();
   });
 }, 15000);
 
