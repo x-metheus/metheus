@@ -152,6 +152,12 @@ class Calibration(unittest.TestCase):
         self.assertTrue(result["advisory"])
         self.assertEqual(result["native_calibration"], "missing")
         self.assertEqual(result["resources"]["requests"], 6)
+        attempts = [json.loads(path.read_bytes()) for path in self.out.glob("*-attempt.json")]
+        self.assertEqual(len(attempts), 6)
+        self.assertEqual({a["receipt"]["request_id"] for a in attempts}, set(result["received"]))
+        for attempt in attempts:
+            self.assertLessEqual(attempt["dispatch_ns"], attempt["first_frame_ns"])
+            self.assertLessEqual(attempt["first_frame_ns"], attempt["finished_ns"])
         self.assertEqual(result["grader"]["model"]["snapshot"], "synthetic-2026-01-01")
         self.assertEqual(result["grader"]["version"], "grader-v1")
         by_language = result["by_language"]
