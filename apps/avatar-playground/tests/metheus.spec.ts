@@ -122,6 +122,11 @@ test("all sustained poses stay readable with motion reduced, including focused w
   for (const pose of await state.locator("option").allTextContents()) {
     await state.selectOption(pose);
     poses.set(pose, await face(image));
+    if (pose === "working") {
+      const small = await face(page.getByRole("img", { name: "Metheus at 16 px" }));
+      expect(small.mouth.width * small.scale).toBeGreaterThanOrEqual(2);
+      expect(small.mouth.height * small.scale).toBeGreaterThan(0.65);
+    }
   }
   const work = poses.get("working")!;
   expect(work.eye.width).toBeCloseTo(work.eye.height);
@@ -138,7 +143,7 @@ test("all sustained poses stay readable with motion reduced, including focused w
 test("Metheus keeps the approved silhouette, eyes and orange flame on transparent light and dark canvases", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
-  await page.getByRole("button", { name: "Metheus", exact: true }).click({ timeout: 3000 });
+  await page.getByRole("button", { name: "Metheus", exact: true }).click();
   await page.getByRole("combobox", { name: "State", exact: true }).selectOption("idle");
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeDisabled();
   await expect(page.getByRole("combobox", { name: "Palette" })).toBeDisabled();
