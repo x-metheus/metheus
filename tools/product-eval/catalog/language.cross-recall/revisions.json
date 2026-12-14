@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "language.cross-recall",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "0678008a99b3b1a368f0768209a158e4a1b36ae2735842e6107e1bd05590742d"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "beeac241769d687a8c5e567b8ebf0cec93c64b281318514932e61840407e4929"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "56346a458cb85450a63d50dbf9bcb78733c3b3585b2ab57f23b6300de960c0ee"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "9e6580734f5cfe11302084d7c93cd4aba8b11e306ada5933aa09257e3d6fa8ba"
+      }
+    }
+  ]
+}

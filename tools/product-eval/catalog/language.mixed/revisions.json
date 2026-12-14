@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "language.mixed",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "52e044409819473502264bec75de50caa4c1bbc6c294cc6f246bcd16b829b4b0"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "2569062075c97a6940b26b08bc5ea159c45e158180da09306221b6a147fefd29"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "adbd59b8d976d49853f028b196d70d2faf035cdd01bb82fd671fcf6865b2d7eb"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "c676439ad64aa3551eb01cc62bc424ef5fd8f86a32407f91828c17b4449c5024"
+      }
+    }
+  ]
+}

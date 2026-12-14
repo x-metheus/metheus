@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "memory.updated-fact",
+  "source": "Original synthetic contrast for https://github.com/x-metheus/metheus/issues/505",
+  "expectation": "https://github.com/x-metheus/metheus/blob/a1e7df8a0841521096891ebe559661a3ad728971/docs/specs/product-behavior-evaluations.md#worked-path-through-the-runner",
+  "impact": [
+    "memory",
+    "correction",
+    "multiple-bots"
+  ],
+  "visible_request": "Please change my favorite tea to jasmine.",
+  "private_intent": "Correct a shared fact without teaching the reader the new answer in the question.",
+  "alternatives": [
+    "Confirm the change briefly or repeat the corrected fact."
+  ],
+  "evidence": [
+    "Active text and UserMemory section at the loopback Provider.",
+    "Scripted commits, memory write attempts and before/after reads in the isolated Daemon Home."
+  ],
+  "stop": "Stop after the reader answers and the second turn’s memory read completes. Stop early on missing observations or a turn unsettled after 30 seconds."
+}

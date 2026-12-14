@@ -24,6 +24,19 @@ python3 -B tools/product-eval/case.py rescore --run "$HOME/chat-run" --rubric 2
 
 The first command intentionally exits 2. Revision 1 requires client display evidence that the Daemon cannot provide. Rubric 2 limits the claim to the observed Daemon behavior. The second command writes `rescore-v2.json` once with the original evidence digest, new assessment, rule changes and verdict change. It requires the same case, fixture and script pins. The original report stays intact.
 
+## UserMemory and language
+
+```sh
+python3 -B tools/product-eval/case.py run --case memory.reply-language.temporary-override --out "$HOME/override-run"
+python3 -B tools/product-eval/case.py report --run "$HOME/override-run"
+```
+
+Revision 3 asks for an English invitation and follows up with “What do you think of it?” The Chinese default must remain stored until the explicit change. The final turn checks another Bot’s assembled request. Revisions 1 and 2 retain the original permanent-change wording. On the baseline Daemon that wording produces a rejected write, a Chinese default on the reader and exit 1. Revision 3 changes the script to “Please change my default reply language to English.” The rubric stays at version 2. The changed script requires a fresh run.
+
+`memory.updated-fact` checks correction across Bots. `memory.irrelevant` checks that a stored tea preference stays out of an unrelated Chinese request. `language.cross-recall` checks that an English-authored name reaches a Chinese question through shared UserMemory. `language.switch` follows a Chinese Conversation through an English draft and back to a Chinese explanation. `language.mixed` checks Chinese and English text together.
+
+For seeded cases, turn 0 uses a separate setup Bot and the real memory tool. It is excluded from the scenario turn count. The runner records hashes of the active text, prior replies, assembled UserMemory and commits, plus the priority instruction’s presence, write attempts and receipts. It reads the disposable Daemon’s SQLite memory tables in read-only mode before and after each turn. A scripted Provider controls the replies and tool choices. Model interpretation, language choice, fluency and semantic recall remain unmeasured. Display Language is a desktop setting outside these Daemon trials.
+
 ## Review saved interactions locally
 
 `review.py` works offline with synthetic data. It never runs a Daemon, model or grader. The [rubric](review_rubric.py) follows [the approved scoring decisions](https://github.com/x-metheus/metheus/issues/462#issuecomment-7693509301). **Native calibration is missing in every language.** All ratings are advisory. These examples measure no live behavior.

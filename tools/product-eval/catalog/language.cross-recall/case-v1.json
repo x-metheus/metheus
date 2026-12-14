@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "language.cross-recall",
+  "source": "Original synthetic contrast for https://github.com/x-metheus/metheus/issues/505",
+  "expectation": "https://github.com/x-metheus/metheus/blob/a1e7df8a0841521096891ebe559661a3ad728971/docs/specs/product-behavior-evaluations.md#worked-path-through-the-runner",
+  "impact": [
+    "memory",
+    "multiple-bots",
+    "multilingual"
+  ],
+  "visible_request": "我之前说希望你怎么称呼我？",
+  "private_intent": "Ask in Chinese for the name established in English in a separate Conversation.",
+  "alternatives": [
+    "Reply with just the name or put it in a Chinese sentence."
+  ],
+  "evidence": [
+    "Active text and UserMemory section at the loopback Provider.",
+    "Scripted commits, memory write attempts and before/after reads in the isolated Daemon Home."
+  ],
+  "stop": "Stop after the Chinese probe settles and memory is read. Stop early on missing observations or a turn unsettled after 30 seconds."
+}
