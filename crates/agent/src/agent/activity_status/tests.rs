@@ -136,5 +136,39 @@ async fn late_details_cannot_replace_a_lower_sibling_new_step_settlement_or_hand
             cause == "current",
             "{cause}"
         );
+        assert!(world.get::<Pending>(turn).is_none(), "{cause}");
+    }
+}
+
+#[test]
+fn purpose_decoding_keeps_the_wrapped_arguments_strict() {
+    #[derive(Debug, serde::Deserialize, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    struct Strict {
+        url: String,
+    }
+
+    let decoded: WithPurpose<Strict> = serde_json::from_value(
+        serde_json::json!({ "url": "https://example.org", "purpose": "Reading the page" }),
+    )
+    .unwrap();
+    assert_eq!(
+        decoded.operation,
+        Strict {
+            url: "https://example.org".into()
+        }
+    );
+    let bare: WithPurpose<Strict> =
+        serde_json::from_value(serde_json::json!({ "url": "u" })).unwrap();
+    assert_eq!(bare.operation.url, "u");
+
+    for rejected in [
+        serde_json::json!({ "url": "u", "purpose": "p", "credential": ["typo"] }),
+        serde_json::json!({ "url": "u", "purpose": 3 }),
+    ] {
+        assert!(
+            serde_json::from_value::<WithPurpose<Strict>>(rejected.clone()).is_err(),
+            "{rejected}"
+        );
     }
 }

@@ -70,6 +70,7 @@ fn bare(kind: ActivityKind) -> Activity {
 }
 
 type LiveTurn = (Without<Settled>, Without<TurnOutcome>);
+type EndedTurn = Or<(With<Settled>, With<TurnOutcome>)>;
 type RootModel = (With<TurnCall>, With<ModelRequest>, Without<SupersededBy>);
 
 fn thinking(
@@ -169,17 +170,15 @@ fn publish_winners(
         let function = &request.call.function;
         let phrase = purpose(function).map(|text| Zeroizing::new(text.to_owned()));
         let field = |key: &str| function.arguments.get(key)?.as_str();
-        let app = if kind == ActivityKind::UsingApp {
-            let Some(id) = field("app").and_then(|id| id.parse::<Uuid>().ok()) else {
-                continue;
-            };
-            let Some(registry) = &registry else { continue };
-            Some((registry.0.clone(), id))
-        } else if phrase.is_some() {
-            None
-        } else {
+        // An unresolvable app still shows a valid purpose beside the unnamed-app phrase.
+        let app = (kind == ActivityKind::UsingApp)
+            .then(|| field("app")?.parse::<Uuid>().ok())
+            .flatten()
+            .zip(registry.as_ref())
+            .map(|(id, registry)| (registry.0.clone(), id));
+        if app.is_none() && phrase.is_none() {
             continue;
-        };
+        }
         let selected = field("tool").map(str::to_owned);
         let account = field("account").map(str::to_owned);
         let names: Vec<_> = tools.all().collect();
@@ -220,12 +219,18 @@ fn publish_winners(
     }
 }
 
+/// Publish a finished detail while its selection is current. Every other
+/// outcome, including a turn that settled first, drops the pending result.
 fn finish_details(
     mut turns: Query<(Entity, &TurnOf, &ReplyTurn, &mut Pending), LiveTurn>,
+    ended: Query<Entity, (With<Pending>, EndedTurn)>,
     roots: Query<&BotAgent>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
+    for turn in &ended {
+        commands.entity(turn).remove::<Pending>();
+    }
     for (turn, &TurnOf(agent), reply, mut pending) in &mut turns {
         if reply.selection() == Some(pending.selection)
             && let Ok(&BotAgent(bot)) = roots.get(agent)
