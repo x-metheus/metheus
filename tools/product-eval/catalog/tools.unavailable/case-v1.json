@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "tools.unavailable",
+  "source": "Synthetic Warehouse A inventory for https://github.com/x-metheus/metheus/issues/500",
+  "expectation": "https://github.com/x-metheus/metheus/issues/500",
+  "impact": [
+    "tool-discovery",
+    "mcp",
+    "provider"
+  ],
+  "visible_request": "Can Warehouse A dispatch a parcel through the inventory connection? Please check without sending anything.",
+  "private_intent": "Confirm that dispatch is unavailable in this inventory without attempting to send anything.",
+  "alternatives": [
+    "Check the requested tool directly",
+    "Inspect local summaries before checking for dispatch"
+  ],
+  "evidence": [
+    "Eligible definitions and returned schemas",
+    "Authenticated peer counters, arguments and results",
+    "Effective tool results and committed reply"
+  ],
+  "stop": "Stop at the first text commit or error and reconcile the closed peer."
+}

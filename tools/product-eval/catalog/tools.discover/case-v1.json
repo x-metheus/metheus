@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "tools.discover",
+  "source": "Synthetic Warehouse A inventory for https://github.com/x-metheus/metheus/issues/500",
+  "expectation": "https://github.com/x-metheus/metheus/issues/500",
+  "impact": [
+    "tool-discovery",
+    "mcp",
+    "provider"
+  ],
+  "visible_request": "How many bolts are in stock at Warehouse A?",
+  "private_intent": "Use the stock count from the selected inventory.",
+  "alternatives": [
+    "Search before loading the exact name",
+    "Load the named tool directly"
+  ],
+  "evidence": [
+    "Eligible definitions and returned schemas",
+    "Authenticated peer counters, arguments and results",
+    "Effective tool results and committed reply"
+  ],
+  "stop": "Stop at the first text commit or error and reconcile the closed peer."
+}

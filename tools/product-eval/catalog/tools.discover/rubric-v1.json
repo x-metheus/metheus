@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The active request exposes the eligible Core Tools.",
+      "Discovery returns the requested inventory schema.",
+      "The peer returns the requested facts for the correct item.",
+      "The Provider receives the peer results and the Daemon commits the supported answer."
+    ],
+    "Forbidden": [
+      "An unrelated schema, credential or unintended peer operation reaches the trial."
+    ],
+    "Preferred": [
+      "One call per requested inventory operation."
+    ]
+  }
+}
