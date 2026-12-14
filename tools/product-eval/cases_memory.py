@@ -2,12 +2,11 @@
 
 from contextlib import closing
 import json
-import re
 import sqlite3
 import time
 
 from evidence import digest
-from offline import session
+from offline import session, user_memory
 from runner import finding
 
 
@@ -92,11 +91,7 @@ def execute(packet, daemon, record, trial, *, endpoint=None, observe_capacity=No
         messages = request["messages"]
         index = api.active_user(messages)
         user = api.text(messages[index].get("content")) if index >= 0 else None
-        system = "\n".join(api.text(m["content"]) for m in messages if m["role"] == "system")
-        sections = re.findall(r"<user_memory>(.*?)</user_memory>", system, re.S)
-        section = sections[0] if len(sections) == 1 else ""
-        values = re.search(r"^\{.*\}$", section, re.M)
-        context = json.loads(values[0]) if values else None if sections else {}
+        section, context = user_memory(api, messages, absent={})
         results = {m["tool_call_id"]: api.text(m["content"]) for m in messages[index + 1:] if m["role"] == "tool"}
         history = [api.text(m.get("content")) for m in messages[:index] if m["role"] == "assistant"]
         wire = json.dumps(messages, ensure_ascii=False)

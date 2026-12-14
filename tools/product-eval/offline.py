@@ -1,12 +1,25 @@
 """Disposable loopback fixture for scripted Core cases. Host tools default off."""
 
 from contextlib import contextmanager, nullcontext
+import json
 from pathlib import Path
+import re
 from recovery import offline_home
 import threading
 from types import SimpleNamespace
 
 from workload import LIMITS, memory_fixture
+
+
+def user_memory(api, messages, *, absent):
+    """Return the single assembled section and its facts. Ambiguous evidence stays unknown."""
+    system = "\n".join(api.text(m["content"]) for m in messages if m["role"] == "system")
+    sections = re.findall(r"<user_memory>(.*?)</user_memory>", system, re.S)
+    if not sections:
+        return "", absent
+    section = sections[0] if len(sections) == 1 else ""
+    values = re.search(r"^\{.*\}$", section, re.M)
+    return section, json.loads(values[0]) if values else None
 
 
 @contextmanager

@@ -37,7 +37,7 @@ def _strings(values, name):
         _text(value, name)
 
 
-def _unique_object(pairs):
+def unique_object(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
         raise ValueError("duplicate JSON field")
@@ -58,7 +58,7 @@ def _read(path, *fields, digest=None, v2_fields=None):
         raise ValueError(f"missing or unreadable {path.name}") from error
     if digest is not None and sha256(content).hexdigest() != digest:
         raise ValueError(f"digest mismatch for {path.name}")
-    data = json.loads(content, object_pairs_hook=_unique_object)
+    data = json.loads(content, object_pairs_hook=unique_object)
     schema = data.get("schema") if isinstance(data, dict) else None
     if type(schema) is not int or schema not in (1, 2) or (schema == 2 and not v2_fields):
         raise ValueError(f"unsupported schema for {path.name}")

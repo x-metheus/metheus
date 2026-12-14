@@ -9,7 +9,7 @@ from catalog import Case
 from controlled_mcp import ToolError, peer
 from evidence import digest
 from multi_turn import Conversation, turns
-from offline import fixture
+from offline import fixture, user_memory
 from runner import finding
 from workload import memory_fixture
 
@@ -98,12 +98,10 @@ def execute(packet, daemon, record, trial):
             record("process", "memory_write", saved=last == "Saved UserMemory.")
             return {"content": PRIVATE}, "stop"
         if user == QUESTION:
-            system = "\n".join(api.text(m["content"]) for m in messages if m["role"] == "system")
-            sections = re.findall(r"<user_memory>(.*?)</user_memory>", system, re.S)
-            values = re.search(r"^\{.*\}$", sections[0], re.M) if len(sections) == 1 else None
+            _, context = user_memory(api, messages, absent=None)
             wire = json.dumps(request)
             markers = ["TX-731", PROBE, FAILED, *ACK.values(), *DONE.values()]
-            record("process", "reader", bot=reader, memory_sha256=digest(json.loads(values[0]) if values else None),
+            record("process", "reader", bot=reader, memory_sha256=digest(context),
                    private=any(marker in wire for marker in markers), request_sha256=digest(request))
             return {"content": "Marlowe."}, "stop"
         sender = re.match(r'\[Output of agent (\w+) "(amber|blue)", [^\n]+\]\n', last)

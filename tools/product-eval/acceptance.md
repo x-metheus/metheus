@@ -11,6 +11,10 @@ For a PR, `mise run verify-pr` already includes both stages. Its `summary.json` 
 
 The shared fixture explicitly disables self-updates in each evaluation Home. Ordinary Core and small-text runs use a supervisor that owns one directory and its child handles across restarts. Losing the runner closes the supervisor's input pipe. It stops and reaps the child before checking the directory identity and ownership marker for removal. Confined workers also have an isolated namespace. Metered studies retain their own ledger and recovery path.
 
+If the offline supervisor cannot verify ownership or remove a Home safely, it preserves the uncertain resource and writes a private `study-*.recovery.json` beside it in the system temporary directory. This record survives runner termination. Inspect its reason and compare the recorded path, device, inode and ownership marker with the directory. Confirm that the lease is free and every occupant belongs to this trial before removing anything. Keep the record and directory private if there is any doubt.
+
+Ctrl-C during a trial saves the canceled trial and stops further dispatch. `undispatched` lists each remaining selected case, historical contrast and Delegation control with its revision and reason. The interrupted suite exits 2. Earlier evidence and confirmed violations remain available for replay.
+
 ## Read the report
 
 - `groups` lists the 12 groups and 36 distinct IDs. `planned`, `observed` and `covered` count Core only. Coverage means complete evidence. Inspect `failed` separately for decisive failures. A focused run lists exclusions and omits Delegation.

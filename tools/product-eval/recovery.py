@@ -43,34 +43,41 @@ def claim(parent, trial_id):
 
 def inspect_home(parent, row, *, reclaim=False):
     """Recheck identity and a nonblocking exclusive lease before removing any state."""
+    status, _ = _inspect_home(parent, row, reclaim=reclaim)
+    return status
+
+
+def _inspect_home(parent, row, *, reclaim):
     name = row["home"]
     if Path(name).name != name or not name.startswith("study-"):
-        return "unknown"
+        return "unknown", "invalid Home name"
     home = parent / name
     marker = home / "owner"
     try:
         stat = home.lstat()
         if (stat.st_dev, stat.st_ino) != (row["device"], row["inode"]) or home.is_symlink() or marker.is_symlink():
-            return "unknown"
+            return "unknown", "Home identity changed or a link replaced the Home or marker"
         with marker.open("r+b") as lease:
             try:
                 _lock(lease)
             except (BlockingIOError, PermissionError):
-                return "busy"
-            if lease.read() != name.encode() or not reclaim:
-                return "unknown"
+                return "busy", "could not acquire the exclusive Home lease"
+            if lease.read() != name.encode():
+                return "unknown", "Home ownership marker changed"
+            if not reclaim:
+                return "unknown", "reclamation not requested"
             # No other session may create or adopt this directory. Preserve any
             # unexpected occupants, including symlinks, for operator inspection.
             root = home / ".metheus"
             if root.is_symlink() or set(home.iterdir()) - {marker, root}:
-                return "unknown"
+                return "unknown", "unexpected Home occupant or linked Daemon directory"
             if root.exists():
                 shutil.rmtree(root)
         marker.unlink()
         home.rmdir()
-        return "reclaimed"
-    except OSError:
-        return "unknown"
+        return "reclaimed", None
+    except OSError as error:
+        return "unknown", f"Home inspection or removal failed ({type(error).__name__}, errno {error.errno})"
 
 
 def child_command(command):
@@ -113,8 +120,15 @@ def _owned_home():
         yield str(parent / row["home"])
     finally:
         lease.close()
-        if inspect_home(parent, row, reclaim=True) != "reclaimed":
-            raise RuntimeError("could not verify ownership of offline Home")
+        status, reason = _inspect_home(parent, row, reclaim=True)
+        if status != "reclaimed":
+            # The runner may already be dead. Write beside the Home without trusting its contents.
+            record = parent / (row["home"] + ".recovery.json")
+            row.update(path=str(parent / row["home"]), cleanup=status, reason=reason,
+                       next_action="Verify ownership, directory identity, contents and inactivity before removal.")
+            with os.fdopen(os.open(record, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+                json.dump(row, stream)
+            raise RuntimeError(f"offline Home retained, see private recovery record {record.name}")
 
 
 def _supervise():

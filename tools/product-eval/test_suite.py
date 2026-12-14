@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import catalog
 import suite
@@ -27,6 +29,35 @@ class OfflineSuite(unittest.TestCase):
                               env={"PATH": os.environ["PATH"], "METHEUS_EVAL_BASE": "HEAD",
                                    "METHEUS_EVAL_DAEMON": str(self.out.parent / "absent")},
                               text=True, capture_output=True, timeout=60)
+
+    def test_operator_interrupt_keeps_the_trial_and_stops_every_remaining_dispatch(self):
+        selected, _, _ = suite.selection()
+        first = next(iter(selected))
+        args = SimpleNamespace(base="HEAD", daemon=Path(sys.executable), daemon_sha256=None,
+                               out=self.out, case=None, group=None, require_clean=False, issue=491)
+        module = catalog.executors()[first, selected[first]]
+
+        def interrupt(packet, daemon, record, trial):
+            # Never start a real process if dispatch incorrectly continues.
+            args.daemon = self.out / "absent"
+            raise KeyboardInterrupt
+
+        with patch.object(module, "execute", interrupt):
+            report = suite.run(args)
+        self.assertEqual({p.name for p in self.out.iterdir()}, {first, "summary.json"})
+        self.assertEqual(report["cases"][first], suite.case_result(self.out / first))
+        self.assertEqual(report["cases"][first]["statuses"], ["canceled"])
+        self.assertFalse(report["complete"])
+        self.assertTrue(report["merge_blocked"])
+        self.assertEqual(report["planned"], 36)
+        self.assertEqual(report["observed"], 1)
+        remaining = set(selected) - {first} | set(suite.historical_cases(selected))
+        remaining.update("cross.delegation." + scenario for scenario in suite.delegation.SCENARIOS)
+        self.assertEqual(set(report["undispatched"]), remaining)
+        for row in report["undispatched"].values():
+            self.assertEqual(row["status"], "skipped")
+            self.assertEqual(row["reason"], "operator interruption")
+        self.assertEqual(report, json.loads((self.out / "summary.json").read_bytes()))
 
     def test_a_shared_fixture_cannot_be_replaced_by_repinning_both_consumers(self):
         root = shutil.copytree(catalog.ROOT, self.out)

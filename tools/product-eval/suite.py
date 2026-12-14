@@ -149,6 +149,7 @@ def verified(out, summary, *, daemon):
         return False
     history = historical_cases(selected)
     if (summary.get("merge_blocked") is not False or summary.get("owner_disposition") is not None
+            or summary.get("undispatched") != {}
             or set(summary["historical"]) != set(history)):
         return False
     registry = catalog.executors()
@@ -184,34 +185,41 @@ def run(args):
         out.mkdir(mode=0o700)
     report = out / "summary.json"
     print(f"Offline report: {report}", file=sys.stderr, flush=True)
-    cases = {}
-    for name, version in selected.items():
-        directory = out / name
+    cases, historical, cross, undispatched = {}, {}, {}, {}
+    full = args.case is None and args.group is None
+    contrasts = historical_cases(selected)
+    controls = {"cross.delegation." + s: s for s in delegation.SCENARIOS} if full else {}
+    jobs = {key: (key, version) for key, version in selected.items()}
+    jobs.update(contrasts)
+    jobs.update({key: (key, 1) for key in controls})
+    interrupted = False
+    for key, (name, version) in jobs.items():
+        if interrupted:
+            undispatched[key] = {"case_id": name, "revision": version, "status": "skipped",
+                                 "reason": "operator interruption"}
+            continue
+        directory = out / key
         runner.run(name, version, args.daemon, directory)
-        row = case_result(directory)
-        cases[name] = row
-        print(f"{name} v{version} | {row['verdicts']} | {row['checks']} checks", file=sys.stderr, flush=True)
-    historical = {}
-    for key, (name, version) in historical_cases(selected).items():
-        runner.run(name, version, args.daemon, out / key)
-        row = case_result(out / key)
-        historical[key] = row
-        print(f"Historical {key} | {row['verdicts']} | {row['failures']}", file=sys.stderr, flush=True)
+        if key in controls:
+            scenario = controls[key]
+            row = cross[scenario] = delegation_result(directory, scenario)
+            message = f"{name} | {row['verdicts']} | matched: {row['matched']}"
+        elif key in contrasts:
+            row = historical[key] = case_result(directory)
+            message = f"Historical {key} | {row['verdicts']} | {row['failures']}"
+        else:
+            row = cases[key] = case_result(directory)
+            message = f"{name} v{version} | {row['verdicts']} | {row['checks']} checks"
+        print(message, file=sys.stderr, flush=True)
+        # The runner saves Ctrl-C as a canceled trial, even if a violation also survived.
+        interrupted = "canceled" in row["statuses"]
     pending = any(row["failed"] for row in historical.values())
     if pending:
         print("Original language change failed. Owner disposition pending. Merge blocked.", file=sys.stderr)
-    cross = {}
-    full = args.case is None and args.group is None
-    if full:
-        for scenario in delegation.SCENARIOS:
-            name = "cross.delegation." + scenario
-            runner.run(name, None, args.daemon, out / name)
-            row = delegation_result(out / name, scenario)
-            cross[scenario] = row
-            print(f"{name} | {row['verdicts']} | matched: {row['matched']}", file=sys.stderr, flush=True)
     end_revision, end_dirty = checkout()
     stable = (revision, dirty) == (end_revision, end_dirty)
-    complete = (stable and not (args.require_clean and dirty) and all(row["complete"] for row in cases.values())
+    complete = (stable and not interrupted and not (args.require_clean and dirty)
+                and all(row["complete"] for row in cases.values())
                 and all(row["complete"] for row in historical.values())
                 and (not full or (not excluded and len(cross) == 4 and all(row["complete"] for row in cross.values()))))
     failed = (pending or any(row["failed"] for row in cases.values())
@@ -224,6 +232,7 @@ def run(args):
                "live": {"L2": "unmeasured", "L3": "unmeasured"}, "planned": len(selected),
                "complete": complete, "failed": failed, "delegation": cross, "historical": historical,
                "owner_disposition": "pending" if pending else None, "merge_blocked": failed or not complete,
+               "undispatched": undispatched,
                **coverage(cases)}
     save(report, summary)
     return summary

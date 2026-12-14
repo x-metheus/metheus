@@ -432,13 +432,7 @@ def validate(manifest, *, expected_sha256=None, root=catalog.ROOT):
 
 def read_json(path):
     """Reject ambiguous duplicate fields in previews and separate approvals."""
-    def unique(pairs):
-        obj = dict(pairs)
-        if len(obj) != len(pairs):
-            raise ValueError("duplicate JSON field")
-        return obj
-
-    return json.loads(Path(path).read_bytes(), object_pairs_hook=unique)
+    return json.loads(Path(path).read_bytes(), object_pairs_hook=catalog.unique_object)
 
 
 def load_plan(path, *, expected_sha256=None, root=catalog.ROOT):
