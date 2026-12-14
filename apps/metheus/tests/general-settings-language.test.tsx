@@ -880,13 +880,14 @@ test("the Credential Vault formats the last-used date in the Display Language", 
   }, <CredentialVault scope={scope} />);
 });
 
-test("sidebar, floating trigger and picker avatars react locally to hovering, tracking and pressing", async () => {
+test("sidebar, floating trigger, drawer and picker avatars react locally to hovering, tracking and pressing", async () => {
   const bot = { ...planner, avatar: metheusAvatar };
   const other = { ...bot, id: "writer", name: "Writer" };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
     "/health": daemonHealth,
     "/bots": [bot, other],
+    "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
     "/bots/planner": { ...plannerConversation, bot, work: [], items: [] },
     "/bots/planner/events": openEventStream,
     "/conversations/events": openEventStream,
@@ -903,7 +904,7 @@ test("sidebar, floating trigger and picker avatars react locally to hovering, tr
     await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])');
     time = performance.now() + 500;
     await new Promise(requestAnimationFrame);
-    for (const selector of ['nav [aria-label="Planner"]', 'nav [aria-label="Writer"]', 'h1 button', '[role="img"]']) {
+    const checkInteraction = async (selector: string) => {
       const svg = browser.document.querySelector(`${selector} [data-part]`)!.closest("svg")!;
       const size = Number(svg.getAttribute("width"));
       svg.getBoundingClientRect = () => new browser.DOMRect(0, 0, size, size);
@@ -921,6 +922,16 @@ test("sidebar, floating trigger and picker avatars react locally to hovering, tr
       expect(await fire("pointerdown", size - 2), selector).not.toBe(right);
       expect(await fire("pointerup", size - 2), selector).toBe(right);
       expect(await fire("pointerleave"), selector).toBe(before);
+    };
+    for (const selector of ['nav [aria-label="Planner"]', 'nav [aria-label="Writer"]', 'h1 button', '[role="img"]']) {
+      await checkInteraction(selector);
+    }
+    await act(async () => browser.document.querySelector<BrowserButton>("h1 button")!.click());
+    try {
+      await new Promise(requestAnimationFrame);
+      await checkInteraction('#scheduled-tasks button[aria-label="Edit avatar"]');
+    } finally {
+      await act(async () => browser.document.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!.click());
     }
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
@@ -973,7 +984,7 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     await act(async () => toggle.click());
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
     expect(avatarColors(drawer, 80)).toEqual(colors);
-    expect(drawer.querySelector("[data-part][transform]")).toBeNull();
+    expect(drawer.querySelector("[data-part][transform]")).toBeTruthy();
     expect(browser.document.querySelector(trigger)).toBeNull();
     expect(drawer.querySelector("h1")?.textContent).toBe("Planner");
     expect(drawer.querySelector('button[aria-label="Bot actions"]')).toBeNull();

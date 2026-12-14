@@ -1,4 +1,4 @@
-import type { AvatarIdentity } from "@metheus/avatar";
+import type { AvatarFrame, AvatarIdentity } from "@metheus/avatar";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { PencilIcon, Trash2Icon, XIcon } from "@/components/icons";
@@ -46,9 +46,10 @@ function useDrawerDismiss(onDismiss: () => void) {
   return drawer;
 }
 
-export function BotDrawer({ scope, bot, save, reload }: {
+export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
   scope: ConnectionScope;
   bot: AgentBot;
+  avatarFrame?: AvatarFrame | undefined;
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
 }) {
@@ -115,23 +116,26 @@ export function BotDrawer({ scope, bot, save, reload }: {
       onClick={dismiss}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">
       <header className="flex flex-col items-center gap-3">
-        <Button ref={avatarButton} variant="ghost" className="relative size-20 p-0" disabled={busy || !!renameDraft}
+        <Button ref={avatarButton} variant="ghost" className="relative size-20 p-0 enabled:[&>svg]:pointer-events-auto" disabled={busy || !!renameDraft}
           aria-label={translate(locale, "avatar.edit")} aria-expanded={!!avatar} aria-controls={avatar ? "avatar-editor" : undefined}
           onClick={() => {
             if (avatar) return closeEditor();
             update.reset();
             setDraft({ avatar: botAppearance(bot.id, bot.avatar).identity });
           }}>
-          <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} />
+          <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} frame={avatarFrame} interactive />
           <span className="absolute -right-1 -bottom-1 rounded-full border bg-background p-1 opacity-0 shadow-sm transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100">
             <PencilIcon />
           </span>
         </Button>
         {!renameDraft ? <h1 className="max-w-full" title={bot.name}>
-          <Button variant="ghost" className="h-9 max-w-full cursor-text" disabled={busy || !!avatar}
+          <Button variant="ghost" className="relative h-9 max-w-full cursor-text px-8" disabled={busy || !!avatar}
             title={translate(locale, "conversation.nav.renameBot")} onDoubleClick={rename}
             onClick={event => { if (event.detail === 0) rename(); }}>
             <span className="truncate text-lg font-semibold">{bot.name}</span>
+            <span aria-hidden="true" className="absolute right-2.5 text-muted-foreground opacity-0 transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100">
+              <PencilIcon />
+            </span>
           </Button>
         </h1> : <Field className="items-center *:w-auto" data-invalid={nameProblem.control["aria-invalid"]}>
           <Input id="drawer-bot-name" aria-label={translate(locale, "conversation.nav.botName")} autoFocus required

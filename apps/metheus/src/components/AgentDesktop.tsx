@@ -413,7 +413,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
             </div>}
         </div>
       </div>
-      {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} reload={() => void bots.refetch()}
+      {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={() => void bots.refetch()}
         save={async patch => cacheSavedBot(await agentDaemon.updateBot(bot.id, patch, scope))} />}
     </SidebarInset>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />

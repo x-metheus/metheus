@@ -37,6 +37,7 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
     MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     ImageData: class { constructor(readonly data: Uint8ClampedArray) {} },
