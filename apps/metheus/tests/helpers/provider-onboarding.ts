@@ -63,8 +63,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const creations: Pick<AgentBot, "name" | "avatar">[] = [];
   const discoveries: unknown[] = [];
   const edits: BotUpdate[] = [];
+  const drawerScenario = ["bot-avatar-edit", "bot-avatar-drawer", "bot-settings", "bot-delete-notification"].includes(scenario);
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
-    : scenario === "skip" || avatars || scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-settings" ? [otherBot, notifiedBot]
+    : scenario === "skip" || avatars || drawerScenario ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
   const request = {
     id: "capture", bot: notifiedBot.id, status: "pending", kind: "custom", persistence: "vault",
@@ -169,15 +170,18 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (path.endsWith("/capabilities")) return reply({ botComputer: "unsupported" });
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot && method === "DELETE") {
+          if (scenario === "bot-delete-notification") await writeResponse.promise;
           bots.splice(bots.indexOf(bot), 1);
           return reply(null);
         }
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
-          if (scenario === "bot-avatar-drawer" && edits.length === 1) await writeResponse.promise;
-          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer") && edits.length === 1) return { connectionGeneration, status: 503,
-            outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
+          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer") && edits.length === 1) {
+            await writeResponse.promise;
+            return { connectionGeneration, status: 503,
+              outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
+          }
           const changed = { ...bot, ...patch };
           bots[bots.indexOf(bot)] = changed;
           return reply(changed);
@@ -597,8 +601,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         kind: "event", id: "1", event: "bot", data: JSON.stringify(bots[0]),
       } }));
       await until(() => avatarColors(drawer, 80).includes(metheusAvatar.colors.flame), "live avatar update");
-      await nameKey("Enter");
-      await until(() => drawer.textContent.includes("Could not reach the Agent Daemon."), "failed rename");
+      await act(async () => { (input as HTMLInputElement).blur(); document.body.click(); });
+      await until(() => edits.length === 1, "pending rename");
+      await act(async () => writeResponse.resolve());
+      await until(() => document.querySelector("#scheduled-tasks")?.textContent.includes("Could not reach the Agent Daemon."), "failed rename");
       assert.equal(selected.getAttribute("aria-label"), "Other Bot");
       await click("Try again");
       await element('nav [aria-current="page"][aria-label="Renamed Bot"]');
@@ -613,6 +619,28 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => untouched.blur());
       await element('#scheduled-tasks h1[title="Remote name"]');
       assert.equal(edits.length, 2);
+      const changed = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "Saved on blur");
+      await act(async () => { changed.blur(); document.body.click(); });
+      await element('nav [aria-current="page"][aria-label="Saved on blur"]');
+      assert.ok(!document.querySelector("#scheduled-tasks"));
+      assert.deepEqual(edits[2], { name: "Saved on blur" });
+      break;
+    }
+    case "bot-delete-notification": {
+      const drawer = await openDrawer();
+      await click("Settings", drawer as typeof document.body);
+      await click("Delete Bot");
+      await click("Delete Bot permanently");
+      await act(async () => emit("device-notification-opened", {
+        scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" },
+        bot: notifiedBot.id, requestId: null, destination: "scheduled_tasks",
+      }));
+      await element('#scheduled-tasks h1[title="Notification Bot"]');
+      await act(async () => writeResponse.resolve());
+      await until(() => !document.querySelector('[role="alertdialog"]'), "deletion finished");
+      assert.deepEqual(bots, [notifiedBot]);
+      assert.ok(document.querySelector('#scheduled-tasks h1[title="Notification Bot"]'));
       break;
     }
     case "bot-settings": {

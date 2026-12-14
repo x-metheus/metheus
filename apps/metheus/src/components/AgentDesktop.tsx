@@ -263,7 +263,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const bot = bots.data?.find(candidate => candidate.id === selected)
     ?? bots.data?.find(candidate => candidate.id === fallback) ?? bots.data?.[0];
   const botId = bot?.id;
-  useLayoutEffect(() => setFallback(botId), [botId]);
+  const activeBotId = useRef(botId);
+  useLayoutEffect(() => {
+    activeBotId.current = botId;
+    setFallback(botId);
+  }, [botId]);
   const feed = bot && conversationFeed(feeds, bot.id);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
@@ -421,7 +425,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       if (action.kind === "delete") {
         await agentDaemon.remove(action.bot.id, scope);
         if (!isCurrentConnection(scope)) return;
-        if (bot?.id === action.bot.id) setBotDrawerTab(undefined);
+        if (activeBotId.current === action.bot.id) setBotDrawerTab(undefined);
         forget(action.bot.id);
       } else {
         await cacheSavedBot(await agentDaemon.create(name, scope, avatar), true);

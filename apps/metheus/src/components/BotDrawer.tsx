@@ -1,6 +1,6 @@
 import type { AvatarIdentity } from "@metheus/avatar";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { PencilIcon, Trash2Icon, XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -23,17 +23,18 @@ import { ScheduledTasks } from "./ScheduledTasks.tsx";
 
 type Draft = { name: string; originalName: string } | { avatar: AvatarIdentity };
 
-function useDrawerDismiss() {
+function useDrawerDismiss(onDismiss: () => void) {
   const drawer = useRef<HTMLElement>(null);
+  const dismiss = useEffectEvent(onDismiss);
   useEffect(() => {
     drawer.current?.focus();
     // A picker or confirmation rendered in a portal owns its own dismissal.
     const overlayOpen = () => document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]');
     function escape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !overlayOpen()) setBotDrawerTab(undefined);
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !overlayOpen()) dismiss();
     }
     function outside(event: MouseEvent) {
-      if (drawer.current && !event.composedPath().includes(drawer.current) && !overlayOpen()) setBotDrawerTab(undefined);
+      if (drawer.current && !event.composedPath().includes(drawer.current) && !overlayOpen()) dismiss();
     }
     window.addEventListener("keydown", escape);
     document.addEventListener("click", outside, true);
@@ -53,7 +54,8 @@ export function BotDrawer({ scope, bot, save, reload }: {
 }) {
   const { locale } = useDisplayLanguage();
   const tab = useAppUi(state => state.botDrawerTab ?? "overview");
-  const drawer = useDrawerDismiss();
+  const dismissAfterSave = useRef(false);
+  const drawer = useDrawerDismiss(dismiss);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const avatarSupported = useBotAvatarSupport(scope);
   const [draft, setDraft] = useState<Draft>();
@@ -71,6 +73,13 @@ export function BotDrawer({ scope, bot, save, reload }: {
   const error = update.isError ? problemFromError(update.error) : undefined;
   const nameProblem = problemField(error, "name", "drawer-bot-name");
 
+  function dismiss() {
+    // An outside click blurs the name input before the click reaches the document.
+    // Keep the editor available for a retry if that write fails.
+    if (write.isRunning()) dismissAfterSave.current = true;
+    else setBotDrawerTab(undefined);
+  }
+
   function closeEditor() {
     update.reset();
     setDraft(undefined);
@@ -81,7 +90,13 @@ export function BotDrawer({ scope, bot, save, reload }: {
     if (busy || write.isRunning()) return;
     // Blurring an untouched input must not undo a rename received while it was open.
     if (patch.name !== undefined && (patch.name === renameDraft?.originalName || patch.name === bot.name)) return closeEditor();
-    void write.run(() => update.mutateAsync(patch, { onSuccess: closeEditor }));
+    void write.run(() => update.mutateAsync(patch, {
+      onSuccess: () => {
+        if (dismissAfterSave.current) setBotDrawerTab(undefined);
+        else closeEditor();
+      },
+      onError: () => { dismissAfterSave.current = false; },
+    }));
   }
 
   function rename() {
@@ -97,7 +112,7 @@ export function BotDrawer({ scope, bot, save, reload }: {
   return <aside ref={drawer} tabIndex={-1} id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
     className="relative flex h-full w-[clamp(23rem,30vw,32rem)] max-w-[calc(100%-3.5rem)] shrink-0 flex-col border-l border-sidebar-border bg-background outline-none max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-lg">
     <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botScreen.close")}
-      onClick={() => setBotDrawerTab(undefined)}><XIcon /></Button>
+      onClick={dismiss}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">
       <header className="flex flex-col items-center gap-3">
         <Button ref={avatarButton} variant="ghost" className="relative size-20 p-0" disabled={busy || !!renameDraft}

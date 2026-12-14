@@ -34,6 +34,10 @@ test("inline rename validates, cancels and retries without overwriting live avat
   await exerciseOnboarding("bot-avatar-edit");
 });
 
+test("deleting a Bot leaves another Bot's notification drawer open", async () => {
+  await exerciseOnboarding("bot-delete-notification");
+});
+
 test("Bot settings save the task allowance immediately and confirm deletion", async () => {
   await exerciseOnboarding("bot-settings");
 });
