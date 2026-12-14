@@ -220,7 +220,8 @@ class Schedule:
 
 def execute(packet, daemon, record, trial):
     schedule = Schedule(packet, record, trial)
-    with fixture(daemon, record, schedule.respond, workspace=schedule.case != CREATE) as start, ExitStack() as stack:
+    home = fixture(daemon, record, schedule.respond, workspace=schedule.case != CREATE)
+    with home as (start, _), ExitStack() as stack:
         schedule.connect(stack.enter_context(start()))
         try:
             plans = schedule.create()
