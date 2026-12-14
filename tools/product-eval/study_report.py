@@ -1,12 +1,15 @@
 """Read saved Metheus evidence and render a private, descriptive study report offline."""
 
 import argparse
+from datetime import date
+from hashlib import sha256
 import json
 import sys
 from pathlib import Path
 
 import accounting
 import evidence
+import report_fixtures
 import report_html
 import timing
 
@@ -161,6 +164,56 @@ def read(run):
     return build(**inputs)
 
 
+def preview_export(run, *, measured_on):
+    """Return the exact local aggregate bytes, or None when nothing qualifies."""
+    if date.fromisoformat(measured_on).isoformat() != measured_on:
+        raise ValueError("expected a measurement date in YYYY-MM-DD format")
+    report = read(run)
+    # read() reconciles plan-backed studies against the public catalog. Other v1
+    # manifests have no trusted suite classification except the published prototype.
+    manifest = report["manifest"]
+    if "profile" in manifest:
+        if any(case.get("suite") != "Core" for case in manifest["cases"].values()):
+            return None
+    elif report["manifest_sha256"] != evidence.digest(report_fixtures.population()[0]):
+        return None
+    arms = []
+    for arm in report["full"].values():
+        cases = {cell["case_id"] for cell in arm["cells"] if cell["decisive"]}
+        if len(cases) < 3:
+            continue
+        arms.append({"label": f"Arm {len(arms) + 1}", "cases_with_decisions": len(cases),
+                     "planned": arm["planned"], "decisive": arm["decisive"], "passes": arm["passes"]})
+    if not arms:
+        return None
+    limitations = ["Descriptive only. No claim beyond the tested cases and snapshots.",
+                   "Small arms and all breakdowns withheld. Costs omitted."]
+    if not report["complete"]:
+        limitations.append("Incomplete evidence or execution.")
+    document = {
+        "version": 1, "measured_on": measured_on,
+        "synthetic": True if report["synthetic"] is True else None,
+        "method": "Full arms, one vote per decisive trial. Repeats count separately.",
+        "limitations": limitations, "arms": arms,
+    }
+    return (json.dumps(document, indent=2, allow_nan=False) + "\n").encode("ascii")
+
+
+def export(run, out, *, measured_on, review):
+    """Ask the owner to review immutable bytes. Only an explicit True authorizes creation."""
+    payload = preview_export(run, measured_on=measured_on)
+    if payload is None or review(payload) is not True:
+        return None
+    if preview_export(run, measured_on=measured_on) != payload:
+        raise ValueError("aggregate changed during review")
+    evidence.check_output(out)
+    if out.resolve().is_relative_to(run.resolve()):
+        raise ValueError("export outside the evidence directory")
+    with evidence.private_output(out) as stream:
+        stream.buffer.write(payload)
+    return out
+
+
 def write(report, out):
     """Create an immutable local review in a new private directory."""
     evidence.check_output(out)
@@ -172,11 +225,46 @@ def write(report, out):
     return out / "report.json"
 
 
+def _review(payload):
+    sys.stdout.buffer.write(payload)
+    sys.stdout.buffer.flush()
+    # Bind even a redirected answer to this preview. No private digest is displayed.
+    response = "approve " + sha256(payload).hexdigest()
+    print(f"Type '{response}' to save this local file. Anything else cancels.", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip() == response
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, exit_on_error=False)
     parser.add_argument("--run", type=Path, required=True)
-    parser.add_argument("--out", type=Path, help="new private directory (defaults to RUN/review)")
-    args = parser.parse_args()
+    parser.add_argument("--out", type=Path, help="new private review directory or new aggregate file for --export")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview-export", action="store_true", help="show only the local aggregate JSON")
+    mode.add_argument("--export", action="store_true", help="show the aggregate and prompt for separate approval")
+    parser.add_argument("--measured-on", help="measurement date for aggregate review (YYYY-MM-DD)")
+    # argparse's default errors echo unknown options and their potentially private values.
+    try:
+        args, extras = parser.parse_known_args()
+    except argparse.ArgumentError:
+        parser.error("invalid study report options")
+    if extras:
+        parser.error("unsupported study report options")
+    if args.preview_export or args.export:
+        if not args.measured_on or args.export != (args.out is not None):
+            parser.error("both aggregate modes require --measured-on and only --export requires --out")
+        if args.export:
+            if export(args.run, args.out, measured_on=args.measured_on, review=_review) is None:
+                print("No eligible aggregate or approval canceled.", file=sys.stderr)
+                return 2
+        else:
+            payload = preview_export(args.run, measured_on=args.measured_on)
+            if payload is None:
+                print("No eligible aggregate.", file=sys.stderr)
+                return 2
+            sys.stdout.buffer.write(payload)
+        return 0
+    if args.measured_on is not None:
+        parser.error("--measured-on requires aggregate review")
     report = read(args.run)
     print(write(report, args.out or args.run / "review"))
     return 2 if not report["complete"] else int(report["failed"])
