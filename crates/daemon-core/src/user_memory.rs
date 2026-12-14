@@ -219,16 +219,13 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                 && (value.contains('/') || matches!(value, "UTC" | "GMT"))
         }
         REPLY_LANGUAGE => {
-            suffix.is_empty()
-                && (correction
-                    || matches!(
-                        prefix,
-                        "always reply in "
-                            | "always respond in "
-                            | "my default reply language is "
-                            | "my preferred language is "
-                            | "from now on, reply in "
-                    ))
+            let declaration = correction
+                || matches!(
+                    prefix,
+                    "my default reply language is " | "my preferred language is "
+                );
+            language_label(&value_lower)
+                && ((declaration && suffix.is_empty()) || reply_language_directive(prefix, suffix))
         }
         UNITS => {
             (correction
@@ -256,6 +253,45 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
         }
     };
     clear.then_some((start, start + proposal.evidence.len()))
+}
+
+fn language_label(value: &str) -> bool {
+    // Match compound names in full so a proposed value cannot absorb a scope,
+    // condition or duration after an otherwise valid language name.
+    match value.rsplit_once(' ') {
+        Some((modifier, language)) => matches!(
+            (modifier, language),
+            ("simplified" | "traditional" | "mandarin", "chinese")
+                | (
+                    "american" | "british" | "canadian" | "australian",
+                    "english"
+                )
+                | ("brazilian" | "european", "portuguese")
+                | ("canadian", "french")
+                | ("mexican" | "latin american", "spanish")
+        ),
+        None => value
+            .split('-')
+            .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic)),
+    }
+}
+
+fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
+    let from_now = prefix.strip_prefix("from now on, ");
+    let command = from_now.unwrap_or(prefix);
+    let command = command.strip_prefix("remember to ").unwrap_or(command);
+    let always = command.strip_prefix("always ");
+    if !matches!(always.unwrap_or(command), "reply in " | "respond in ") {
+        return false;
+    }
+
+    let suffix = suffix.to_ascii_lowercase();
+    let by_default = suffix.strip_prefix(" by default");
+    (from_now.is_some() || always.is_some() || by_default.is_some())
+        && matches!(
+            by_default.unwrap_or(&suffix),
+            "" | " across all my bots" | " across all bots" | " for all my bots" | " for all bots"
+        )
 }
 
 fn subject_matches_key(key: &str, subject: &str) -> bool {

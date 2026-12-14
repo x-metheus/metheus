@@ -348,6 +348,121 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
 }
 
 #[tokio::test]
+async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let key = "preferences.reply_language";
+    for (statement, language) in [
+        (
+            "From now on, remember to reply in English by default across all my Bots.",
+            "English",
+        ),
+        ("Please respond in Spanish by default.", "Spanish"),
+        (
+            "Remember to always respond in German for all Bots.",
+            "German",
+        ),
+        (
+            "My preferred language is Traditional Chinese.",
+            "Traditional Chinese",
+        ),
+        (
+            "Change my reply language to Brazilian Portuguese.",
+            "Brazilian Portuguese",
+        ),
+    ] {
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), statement).await);
+        let call = provider.next().await;
+        let call = load_native(&mut provider, call, "remember_user_memory").await;
+        propose(call, key, language, statement).await;
+        let continued = provider.next().await;
+        assert_tool_result(&continued, "Saved UserMemory.");
+        chat_reply(continued, &mut stream, "Saved.").await;
+
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
+        let call = provider.next().await;
+        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{language}""#)));
+        chat_reply(call, &mut stream, "Hello.").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let key = "preferences.reply_language";
+    for (text, value) in [
+        ("Reply in French across all my Bots.", "French"),
+        ("Please respond in French by default this time.", "French"),
+        ("From now on, do not reply in French by default.", "French"),
+        (r#""Remember to reply in French by default.""#, "French"),
+        ("If I ask, respond in French by default.", "French"),
+        (
+            "Remember to reply in French by default for this Bot.",
+            "French",
+        ),
+        (
+            "From now on, remember to reply in French by defaultish.",
+            "French",
+        ),
+        (
+            "From now on, remember to reply in French in this Bot.",
+            "French in this Bot",
+        ),
+        ("Always respond in French if I ask.", "French if I ask"),
+        (
+            "My preferred language is French temporarily.",
+            "French temporarily",
+        ),
+        ("Change my reply language to French here.", "French here"),
+        (
+            "Always respond in Mandarin occasionally.",
+            "Mandarin occasionally",
+        ),
+        (
+            "From now on, reply in French for one day.",
+            "French for one day",
+        ),
+        (
+            "From now on, remember to reply in French by default.",
+            "French by default",
+        ),
+        ("From now on, remember to reply in 'French'.", "'French'"),
+    ] {
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), text).await);
+        let call = provider.next().await;
+        let call = load_native(&mut provider, call, "remember_user_memory").await;
+        propose(call, key, value, text.trim_matches('"')).await;
+        let continued = provider.next().await;
+        assert_tool_result(&continued, "UserMemory was not written");
+        chat_reply(continued, &mut stream, "No change.").await;
+    }
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
+    let call = provider.next().await;
+    assert!(!system_prompt(&call).contains(key));
+    chat_reply(call, &mut stream, "Hello.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
