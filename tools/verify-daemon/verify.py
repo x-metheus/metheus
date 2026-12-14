@@ -3,6 +3,7 @@
 import argparse
 from collections import deque
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,14 +70,20 @@ def checks(plan):
 def test_counts(lines, name):
     if name == "eval-check":
         total = skipped = failed = 0
+        success = False
         for line in lines:
             if match := re.match(r"Ran (\d+) tests? in ", line):
                 total = int(match[1])
+                success = False
             elif line.startswith(("OK", "FAILED")):
+                success = line.startswith("OK")
                 counts = dict(re.findall(r"(\w+)=(\d+)", line))
                 skipped = int(counts.get("skipped", 0))
                 failed = int(counts.get("errors", 0)) + int(counts.get("failures", 0))
-        return {"passed": max(0, total - skipped - failed), "failed": failed, "skipped": skipped}
+        result = {"passed": max(0, total - skipped - failed), "failed": failed, "skipped": skipped}
+        if not success:
+            result["reason"] = "Missing successful unittest result"
+        return result
     if name.endswith("-tests"):
         counts = {"passed": 0, "failed": 0, "skipped": 0}
         for line in lines:
@@ -106,13 +113,22 @@ def test_counts(lines, name):
     return counts
 
 
+def log_counts(log, name):
+    with log.open(encoding="utf-8", errors="replace") as lines:
+        result = test_counts(lines, name)
+    if name == "eval-check":
+        result["log_sha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
+    return result
+
+
 def offline_result(report, log):
     # Keep verification of the suite and its evidence with the offline runner.
     sys.path.insert(0, str(ROOT / "tools/product-eval"))
     try:
         import suite
         summary = json.loads(report.read_bytes())
-        keys = ("planned", "observed", "checks", "failed_checks", "complete", "failed", "live",
+        keys = ("planned", "observed", "covered", "criteria", "expected_checks", "checks", "failed_checks",
+                "complete", "failed", "live",
                 "revision", "baseline", "issue")
         result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
                   **{key: summary[key] for key in keys}}
@@ -152,8 +168,7 @@ def run_check(name, command, directory):
             result.update(status="failed", reason="Missing or invalid offline evidence")
     if (name.startswith("test-daemon-") or name.endswith("-tests")
             or name in {"test-workspace", "test-execution-targets", "eval-check"}):
-        with log.open(encoding="utf-8", errors="replace") as lines:
-            result.update(test_counts(lines, name))
+        result.update(log_counts(log, name))
         if not result["passed"]:
             result.setdefault("reason", "No passing tests found in the log")
         if result.get("reason") or result["failed"]:
@@ -179,12 +194,18 @@ def resume_checks(report, revision, dirty):
             log = report.parent / result["log"]
             if not log.is_file():
                 continue
+            if name == "eval-check":
+                counts = log_counts(log, name)
+                if (result.get("exit_code") != 0 or counts.get("reason") or not counts["passed"] or counts["failed"]
+                        or any(result.get(key) != value for key, value in counts.items())):
+                    continue
             if name == "eval-offline":
                 try:
                     proof = offline_result(Path(result["report"]), log)
                 except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
                     continue
-                if proof["revision"] != revision or any(result.get(k) != v for k, v in proof.items()):
+                if (result.get("exit_code") != 0 or proof["revision"] != revision
+                        or any(result.get(k) != v for k, v in proof.items())):
                     continue
             passed[name] = dict(result, log=str(log), reused=True)
     if "eval-offline" not in passed:

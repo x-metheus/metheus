@@ -88,7 +88,7 @@ jobs:
             echo "native_vault=$(match_any '^(apps/agent-daemon/|apps/metheus/|crates/(daemon-core|daemon-instance|local-tools|private-fs)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/checks\.yml$)')"
             echo "bot_screen_executor=$(match_any '^(apps/bot-screen-executor/|crates/bot-screen-protocol/|crates/daemon-core/(src/bot_computer(/|\.rs$)|tests/takeover\.rs$)|deploy/agent-daemon/browser-seccomp\.json$|tools/verify-daemon/test-ignored\.sh$|mise\.toml$|\.github/workflows/checks\.yml$)')"
             echo "agent_daemon_image=$(match_any '^(deploy/agent-daemon/|apps/bot-screen-executor/chromium-policy\.json$)')"
-            echo "tooling=$(match_any '^(tools/|docs/|\.agents/skills/|skills-lock\.json$|[^/]+\.md$|deploy/|Cargo\.(toml|lock)$|mise\.toml$|\.github/workflows/checks\.yml$)')"
+            echo "tooling=$(match_any '^(apps/agent-daemon/|crates/|tools/|docs/|\.agents/skills/|skills-lock\.json$|[^/]+\.md$|deploy/|Cargo\.(toml|lock)$|mise\.toml$|\.github/workflows/checks\.yml$)')"
           } >> "$GITHUB_OUTPUT"
 
   rig-acl:

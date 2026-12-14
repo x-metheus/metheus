@@ -23,6 +23,8 @@ ACTIVATION = "The first prepared range replaces only its covered messages and re
 SLOW = "Above the raw backstop, dispatch waits for the delayed Observer and includes the covered prefix."
 FAILED = "A failed Observer leaves the prefix and tail available as raw messages."
 PRESSURE = "History pressure activates a staged range before the raw threshold and preserves the tail."
+# Seven threshold controls and four dispatch histories, two with a pre-activation probe.
+REPEATS = {"compression.activation": {BOUNDARY: 7, COMMITS: 11, EARLY: 2}}
 NORMAL = dict(message_tokens=1600, batch_tokens=700, retain_tokens=700, reflection_tokens=12000)
 BACKSTOP = dict(NORMAL, message_tokens=1000, retain_tokens=200)
 LEDGERS = {"normal": (NORMAL, ACTIVATION), "slow": (BACKSTOP, SLOW), "failed": (BACKSTOP, FAILED),

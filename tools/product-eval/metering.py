@@ -123,6 +123,15 @@ class Direct:
         return _serve(_workload(256), peer)
 
 
+def validate_route(settings, recipient):
+    """Shared preflight and per-send check for the sole supported synthetic route."""
+    if (recipient["endpoint"] != "https://simulator.invalid/v1" or recipient["account"] != "synthetic"
+            or settings["provider"] != "openai" or settings["api"] != "responses"
+            or settings["model"] != "synthetic" or settings["snapshot"] != "synthetic-2026-01-01"
+            or settings["pricing_fixture"] != "two_calls"):
+        raise Refused("unsupported simulated route")
+
+
 class Meter:
     """Own the private peer and the one Daemon-facing endpoint for a planned trial."""
 
@@ -148,11 +157,7 @@ class Meter:
 
     def _route(self, role):
         settings, recipient = self.ledger.route(self.trial_id, role)
-        if (recipient["endpoint"] != "https://simulator.invalid/v1" or recipient["account"] != "synthetic"
-                or settings["provider"] != "openai" or settings["api"] != "responses"
-                or settings["model"] != "synthetic" or settings["snapshot"] != "synthetic-2026-01-01"
-                or settings["pricing_fixture"] != "two_calls"):
-            raise Refused("unsupported simulated route")
+        validate_route(settings, recipient)
         return settings
 
     @contextmanager
@@ -313,6 +318,29 @@ class Meter:
                 self.ledger.note_evidence(attempt, saved=False)
             else:
                 self.ledger.note_evidence(attempt, saved=True)
+
+
+def simulated_text(endpoint, prompt, reply, record):
+    """One scripted text-only auxiliary model call through the shared study meter."""
+    role = endpoint.role
+    if role not in {"user", "grader"}:
+        raise Refused("expected an auxiliary text role")
+    settings, _ = endpoint.ledger.route(endpoint.trial_id, role)
+    request = dict(model=settings["model"], max_output_tokens=settings["output_tokens"], stream=True,
+                   input=[{"role": "user", "content": prompt}])
+    with endpoint.serve(lambda request, kind: ({"content": reply}, "stop"), record) as provider:
+        connection = HTTPConnection("127.0.0.1", provider.server_port, timeout=endpoint.seconds)
+        try:
+            connection.request("POST", "/v1/responses", json.dumps(request))
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise Refused("auxiliary call refused")
+                frames = [json.loads(line[6:]) for line in response if line.startswith(b"data: ")]
+        finally:
+            connection.close()
+    if not frames or frames[-1]["type"] != "response.completed" or not provider.stopped:
+        raise Refused("incomplete auxiliary call")
+    return "".join(frame["delta"] for frame in frames if frame["type"] == "response.output_text.delta")
 
 
 def _remaining(deadline):
