@@ -230,8 +230,9 @@ def responses_frames(model, delta, finish, usage):
 
 
 class Provider(ThreadingHTTPServer):
-    def __init__(self, cfg, workload, foreign_marker, observe=None):
+    def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
+        self.scripted_reply = scripted_reply
         self.observe = observe
         self.cfg = cfg
         self.workload = workload
@@ -317,6 +318,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
             if self.server.cfg.mode == "live":
                 call["upstream_attempted"] = True
                 delta, finish, call["usage"], call["upstream_input_tokens_estimate"] = upstream_reply(self.server.cfg, request, tool_step)
+            elif self.server.scripted_reply is not None:
+                delta, finish = self.server.scripted_reply(request, kind)
             else:
                 delta, finish = script_reply(transcript, kind, marker, tool_step)
             if responses:

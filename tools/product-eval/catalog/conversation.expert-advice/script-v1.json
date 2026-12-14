@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "version": 1,
+  "initial_bot": "Companion",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Try 1/500 s to freeze the runner. Open the aperture or raise ISO to compensate for the fading light. Higher ISO can add noise."
+  ]
+}

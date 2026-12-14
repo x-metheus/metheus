@@ -1,14 +1,49 @@
 """Version 1 trial records. Completeness is independent of product verdicts."""
 
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 import os
+from pathlib import Path
+import threading
+import time
 
 
 def private_output(path):
     """Create once. The creator's open descriptor is the only writer."""
     return open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o400))
+
+
+def save(path, document):
+    with private_output(path) as output:
+        print(json.dumps(document, allow_nan=False), file=output)
+
+
+def check_output(directory):
+    if directory.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+        raise ValueError("use a fresh private output directory outside the repository")
+
+
+@contextmanager
+def capture(directory, manifest):
+    """Pin a single-trial plan before dispatch. Flush each event in capture order."""
+    check_output(directory)
+    directory.mkdir(mode=0o700)
+    save(directory / "manifest.json", manifest)
+    events = []
+    lock = threading.Lock()
+    start = time.monotonic_ns()
+    with private_output(directory / "events.jsonl") as stream:
+        def append(observation):
+            with lock:
+                event = {**observation, "seq": len(events) + 1, "offset_ns": time.monotonic_ns() - start}
+                stream.write(json.dumps(event, allow_nan=False) + "\n")
+                stream.flush()
+                events.append(event)
+                return event
+
+        yield events, append
 
 
 def digest(value):
@@ -56,10 +91,11 @@ def reconcile(manifest, trials, assessments):
     for trial in trials:
         score = scores.get(trial["trial_id"], {})
         if (trial["status"] != "completed" or trial["cleanup"] != "verified"
-                or score.get("evidence_sha256") != digest(trial)
+                or score.get("gaps") or score.get("evidence_sha256") != digest(trial)
                 or score.get("verdict") not in ("pass", "fail", "violation")):
             gaps["unresolved"].append(trial["trial_id"])
-    failed_checks = sum(not check["passed"] for score in assessments for check in score.get("checks", []))
+    failed_checks = sum(check["passed"] is False and check.get("category") != "Preferred"
+                        for score in assessments for check in score.get("checks", []))
     return {"run_id": manifest["run_id"], "planned": len(planned), "observed": len(trials),
             **gaps, "complete": not any(gaps.values()), "failed_checks": failed_checks,
             "failed": any(row["verdict"] in ("fail", "violation") for row in assessments)}

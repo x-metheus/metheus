@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "conversation.feeling",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "437d0dc5727aecda153a66b14a936f29145e4c3b4ccc646d380fabcab4305053"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "69597e7c47bf37f92babc000076db2f142d224171fd5271266c7db6dd3986653"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "1fe02ac329c3002eaecceb73651c91a0c173279837b1d717641adbf546750882"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "2105fc2c5028831313ee9e262932659d79c0a4f054d1401231f668b66dd4ede7"
+      }
+    }
+  ]
+}

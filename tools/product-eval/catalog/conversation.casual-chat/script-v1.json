@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "version": 1,
+  "initial_bot": "Companion",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Was there a little teacup drifting behind it?"
+  ]
+}

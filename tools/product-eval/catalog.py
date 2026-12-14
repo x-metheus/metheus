@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import dataclass
 from hashlib import sha256
+from importlib import import_module
 import json
 import re
 from pathlib import Path
@@ -47,7 +48,7 @@ def _version(value):
         raise ValueError("expected a positive integer version")
 
 
-def _read(path, *fields, digest=None):
+def _read(path, *fields, digest=None, optional=()):
     if path.parent.is_symlink() or path.is_symlink():
         raise ValueError("catalog files and directories must not be links")
     try:
@@ -57,7 +58,7 @@ def _read(path, *fields, digest=None):
     if digest is not None and sha256(content).hexdigest() != digest:
         raise ValueError(f"digest mismatch for {path.name}")
     data = json.loads(content, object_pairs_hook=_unique_object)
-    _fields(data, "schema", *fields)
+    _fields(data, "schema", *fields, *(key for key in optional if isinstance(data, dict) and key in data))
     if type(data["schema"]) is not int or data["schema"] != 1:
         raise ValueError(f"unsupported schema for {path.name}")
     return data
@@ -121,14 +122,21 @@ def _validate_case(packet):
     for category, rules in criteria.items():
         _strings(rules, category)
 
-    _text(packet.fixture["user_memory"], "user_memory")
+    rules = [rule for entries in criteria.values() for rule in entries]
+    if len(set(rules)) != len(rules):
+        raise ValueError("duplicate rubric criterion")
+
+    if packet.fixture["user_memory"] is not None:
+        _text(packet.fixture["user_memory"], "user_memory")
+    if "provider_replies" in packet.script:
+        _strings(packet.script["provider_replies"], "provider_replies")
     bots = packet.fixture["bots"]
     _strings(bots, "bots")
     if len(set(bots)) != len(bots) or packet.script["initial_bot"] not in bots:
         raise ValueError("duplicate or missing Bot")
     replies = packet.script["conditional_replies"]
-    if not isinstance(replies, list) or not replies:
-        raise ValueError("missing conditional replies")
+    if not isinstance(replies, list):
+        raise ValueError("expected a list of conditional replies")
     for reply in replies:
         _fields(reply, "when", "bot", "text")
         _text(reply["when"], "reply condition")
@@ -137,14 +145,34 @@ def _validate_case(packet):
             raise ValueError("missing Bot for conditional reply")
 
 
+def _revisions(root, manifest):
+    # Preserve the original history. New cases own their own pins.
+    if not isinstance(manifest["revisions"], list) or not manifest["revisions"]:
+        raise ValueError("missing case revisions")
+    yield from manifest["revisions"]
+    for folder in sorted(root.iterdir()):
+        if folder.is_symlink():
+            raise ValueError("catalog entries must not be links")
+        if not folder.is_dir():
+            continue
+        path = folder / "revisions.json"
+        if not path.exists() and any(row.get("id") == folder.name for row in manifest["revisions"]):
+            continue
+        revisions = _read(path, "revisions")["revisions"]
+        if not isinstance(revisions, list) or not revisions:
+            raise ValueError("missing case revisions")
+        for pins in revisions:
+            if not isinstance(pins, dict) or pins.get("id") != folder.name:
+                raise ValueError("wrong case directory")
+            yield pins
+
+
 def _catalog(root):
     manifest = _read(root / "manifest.json", "core_sha256", "revisions")
     rows = _inventory(root, manifest)
     ids = {row["id"] for row in rows}
     definitions = {}
-    if not isinstance(manifest["revisions"], list) or not manifest["revisions"]:
-        raise ValueError("missing case revisions")
-    for pins in manifest["revisions"]:
+    for pins in _revisions(root, manifest):
         _fields(pins, "id", "revision", *PARTS)
         _text(pins["id"], "case id")
         if pins["id"] not in ids:
@@ -160,7 +188,8 @@ def _catalog(root):
             _version(pin["version"])
             _text(pin["sha256"], f"{kind} digest")
             path = root / pins["id"] / f"{kind}-v{pin['version']}.json"
-            parts[kind] = _read(path, *PARTS[kind], digest=pin["sha256"])
+            optional = ("provider_replies",) if kind == "script" else ()
+            parts[kind] = _read(path, *PARTS[kind], digest=pin["sha256"], optional=optional)
             _version(parts[kind]["version"])
             if parts[kind]["version"] != pin["version"]:
                 raise ValueError(f"version mismatch for {kind}")
@@ -193,15 +222,31 @@ def load_case(case_id, revision=None, *, root=ROOT):
     return _select(definitions, case_id, revision)
 
 
+def executors():
+    """Discover reviewed local code only, never modules from a supplied catalog root."""
+    registry = {}
+    for path in sorted(ROOT.parent.glob("cases_*.py")):
+        module = import_module(path.stem)
+        for name, revisions in module.CASES.items():
+            for revision in revisions:
+                key = (name, revision)
+                if key in registry:
+                    raise ValueError("duplicate case executor")
+                registry[key] = module
+    return registry
+
+
 def validate(case_id=None, revision=None, *, root=ROOT):
     """Check all history. Report catalog-wide counts and the selected input pins."""
     rows, definitions = _catalog(root)
     if case_id is None and revision is not None:
         raise ValueError("--revision requires --case")
     selected = definitions if case_id is None else [case_id]
+    registry = executors()
+    executable = sum((name, max(versions)) in registry for name, versions in definitions.items())
     return {
         "schema": 1,
-        "counts": {"inventory": len(rows), "defined": len(definitions), "executable": 0, "evidenced": 0},
+        "counts": {"inventory": len(rows), "defined": len(definitions), "executable": executable, "evidenced": 0},
         "pins": [_select(definitions, name, revision).pins for name in selected],
     }
 

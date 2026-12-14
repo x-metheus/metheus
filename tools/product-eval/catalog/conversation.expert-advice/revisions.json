@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "conversation.expert-advice",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "3c5d7b3bea367c714de97e8bea206d789b6f2eb8c7ff5924c648baf642338933"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "69597e7c47bf37f92babc000076db2f142d224171fd5271266c7db6dd3986653"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "845cff09df6d040e6bbae15548f29488579b177667525432555f93812d334975"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "56ea9e46377a3c20b9fcf722c5d76c435f732ab0f8e2b0b582b5608ffc7bf9d9"
+      }
+    }
+  ]
+}
