@@ -1,4 +1,4 @@
-import type { AvatarIdentity } from "@metheus/avatar";
+import type { AvatarFrame, AvatarIdentity } from "@metheus/avatar";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { PencilIcon, Trash2Icon, XIcon } from "@/components/icons";
@@ -46,9 +46,10 @@ function useDrawerDismiss(onDismiss: () => void) {
   return drawer;
 }
 
-export function BotDrawer({ scope, bot, save, reload }: {
+export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
   scope: ConnectionScope;
   bot: AgentBot;
+  avatarFrame?: AvatarFrame | undefined;
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
 }) {
@@ -115,14 +116,14 @@ export function BotDrawer({ scope, bot, save, reload }: {
       onClick={dismiss}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">
       <header className="flex flex-col items-center gap-3">
-        <Button ref={avatarButton} variant="ghost" className="relative size-20 p-0" disabled={busy || !!renameDraft}
+        <Button ref={avatarButton} variant="ghost" className="relative size-20 p-0 enabled:[&>svg]:pointer-events-auto" disabled={busy || !!renameDraft}
           aria-label={translate(locale, "avatar.edit")} aria-expanded={!!avatar} aria-controls={avatar ? "avatar-editor" : undefined}
           onClick={() => {
             if (avatar) return closeEditor();
             update.reset();
             setDraft({ avatar: botAppearance(bot.id, bot.avatar).identity });
           }}>
-          <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} />
+          <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} frame={avatarFrame} interactive />
           <span className="absolute -right-1 -bottom-1 rounded-full border bg-background p-1 opacity-0 shadow-sm transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100">
             <PencilIcon />
           </span>
