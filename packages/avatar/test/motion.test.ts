@@ -125,6 +125,33 @@ test("live updates keep phase and stop scheduling when still, offscreen, hidden 
   });
 }, 15000);
 
+test("a repeated state or cue and a fleeting ordinary phase do not restart motion", async () => {
+  await withOfflineHost(async page => {
+    const matches = await page.evaluate(() => {
+      const frame: AvatarFrame = { pose: "idle", cue: { kind: "done", id: "one" } };
+      const clock = new window.AvatarClock([{ at: 0, frame }], 3000);
+      window.show(96, undefined, undefined, undefined, { clock, behaviorSeed: "studio" });
+      const sample = (at: number) => {
+        clock.seek(at);
+        return document.querySelector("svg")!.innerHTML;
+      };
+      const expected = [300, 1300, 2000].map(sample);
+      clock.seek(160);
+      clock.interrupt(frame);
+      clock.seek(800);
+      clock.interrupt({ pose: "idle" });
+      clock.seek(900);
+      clock.interrupt(frame);
+      clock.seek(1780);
+      clock.interrupt({ pose: "executing" });
+      clock.seek(1860);
+      clock.interrupt({ pose: "idle" });
+      return [300, 1300, 2000].map((at, i) => sample(at) === expected[i]);
+    });
+    expect(matches).toEqual([true, true, true]);
+  });
+}, 15000);
+
 test("the same visible trajectory survives backward seeks, rapid updates and interrupting done at either refresh rate", async () => {
   await withOfflineHost(async page => {
     const result = await page.evaluate(sequence => {

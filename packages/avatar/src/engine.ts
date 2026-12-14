@@ -19,12 +19,20 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   let stop: (() => void) | undefined;
   let inView: boolean | undefined;
   let disposed = false;
+  let stillFrame: AvatarFrame | undefined;
 
   function draw(now: number) {
     const input = clock?.frame ?? frame;
     if (!input) return;
-    const still = reduced.matches || mode === "static";
-    paint(still ? target(definition, input) : recorded ? recorded() : animation!.sample(now - start), mode);
+    if (reduced.matches || mode === "static") {
+      if (stillFrame?.pose !== input.pose || stillFrame.emotion !== input.emotion) {
+        paint(target(definition, input), mode);
+        stillFrame = input;
+      }
+      return;
+    }
+    stillFrame = undefined;
+    paint(recorded ? recorded() : animation!.sample(now - start), mode);
   }
 
   function refresh() {
@@ -60,9 +68,13 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
         else animation = new Animation(definition, seed, input, at);
       }
       frame = input;
-      if (changed) refresh();
-      if (!animation && !clock) return;
-      if (!inView || reduced.matches || mode === "static") draw(performance.now());
+      if (changed) {
+        stillFrame = undefined;
+        refresh();
+      }
+      if (inView === undefined || (!changed && inView && !document.hidden && (reduced.matches || mode === "static"))) {
+        draw(performance.now());
+      }
     },
     dispose() {
       disposed = true;
