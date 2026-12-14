@@ -63,10 +63,13 @@ export type AttachmentWarning = {
 /**  Why the Bot received the message without this attachment. */
 export type AttachmentWarningCode = "attachment_unavailable" | "attachment_format_unsupported" | "attachment_model_unsupported";
 
+export type AvatarPersonality = "calm" | "curious" | "playful" | "focused" | "energetic" | "sleepy";
+
 export type Bot = {
 	id: string,
 	name: string,
 	duties: string | null,
+	avatar?: BotAvatar,
 	allowAutonomousTaskCreation: boolean,
 };
 
@@ -90,6 +93,16 @@ export type BotApproval = {
 };
 
 export type BotAuthored = { prompt: string; optionLabel: string } | QuestionContext[] | ActionContext;
+
+/**  Resolved visual choices. Artwork and playback state belong to the client. */
+export type BotAvatar = {
+	style: string,
+	seed: string,
+	palette: string,
+	colors: { [key in string]: string },
+	variants: { [key in string]: string },
+	personality: AvatarPersonality,
+};
 
 export type BotCapabilities = {
 	botComputer: BotComputerStatus,

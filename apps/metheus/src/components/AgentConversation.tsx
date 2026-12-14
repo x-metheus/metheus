@@ -164,7 +164,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               {[...provisional].map(([turnId, text]) => text &&
                 <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
               {showActivity && <Marker role="status">
-                <MarkerIcon><BotAvatar botId={bot.id} size={16} /></MarkerIcon>
+                <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
                 <MarkerContent className="shimmer motion-reduce:shimmer-none">
                   {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
                 </MarkerContent>

@@ -141,6 +141,24 @@ test("JSON callers use a scoped native request without WebView fetch", async () 
   }
 });
 
+test("a stale avatar draft cannot be posted to an older daemon", async () => {
+  const peer = { ...scope, expectedOrigin: "https://previous-daemon.example" };
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: { ...snapshot, baseUrl: peer.expectedOrigin } });
+  const request = spyOn(commands, "daemonJsonRequest").mockRejectedValue(new Error("Unexpected write"));
+  try {
+    recordDaemonHealthProtocol(peer, 13);
+    await expect(agentDaemon.create("New", peer, {
+      style: "metheus", palette: "brand", colors: { ink: "#000000", light: "#FFFFFF", flame: "#FF3301" },
+      variants: {}, seed: "draft", personality: "calm",
+    })).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
+    expect(request).not.toHaveBeenCalled();
+    expect(protocolMismatch(peer.expectedOrigin, peer.connectionGeneration)).toBeUndefined();
+  } finally {
+    bootstrap.mockRestore();
+    request.mockRestore();
+  }
+});
+
 test("Bot capabilities require a compatible health observation on this connection", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValueOnce({ status: "ok", data: { ...daemonHealth, protocolVersion: 10 } })

@@ -22,13 +22,15 @@ const notifiedBot = { ...otherBot, id: "notified", name: "Notification Bot" } sa
 
 async function run({ scenario, storage = [] }: { scenario: string; storage?: [string, string][] }) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
+  // Use Motion's JS fallback. Happy DOM rejects animations cancelled on dialog dismissal.
+  Reflect.deleteProperty(browser.Element.prototype, "animate");
   const root = browser.document.createElement("div");
   root.id = "root";
   browser.document.body.append(root);
   for (const [key, value] of storage) browser.localStorage.setItem(key, value);
   Object.assign(globalThis, {
     window: browser, document: browser.document, localStorage: browser.localStorage,
-    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, NodeFilter: browser.NodeFilter,
+    HTMLElement: browser.HTMLElement, SVGElement: browser.SVGElement, Element: browser.Element, Node: browser.Node, NodeFilter: browser.NodeFilter,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
@@ -38,23 +40,24 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const paired = scenario !== "save";
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
+  const protocolVersion = scenario === "bot-old-peer" ? 13 : 14;
   let current: BootstrapState = {
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: ["en"], macos: false, protocol: { version: 9, minDaemonVersion: 9 },
+    preferredLanguages: ["en"], macos: false, protocol: { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
   const avatars = scenario === "bot-avatars";
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
-    : providerRemoval || loginAutostartRetry || avatars || scenario === "bot-double-submit" ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+    : providerRemoval || loginAutostartRetry || scenario.startsWith("bot-") ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
   const saved: unknown[] = [];
   const writeResponse = Promise.withResolvers<void>();
-  let botCreates = 0;
+  const creations: Pick<AgentBot, "name" | "avatar">[] = [];
   const discoveries: unknown[] = [];
   const bots = scenario === "skip" || avatars ? [otherBot, notifiedBot] : (providerRemoval || scenario === "provider-refetch-error") ? [otherBot] : [];
   const request = {
@@ -94,9 +97,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         assert.deepEqual(args.scope, { expectedOrigin: current.baseUrl, connectionGeneration: current.connectionGeneration });
         current = { ...current, paired: false, baseUrl: null, connectionGeneration: "1" };
         return current;
-      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion: 9 };
+      case "ensure_local_daemon": return { attached: true, managed: false, protocolVersion };
       case "probe_daemon_protocol": return {
-        connectionGeneration: current.connectionGeneration, protocolVersion: 9, instanceId: fixtureDaemonInstanceId,
+        connectionGeneration: current.connectionGeneration, protocolVersion, instanceId: fixtureDaemonInstanceId,
       } satisfies DaemonHealthObservation;
       case "daemon_json_request": {
         const { path, method, body } = args.request as JsonRequest;
@@ -131,9 +134,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           outcome: { kind: "problem", problem: { code: "provider_unconfigured", message: "Provider removed" } } };
         if (path === "/bots" && method === "POST") {
           assert.ok(settings.active);
-          botCreates++;
+          const input = JSON.parse(body!);
+          creations.push(input);
           if (scenario === "bot-double-submit") await writeResponse.promise;
-          const created = { ...otherBot, id: "created", name: JSON.parse(body!).name };
+          if (scenario === "bot-avatar-retry" && creations.length === 1) return { connectionGeneration, status: 503,
+            outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
+          const created = { ...otherBot, id: "created", ...input };
           bots.push(created);
           return reply(created);
         }
@@ -258,14 +264,71 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => browser.document.activeElement?.id === "credential-request-capture", "focused credential request");
       break;
     }
+    case "bot-avatar-retry": {
+      async function selectBrand() {
+        const trigger = await element("#avatar-style") as HTMLButtonElement;
+        await act(async () => trigger.click());
+        const brand = await until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+          .find(option => option.textContent === "Metheus"), "Metheus avatar option");
+        await act(async () => brand.click());
+        await element('[aria-label="Metheus avatar preview"]');
+      }
+      await click("New Bot");
+      await selectBrand();
+      await click("Roll again");
+      assert.ok(!document.querySelector('[aria-label="Metheus avatar preview"]'));
+      await selectBrand();
+      await click("Cancel");
+      assert.equal(creations.length, 0);
+      await click("New Bot");
+      await element("#avatar-style");
+      assert.ok(!document.querySelector('[aria-label="Metheus avatar preview"]'));
+      await selectBrand();
+      const dialog = await element('[role="dialog"]');
+      const preview = avatarColors(dialog, 96);
+      await fill("#bot-name", "First Bot");
+      await click("Create Bot");
+      await until(() => dialog.textContent.includes("Could not reach the Agent Daemon."), "failed Bot creation");
+      assert.deepEqual(avatarColors(dialog, 96), preview);
+      assert.ok(creations[0]?.avatar?.seed);
+      assert.deepEqual(creations[0].avatar, {
+        style: "metheus", seed: creations[0].avatar.seed, palette: "brand", personality: "calm",
+        colors: { ink: "#000000", light: "#FFFFFF", flame: "#FF3301" }, variants: {},
+      });
+      await click("Create Bot");
+      await checkCreatedBot();
+      assert.deepEqual(creations[1], creations[0]);
+      assert.deepEqual(avatarColors(await element('header:has(h1[title="First Bot"])'), 32), preview);
+      break;
+    }
+    case "bot-old-peer": {
+      await click("New Bot");
+      await fill("#bot-name", "First Bot");
+      const dialog = await element('[role="dialog"]');
+      assert.ok(!dialog.querySelector("#avatar-style, [data-part]"));
+      assert.match(dialog.textContent, /Update the Agent Daemon/);
+      await click("Create Bot");
+      await checkCreatedBot();
+      assert.deepEqual(creations, [{ name: "First Bot" }]);
+      break;
+    }
     case "bot-double-submit": {
       const create = await element(`${newBot}:not([disabled])`) as HTMLButtonElement;
       await act(async () => create.click());
+      const dialog = await element('[role="dialog"]');
+      const preview = avatarColors(dialog, 96);
       await fill("#bot-name", "First Bot");
       await submitTwice("#bot-name");
-      assert.equal(botCreates, 1, "number of POST /bots requests");
+      assert.equal(creations.length, 1, "number of POST /bots requests");
+      assert.deepEqual(avatarColors(dialog, 96), preview);
+      const draft = creations[0]?.avatar;
+      assert.ok(draft?.seed);
+      assert.notEqual(draft.seed, "created");
+      assert.deepEqual(Object.keys(draft).sort(), ["colors", "palette", "personality", "seed", "style", "variants"]);
+      assert.ok(dialog.querySelector('#avatar-style[disabled]'));
       await act(async () => writeResponse.resolve());
       await checkCreatedBot();
+      assert.deepEqual(avatarColors(await element('header:has(h1[title="First Bot"])'), 32), preview);
       break;
     }
     case "save": {

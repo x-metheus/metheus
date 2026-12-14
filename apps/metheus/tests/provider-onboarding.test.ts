@@ -22,6 +22,14 @@ test.each(["provider", "bot"])("back-to-back submits send one %s write while its
   await exerciseOnboarding(`${resource}-double-submit`);
 });
 
+test("creating a Bot can reroll, discard and retry a previewed Metheus avatar", async () => {
+  await exerciseOnboarding("bot-avatar-retry");
+});
+
+test("an older compatible daemon offers an update and still accepts name-only creation", async () => {
+  await exerciseOnboarding("bot-old-peer");
+});
+
 test("Bot Avatars survive live renames and yield to actionable credential alerts in the sidebar", async () => {
   await exerciseOnboarding("bot-avatars");
 });

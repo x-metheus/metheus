@@ -231,10 +231,14 @@ impl Daemon {
     }
 
     async fn create(&self, client: &Client) -> Value {
+        self.create_with(client, json!({ "name": "Lumen" })).await
+    }
+
+    async fn create_with(&self, client: &Client, input: Value) -> Value {
         let response = client
             .post(format!("{}/bots", self.url))
             .bearer_auth(SETTINGS_TOKEN)
-            .json(&json!({ "name": "Lumen" }))
+            .json(&input)
             .send()
             .await
             .expect("create Bot");

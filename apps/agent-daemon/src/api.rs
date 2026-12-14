@@ -50,8 +50,8 @@ use crate::settings::{SettingsStatus, SettingsUpdate, SwitchConfirmation, Update
 use crate::store::work::Retry;
 use crate::store::work::UserMessageSource;
 use crate::store::{
-    Bot, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot, ConversationTimelinePage,
-    Message, MessageInput, Store,
+    Bot, BotAvatar, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
+    ConversationTimelinePage, Message, MessageInput, Store,
 };
 use crate::updates::Updates;
 use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
@@ -237,26 +237,25 @@ async fn write_settings(
 }
 
 #[derive(Deserialize)]
-struct BotName {
+struct CreateBot {
     name: String,
+    avatar: Option<BotAvatar>,
 }
 
-impl BotName {
-    fn into_name(self) -> Result<String, ApiError> {
-        let name = self.name.trim();
-        if name.is_empty() {
-            return Err(ApiError::field(
-                StatusCode::BAD_REQUEST,
-                DaemonProblem::BotNameRequired,
-                "Bot name must be nonempty",
-                "name",
-            ));
-        }
-        if name.len() == self.name.len() {
-            Ok(self.name)
-        } else {
-            Ok(name.to_owned())
-        }
+fn bot_name(input: String) -> Result<String, ApiError> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::BotNameRequired,
+            "Bot name must be nonempty",
+            "name",
+        ));
+    }
+    if name.len() == input.len() {
+        Ok(input)
+    } else {
+        Ok(name.to_owned())
     }
 }
 
@@ -266,11 +265,11 @@ async fn list_bots(State(daemon): State<Daemon>) -> Result<Json<Vec<Bot>>, ApiEr
 
 async fn create_bot(
     State(daemon): State<Daemon>,
-    RequestJson(input): RequestJson<BotName>,
+    RequestJson(input): RequestJson<CreateBot>,
 ) -> Result<(StatusCode, Json<Bot>), ApiError> {
     let bot = daemon
         .store
-        .create_bot(input.into_name()?)
+        .create_bot_with_avatar(bot_name(input.name)?, input.avatar)
         .await
         .map_err(store_error)?;
     Ok((StatusCode::CREATED, Json(bot)))
@@ -288,10 +287,7 @@ async fn update_bot(
     RequestPath(bot): RequestPath<Uuid>,
     RequestJson(input): RequestJson<EditBot>,
 ) -> Result<Json<Bot>, ApiError> {
-    let name = input
-        .name
-        .map(|name| BotName { name }.into_name())
-        .transpose()?;
+    let name = input.name.map(bot_name).transpose()?;
     daemon
         .store
         .update_bot(

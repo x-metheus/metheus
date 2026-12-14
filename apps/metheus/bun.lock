@@ -10,6 +10,7 @@
         "@base-ui/react": "^1.9.0",
         "@fontsource-variable/geist": "^5.3.0",
         "@metheus/avatar": "file:../../packages/avatar",
+        "@metheus/brand-avatars": "file:../metheus-avatars",
         "@novnc/novnc": "1.7.0",
         "@shadcn/react": "^0.3.1",
         "@tailwindcss/vite": "^4",
@@ -157,6 +158,8 @@
     "@lit/reactive-element": ["@lit/reactive-element@2.1.2", "", { "dependencies": { "@lit-labs/ssr-dom-shim": "^1.5.0" } }, "sha512-pbCDiVMnne1lYUIaYNN5wrwQXDtHaYtg7YEFPeW+hws6U47WeFvISGUWekPGKWOP1ygrs0ef0o1VJMk1exos5A=="],
 
     "@metheus/avatar": ["@metheus/avatar@file:../../packages/avatar", { "dependencies": { "@rgrove/parse-xml": "^5.2.0", "svg-pathdata": "^9.0.0", "zod": "^4.3.6" }, "devDependencies": { "@types/bun": "^1.4.5", "@types/react": "^19.3.3", "@types/react-dom": "^19.3.0", "playwright": "^1.66.0", "react": "^19.3.1", "react-dom": "^19.3.1", "typescript": "^7.0.2", "vite": "^8.3.8" }, "peerDependencies": { "react": ">=19" } }],
+
+    "@metheus/brand-avatars": ["@metheus/brand-avatars@file:../metheus-avatars", { "peerDependencies": { "@metheus/avatar": "*" } }],
 
     "@modelcontextprotocol/core": ["@modelcontextprotocol/core@2.4.0", "", { "dependencies": { "zod": "^4.2.0" } }, "sha512-z8QBKqdfXLPzkLQuG4xp8hrVEMm1PZ1IgxMN2sMbJiFiAKOWXnAzogXn2W4aqIBlP1ea6U5yiqVquvUNM1Cj6Q=="],
 
