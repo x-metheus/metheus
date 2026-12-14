@@ -5,6 +5,7 @@ import { catalog } from "@metheus/brand-avatars/catalog";
 import { Check, ChevronRight, ScanFace } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ControlsProvider, useControls } from "./controls";
+import { BrandPreview } from "./BrandPreview";
 import { Inspector } from "./Inspector";
 import { Preview } from "./Preview";
 import "./index.css";
@@ -12,7 +13,7 @@ import "./index.css";
 function Characters() {
   const { definition, update } = useControls();
   return (
-    <nav aria-label="Characters" className="flex flex-col gap-3 p-5 lg:border-r">
+    <nav aria-label="Characters" className="flex flex-col gap-3 p-5">
       <h2 className="font-semibold">Characters</h2>
       <ul className="flex flex-wrap gap-2 lg:flex-col">
         {Array.from(catalog.values(), style => {
@@ -44,7 +45,10 @@ function Playground() {
           <span className="text-muted-foreground">Preview</span>
         </header>
         <div className="grid grow lg:grid-cols-[13rem_minmax(0,1fr)_16rem]">
-          <Characters />
+          <aside className="lg:border-r">
+            <BrandPreview />
+            <Characters />
+          </aside>
           <Preview />
           <Inspector />
         </div>

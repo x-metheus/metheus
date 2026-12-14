@@ -1,7 +1,9 @@
 import type { AvatarClock, AvatarEvent } from "./clock";
+import type { Personality } from "./behavior";
 import type { AvatarDefinition } from "./definition";
 import type { AvatarFrame } from "./frame";
 import { important, target, type Pose } from "./motion";
+import { spring } from "./spring";
 
 // at (ms), lift, lean, stretch, eyelid change. Anticipation, jump, landing, settle.
 const done = [
@@ -35,40 +37,20 @@ function gesture(pose: Pose, elapsed: number, steps: Gesture) {
   pose.eyes += tween(4);
 }
 
-function phase(seed: string) {
-  let hash = 2166136261;
-  for (const c of seed) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
-  return (hash >>> 0) / 4294967296 * 3200;
-}
-
-// Keep phase on the instance timeline. Only the amplitudes change during a transition.
-function cycles(p: Pose, ms: number) {
-  const blink = Math.max(0, 1 - Math.abs(ms % 3200 - 1600) / 92);
-  p.eyes *= 1 - 0.93 * p.blink * blink * blink * (3 - 2 * blink);
-  p.gazeX += p.scan * Math.tanh(2 * Math.sin(ms * 0.004));
-  p.jaw += p.speech * (0.32 * Math.sin(ms * 0.026) + 0.13 * Math.sin(ms * 0.039));
-  p.lift += p.bob * Math.sin(ms * 0.011) + p.breath * Math.sin(ms * 0.0023);
-  p.stretch += p.breath * 0.018 * Math.cos(ms * 0.0023);
-  p.lean += p.bob * Math.sin(ms * 0.005);
-  p.pulse = p.breath * Math.sin(ms * 0.009);
-  return p;
-}
-
 function same(a: AvatarFrame, b: AvatarFrame) {
   return a.pose === b.pose && a.emotion === b.emotion;
 }
 
 /** One active trajectory, plus at most one short-lived ordinary state. */
 export class Animation {
-  private readonly offset: number;
   private readonly steps: Gesture;
   private readonly seen = new Set<string>();
   private action = -Infinity;
   private pending: AvatarEvent | undefined;
   private trajectory: (ms: number) => Pose;
 
-  constructor(private readonly definition: AvatarDefinition, seed: string, private frame: AvatarFrame, at = 0) {
-    this.offset = phase(seed);
+  constructor(private readonly definition: AvatarDefinition, private personality: Personality,
+    private frame: AvatarFrame, at = 0) {
     this.steps = definition.motion?.turnAtSize ? leap : done;
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
@@ -81,8 +63,9 @@ export class Animation {
     return !important(pose);
   }
 
-  update(frame: AvatarFrame, at: number) {
+  update(frame: AvatarFrame, at: number, personality = this.personality) {
     this.advance(at);
+    this.personality = personality;
     const trigger = this.consume(frame);
     if (!trigger && same(frame, this.pending?.frame ?? this.frame)) return;
     this.pending = undefined;
@@ -106,8 +89,7 @@ export class Animation {
     const next = target(this.definition, frame);
     const timing = this.definition.motion?.transitions;
     const urgent = important(frame.pose);
-    const duration = urgent ? timing?.attention ?? 150 : timing?.ordinary ?? 260;
-    const omega = 5.8 / duration;
+    const duration = urgent ? timing?.attention ?? 150 : (timing?.ordinary ?? 260) * this.personality.response;
     const previous = this.trajectory;
     const interrupt = trigger || frame.pose !== this.frame.pose;
     const from = (time: number) => {
@@ -115,52 +97,37 @@ export class Animation {
       if (interrupt) gesture(pose, time - this.action, this.steps);
       return pose;
     };
-    const position = from(at), left = from(at - 0.1), right = from(at + 0.1);
-    // Keep the incoming angular velocity, but settle toward the nearest upright orientation.
-    position.turn -= 360 * Math.round(position.turn / 360);
-    right.turn -= 360 * Math.round((right.turn - left.turn) / 360);
+    this.trajectory = spring(from, next, at, duration, urgent ? 0 : this.personality.elasticity);
     if (interrupt) this.action = trigger ? at : -Infinity;
     this.frame = frame;
-    const keys = Object.keys(next) as (keyof Pose)[];
-    // Closed-form critically damped spring, initialized with the incoming tangent.
-    // Keep only the sampled boundary values, never a chain of previous animations.
-    this.trajectory = time => {
-      const t = time - at;
-      const pose = { ...next };
-      const decay = Math.exp(-omega * t);
-      for (const key of keys) {
-        const delta = position[key] - next[key];
-        const velocity = (right[key] - left[key]) / 0.2;
-        pose[key] += (delta + (velocity + omega * delta) * t) * decay;
-      }
-      return pose;
-    };
   }
 
   sample(at: number) {
     this.advance(at);
     const pose = this.trajectory(at);
     gesture(pose, at - this.action, this.steps);
-    return cycles(pose, at + this.offset);
+    return pose;
   }
 }
 
 /** Rebuild only on rewinds or edits. Sampling in between events is stateless. */
-export function replay(definition: AvatarDefinition, seed: string, clock: AvatarClock) {
+export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock) {
   let events: readonly AvatarEvent[] | undefined;
   let animation: Animation;
+  let emotion = clock.emotion;
   let index = 0, last = -1;
   return () => {
-    if (clock.events !== events || clock.time < last) {
+    if (clock.events !== events || clock.time < last || emotion !== clock.emotion) {
       events = clock.events;
-      animation = new Animation(definition, seed, events[0]!.frame);
+      emotion = clock.emotion;
+      animation = new Animation(definition, personality, clock.present(events[0]!.frame));
       index = 1;
     }
     last = clock.time;
     while (index < events.length) {
       const { at, frame } = events[index]!;
       if (at > last) break;
-      animation.update(frame, at);
+      animation.update(clock.present(frame), at);
       index++;
     }
     return animation.sample(last);

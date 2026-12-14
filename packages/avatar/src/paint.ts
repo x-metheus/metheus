@@ -61,12 +61,22 @@ export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: n
   const draw = parts.flatMap((part, index) => {
     if (part.fixed || !part.motion) return [];
     const node = svg.children[index]!;
-    const morphs = part.paths.flatMap(({ d, frown }, i) =>
-      frown ? [expressionPath(node.children[i]!, d, frown)] : []);
+    const morphs = part.paths.flatMap((path, i) =>
+      "d" in path && path.frown ? [expressionPath(node.children[i]!, path.d, path.frown)] : []);
+    let transform: string | undefined;
     return [(pose?: Pose, mode: MotionMode = "full") => {
-      if (part.motion?.temporary) node.setAttribute("opacity", String(pose && mode !== "body-only" ? pose.mouthOpacity : 0));
-      if (pose) node.setAttribute("transform", partTransform(part, pose, mode, canvas / 100, bodyPivot));
-      else node.removeAttribute("transform");
+      const next = pose && partTransform(part, pose, mode, canvas / 100, bodyPivot);
+      if (next !== transform) {
+        if (next) node.setAttribute("transform", next);
+        else node.removeAttribute("transform");
+        transform = next;
+      }
+      if (part.motion?.temporary) {
+        node.setAttribute("opacity", String(pose && mode !== "body-only" ? pose.mouthOpacity : 0));
+      } else if (part.motion?.fade) {
+        if (pose && pose.opacity !== 1) node.setAttribute("opacity", String(pose.opacity));
+        else node.removeAttribute("opacity");
+      }
       for (const morph of morphs) morph(pose && mode !== "body-only" ? pose.smile * (1 - pose.jaw) : 1);
     }];
   });
