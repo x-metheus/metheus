@@ -12,6 +12,7 @@ import tempfile
 from zipfile import ZipFile
 
 import catalog
+import cases_memory
 import delegation
 from evidence import check_output, save
 import runner
@@ -70,6 +71,8 @@ def selection(cases=None, group=None):
             if group is not None or cases is not None:
                 raise SelectionError(f"selection includes unsupported case {name}")
             excluded[name] = "no offline executor for the current revision"
+        elif (name, row["revision"]) in getattr(registry[name, row["revision"]], "ILLUSTRATIVE", {}):
+            raise SelectionError(f"illustrative revision cannot satisfy Core: {name}")
         else:
             selected[name] = row["revision"]
     if not selected or (cases is not None and len(selected) != len(cases)):
@@ -120,7 +123,14 @@ def coverage(cases):
             **totals}
 
 
-def verified(out, summary):
+def historical_cases(selected):
+    """Both rubrics for the original permanent-change request stay executable."""
+    if cases_memory.WORKED not in selected:
+        return {}
+    return {f"{cases_memory.WORKED}.v{version}": (cases_memory.WORKED, version) for version in (1, 2)}
+
+
+def verified(out, summary, *, daemon):
     """Reconcile a PR report against retained evidence and the current full matrix."""
     revision, dirty = checkout()
     if (dirty or summary["dirty"] is not False or summary["end_dirty"] is not False
@@ -137,12 +147,16 @@ def verified(out, summary):
             or summary["observed"] != len(selected) or summary["failed_checks"] != 0
             or summary["catalog_history"] != validate_history(summary["baseline"])):
         return False
-    daemon = file_digest(runner.default_daemon())
+    history = historical_cases(selected)
+    if (summary.get("merge_blocked") is not False or summary.get("owner_disposition") is not None
+            or set(summary["historical"]) != set(history)):
+        return False
     registry = catalog.executors()
-    for name, version in selected.items():
-        row = case_result(out / name)
+    for key, (name, version) in {**{name: (name, v) for name, v in selected.items()}, **history}.items():
+        row = case_result(out / key)
         module = registry[name, version]
-        if (row != summary["cases"][name] or row["case_id"] != name or row["revision"] != version
+        if (row != summary["historical" if key in history else "cases"][key]
+                or row["case_id"] != name or row["revision"] != version
                 or not row["complete"] or row["failed"] or row["unmeasured"] != module.UNMEASURED
                 or row["inputs"] != runner.input_digests(module, daemon)):
             return False
@@ -159,6 +173,8 @@ def run(args):
     baseline = resolve_base(args.base)
     selected, excluded, impact = selection(args.case, args.group)
     history = validate_history(baseline)
+    if args.daemon_sha256 and file_digest(args.daemon) != args.daemon_sha256:
+        raise SelectionError("Daemon differs from the Cargo artifact")
     if args.out is None:
         check_output(Path(tempfile.gettempdir()))
         out = Path(tempfile.mkdtemp(prefix="metheus-offline-"))
@@ -175,6 +191,15 @@ def run(args):
         row = case_result(directory)
         cases[name] = row
         print(f"{name} v{version} | {row['verdicts']} | {row['checks']} checks", file=sys.stderr, flush=True)
+    historical = {}
+    for key, (name, version) in historical_cases(selected).items():
+        runner.run(name, version, args.daemon, out / key)
+        row = case_result(out / key)
+        historical[key] = row
+        print(f"Historical {key} | {row['verdicts']} | {row['failures']}", file=sys.stderr, flush=True)
+    pending = any(row["failed"] for row in historical.values())
+    if pending:
+        print("Original language change failed. Owner disposition pending. Merge blocked.", file=sys.stderr)
     cross = {}
     full = args.case is None and args.group is None
     if full:
@@ -187,8 +212,9 @@ def run(args):
     end_revision, end_dirty = checkout()
     stable = (revision, dirty) == (end_revision, end_dirty)
     complete = (stable and not (args.require_clean and dirty) and all(row["complete"] for row in cases.values())
+                and all(row["complete"] for row in historical.values())
                 and (not full or (not excluded and len(cross) == 4 and all(row["complete"] for row in cross.values()))))
-    failed = (any(row["failed"] for row in cases.values())
+    failed = (pending or any(row["failed"] for row in cases.values())
               or any(not row["matched"] and (row["complete"] or row["failed"]) for row in cross.values()))
     if not stable or (args.require_clean and dirty):
         print("Verification requires an unchanged, clean revision", file=sys.stderr)
@@ -196,7 +222,8 @@ def run(args):
                "revision": revision, "dirty": dirty,
                "end_revision": end_revision, "end_dirty": end_dirty, "cases": cases, "excluded": excluded, "impact": impact,
                "live": {"L2": "unmeasured", "L3": "unmeasured"}, "planned": len(selected),
-               "complete": complete, "failed": failed, "delegation": cross,
+               "complete": complete, "failed": failed, "delegation": cross, "historical": historical,
+               "owner_disposition": "pending" if pending else None, "merge_blocked": failed or not complete,
                **coverage(cases)}
     save(report, summary)
     return summary
@@ -209,6 +236,7 @@ def main():
     scope.add_argument("--group", help="Core group or case prefix")
     parser.add_argument("--out", type=Path, help="new private directory outside the checkout")
     parser.add_argument("--daemon", type=Path, default=runner.default_daemon())
+    parser.add_argument("--daemon-sha256", help="require this executable digest before starting")
     parser.add_argument("--base", default=default_base())
     parser.add_argument("--issue", type=int, default=os.environ.get("METHEUS_EVAL_ISSUE", "491"))
     parser.add_argument("--require-clean", action="store_true")

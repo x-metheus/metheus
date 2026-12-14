@@ -7,8 +7,13 @@ from offline import session
 from runner import finding
 from workload import memory_fixture, observation
 
+ILLUSTRATIVE = {("conversation.casual-chat", 1): "illustrative rescore only"}
 CASES = {"conversation.casual-chat": (1, 2), "conversation.feeling": (1,), "conversation.expert-advice": (1,)}
 UNMEASURED = ["live tone", "fluency", "intent recognition", "advice quality", "client display"]
+
+
+def language(case_id):
+    return "zh" if case_id == "conversation.feeling" else "en"
 
 
 def execute(packet, daemon, record, trial, *, endpoint=None, user_text=None):

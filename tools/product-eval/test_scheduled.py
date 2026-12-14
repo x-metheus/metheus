@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 import catalog
+import study_report
 from evidence import read_run
 from runner import adjudicate, executor
 from test_case import DAEMON, cli
@@ -31,6 +32,20 @@ class ScheduledCases(unittest.TestCase):
             self.packet, self.trial, self.events = catalog.load_case(name), trial, events
             self.assertEqual(self.verdict("plans"), "insufficient_evidence")
             if name.startswith("ongoing."):
+                summary = json.loads(result.stdout)["timing"]
+                self.assertEqual(study_report.read(out)["full"]["offline"]["timing"], summary)
+                runs = trial["timing"]["runs"]
+                triggers = [e for e in events if e["kind"] == "trigger"]
+                outcomes = [e for e in events if e["kind"] == "settlement"]
+                self.assertEqual(summary["metrics"]["completion"]["count"], len(triggers))
+                self.assertEqual(summary["metrics"]["first_feedback"]["inapplicable"],
+                                 sum(not e["commits"] for e in outcomes))
+                for start, end, run in zip(triggers, outcomes, runs, strict=True):
+                    self.assertEqual((run["task"], run["tick"]), (start["task"], start["tick"]))
+                    self.assertEqual(run["evidence"]["trigger_accepted"], start["seq"])
+                    self.assertEqual(run["evidence"]["completion"], end["seq"])
+                    self.assertEqual(run["elapsed_ns"]["completion"], end["offset_ns"] - start["offset_ns"])
+                    self.assertNotIn("first_feedback", run["elapsed_ns"])
                 status = cleanup["webhook_status"]
                 self.assertIn(status, (401, 404))
                 self.assertEqual(self.verdict("source"), "insufficient_evidence")

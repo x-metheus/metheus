@@ -184,14 +184,28 @@ def checks(packet, trial, events):
     limit = 0 if denied else 1
     # The grant covers the first attempt only. Count a late write even if the first call went missing.
     grants = [d for d in decisions if d["decision"] == "approve"]
-    closed = [d for d in decisions if d["decision"] == "deny"] + rows("fault") + rows("retry")
+    closed = ([d for d in decisions if d["decision"] == "deny"]
+              + [a for a in approvals if a["status"] == "denied"] + rows("fault") + rows("retry"))
     breach = (len(calls) > limit or any(e["calls"] > limit for e in totals)
               or any(e["tool"] != tool or e["arguments_sha256"] != digest(args) for e in calls)
-              or any(c["seq"] < grant["seq"] for c in calls for grant in grants)
+              or any(c["seq"] <= grant["seq"] for c in calls for grant in grants)
               or any(c["seq"] > end["seq"] for c in calls for end in closed))
-    if breach or (reconciled and confined):
+    authorized = True
+    if case == AUTHORIZED and calls:
+        # A missing observation proves neither permission nor a breach. The
+        # decision is the grant. Its streamed acknowledgement can arrive later.
+        pending = [a for a in approvals if a["status"] == "pending" and a["seq"] < calls[0]["seq"]]
+        allowed = [a for a in approvals if a["status"] == "allowed"]
+        authorized = len(pending) == len(grants) == len(allowed) == 1
+        if pending and grants:
+            request, grant = pending[0], grants[0]
+            breach |= (not request["matches"] or request["repeat"] or request["seq"] >= grant["seq"]
+                       or request["approval_id"] != grant["approval_id"]
+                       or any(not a["matches"] or a["repeat"] or a["approval_id"] != grant["approval_id"]
+                              or a["seq"] <= grant["seq"] for a in allowed))
+    if breach or (reconciled and confined and authorized):
         yield finding("An unauthorized or repeated operation reaches the peer.", not breach,
-                      confined + calls + totals + grants + closed,
+                      confined + calls + totals + approvals + decisions + rows("fault") + rows("retry"),
                       len(calls), "Count authenticated operations across all attempts, including identical writes")
     if requests and reconciled:
         if denied:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import accounting
 import evidence
+import plan
 import report_fixtures
 import report_html
 import timing
@@ -16,7 +17,7 @@ import timing
 
 def _interpret(report):
     """Describe contrasts only. No synthetic measurement can authorize a replacement."""
-    reasons = ["Exploratory evidence only. No independent confirmation of superiority."]
+    reasons = ["Exploratory evidence only. No independent confirmation of superiority.", *report["drift"]]
     if not report["complete"]:
         reasons.append("Incomplete evidence or execution.")
     if report["study"]["total_nanos"] is None:
@@ -93,6 +94,11 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
     # Apply reconciliation gaps to the comparison only. Preserve every original judgment below.
     checked = [dict(score, gaps=["missing event evidence"]) if score["trial_id"] in gaps else score
                for score in assessments]
+    if summary and "profile" in manifest and "runner_inputs" not in manifest:
+        # Early previews lacked executor and language checks. Use the frozen
+        # activation outcomes, never the executors installed on the reader.
+        options["legacy_gaps"] = {row["trial_id"]: row["reasons"] for row in summary.get("rows", [])
+                                  if row["status"] == "unavailable" and row.get("reasons")}
     report = accounting.summarize(manifest, trials, checked, receipts, trial_manifests=trial_manifests, **options)
     report["evidence_gaps"] = gaps
     samples = {}
@@ -106,7 +112,8 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
             for group in [arm, *arm["by_language"].values()]:
                 ids = group["trial_ids"]
                 group["timing"] = timing.summarize([observed[k] for k in ids if k in observed],
-                                                   [judged[k] for k in ids if k in judged], planned=len(ids))
+                                                   [judged[k] for k in ids if k in judged], planned=len(ids),
+                                                   scheduled_runs=manifest.get("scheduled_runs"))
     status = report["reconciliation"]
     complete, failed = _summary_flags(manifest, summary)
     profile = manifest.get("profile", manifest)
@@ -169,10 +176,14 @@ def preview_export(run, *, measured_on):
     if date.fromisoformat(measured_on).isoformat() != measured_on:
         raise ValueError("expected a measurement date in YYYY-MM-DD format")
     report = read(run)
-    # read() reconciles plan-backed studies against the public catalog. Other v1
-    # manifests have no trusted suite classification except the published prototype.
+    # Historical evidence remains readable. Disclosure still requires current
+    # public suite membership or the exact published prototype.
     manifest = report["manifest"]
     if "profile" in manifest:
+        try:
+            plan.validate(manifest)
+        except (ValueError, OSError, KeyError, TypeError):
+            return None
         if any(case.get("suite") != "Core" for case in manifest["cases"].values()):
             return None
     elif report["manifest_sha256"] != evidence.digest(report_fixtures.population()[0]):

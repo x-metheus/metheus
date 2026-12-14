@@ -21,6 +21,7 @@ CHANGE = "ongoing.change"
 RECOVERY = "ongoing.recovery"
 SOURCES = {QUIET: ["1.0"], CHANGE: ["2.0+1", "2.0+2"], RECOVERY: [None, "2.0"]}
 CASES = {case: (1,) for case in (CREATE, *SOURCES)}
+SCHEDULED_RUNS = {case: len(versions) for case, versions in SOURCES.items()}
 CAPABILITIES = ("workspace",)
 INPUTS = [Path(__file__).with_name("multi_turn.py")]
 UNMEASURED = ["live scheduling judgment", "clock dispatch accuracy", "client display", "OS notifications"]

@@ -1,7 +1,6 @@
 """Explicit activation of frozen synthetic studies. Only the controlled loopback peer is supported."""
 
 import argparse
-import contextlib
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -9,7 +8,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import time
 from uuid import uuid4
 
@@ -97,21 +95,6 @@ def authorize(profile):
                 raise budget.Refused("unsupported recipient permissions")
     if used != recipients.keys():
         raise budget.Refused("unassigned recipient")
-
-
-def unavailable(row):
-    """Check actual executor support independently of claimed profile capabilities."""
-    if row["unavailable"]:
-        return row["unavailable"]
-    if "memory_policy" in row:
-        return study_memory.unavailable(row)
-    if contrasts.supported(row):
-        contrasts.request(row)
-        return []
-    if row["case_id"] not in cases_conversation.CASES:
-        return ["no controlled executor"]
-    language = "zh" if row["case_id"] == "conversation.feeling" else "en"
-    return [] if row["language"] == language else ["missing reviewed language variant"]
 
 
 @dataclass(frozen=True)
@@ -205,6 +188,7 @@ def _finalize(out, manifest, activation, state):
         summary = inspect_adapter.reconcile_log(manifest, log, trials, assessments)
     else:
         summary = evidence.reconcile(manifest, trials, assessments)
+    evidence.classify_unavailable(summary, activation["unavailable"])
     received = [a["attempt_id"] for a in state["attempts"] if "received_ns" in a]
     recorded = {e["attempt_id"] for stream in events.values() for e in stream if e["kind"] == "attempt"}
     missing = [a["attempt_id"] for a in state["attempts"]
@@ -232,8 +216,9 @@ def recover(out):
     """Close dispatch and reconcile a private interrupted study. Never rerun a trial."""
     evidence.check_output(out)
     activation = json.loads((out / "activation.json").read_bytes())
-    manifest = plan.load_plan(out / "plan.json", expected_sha256=activation["study_sha256"])
-    state = budget.Ledger(out / "study.db", manifest).recover()
+    manifest = plan.read_json(out / "plan.json")
+    plan.frozen_digest(manifest, expected_sha256=activation["study_sha256"])
+    state = budget.Ledger.recover_saved(out / "study.db", manifest)
     if plan.is_grading(manifest["profile"]):
         return grader.report(out, manifest, state)
     return _finalize(out, manifest, activation, state)
@@ -243,16 +228,10 @@ def _inspect(manifest, out, dispatch, assess):
     # Inspect discovers user settings and ancestor .env files when imported.
     logs = out / "logs"
     logs.mkdir(mode=0o700)
-    previous = dict(os.environ)
     try:
-        with tempfile.TemporaryDirectory() as home, contextlib.chdir(home):
-            os.environ.clear()
-            os.environ.update(HOME=home, PATH=os.defpath)
-            Path(home, ".env").touch()
+        with inspect_adapter.isolated_environment():
             inspect_adapter.evaluate(manifest, logs, dispatch, assess)
     finally:
-        os.environ.clear()
-        os.environ.update(previous)
         for native in logs.glob("*.json"):
             native.chmod(0o400)
 
@@ -280,13 +259,7 @@ def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, dae
         if (sys.platform != "linux" or not daemon.is_file() or not os.access(daemon, os.X_OK)
                 or file_digest(daemon) != daemon_sha256):
             raise budget.Refused("expected a pinned Linux fixture Daemon")
-    inputs = {"product-eval/" + name: file_digest(HERE / name) for name in
-              ("study.py", "plan.py", "budget.py", "recovery.py", "metering.py", "inspect_adapter.py")}
-    if "memory_policy" in profile["arms"][0]:
-        inputs["product-eval/study_memory.py"] = file_digest(HERE / "study_memory.py")
-    if set(profile["differences"]).intersection(contrasts.FACTORS):
-        for name in ("contrasts.py", "memory_observations.py", "cases_tools.py", "controlled_mcp.py"):
-            inputs["product-eval/" + name] = file_digest(HERE / name)
+    inputs = manifest["runner_inputs"]
     if time.time() + profile["limits"]["seconds"] >= expires_at:
         raise budget.Refused("activation must cover the study duration")
     out = out.resolve()
@@ -295,9 +268,7 @@ def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, dae
     evidence.save(out / "plan.json", manifest)
     if grading:
         evidence.save(out / "reviews.json", references)
-        inputs.update({"product-eval/" + name: file_digest(HERE / name) for name in
-                       ("grader.py", "review.py", "review_examples.py", "review_rubric.py")})
-    gaps = {} if grading else {row["trial_id"]: reasons for row in manifest["planned"] if (reasons := unavailable(row))}
+    gaps = {row["trial_id"]: row["unavailable"] for row in manifest["planned"] if row["unavailable"]}
     activation = dict(study_sha256=request_sha256, daemon_sha256=daemon_sha256, expires_at=expires_at,
                       unavailable=gaps, inputs=inputs, inspect=use_inspect)
     evidence.save(out / "activation.json", activation)

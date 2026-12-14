@@ -184,7 +184,7 @@ def _check_slots(planned):
         seen.add((row["arm"], cell))
 
 
-def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None):
+def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None, legacy_gaps=None):
     """Summarize each arm independently before selecting matched populations.
 
     Accept current plan.prepare manifests and v1 replay records. Preserve saved
@@ -200,11 +200,18 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
         if reconciliation[problem]:
             raise ValueError(f"ambiguous study input: {problem}")
     if "profile" in manifest:
-        source = plan.validate(manifest)
+        source = plan.frozen_digest(manifest)
     else:
         _check_slots(manifest["planned"])
         source = evidence.digest(manifest)
     observed = {t["trial_id"]: t for t in trials}
+    unavailable = {row["trial_id"]: row["unavailable"] for row in manifest["planned"]
+                   if row.get("unavailable") and row["trial_id"] not in observed}
+    if legacy_gaps:
+        if "runner_inputs" in manifest:
+            raise ValueError("use frozen availability from the plan")
+        unavailable = {**legacy_gaps, **unavailable}
+    evidence.classify_unavailable(reconciliation, unavailable)
     trial_manifests = trial_manifests or {}
     if trial_manifests.keys() - observed.keys():
         raise ValueError("unexpected trial manifest")
@@ -229,7 +236,7 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
         if score.get("goal", planned["goal"]) != planned["goal"]:
             raise ValueError(f"assessment goal differs from plan: {key}")
         status = trial.get("status")
-        reason = _exclusion(planned, trial, score)
+        reason = ", ".join(unavailable[key]) if key in unavailable else _exclusion(planned, trial, score)
         unpaired = None if trial.get("pair_key") == planned["pair_key"] else "pair key mismatch"
         if trial and unpaired:
             reconciliation["complete"] = False
@@ -245,4 +252,5 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
         links = [(first, other) for other in others]
     return {"version": 1, "run_id": manifest["run_id"], "manifest_sha256": source,
             "synthetic": manifest.get("synthetic"), "reconciliation": reconciliation,
+            "drift": plan.drift(manifest) if "profile" in manifest else [],
             "full": full, "comparisons": [_comparison(arms, a, b, seed) for a, b in links]}

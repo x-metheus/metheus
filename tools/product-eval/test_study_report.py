@@ -24,6 +24,29 @@ def prototype(*, gap=True, **options):
 
 
 class StudyReport(unittest.TestCase):
+    def test_legacy_activation_reasons_do_not_hide_missing_trials_or_authorize_reuse(self):
+        manifest = plan.prepare(json.loads((HERE / "fixtures/study.json").read_bytes()))
+        del manifest["runner_inputs"]
+        first, second = manifest["planned"][:2]
+        reason = "missing reviewed language variant"
+        summary = dict(complete=False, failed=False, rows=[dict(trial_id=first["trial_id"],
+                       status="unavailable", reasons=[reason])])
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            study_report.save_inputs(run, manifest, [], [], summary=summary)
+            report = study_report.read(run)
+            self.assertTrue(report["drift"])
+            self.assertEqual(report["full"]["A"]["excluded"][first["trial_id"]], reason)
+            self.assertEqual(report["full"]["B"]["excluded"][second["trial_id"]], "missing trial")
+            self.assertEqual(len(report["reconciliation"]["missing"]), 17)
+            with self.assertRaises(ValueError):
+                plan.validate(manifest)
+            saved = run / "study.json"
+            saved.chmod(0o600)
+            saved.write_bytes(saved.read_bytes().replace(reason.encode(), b"changed"))
+            with self.assertRaisesRegex(ValueError, "digest"):
+                study_report.read(run)
+
     def test_one_case_all_gains_cannot_establish_broad_superiority(self):
         manifest = plan.prepare(json.loads((HERE / "fixtures/study.json").read_bytes()))
         trials, assessments = [], []

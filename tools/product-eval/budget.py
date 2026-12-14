@@ -69,12 +69,18 @@ class Ledger:
             db.execute("CREATE TABLE sessions (home TEXT PRIMARY KEY, record TEXT NOT NULL)")
         return cls(path, manifest, clock_ns=clock_ns)
 
-    def __init__(self, path, manifest, *, clock_ns=time.monotonic_ns):
+    @classmethod
+    def recover_saved(cls, path, manifest):
+        """Close a digest-bound ledger without exposing an executor for old inputs."""
+        return cls(path, manifest, _recovery_only=True).recover()
+
+    def __init__(self, path, manifest, *, clock_ns=time.monotonic_ns, _recovery_only=False):
         self._clock_ns = clock_ns
         self.directory = Path(path).resolve().parent
         self._uri = Path(path).resolve().as_uri() + "?mode=rw"
         manifest = deepcopy(manifest)
-        self._sha = plan.validate(manifest)
+        self._sha = plan.frozen_digest(manifest) if _recovery_only else plan.validate(manifest)
+        self._inputs = None if _recovery_only else manifest["runner_inputs"]
         self._limits = manifest["profile"]["limits"]
         self._recipients = manifest["profile"]["recipients"]
         self._arms = {arm["id"]: arm["roles"] for arm in manifest["profile"]["arms"]}
@@ -162,6 +168,8 @@ class Ledger:
         return sessions
 
     def _check_active(self, db):
+        if self._inputs is None:
+            raise Refused("recovery cannot admit work")
         if self._stop(db):
             raise Refused("study stopped")
         for row in self._sessions(db):
@@ -208,6 +216,8 @@ class Ledger:
     @contextmanager
     def dispatch(self, attempt_id=None):
         """Serialize the controlled peer's single-use ticket acceptance with revocation."""
+        if self._inputs != plan.runner_inputs():
+            raise Refused("runner sources changed before dispatch")
         with self._transaction() as db:
             self._check_active(db)
             if attempt_id:

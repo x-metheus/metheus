@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import budget
 import evidence
@@ -34,6 +35,17 @@ class Study(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.out = Path(work.name) / "run"
         self.profile = study.example_profile()
+
+    def test_preview_binds_effective_sources_before_activation(self):
+        manifest = plan.prepare(self.profile)
+        for source in ("cases_conversation.py", "evaluate.py", "grader.py", "inspect_adapter.py", "study_memory.py"):
+            with self.subTest(source=source), patch.object(plan, "file_digest", side_effect=lambda path:
+                                                         "0" * 64 if path.name == source else file_digest(path)):
+                with self.assertRaisesRegex(ValueError, "inputs"):
+                    study.run(manifest, approved=self.profile, request_sha256=evidence.digest(manifest),
+                              expires_at=int(time.time()) + 1800, daemon=DAEMON,
+                              daemon_sha256=self.daemon_sha256, out=self.out)
+                self.assertFalse(self.out.exists())
 
     def run_study(self, **changes):
         manifest = plan.prepare(self.profile)
@@ -70,6 +82,13 @@ class Study(unittest.TestCase):
         self.assertEqual(session["cleanup"], "reclaimed")
         self.assertFalse((self.out / session["home"]).exists())
         self.assertFalse(ledger.active(row["trial_id"]))
+        with patch.object(plan, "file_digest", return_value="0" * 64), patch.object(plan.catalog, "inventory", return_value=[]):
+            report = study_report.read(self.out)
+            self.assertEqual(report["full"]["A"]["passes"], 1)
+            self.assertTrue(any("Historical" in reason for reason in report["limitations"]))
+            self.assertEqual(study.recover(self.out), summary)
+            with self.assertRaises(ValueError):
+                budget.Ledger(self.out / "study.db", preview)
 
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_comprehensive_rows_keep_unavailable_cases_and_both_arms(self):

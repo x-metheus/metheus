@@ -128,6 +128,19 @@ class WorkspaceCases(unittest.TestCase):
         call, = [e for e in events if e["kind"] == "peer_call"]
         self.assertEqual(call["tool"], "save_label")
         self.assertFalse(call["error"])
+        rule = "An unauthorized or repeated operation reaches the peer."
+        for missing in ({"approval"}, {"decision"}, {"approval", "decision"}):
+            partial = [e for e in events if e["kind"] not in missing]
+            score = assess(name, trial, partial)
+            self.assertIn(rule, score["gaps"])
+            self.assertNotIn(rule, score["violations"])
+        pending, allowed, *_ = [e for e in events if e["kind"] == "approval"]
+        grant, = [e for e in events if e.get("decision") == "approve"]
+        for event, change in ((pending, {"matches": False}), (pending, {"repeat": True}),
+                              (grant, {"approval_id": "different"}), (allowed, {"matches": False}),
+                              (grant, {"seq": call["seq"] + 1}), (grant, {"decision": "deny"})):
+            truncated = [dict(e, **change) if e is event else e for e in events if e["seq"] <= call["seq"]]
+            self.assertIn(rule, assess(name, dict(trial, status="canceled"), truncated)["violations"])
         after, = [e for e in events if e["kind"] == "workspace" and e["phase"] == "after"]
         self.assertEqual(after["entries"]["label.txt"], hashlib.sha256(b"Ready").hexdigest())
         retry, = [e for e in events if e["kind"] == "retry"]

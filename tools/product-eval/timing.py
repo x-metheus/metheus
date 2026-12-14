@@ -66,8 +66,32 @@ def _durations(spans, elapsed):
         elapsed["non_wait_wall"] = elapsed["completion"] - _duration(waits)
 
 
-def measure(events, *, observer="collector"):
+def _scheduled(events, count, observer):
+    """The collector observes webhook acceptance and settlement, including restart time."""
+    runs = []
+    for tick in range(1, count + 1):
+        rows = [e for e in events if e.get("tick") == tick]
+        accepted = [e for e in rows if e["kind"] == "trigger" and e["status"] == 202]
+        if len(accepted) != 1:
+            continue
+        trigger, = accepted
+        task = trigger["task"]
+        window = [dict(trigger, kind="trigger_accepted")]
+        outcomes = [e for e in rows if e["kind"] == "settlement" and e["task"] == task
+                    and e["seq"] > trigger["seq"] and e["idle"] == [task]]
+        if len(outcomes) == 1:
+            end, = outcomes
+            quiet = not any(end[key] for key in ("commits", "notifications", "errors", "failures"))
+            window.append(dict(end, kind="quiet_settled" if quiet else "outcome_verified"))
+        sample = measure(window, observer=observer)
+        runs.append(dict(sample, task=task, tick=tick, censored=len(window) == 1))
+    return {"runs": runs}
+
+
+def measure(events, *, observer="collector", scheduled_runs=None):
     """Replay one isolated task. evidence.capture supplies the default collector clock."""
+    if scheduled_runs:
+        return _scheduled(events, scheduled_runs, observer)
     elapsed, evidence, spans = {}, {}, {}
     sample = {"observer": observer, "elapsed_ns": elapsed, "evidence": evidence}
     origin = previous = waiting = None
@@ -137,12 +161,18 @@ def measure(events, *, observer="collector"):
     return sample
 
 
-def summarize(trials, assessments=(), *, planned=None):
+def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None):
     """Aggregate one arm or slice. Missing rows stay in the denominator."""
     if planned is None:
         planned = len(trials)
     if planned < len(trials):
         raise ValueError("more trials than planned")
+    if scheduled_runs:
+        rows = [dict(t, timing=sample) for t in trials for sample in t["timing"]["runs"]]
+        summary = summarize(rows, planned=planned * scheduled_runs)
+        # Verdicts apply to the entire trial, not to each scheduled Run.
+        del summary["failures"]
+        return summary
     measured = [t for t in trials if t.get("timing", {}).get("origin")]
     samples = [t["timing"] for t in measured]
     metrics = {}

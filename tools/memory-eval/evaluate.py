@@ -404,7 +404,7 @@ def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspa
     if not resume:
         daemon_home.mkdir(mode=0o700)
         host_tools = str(workspace or bool(workload.get("tool_steps"))).lower()
-        config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+        config = f"listen_port = 0\nself_update = false\nhost_tools_enabled = {host_tools}\n"
         if workspace:
             config += "http_request_enabled = false\n"
         (daemon_home / "config.toml").write_text(config, encoding="utf-8")
@@ -540,7 +540,13 @@ def score_probe(probe, result, calls):
             "answer": result["answer"], "recall_result_contains_expected_text": recall}
 
 
-def run_workload(cfg, workload, scenario, sample, *, observe=None):
+@contextmanager
+def _workload_home():
+    with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
+        yield directory, _daemon_process
+
+
+def run_workload(cfg, workload, scenario, sample, *, observe=None, home_factory=_workload_home):
     provider = Provider(cfg, workload, scenario["other_bot_marker"], observe)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
@@ -550,8 +556,9 @@ def run_workload(cfg, workload, scenario, sample, *, observe=None):
     before_switch = None
     directory = None
     try:
-        with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
-            with daemon(cfg, workload, provider, Path(directory).resolve(), observe=observe) as (base, key, root):
+        with home_factory() as (directory, process_factory):
+            with daemon(cfg, workload, provider, Path(directory).resolve(), observe=observe,
+                        process_factory=process_factory) as (base, key, root):
                 if cfg.mode == "live":
                     deadline = time.monotonic() + 30
                     while get_json(base, "/recall/status", key)["status"] != "ready":

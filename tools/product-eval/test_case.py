@@ -104,6 +104,7 @@ class CaseCLI(unittest.TestCase):
         result = cli("run", "--case", CONVERSATION[0], "--revision", "1", "--daemon", DAEMON, "--out", self.out)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(json.loads(result.stdout)["verdicts"], ["insufficient_evidence"])
+        self.assertEqual(json.loads(result.stdout)["purpose"], "illustrative rescore only")
         before = {p: p.read_bytes() for p in self.out.iterdir()}
         replay = cli("report", "--run", self.out)
         self.assertEqual(replay.returncode, 2)
@@ -111,6 +112,7 @@ class CaseCLI(unittest.TestCase):
         revised = cli("rescore", "--run", self.out, "--rubric", "2")
         self.assertEqual(revised.returncode, 0, revised.stderr)
         self.assertEqual(json.loads(revised.stdout)["verdicts"], ["pass"])
+        self.assertEqual(json.loads(revised.stdout)["purpose"], "illustrative rescore only")
         report = json.loads((self.out / "rescore-v2.json").read_bytes())
         original = json.loads(before[self.out / "report.json"])
         self.assertEqual(report["assessments"][0]["evidence_sha256"], original["assessments"][0]["evidence_sha256"])

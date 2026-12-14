@@ -52,7 +52,7 @@ def dispatch(capabilities, module, packet, daemon, record, trial):
     for path in ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ssl/certs/ca-certificates.crt"):
         if Path(path).exists():
             command.extend(["--ro-bind", path, path])
-    sources = ("confined.py", "runner.py", "offline.py", "workload.py", "catalog.py", "evidence.py")
+    sources = ("confined.py", "runner.py", "offline.py", "recovery.py", "workload.py", "catalog.py", "evidence.py")
     files = [HERE / name for name in sources]
     files.extend([MEMORY / "evaluate.py", Path(module.__file__), *getattr(module, "INPUTS", ())])
     for path in files:

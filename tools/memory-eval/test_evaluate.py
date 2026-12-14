@@ -51,7 +51,7 @@ class DaemonStartupTest(unittest.TestCase):
                     self.assertNotIn("METHEUS_AGENT_MODEL", env)
                     self.assertEqual(env.get("METHEUS_AGENT_RECALL_MODEL_DIR"), str(recall_model) if with_recall else None)
                     config = (daemon_home / "config.toml").read_text(encoding="utf-8")
-                    self.assertEqual(config, "listen_port = 0\nhost_tools_enabled = true\n")
+                    self.assertEqual(config, "listen_port = 0\nself_update = false\nhost_tools_enabled = true\n")
                     (daemon_home / "settings-token").write_text("fixture-token\n", encoding="utf-8")
                     self.assertEqual(stdout, subprocess.PIPE)
                     self.assertTrue(text)
