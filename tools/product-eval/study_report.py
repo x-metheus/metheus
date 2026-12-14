@@ -66,8 +66,6 @@ def _event_gaps(manifest, observed, judged, events):
             gaps[key] = {"unfinalized": True}
         elif observed[key].get("events_sha256") != evidence.digest(records):
             raise ValueError("events differ from saved trial")
-        elif "timing" in observed[key] or manifest.get("timed"):
-            timing.verify(observed[key], records, manifest)
     for key, trial in observed.items():
         sequences = {row["seq"] for row in events.get(key, [])}
         checks = judged.get(key, {}).get("checks", [])
@@ -134,13 +132,16 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
                         "manifest": (trial_manifests or {}).get(key), "events": events.get(key)}
     report["samples"] = samples
     runs = manifest.get("scheduled_runs")
+    measured = {key: timing.verified_trial(trial, events[key], manifest)
+                if key in events and ("timing" in trial or manifest.get("timed")) else trial
+                for key, trial in observed.items()}
     partial = {key: timing.measure(stream, scheduled_runs=runs) for key, stream in events.items()
                if key not in observed}
     for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
         for arm in population.values():
             for group in [arm, *arm["by_language"].values()]:
                 ids = group["trial_ids"]
-                group["timing"] = timing.summarize([observed[k] for k in ids if k in observed],
+                group["timing"] = timing.summarize([measured[k] for k in ids if k in measured],
                                                    [judged[k] for k in ids if k in judged], planned=len(ids),
                                                    scheduled_runs=runs, partial=[partial[k] for k in ids if k in partial])
     status = report["reconciliation"]

@@ -80,7 +80,7 @@ def executor(packet):
     return module
 
 
-def summarize(manifest, trials, assessments, *, partial_events=()):
+def summarize(manifest, trials, assessments, *, replay_events=None):
     summary = reconcile(manifest, trials, assessments)
     planned = {row["trial_id"]: row for row in manifest["planned"]}
     mismatches = [row["trial_id"] for row in trials
@@ -92,9 +92,13 @@ def summarize(manifest, trials, assessments, *, partial_events=()):
     if manifest.get("timed"):
         import timing
         excluded = set(summary["duplicates"] + summary["wrong_run"] + mismatches)
-        matched = [t for t in trials if t["trial_id"] in planned and t["trial_id"] not in excluded]
+        # Reconcile the assessment against the original trial digest. Only timing
+        # aggregates may include observations omitted by the original collector.
+        measured = trials if replay_events is None else [
+            timing.verified_trial(trial, replay_events, manifest) for trial in trials]
+        matched = [t for t in measured if t["trial_id"] in planned and t["trial_id"] not in excluded]
         runs = manifest.get("scheduled_runs")
-        partial = [timing.measure(partial_events, scheduled_runs=runs)] if partial_events else []
+        partial = [timing.measure(replay_events, scheduled_runs=runs)] if replay_events and not trials else []
         summary["timing"] = timing.summarize(matched, assessments, planned=len(planned),
                                              scheduled_runs=runs, partial=partial)
     return {"version": 1, "case_id": manifest["pins"]["id"], "revision": manifest["pins"]["revision"],
@@ -145,7 +149,7 @@ def run(case_id, revision, daemon, out, *, study_row=None):
     if timed:
         manifest["timed"] = True
         if scheduled_runs:
-            manifest["scheduled_runs"] = scheduled_runs
+            manifest.update(scheduled_runs=scheduled_runs, scheduled_timing_version=2)
     trial = {**plan, "run_id": run_id, "manifest_sha256": digest(manifest), "task_state": "unresolved",
              "status": "completed", "error": None, "stop": None, "counts": {}, "cleanup": "unknown"}
     with capture(out, manifest) as (events, append):
@@ -198,11 +202,7 @@ def replay(out):
     if packet.pins != pins or any(row["case_id"] != pins["id"] for row in manifest["planned"]):
         raise ValueError("case pins do not match the planned case")
     module = executor(packet)
-    summary = summarize(manifest, trials, saved, partial_events=events if not trials else ())
-    if "timing" in summary:
-        import timing
-        for trial in trials:
-            timing.verify(trial, events, manifest)
+    summary = summarize(manifest, trials, saved, replay_events=events)
     if [e["seq"] for e in events] != list(range(1, len(events) + 1)):
         raise ValueError("invalid observation sequence")
     scores = [adjudicate(packet, trial, module.checks(packet, trial, events)) for trial in trials]
@@ -249,7 +249,7 @@ def rescore(out, rubric):
     diff = {"removed": sorted(before.keys() - after.keys()), "added": sorted(after.keys() - before.keys()),
             "reclassified": {key: [before[key], after[key]] for key in before.keys() & after.keys()
                              if before[key] != after[key]}, "verdict": [previous["verdict"], score["verdict"]]}
-    summary = summarize(manifest, [trial], [score])
+    summary = summarize(manifest, [trial], [score], replay_events=events)
     summary.update(rubric=rubric, diff=diff)
     save(out / f"rescore-v{rubric}.json", {"version": 1, "manifest_sha256": digest(manifest),
                                          "original_assessment_sha256": digest(previous), "pins": packet.pins,

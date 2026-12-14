@@ -7,9 +7,36 @@ import unittest
 
 import catalog
 import study_report
-from evidence import read_run
-from runner import adjudicate, executor
+from evidence import digest, read_run
+from runner import adjudicate, executor, summarize
 from test_case import DAEMON, cli
+
+
+class ScheduledReplay(unittest.TestCase):
+    def test_legacy_timing_is_verified_before_enriching_the_summary_only(self):
+        plan = {"trial_id": "one", "case_id": "ongoing.change"}
+        manifest = dict(version=1, run_id="run", planned=[plan], pins={"id": plan["case_id"], "revision": 1},
+                        unmeasured=[], timed=True, scheduled_runs=1)
+        events = [dict(seq=1, kind="snapshot", phase="trigger", bot="bot", offset_ns=0),
+                  dict(seq=2, kind="trigger", task="t", tick=1, status=202, offset_ns=10),
+                  dict(seq=3, kind="committed", background=True, interim=False, client_feedback="terminal",
+                       bot="bot", offset_ns=20),
+                  dict(seq=4, kind="settlement", task="t", tick=1, idle=["t"], offset_ns=30,
+                       commits=1, notifications=1, errors=0, failures=0)]
+        saved = dict(task="t", tick=1, origin="trigger_accepted", origin_ns=10, observer="collector",
+                     elapsed_ns={"completion": 20}, evidence={"trigger_accepted": 2, "completion": 4},
+                     quiet=False, spans=[], censored=False)
+        trial = dict(plan, run_id="run", status="completed", cleanup="verified", timing={"runs": [saved]})
+        score = dict(plan, run_id="run", verdict="pass", evidence_sha256=digest(trial))
+        report = summarize(manifest, [trial], [score], replay_events=events)
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["timing"]["metrics"]["first_feedback"]["count"], 1)
+        self.assertEqual(digest(trial), score["evidence_sha256"])
+        with self.assertRaisesRegex(ValueError, "timing"):
+            summarize(dict(manifest, scheduled_timing_version=2), [trial], [score], replay_events=events)
+        saved["elapsed_ns"]["completion"] += 1
+        with self.assertRaisesRegex(ValueError, "timing"):
+            summarize(manifest, [trial], [score], replay_events=events)
 
 
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon for the Scheduled Task cases")
@@ -45,7 +72,15 @@ class ScheduledCases(unittest.TestCase):
                     self.assertEqual(run["evidence"]["trigger_accepted"], start["seq"])
                     self.assertEqual(run["evidence"]["completion"], end["seq"])
                     self.assertEqual(run["elapsed_ns"]["completion"], end["offset_ns"] - start["offset_ns"])
-                    self.assertNotIn("first_feedback", run["elapsed_ns"])
+                    if not end["commits"]:
+                        self.assertNotIn("first_feedback", run["elapsed_ns"])
+                        continue
+                    commit, = [e for e in events if e["kind"] == "committed" and start["seq"] < e["seq"] < end["seq"]]
+                    for metric in ("first_feedback", "feedback_terminal", "terminal_commit", "useful_content"):
+                        self.assertEqual(run["evidence"][metric], commit["seq"])
+                        self.assertEqual(run["elapsed_ns"][metric], commit["offset_ns"] - start["offset_ns"])
+                for metric in ("first_feedback", "feedback_terminal", "terminal_commit", "useful_content"):
+                    self.assertEqual(summary["metrics"][metric]["count"], sum(e["commits"] for e in outcomes))
                 status = cleanup["webhook_status"]
                 self.assertIn(status, (401, 404))
                 self.assertEqual(self.verdict("source"), "insufficient_evidence")

@@ -107,7 +107,10 @@ class Schedule:
         if not self.bot:
             with self.api.post(self.base + "/bots", {"name": self.bot_name}, self.key) as response:
                 self.bot = json.load(response)["id"]
-        self.chat = Conversation(self.api, self.base, self.key, self.bot, self.record)
+        # Only a scripted finding or failure report carries a result, not the setup acknowledgment.
+        results = {digest(reply) for reply in self.replies[1:]}
+        self.chat = Conversation(self.api, self.base, self.key, self.bot, self.record,
+                                 useful=lambda message: message["text_sha256"] in results)
         self.path = self.chat.path + "/scheduled-tasks"
 
     def plans(self, phase):

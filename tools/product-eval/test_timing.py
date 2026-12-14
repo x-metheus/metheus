@@ -59,6 +59,28 @@ class Timing(unittest.TestCase):
         with self.assertRaises(ValueError):
             timing.measure([event(1, 50, "submit"), event(2, 38, "dispatch")])
 
+    def test_scheduled_feedback_is_scoped_to_the_accepted_run_even_before_settlement(self):
+        events = [
+            event(1, 0, "snapshot", phase="trigger", bot="bot"),
+            event(2, 5, "trigger", tick=1, task="task", status=202),
+            event(3, 6, "fragment", bot="other", client_feedback="fragment"),
+            event(4, 7, "fragment", bot="bot", taskId="unrelated", client_feedback="fragment"),
+            event(5, 8, "committed", bot="bot", background=False, interim=False, client_feedback="terminal"),
+            event(6, 9, "committed", bot="bot", background=True, interim=True, client_feedback="interim"),
+            event(7, 10, "snapshot", phase="trigger", bot="bot"),
+            event(8, 11, "trigger", tick=2, task="task", status=202),
+            event(9, 12, "committed", bot="bot", background=True, interim=False, client_feedback="terminal"),
+            event(10, 15, "settlement", tick=2, task="task", idle=["task"], commits=1,
+                  notifications=1, errors=0, failures=0),
+        ]
+        first, second = timing.measure(events, scheduled_runs=2)["runs"]
+        self.assertTrue(first["censored"])
+        self.assertEqual(first["evidence"], dict(trigger_accepted=2, first_feedback=6, feedback_interim=6, interim_commit=6))
+        self.assertFalse(second["censored"])
+        self.assertEqual(second["elapsed_ns"]["terminal_commit"], 1_000_000)
+        self.assertEqual(second["evidence"]["first_feedback"], 9)
+        self.assertNotIn("interim_commit", second["elapsed_ns"])
+
     def test_nearest_rank_excludes_unobserved_endpoints_and_counts_gaps(self):
         def trial(key, events, status="completed"):
             return {"trial_id": key, "status": status, "timing": timing.measure([event(1, 0, "submit"), *events])}

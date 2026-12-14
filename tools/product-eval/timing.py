@@ -66,7 +66,31 @@ def _durations(spans, elapsed):
         elapsed["non_wait_wall"] = elapsed["completion"] - _duration(waits)
 
 
-def _scheduled(events, count, observer):
+def _scheduled_feedback(events, trigger):
+    # These cases observe one Bot and one scheduled task, with serial webhook deliveries.
+    # The SSE stream doesn't carry the webhook tick. Stop at the next delivery even
+    # if the previous settlement was lost, and retain observations across a restart.
+    before = next((e for e in reversed(events) if e["seq"] < trigger["seq"]
+                   and e["kind"] == "snapshot" and e.get("phase") == "trigger"), None)
+    if not before:
+        return
+    for event in events:
+        if event["seq"] <= trigger["seq"]:
+            continue
+        kind = event["kind"]
+        if kind in ("trigger", "settlement") or (kind == "snapshot" and event.get("phase") == "trigger"):
+            break
+        if (event.get("bot") != before["bot"] or event.get("taskId", trigger["task"]) != trigger["task"]
+                or event.get("tick", trigger["tick"]) != trigger["tick"]):
+            continue
+        if kind == "committed":
+            if event.get("background"):
+                yield event
+        elif kind in ("activity_status", "fragment", "fragment_snapshot"):
+            yield event
+
+
+def _scheduled(events, count, observer, *, feedback=True):
     """The collector observes webhook acceptance and settlement, including restart time."""
     runs = []
     for tick in range(1, count + 1):
@@ -77,6 +101,8 @@ def _scheduled(events, count, observer):
         trigger, = accepted
         task = trigger["task"]
         window = [dict(trigger, kind="trigger_accepted")]
+        if feedback:
+            window.extend(_scheduled_feedback(events, trigger))
         outcomes = [e for e in rows if e["kind"] == "settlement" and e["task"] == task
                     and e["seq"] > trigger["seq"] and e["idle"] == [task]]
         if len(outcomes) == 1:
@@ -84,7 +110,7 @@ def _scheduled(events, count, observer):
             quiet = not any(end[key] for key in ("commits", "notifications", "errors", "failures"))
             window.append(dict(end, kind="quiet_settled" if quiet else "outcome_verified"))
         sample = measure(window, observer=observer)
-        runs.append(dict(sample, task=task, tick=tick, censored=len(window) == 1))
+        runs.append(dict(sample, task=task, tick=tick, censored="completion" not in sample["elapsed_ns"]))
     return {"runs": runs}
 
 
@@ -161,9 +187,21 @@ def measure(events, *, observer="collector", scheduled_runs=None):
     return sample
 
 
-def verify(trial, events, manifest):
-    if trial.get("timing") != measure(events, scheduled_runs=manifest.get("scheduled_runs")):
+def verified_trial(trial, events, manifest):
+    """Validate the original sample before deriving any additional milestones for reports."""
+    runs = manifest.get("scheduled_runs")
+    measured = measure(events, scheduled_runs=runs)
+    version = manifest.get("scheduled_timing_version", 1)
+    if runs and (type(version) is not int or version not in (1, 2)):
+        raise ValueError("unsupported scheduled timing version")
+    if runs and version == 1:
+        # The original Run measure retained only acceptance and settlement.
+        expected = _scheduled(events, runs, "collector", feedback=False)
+    else:
+        expected = measured
+    if trial.get("timing") != expected:
         raise ValueError("timing does not match the saved observations")
+    return dict(trial, timing=measured)
 
 
 def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None, partial=()):
