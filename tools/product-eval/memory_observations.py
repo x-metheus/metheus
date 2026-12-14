@@ -117,7 +117,8 @@ class MemoryRequests:
                     ranges=call["observation_ranges"], raw=call["raw"], observations=call["observations"],
                     raw_history_bytes=call["raw_history_bytes"], log_bytes=call["observation_section_bytes"],
                     wire_input_tokens_estimate=call["wire_input_tokens_estimate"],
-                    wire_estimator="ceil(JSON UTF-8 bytes / 4)", provider_usage=None)
+                    wire_estimator="ceil(JSON UTF-8 bytes / 4)", provider_usage=None,
+                    **({"attempt_id": call["attempt_id"]} if "attempt_id" in call else {}))
 
     def finish(self):
         for request_id, call in enumerate(self.calls, 1):

@@ -62,7 +62,14 @@ def _revision(value):
 
 
 def _validate_roles(arm, recipients):
-    _fields(arm, "id", "product_revision", "roles")
+    if isinstance(arm, dict) and "memory_policy" in arm:
+        _fields(arm, "id", "product_revision", "roles", "memory_policy")
+        policy = arm["memory_policy"]
+        _fields(policy, "message_tokens", "batch_tokens", "retain_tokens", "reflection_tokens")
+        if any(type(value) is not int or value < 1 for value in policy.values()):
+            raise ValueError("expected positive memory thresholds")
+    else:
+        _fields(arm, "id", "product_revision", "roles")
     _revision(arm["product_revision"])
     roles = arm["roles"]
     if not isinstance(roles, dict) or "main" not in roles or roles.keys() - ROLES:
@@ -89,6 +96,7 @@ def _settings(arms):
     settings = []
     for arm in arms:
         fields = {"product_revision": arm["product_revision"]}
+        fields.update({f"memory_policy.{key}": value for key, value in arm.get("memory_policy", {}).items()})
         for name, role in arm["roles"].items():
             if name in shared:
                 fields.update({f"roles.{name}.{key}": value for key, value in role.items()})
@@ -164,6 +172,8 @@ def _validate(profile):
     for arm in arms:
         _validate_roles(arm, recipients)
     _labels([arm["id"] for arm in arms])
+    if len({"memory_policy" in arm for arm in arms}) != 1:
+        raise ValueError("pin memory policy in every arm")
     diagnostic = profile["mode"] == "diagnostic"
     if type(profile["repeats"]) is not int or profile["repeats"] < (1 if diagnostic else 3):
         raise ValueError("need a positive repeat count and at least three repeats for comparisons")
@@ -261,7 +271,8 @@ def _trials(profile, cases):
                 key = digest([profile["controls"], fixed, case["pins"], cell])
                 order = len(trials) // len(arms) % len(arms)
                 for arm in arms[order:] + arms[:order]:
-                    trials.append({**cell, "pair_key": key, "arm": arm["id"], "unavailable": gaps.copy(),
+                    treatment = {"memory_policy": arm["memory_policy"]} if "memory_policy" in arm else {}
+                    trials.append({**cell, **treatment, "pair_key": key, "arm": arm["id"], "unavailable": gaps.copy(),
                                    "trial_id": f"{profile['run_id']}-{len(trials) + 1}"})
     return trials
 

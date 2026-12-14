@@ -35,7 +35,7 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
 
 @contextmanager
 def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
-            endpoint=None, workspace=False):
+            endpoint=None, workspace=False, restart=False):
     """Keep the same disposable Home and loopback peer across serial Daemon starts."""
     if workspace and endpoint is not None:
         raise ValueError("controlled endpoint does not support host tools")
@@ -68,7 +68,8 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     def start():
         if stops and not stops[-1]:
             raise RuntimeError("previous Daemon still running")
-        if stops and options:
+        # A notebook restart stays inside this single active lease and admission scope.
+        if stops and options and not restart:
             raise RuntimeError("controlled study cannot restart a used Home")
         stops.append(False)
         with api.daemon(cfg, provider.workload, provider, home, observe=observe,

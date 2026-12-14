@@ -68,7 +68,8 @@ def _serve(workload, handle, lease=None):
                 data = self.rfile.read(size)
                 wire = json.loads(data)
                 maximum = wire["max_output_tokens"]
-                if (wire["model"] != "synthetic" or wire["stream"] is not True or not wire["input"]
+                if (wire["model"] not in workload["advertised_model_metadata"]
+                        or wire["stream"] is not True or not wire["input"]
                         or type(maximum) is not int or maximum < 1 or wire.get("background")
                         or any(tool["type"] != "function" for tool in wire.get("tools", []))):
                     raise Refused("unsupported request")
@@ -154,6 +155,7 @@ class Meter:
         maximum = self._route(role)["output_tokens"]
         self.workload = _workload(maximum)
         self.observe_wire = None
+        self.observe_memory = None
 
     def _route(self, role):
         settings, recipient = self.ledger.route(self.trial_id, role)
@@ -174,7 +176,18 @@ class Meter:
                 self.received_ids.append(hold["attempt_id"])
             if self.observe_wire:
                 self.observe_wire(json.loads(data))
-            _reply(handler, data, request, kind, respond, self.fault, done, hold["attempt_id"])
+            observation = None
+            if self.observe_memory:
+                observation = self.observe_memory(json.loads(data), request, kind, hold["attempt_id"])
+            try:
+                _reply(handler, data, request, kind, respond, self.fault, done, hold["attempt_id"])
+            except Exception:
+                if observation is not None:
+                    observation["provider_error"] = True
+                raise
+            finally:
+                if observation is not None:
+                    observation["finished"] = time.monotonic()
 
         def forward(handler, data, request, kind):
             role = {"main": self.role, "observer": "observation", "reflector": "reflection"}[kind]
@@ -186,7 +199,7 @@ class Meter:
                                        turns=int(role == "main"), tool_calls=int(role == "tool") + bool(request["tools"]),
                                        request_sha256=digest(json.loads(data)))
             phase = "continuation" if request["messages"][-1]["role"] == "tool" else "request"
-            self._dispatch(handler, server.server_port, data, hold, record, phase)
+            self._dispatch(handler, server.server_port, data, hold, record, phase, request["model"])
 
         started = time.monotonic_ns()
         first = len(self.received_ids)
@@ -212,7 +225,7 @@ class Meter:
                         row["debug"] = dict(expires_at=self.debug_until, received_ids=self.received_ids[first:],
                                             started_ns=started, ended_ns=time.monotonic_ns(), fault=self.fault)
 
-    def _dispatch(self, handler, port, data, hold, record, phase):
+    def _dispatch(self, handler, port, data, hold, record, phase, wire_model):
         attempt = hold["attempt_id"]
         ticket = "Bearer " + uuid4().hex
         receipt = dict(request_id=attempt, provider="openai", model="synthetic", usage=None)
@@ -265,7 +278,9 @@ class Meter:
                         frame = json.loads(line[6:])
                         if frame["type"] == "response.completed":
                             result = frame["response"]
-                            if result["model"] != receipt["model"]:
+                            # A controlled metadata switch changes the advertised label only.
+                            # The admitted and billed peer remains the same synthetic route.
+                            if result["model"] != wire_model:
                                 raise HTTPException("unexpected returned model")
                             event["returned_model"] = result["model"]
                             receipt["usage"] = result.get("usage")

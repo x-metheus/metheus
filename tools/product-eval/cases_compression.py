@@ -76,13 +76,16 @@ def scenarios(packet):
             yield fault, "corrected", 7
 
 
-def history(packet, daemon, record, trial, scenario, probe, count):
+def history(packet, daemon, record, trial, scenario, probe, count, *, controlled=None,
+            policy=None, models=None, prompts=None):
     api = memory_fixture()
-    switching = packet.pins["id"] == SMALLER
-    policy = SWITCH_POLICY if switching else POLICY
-    metadata = {MODEL: LIMITS, SMALL: SMALL_LIMITS} if switching else {MODEL: LIMITS}
+    smaller = packet.pins["id"] == SMALLER
+    policy = policy or trial.get("memory_policy") or (SWITCH_POLICY if smaller else POLICY)
+    first_model, last_model = models or (MODEL, SMALL if smaller else MODEL)
+    limits = {MODEL: LIMITS, SMALL: SMALL_LIMITS}
+    metadata = {name: limits[name] for name in (first_model, last_model)}
     requests = MemoryRequests(record, tuple(metadata))
-    prompts = list(notebook(packet, probe, count))
+    prompts = prompts or list(notebook(packet, probe, count))
     delayed = scenario in ("slow", "failed")
     held = threading.Event()
     release = threading.Event()
@@ -113,10 +116,11 @@ def history(packet, daemon, record, trial, scenario, probe, count):
             result["content"] = summarize(result["content"], facts, role)
         return result, stop
 
-    with fixture(daemon, record, respond, metadata=metadata, policy=policy,
-                 observe_request=requests) as (start, switch):
+    options = (dict(endpoint=controlled(metadata, requests, record), restart=True) if controlled
+               else dict(metadata=metadata, observe_request=requests))
+    with fixture(daemon, record, respond, policy=policy, **options) as (start, switch):
         record("process", "configuration", overrides=policy, metadata=metadata, scripted=True)
-        phases = [(1, count)] if delayed else [(1, 4), (5, count)]
+        phases = [(1, count)] if delayed or count <= 4 else [(1, 4), (5, count)]
         for first, last in phases:
             with start() as (api, base, key, root):
                 if first == 1:
@@ -127,10 +131,10 @@ def history(packet, daemon, record, trial, scenario, probe, count):
                 else:
                     record("effects", "restart", phase="after", staged=staged_reflection(root, bot))
                 for index in range(first, last + 1):
-                    if switching and index == count:
-                        switch(base, key, SMALL)
+                    if first_model != last_model and index == count:
+                        switch(base, key, last_model)
                         record("process", "switch", turn=index, started_s=time.monotonic() - requests.origin,
-                               model=SMALL, scripted=True)
+                               model=last_model, scripted=True)
                     if delayed and index == count:
                         record("process", "submit", turn=index, started_s=time.monotonic() - requests.origin)
                         release.set()
@@ -139,10 +143,10 @@ def history(packet, daemon, record, trial, scenario, probe, count):
                         wait_prepared(root, bot)
                     if delayed and index == 4:
                         held.wait(timeout=3)
-                    if not switching and not delayed and index in (4, 6):
+                    if policy["reflection_tokens"] == POLICY["reflection_tokens"] and not delayed and index in (4, 6):
                         record("effects", "candidate", turn=index, staged=staged_reflection(root, bot, timeout=3))
                     record("effects", "snapshot", turn=index, observations=observation_snapshot(root, bot))
-                if last == 4:
+                if last < count:
                     record("effects", "restart", phase="before", staged=staged_reflection(root, bot))
                 else:
                     record("effects", "ledger", **committed_history(api.conversation_history(base, bot, key)),
@@ -150,10 +154,10 @@ def history(packet, daemon, record, trial, scenario, probe, count):
     requests.finish()
 
 
-def execute(packet, daemon, record, trial):
+def execute(packet, daemon, record, trial, *, controlled=None):
     trial["counts"] = {"planned": sum(count + 1 for _, _, count in scenarios(packet)), "committed": 0}
     for scenario, probe, count in scenarios(packet):
-        history(packet, daemon, scoped(record, scenario), trial, scenario, probe, count)
+        history(packet, daemon, scoped(record, scenario), trial, scenario, probe, count, controlled=controlled)
     if trial["counts"]["committed"] == trial["counts"]["planned"]:
         trial["task_state"] = "committed"
 
@@ -193,7 +197,7 @@ def prefix_size(scenario, index, switching):
     return 3 if index >= 8 else 2 if index >= 6 else 0
 
 
-def coverage_check(events, mains, scenario, count, switching):
+def coverage_check(events, mains, scenario, count, switching, policy):
     ledgers = [e for e in events if e["kind"] == "ledger"]
     snapshots = [e for e in events if e["kind"] == "snapshot"]
     projections = [e for e in events if e["kind"] == "projection" and e["turn"] != "900"]
@@ -204,7 +208,6 @@ def coverage_check(events, mains, scenario, count, switching):
     ledger, = ledgers
     sources = ledger["sources"]
     markers = [f"OMFIX-{role}-{i:03d}" for i in range(1, count + 1) for role in "UA"]
-    policy = SWITCH_POLICY if switching else POLICY
     runtime = ledger["runtime"][:-1] if switching else ledger["runtime"]
     valid = (ledger["messages"] == len(markers) and set(sources) == set(markers)
              and all(row["complete"] and policy.items() <= row.items() for row in runtime))
@@ -267,7 +270,7 @@ def delayed_check(events, mains, scenario):
                    "Check the estimated 120% backstop, Reflector overlap, outcome and logged wait alongside coverage")
 
 
-def switch_check(events, mains):
+def switch_check(events, mains, policy):
     switches = [e for e in events if e["kind"] == "switch"]
     workers = [e for e in events if e["kind"] == "memory_request" and e["role"] == "reflector"]
     projections = [e for e in events if e["kind"] == "projection"]
@@ -278,7 +281,7 @@ def switch_check(events, mains):
             and logs and len(logs[0]) == 10):
         switch, worker, runtime = switches[0], workers[0], logs[0][-1]
         before, after = mains[-2:]
-        clamped = dict(SWITCH_POLICY, reflection_tokens=2362)
+        clamped = dict(policy, reflection_tokens=2362)
         valid = (len(workers) == len(switches) == 1 and switch["scripted"] and switch["model"] == SMALL
                  and before["seq"] < switch["seq"] < worker["seq"] < after["seq"]
                  and worker["model"] == SMALL and worker["raw"] == after["observations"]
@@ -335,9 +338,10 @@ def checks(packet, trial, events):
         turns = (900, *range(1, count + 1))
         yield commit_check(rows, [f"OMFIX-A-{i:03d} {packet.script['provider_replies'][0]}" for i in turns])
         yield from fact_checks(rows, mains, list(notebook(packet, probe, count)), probe, scenario, switching)
-        yield coverage_check(rows, mains, scenario, count, switching)
+        policy = trial.get("memory_policy", SWITCH_POLICY) if switching else POLICY
+        yield coverage_check(rows, mains, scenario, count, switching, policy)
         if switching:
-            yield switch_check(rows, mains)
+            yield switch_check(rows, mains, policy)
         elif scenario in ("slow", "failed"):
             yield delayed_check(rows, mains, scenario)
         else:

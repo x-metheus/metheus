@@ -49,7 +49,7 @@ def send(api, base, key, bot, prompt, trial, record):
     record("reply", "turn", committed=committed, reply_sha256=digest(result["answer"]))
 
 
-def boundary(packet, daemon, record, trial, control, metadata, overrides):
+def boundary(packet, daemon, record, trial, control, metadata, overrides, *, controlled=None):
     reserves = []
     requests = MemoryRequests(record)
 
@@ -58,8 +58,10 @@ def boundary(packet, daemon, record, trial, control, metadata, overrides):
             reserves.append(request.get("max_completion_tokens"))
         return {"content": packet.script["provider_replies"][0]}, "stop"
 
-    with session(daemon, record, respond, metadata={"scripted-model": metadata}, policy=overrides,
-                 observe_request=requests) as (api, base, key, root):
+    models = {"scripted-model": metadata}
+    options = (dict(endpoint=controlled(models, requests, record)) if controlled
+               else dict(metadata=models, observe_request=requests))
+    with session(daemon, record, respond, policy=overrides, **options) as (api, base, key, root):
         bot = create_bot(packet, api, base, key)
         send(api, base, key, bot, packet.bot_input()["text"], trial, record)
         rows = measurements(root, 1)

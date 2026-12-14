@@ -20,6 +20,7 @@ import inspect_adapter
 import metering
 import plan
 import runner
+import study_memory
 import study_report
 from workload import HERE, file_digest
 
@@ -53,7 +54,12 @@ def authorize(profile):
     controls = profile["controls"]
     expected = dict(initial_state="fresh-home", memory="product-default", cache="unprimed", clock="system",
                     prompt="product-default", visibility="product-default", tools=[])
-    if (set(profile["capabilities"]) - {"chat"} or any(controls[k] != v for k, v in expected.items())
+    memory = "memory_policy" in profile["arms"][0]
+    if memory:
+        study_memory.authorize(profile)
+        expected["memory"] = controls["memory"]
+    capabilities = study_memory.CAPABILITIES if memory else {"chat"}
+    if (set(profile["capabilities"]) - capabilities or any(controls[k] != v for k, v in expected.items())
             or controls["user"] not in ("scripted", "model")
             or controls["fault_script"] not in ("none", "missing_usage", "drop", "stall")):
         raise budget.Refused("unsupported capability, containment or treatment")
@@ -63,6 +69,8 @@ def authorize(profile):
     current = revision()
     recipients = profile["recipients"]
     permissions = {"main": (["synthetic-messages"], ["test-home-writes"])}
+    if memory:
+        permissions = study_memory.PERMISSIONS
     if controls["user"] == "model":
         permissions["user"] = (["synthetic-intent"], [])
     used = set()
@@ -87,6 +95,8 @@ def unavailable(row):
     """Check actual executor support independently of claimed profile capabilities."""
     if row["unavailable"]:
         return row["unavailable"]
+    if "memory_policy" in row:
+        return study_memory.unavailable(row)
     if row["case_id"] not in cases_conversation.CASES:
         return ["no controlled executor"]
     language = "zh" if row["case_id"] == "conversation.feeling" else "en"
@@ -111,6 +121,8 @@ class StudyRow:
             trial["status"] = "canceled" if stop["reason"] == "operator" else "error"
 
     def execute(self, module, packet, daemon, record, trial):
+        if "memory_policy" in self.planned:
+            return study_memory.execute(self, module, packet, daemon, record, trial)
         if module is not cases_conversation:
             raise runner.Unavailable("no controlled executor")
         intent = packet.case["private_intent"]
@@ -165,6 +177,9 @@ def _finalize(out, manifest, activation, state):
                 trials.append(trial)
                 assessments.append(score)
                 result.update(status=trial["status"], verdict=score["verdict"])
+        if "memory_policy" in row and key in events:
+            matrix = manifest["profile"]["controls"]["memory"] == "notebook-matrix"
+            result["memory"] = study_memory.observations(row, events[key], matrix)
         rows.append(result)
     if activation["inspect"]:
         try:
@@ -183,6 +198,9 @@ def _finalize(out, manifest, activation, state):
                    received=received, missing_attempt_evidence=missing,
                    unmeasured=["live model behavior", "live prices"], **{k: state[k] for k in
                    ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
+    memory = [row["memory"] for row in rows if "memory" in row]
+    summary["failed"] |= any(m["failed"] for m in memory)
+    summary["complete"] &= not any(m["missing"] for m in memory)
     summary["complete"] &= (state["stop"]["reason"] == "completed" and not state["reserved_nanos"] and not missing
                             and all(s["cleanup"] == "reclaimed" for s in state["sessions"]))
     receipts = [event["receipt"] for stream in events.values() for event in stream
@@ -238,6 +256,8 @@ def run(manifest, *, approved, request_sha256, expires_at, daemon, daemon_sha256
         raise budget.Refused("expected a pinned Linux fixture Daemon")
     inputs = {"product-eval/" + name: file_digest(HERE / name) for name in
               ("study.py", "plan.py", "budget.py", "recovery.py", "metering.py", "inspect_adapter.py")}
+    if "memory_policy" in profile["arms"][0]:
+        inputs["product-eval/study_memory.py"] = file_digest(HERE / "study_memory.py")
     if time.time() + profile["limits"]["seconds"] >= expires_at:
         raise budget.Refused("activation must cover the study duration")
     out = out.resolve()
