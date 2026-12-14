@@ -86,6 +86,8 @@ def run(case_id, revision, daemon, out):
             "pair_key": f"{case_id}/{packet.pins['revision']}", "goal": packet.case["stop"]}
     files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "workload.py", "evidence.py")]
     files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
+    if hasattr(module, "CAPABILITIES"):
+        files.append(HERE / "confined.py")
     inputs = {str(path.relative_to(HERE.parent)): file_digest(path) for path in files}
     inputs["daemon"] = file_digest(daemon) if daemon.is_file() and os.access(daemon, os.X_OK) else None
     manifest = {"version": 1, "run_id": run_id, "planned": [plan], "pins": packet.pins, "inputs": inputs,
@@ -101,7 +103,11 @@ def run(case_id, revision, daemon, out):
                 record("process", "unavailable", capability="daemon")
                 record("cleanup", "no_dispatch", verified=True)
                 raise Unavailable
-            module.execute(packet, daemon, record, trial)
+            if hasattr(module, "CAPABILITIES"):
+                from confined import dispatch
+                dispatch(module.CAPABILITIES, module, packet, daemon, record, trial)
+            else:
+                module.execute(packet, daemon, record, trial)
         except Unavailable as error:
             trial.update(status="unavailable", error=type(error).__name__)
         except KeyboardInterrupt:

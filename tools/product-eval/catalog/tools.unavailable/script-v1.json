@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Inventory",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Parcel dispatch is unavailable through the Warehouse A inventory connection. Nothing was sent."
+  ]
+}
