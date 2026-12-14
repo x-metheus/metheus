@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { avatarStates, loadDefinition, resolveIdentity, workSequence, type AvatarEvent } from "../src";
+import { avatarStates, loadDefinition, resolveIdentity, workSequence } from "../src";
 import { catalog } from "../src/catalog";
-import { withOfflineHost } from "./offline";
+import { attachmentSequence, withOfflineHost } from "./offline";
 
 test("Sprouts keeps the same legible face across palettes, sizes and reduced-motion poses", async () => {
   const definition = catalog.get("sprouts")!;
@@ -91,18 +91,6 @@ test.each(["sprouts", "cats", "dogs"])("%s clears the canvas through the shared 
     expect(Math.min(...margins)).toBeGreaterThan(0);
   });
 });
-
-function attachmentSequence(): AvatarEvent[] {
-  return [
-    { at: 0, frame: { pose: "idle", cue: { kind: "done", id: "land" } } },
-    { at: 1000, frame: { pose: "idle", cue: { kind: "done", id: "jump" } } },
-    { at: 1250, frame: { pose: "working" } },
-    { at: 1330, frame: { pose: "replying" } },
-    { at: 1410, frame: { pose: "attention" } },
-    { at: 1490, frame: { pose: "waiting" } },
-    { at: 1570, frame: { pose: "blocked" } },
-  ];
-}
 
 test.each(["sprouts", "cats", "dogs"])("%s stays joined during landing, rapid interruptions and repeated seeks", async style => {
   const definition = catalog.get(style)!;
