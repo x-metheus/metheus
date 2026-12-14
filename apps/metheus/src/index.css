@@ -118,6 +118,32 @@
     --sidebar-ring: oklch(0.556 0 0);
 }
 
+/* The mobile conversation sidebar is portalled outside the desktop wrapper. */
+.conversation-theme,
+[data-sidebar="sidebar"][data-mobile="true"] {
+    --background: #fcfcfc;
+    --foreground: #202020;
+    --muted: #f0f0f0;
+    --muted-foreground: #646464;
+    --secondary: #e8e8e8;
+    --sidebar: #f7f7f7;
+    --sidebar-border: rgb(0 0 0 / 4%);
+    --sidebar-foreground: var(--foreground);
+    --sidebar-accent: var(--muted);
+    --sidebar-accent-foreground: var(--foreground);
+    --secondary-foreground: var(--foreground);
+
+    @variant dark {
+        --background: #121212;
+        --foreground: #eeeeee;
+        --muted: #1f1f1f;
+        --muted-foreground: #b4b4b4;
+        --secondary: #2a2a2a;
+        --sidebar: #0e0e0e;
+        --sidebar-border: rgb(255 255 255 / 2%);
+    }
+}
+
 @layer base {
   [lang="zh-Hans"] {
     --cjk-fonts: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC';
