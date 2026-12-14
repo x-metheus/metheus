@@ -1,5 +1,31 @@
 import { expect, test } from "@playwright/test";
 
+test("each selectable style keeps its designed palettes distinct at every desktop size", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Gallery").click();
+  await button("All Palettes").click();
+  await button("All sizes").click();
+  const characters = page.getByRole("navigation", { name: "Characters" });
+  const gallery = page.getByRole("region", { name: "All Palettes" });
+  for (const name of ["Cats", "Clay", "Critters", "Dogs", "Gaze", "Gaze 3D", "Initial Face", "Moods",
+    "Pixelbot", "Sprouts", "Thumbs", "Voxel Art", "Voxel Bot", "Metheus"]) {
+    await characters.getByRole("button", { name, exact: true }).click();
+    const count = await page.getByRole("combobox", { name: "Palette" }).getByRole("option").count();
+    if (name === "Metheus") expect(count).toBe(1);
+    else expect(count).toBeGreaterThanOrEqual(8);
+    const samples = await gallery.getByRole("img").evaluateAll(images => images.map(svg => ({
+      size: svg.getBoundingClientRect().width,
+      colors: [...svg.querySelectorAll("path, circle")].map(part => getComputedStyle(part).fill).join(" "),
+    })));
+    for (const size of [16, 24, 32, 48, 96]) {
+      const colors = samples.filter(sample => sample.size === size).map(sample => sample.colors);
+      expect(new Set(colors).size, `${name} at ${size} px`).toBe(count);
+    }
+  }
+});
+
 test("All Palettes holds the shape and action fixed while All States holds its colors", async ({ page }) => {
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });

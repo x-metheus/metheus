@@ -17,6 +17,8 @@ Open the local URL Vite prints. Repeat the install after changing a local depend
 
 ## Checks
 
+For measured frame times, CPU and visibility checks, see the [Linux WebView harness and acceptance results](../metheus/tests/webview/README.md).
+
 Playwright builds the app and starts a temporary local server. Use system Chromium, set `CHROMIUM_PATH`, or install Chromium with `bun --cwd=apps/avatar-playground run playwright install chromium`.
 
 ```sh
