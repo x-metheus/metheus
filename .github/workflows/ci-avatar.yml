@@ -1,0 +1,41 @@
+name: avatar
+on:
+  pull_request:
+    paths:
+      - 'packages/avatar/**'
+      - 'apps/metheus-avatars/**'
+      - 'apps/avatar-playground/**'
+      - '.github/workflows/ci-avatar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-avatar-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  avatar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-avatar-${{ hashFiles('packages/avatar/bun.lock', 'apps/avatar-playground/bun.lock') }}
+          restore-keys: bun-avatar-
+      - run: bun --cwd=packages/avatar install --frozen-lockfile
+      - run: bun --cwd=packages/avatar run build
+      - run: bun --cwd=packages/avatar x playwright install --with-deps chromium
+      - name: Run Avatar package tests
+        env:
+          # Prefer Playwright's bundled headless Chromium over slow system /usr/bin/chromium.
+          CHROMIUM_PATH: ''
+        run: bun --cwd=packages/avatar test test --timeout 30000
+      - run: bun --cwd=apps/avatar-playground install --frozen-lockfile
+      - run: bun --cwd=apps/avatar-playground run build
+      - name: Run Avatar Playground Playwright checks
+        env:
+          AVATAR_TEST_PORT: '16476'
+        run: bun --cwd=apps/avatar-playground run test

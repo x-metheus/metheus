@@ -35,27 +35,26 @@ For product changes, **Standards** follows the caller through prompts, routing a
 
 ## Before marking a PR ready and before merging
 
-Reconcile both reports against the final diff. Check the [verification report](../../DEVELOPMENT.md#checks) and the checks runnable in the current PR state against the clean integration HEAD. Reuse completed checks for the same inputs.
+Treat **whether to open a PR**, **whether to run independent dual review**, and **whether to run full local `mise run verify-pr`** as separate decisions:
 
-- **Draft PRs** run fast affected checks and defer heavy cross-platform and container jobs until `ready_for_review` (or an explicit `workflow_dispatch`). Before marking a PR ready, complete local verification and fast checks and report any deferred coverage explicitly.
-- **Before merging**, confirm all affected platform, contract, and summary checks pass on the final HEAD. If the head moves, verify the new revision before claiming a pass.
+- **Independent dual review (`code-review`)** is for non-trivial risk: async state, deletion/destructive flows, permissions, persistence, protocols, generated contracts, or cross-module refactors. Local stateless tweaks can be self-reviewed. When dual review runs, reconcile both reports against the final diff.
+- **Local verification** matches the changed files (see [DEVELOPMENT.md](../../DEVELOPMENT.md#checks)). Do **not** run full `mise run verify-pr` for docs-only, skills-only, Avatar-only, or frontend-only PRs (excluding `src-tauri` and generated contracts), do not start it on intermediate commits still awaiting review edits, and do not repeat the full frontend suite twice on the same final commit.
+- **Draft PRs** skip heavy Windows, macOS, and Docker jobs until `ready_for_review` (or `workflow_dispatch`). Open the PR promptly on the final commit so remote CI runs in parallel; before merging, confirm all triggered checks pass on the final HEAD.
 
 For product evaluations, link the offline report, selection and exclusions. Block on deterministic failures, incomplete required evidence, invalid or duplicate cases, unsafe isolation, undisclosed coverage loss or unapproved obligation changes. L2/L3 studies are optional and require separate authorization. An unmeasured preference alone does not block merge.
 
 ## Choosing PR and CI scope
 
-Run CI proportional to the risk surface actually crossed. [tools/ci-plan/plan.py](../../tools/ci-plan/plan.py) owns the exact CI job selection rules; this table defines human and agent workflow responsibility:
+Independent path-filtered workflows under [.github/workflows/](../../.github/workflows/) run only the checks relevant to changed files:
 
-| Task | PR policy | Minimum verification responsibility |
+| Change scope | PR policy | Local verification |
 | :--- | :--- | :--- |
-| Read-only investigation, design review, uncommitted experiment | No PR | Verify claims against the repo |
 | Small visual UI tweak (all criteria below met) | Direct commit to `main` | Frontend typecheck, Bun tests, visual check, single revertible commit |
-| Docs or downloaded skills only | Normal PR (lightweight static CI) | Static invariants (doc links, ADR numbering, skills lockfile) |
-| Frontend behavior, state, or Avatar changes | Normal PR | Affected frontend and Avatar consumer checks |
-| Rust, daemon, or Tauri shell changes | Normal PR | Affected Rust lint/docs, tests, and cross-platform compile/behavior checks |
-| Protocol, generated contracts, persistence, or Vault/Keychain | Normal PR | Bidirectional producer/consumer contract checks and native platform checks |
-| CI, build tooling, container, or release infrastructure | Normal PR | Relevant tool tests and affected execution-path checks |
-| Multi-ticket integration work | Integration branch PR | Focused checks while editing; integrated verification on the clean integration HEAD |
+| Docs or downloaded skills only | Normal PR | `python3 tools/repo-invariants/check.py --group static` |
+| Frontend only (excluding `src-tauri` & generated contracts) | Normal PR | `bun run typecheck`, `bun test`, `check.py --group static` — **no `verify-pr`** |
+| Avatar packages or Playground | Normal PR | Affected package & desktop consumer checks — **no `verify-pr`** |
+| Rust, protocols, generated contracts, persistence, or integration | Normal PR | Focused checks while editing; `mise run verify-pr` once on the final commit |
+| Tools, CI workflows, or container packaging | Normal PR | Relevant tool tests & static invariants |
 
 ## Committing a UI-only tweak
 

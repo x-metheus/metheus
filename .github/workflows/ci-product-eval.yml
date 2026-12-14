@@ -1,0 +1,75 @@
+name: product-eval
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+    paths:
+      - 'tools/product-eval/**'
+      - 'tools/memory-eval/**'
+      - 'tools/verify-daemon/**'
+      - 'apps/agent-daemon/**'
+      - 'crates/**'
+      - 'apps/metheus/src/lib/generated/daemonApi.ts'
+      - 'apps/metheus/tests/helpers/conversation-snapshot-wire.ts'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'clippy.toml'
+      - 'rust-toolchain.toml'
+      - 'mise.toml'
+      - '.github/workflows/ci-docs-tools.yml'
+      - '.github/workflows/ci-rust.yml'
+      - '.github/workflows/ci-product-eval.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-product-eval-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  eval-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -B -m unittest discover -s tools/verify-daemon -p test_workflow.py
+      - run: python3 -B -m unittest discover -s tools/product-eval
+
+  eval-offline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v3
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: product-eval
+      - name: Install Bubblewrap for isolated offline cases
+        run: |
+          if [[ ! -x /usr/bin/bwrap ]]; then
+            # Only the Ubuntu archive is needed. Other runner feeds can be offline.
+            archive=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${archive[@]}" update
+            sudo apt-get "${archive[@]}" install -y bubblewrap
+          fi
+          probe_namespaces() {
+            /usr/bin/bwrap --unshare-all --ro-bind / / -- /usr/bin/true
+          }
+          # Ubuntu 24.04 can restrict user namespace creation via AppArmor.
+          # Grant only the packaged executable on this ephemeral runner.
+          if ! probe_namespaces; then
+            sudo apparmor_parser -a <<'PROFILE'
+          abi <abi/4.0>,
+          profile metheus-eval-bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            probe_namespaces
+          fi
+      - run: cargo build --locked -p metheus-agent-daemon
+      - run: mise run eval-offline -- --require-clean
+        env:
+          METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}

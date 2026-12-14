@@ -20,7 +20,7 @@ Metheus is a Tauri desktop app paired with a standalone Rust Agent Daemon that r
 | [crates/credential-redaction](crates/credential-redaction) | Output redaction for credential-bearing tool calls |
 | [crates/private-fs](crates/private-fs) | Private filesystem primitives for approved shell executions |
 | [crates/logging](crates/logging) | Shared log output for the App and Agent Daemon |
-| [tools](tools) | Release scripts, CI planning, repository invariant checks, Rig boundary checks, and memory evals |
+| [tools](tools) | Release scripts, repository invariant checks, Rig boundary checks, and memory evals |
 
 ## Quick start
 
@@ -56,7 +56,12 @@ All verification tasks live in [mise.toml](mise.toml). Run `mise tasks` to list 
 | `mise run verify-daemon` | Daemon feature combinations, isolated recovery, lint, docs, invariants and Rig checks |
 | `mise run verify-pr` | Rig, invariants, Rust checks, workspace tests including binding generation, generated diff, isolated Unix recovery, offline product checks, desktop and release typechecks and tests |
 
-Choose a focused check during development. Docs-only and downloaded-skills-only PRs only need `python3 tools/repo-invariants/check.py --group static` instead of a full `verify-pr` run. For code changes, run `verify-pr` once on the integrated change; it already runs the binding tests, so a separate `gen-types` pass is only needed to refresh the snapshots independently. Run the Linux graphical task separately for affected changes.
+Choose a focused check during development and match final local verification to the files changed:
+
+- **Docs-only or downloaded-skills-only PRs**: run `python3 tools/repo-invariants/check.py --group static` (no `verify-pr`).
+- **Frontend-only PRs** (`apps/metheus/**`, excluding `apps/metheus/src-tauri/**` and generated contract files `apps/metheus/src/lib/generated/**` and `apps/metheus/tests/helpers/conversation-snapshot-wire.ts`): run `bun --cwd=apps/metheus run typecheck`, `bun test` in `apps/metheus` (at most once per final commit), `bun --cwd=apps/metheus run build:frontend` if build config or bundling is affected, and `python3 tools/repo-invariants/check.py --group static` (no full Rust `verify-pr`).
+- **Avatar-only PRs** (`packages/avatar/**`, `apps/metheus-avatars/**`, `apps/avatar-playground/**`): run the affected Avatar build/tests and desktop frontend checks (no full Rust `verify-pr`).
+- **Rust, protocol, generated contracts, persistence, or cross-module integration PRs**: run `mise run verify-pr` once on the clean integrated commit (after review edits settle, not on intermediate commits). It already runs the binding tests, so a separate `gen-types` pass is only needed to refresh snapshots independently. Run `mise run test-linux-graphical` separately for affected changes.
 
 `verify-pr`, `verify-daemon` and `test-execution-targets` print the path to `target/verify-{pr,daemon,targets}/<commit>/<run>/summary.json`. Each report records stage logs, test counts and the initial and final Git revision and dirty state. Only a passing report with both dirty flags false and both revisions matching the current HEAD verifies a commit. A dirty run is useful while editing.
 
@@ -75,7 +80,7 @@ mise run eval-offline
 
 The full suite includes [confined tool cases](tools/product-eval/cases.md) that require Linux, `/usr/bin/bwrap` with working private namespaces, system Python 3.11+ and a CA bundle. If isolation is unavailable, those trials report `unavailable` and the full run is incomplete. You can still run individual groups such as `conversation`.
 
-Choose [cases by impact](docs/specs/product-behavior-evaluations.md#select-checks-by-impact). Explicit selections require every requested case. The default runs all current Core revisions, the separate Delegation controls and both historical permanent-language-change revisions. Selecting `memory.reply-language.temporary-override` also runs both original revisions. A historical failure blocks merge even when current Core passes. Missing executors or required observations leave the full suite incomplete. See [offline acceptance and review](tools/product-eval/acceptance.md) for counts, limitations and retained proof. Set `METHEUS_EVAL_DAEMON` to select another local build of the same sources. Pass `--issue` and `--base` or set `METHEUS_EVAL_ISSUE` and `METHEUS_EVAL_BASE` for verification. Defaults are the evaluation spec #491 and the first parent of HEAD. CI uses the PR base for merge commits. When that baseline includes a public catalog, the runner rejects edits to prior pins and history before launching the Daemon.
+Choose [cases by impact](docs/specs/product-behavior-evaluations.md#select-checks-by-impact). Explicit selections require every requested case. The default runs all current Core revisions, the separate Delegation controls and both historical permanent-language-change revisions. Selecting `memory.reply-language.temporary-override` also runs both original revisions. A historical failure blocks merge even when current Core passes. Missing executors or required observations leave the full suite incomplete. See [offline acceptance and review](tools/product-eval/acceptance.md) for counts, limitations and retained proof. Set `METHEUS_EVAL_DAEMON` to select another local build of the same sources. Pass `--issue` and `--base` or set `METHEUS_EVAL_ISSUE` and `METHEUS_EVAL_BASE` for verification. Defaults are the evaluation spec #491 and the first parent of HEAD. The [product evaluation workflow](.github/workflows/ci-product-eval.yml) runs lightweight validation and clean offline replay even on case-only drafts. It checks the merge commit against the PR event’s base SHA. Manual dispatch uses the selected commit as its own baseline. When that baseline includes a public catalog, the runner rejects edits to prior pins and history before launching the Daemon.
 
 Each run prints the path to a fresh private `summary.json` outside the checkout. Use `--out` for a new directory you control. Each case subdirectory holds the pinned manifest, events and judgments. Exit 1 indicates a decisive failure and 2 indicates invalid inputs or incomplete evidence. Inspect both `failed` and `complete` because a partial run can reveal a violation. Scripted replay leaves live qualities unmeasured.
 
