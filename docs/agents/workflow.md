@@ -6,6 +6,8 @@ Apply the relevant section when using a skill or delegating that step. Pass the 
 
 - For changes to persisted data, protocols or public interfaces, record what must survive, which versions must interoperate and what can be removed. Resolve consequential unknowns before implementing compatibility code. A fresh-database decision never authorizes deleting user data.
 - Give each shared decision, contract and regression fixture one owner. Order dependent tickets after that change. Name the existing entry point and test to extend in each handoff so parallel workers don't build competing implementations.
+- Before writing a spec for an area whose previous spec still has an open `ready-for-human` verification ticket, finish that verification or ask the user whether the new spec supersedes it. Settle architecture replacements with `/wayfinder` before splitting tickets.
+- Keep one copy of the spec in `docs/specs/`. Commit it first on the integration branch and link that file from the spec issue. Don't open a separate docs PR for it.
 
 ## Implementing related changes
 
