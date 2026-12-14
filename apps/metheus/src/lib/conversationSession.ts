@@ -23,7 +23,6 @@ import {
   type CardResponseRequest,
   type ConversationFrame,
   type ConversationItem,
-  type ConversationSnapshot,
   type ReplyCard,
   type WireConversationSnapshot,
   type WireTimelineItem,
@@ -78,8 +77,6 @@ type ConversationTimelinePart =
 type ItemPlacement = { position: bigint; outsidePage?: true };
 type FetchTimelinePage = (before: string, limit: number, signal: AbortSignal) => Promise<WireTimelinePage>;
 type TimelineRequest = { controller: AbortController; items: Map<string, WireTimelineItem> };
-type ProvisionalReply = ConversationSnapshot["provisional"][number];
-const replyKey = ({ turnId, segment }: ProvisionalReply) => `${turnId}:${segment}`;
 
 export interface ConversationFeed {
   cursor: string;
@@ -94,11 +91,8 @@ export interface ConversationFeed {
   approvals: Map<string, BotApproval>;
   computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
-  provisional: Map<string, ProvisionalReply>;
-  closedSegments: Map<string, number>;
   activityStatus: ActivityStatus | null;
   nativeDesktopConsentPending: boolean;
-  settledTurns: Set<string>;
   error: { problem: DisplayProblem; messageId?: number } | undefined;
   draft: string;
   attachments: DraftAttachment[];
@@ -145,11 +139,8 @@ export function createConversationFeed(drafts?: ConversationFeed["drafts"]): Con
     approvals: new Map(),
     computerHelp: new Map(),
     credentialRequests: new Map(),
-    provisional: new Map(),
-    closedSegments: new Map(),
     activityStatus: null,
     nativeDesktopConsentPending: false,
-    settledTurns: new Set(),
     error: undefined,
     draft: "",
     attachments: [],
@@ -181,34 +172,6 @@ export function receiveCredentialRequest(feeds: Map<string, ConversationFeed>, r
   return feed.credentialRequests.get(request.id)?.status === "pending";
 }
 
-function removeProvisionalText(feed: ConversationFeed, turnId: string, through: number): boolean {
-  let changed = false;
-  for (const [key, reply] of feed.provisional) {
-    if (reply.turnId === turnId && reply.segment <= through) {
-      changed = feed.provisional.delete(key) || changed;
-    }
-  }
-  return changed;
-}
-
-function closeReplySegment(feed: ConversationFeed, turnId: string, segment: number): boolean {
-  if (feed.settledTurns.has(turnId)) return false;
-  const closed = Math.max(feed.closedSegments.get(turnId) ?? -1, segment);
-  feed.closedSegments.set(turnId, closed);
-  return removeProvisionalText(feed, turnId, closed);
-}
-
-function settleProvisionalReply(feed: ConversationFeed, data: unknown): boolean {
-  if (!data || typeof data !== "object" || !("turnId" in data) || typeof data.turnId !== "string") return false;
-  const { turnId } = data;
-  if ("interim" in data && data.interim === true) {
-    return "segment" in data && typeof data.segment === "number" && closeReplySegment(feed, turnId, data.segment);
-  }
-  feed.settledTurns.add(turnId);
-  feed.closedSegments.delete(turnId);
-  return removeProvisionalText(feed, turnId, Infinity);
-}
-
 export function applyConversationFrame(
   feed: ConversationFeed, frame: ConversationFrame, recordItem?: (item: WireTimelineItem) => void,
 ): boolean {
@@ -218,7 +181,6 @@ export function applyConversationFrame(
       const problem = decodeDaemonProblem(frame.data);
       if (problem?.code !== "turn_result_unsaved" && problem?.code !== "desktop_unknown_daemon_problem") return false;
       // An unnumbered failure can have no durable item to restore or retry.
-      settleProvisionalReply(feed, frame.data);
       feed.error = { problem };
       return true;
     }
@@ -232,14 +194,7 @@ export function applyConversationFrame(
       feed.nativeDesktopConsentPending = frame.data;
       return true;
     }
-    const { turnId, segment } = frame.data;
-    if (frame.event === "fragment_discarded") return closeReplySegment(feed, turnId, segment);
-    if (feed.settledTurns.has(turnId) || segment <= (feed.closedSegments.get(turnId) ?? -1)) return false;
-    const key = replyKey(frame.data);
-    const previous = frame.event === "fragment" ? feed.provisional.get(key)?.text ?? "" : "";
-    feed.provisional.set(key, { ...frame.data, text: previous + frame.data.text });
-    if (feed.error?.messageId === undefined) feed.error = undefined;
-    return true;
+    return false;
   }
   if (BigInt(frame.id) <= BigInt(feed.cursor)) return false;
   feed.cursor = frame.id;
@@ -267,21 +222,16 @@ export function applyConversationFrame(
     case "bot":
       feed.bot = frame.data as AgentBot;
       return true;
-    case "committed": {
-      const cleared = settleProvisionalReply(feed, frame.data);
-      if ((frame.data as { background?: true }).background) return cleared;
+    case "committed":
+      if ((frame.data as { background?: true }).background) return false;
       if (feed.error?.messageId === undefined) feed.error = undefined;
       return true;
-    }
-    case "settled":
-      return settleProvisionalReply(feed, frame.data);
     case "error": {
-      const cleared = settleProvisionalReply(feed, frame.data);
       const body = frame.data && typeof frame.data === "object" ? frame.data as Record<string, unknown> : undefined;
       // Old Conversations can replay this retired code for an ordinary Bot failure.
-      if (body?.code === "turn_failed") return cleared;
+      if (body?.code === "turn_failed") return false;
       const problem = decodeDaemonProblem(body);
-      if (!isTurnNotice(problem)) return cleared;
+      if (!isTurnNotice(problem)) return false;
       const id = body?.messageId;
       feed.error = typeof id === "number" && Number.isSafeInteger(id) && id > 0
         ? { problem, messageId: id }
@@ -382,11 +332,8 @@ export function reconcileConversationSnapshot(
   feed.work.clear();
   feed.approvals.clear();
   feed.computerHelp.clear();
-  feed.provisional = new Map(snapshot.provisional.map(reply => [replyKey(reply), reply]));
-  feed.closedSegments.clear();
   feed.activityStatus = snapshot.activityStatus;
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
-  feed.settledTurns.clear();
   if (feed.error?.problem.code !== "turn_result_unsaved") feed.error = undefined;
 
   feed.bot = snapshot.bot;
@@ -788,7 +735,6 @@ export function useConversationSession(
     loadingEarlier: Boolean(timelineRequest),
     loadEarlier,
     work: feed.work,
-    provisional: new Map([...feed.provisional].map(([key, reply]) => [key, reply.text])),
     activityStatus: feed.activityStatus,
     pending,
     waitingForUser,

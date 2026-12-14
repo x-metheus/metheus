@@ -63,7 +63,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const messageProblem = problemField(composerProblem, "text", composerId);
   const attachmentProblem = problemField(composerProblem, "attachments", composerId);
   const lastScrollTop = useRef(0);
-  const { timeline, provisional, connection, attachments, loadingEarlier, loadEarlier } = session;
+  const { timeline, connection, attachments, loadingEarlier, loadEarlier } = session;
   const composerDisabled = session.composerDisabled || unconfiguredSettings !== undefined;
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && unconfiguredSettings === undefined && !workNeedsProvider(work)));
@@ -160,7 +160,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           </div>}
           <MessageScrollerContent role="log" aria-label={translate(locale, "conversation.messages")}
             className={`mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 pb-6 sm:px-8 ${duties || topInset ? "pt-6" : "pt-14"}`}>
-            {timeline.length === 0 && pending.length === 0 && provisional.size === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
+            {timeline.length === 0 && pending.length === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
@@ -172,15 +172,13 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               </p>}
             </MessageScrollerItem>}
             {timeline.map(renderPart)}
-            {(provisional.size > 0 || showActivity) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
-              {[...provisional].map(([turnId, text]) => text &&
-                <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
-              {showActivity && <Marker role="status">
+            {showActivity && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
+              <Marker role="status">
                 <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
                 <MarkerContent className="motion-full:shimmer">
                   {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
                 </MarkerContent>
-              </Marker>}
+              </Marker>
             </MessageScrollerItem>}
             {pending.map(renderPart)}
           </MessageScrollerContent>
