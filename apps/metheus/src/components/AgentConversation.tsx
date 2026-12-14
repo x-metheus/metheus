@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { AvatarFrame } from "@metheus/avatar";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -37,7 +38,7 @@ export { BotQuestionCard } from "./BotQuestionCard.tsx";
 
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, target, onTargetReached }: {
+export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached }: {
   bot: AgentBot;
   scope: ConnectionScope;
   feed: ConversationFeed;
@@ -46,11 +47,15 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   onMissing: (botId: string, problem?: DisplayProblem) => void;
   onScheduledTasksChanged: (botId: string) => void;
   onBotChanged?: (bot: AgentBot) => void;
+  onAvatar?: (frame: AvatarFrame) => void;
   target: { messageId: string } | undefined;
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const session = useConversationSession(bot.id, feed, { cache, scope, onMissing, onScheduledTasksChanged, onBotChanged, target });
+  const session = useConversationSession(bot.id, feed, {
+    cache, scope, onMissing, onScheduledTasksChanged, onBotChanged, target, providerMissing: unconfiguredSettings !== undefined,
+  });
+  useLayoutEffect(() => onAvatar?.(session.avatar), [onAvatar, session.avatar]);
   const picker = useRef<HTMLInputElement>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const composerId = useId();

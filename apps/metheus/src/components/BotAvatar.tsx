@@ -1,11 +1,15 @@
-import { Avatar, DefinitionError, resolveIdentity, type AvatarProps } from "@metheus/avatar";
+import { Avatar, DefinitionError, resolveIdentity, type AvatarFrame, type AvatarProps } from "@metheus/avatar";
 import { catalog } from "@metheus/brand-avatars/catalog";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import type { AgentBot } from "../lib/agentDaemon.ts";
 
 const defaultStyle = catalog.get("pixelbot")!;
 
-type BotAvatarProps = Pick<AvatarProps, "size" | "detail"> & { botId: string; avatar?: AgentBot["avatar"] };
+type BotAvatarProps = Pick<AvatarProps, "size" | "detail"> & {
+  botId: string;
+  avatar?: AgentBot["avatar"];
+  frame?: AvatarFrame | undefined;
+};
 
 export function botAppearance(botId: string, avatar: AgentBot["avatar"]) {
   const definition = avatar && catalog.get(avatar.style);
@@ -20,7 +24,9 @@ export function botAppearance(botId: string, avatar: AgentBot["avatar"]) {
   return { definition: defaultStyle, identity: resolveIdentity(defaultStyle, { seed: botId }) };
 }
 
-/** Decorative still beside the Bot name or the host's localized status. */
-export const BotAvatar = memo(function BotAvatar({ botId, avatar, ...display }: BotAvatarProps) {
-  return <Avatar {...botAppearance(botId, avatar)} {...display} />;
+/** Decorative and still unless the host supplies a live Conversation frame. */
+export const BotAvatar = memo(function BotAvatar({ botId, avatar, frame, ...display }: BotAvatarProps) {
+  const appearance = useMemo(() => botAppearance(botId, avatar), [botId, avatar]);
+  return <Avatar {...appearance} {...display} {...(frame && { frame })}
+    mode={frame?.pose === "unknown" ? "static" : "full"} />;
 });
