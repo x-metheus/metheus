@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef } from "react";
 import { personalities, type AvatarBehavior } from "./behavior";
 import type { AvatarDefinition } from "./definition";
 import { mountAvatar } from "./engine";
+import { createLayout } from "./layout";
 import type { AvatarClock } from "./clock";
 import type { ClipCue } from "./clip";
 import type { AvatarFrame, MotionMode } from "./frame";
@@ -42,6 +43,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       .map(path => small && "d" in path && path.compact
         ? { ...path, d: path.compact, stroke: undefined, frown: path.compactFrown } : path),
   }));
+  const initial = parts.some(part => part.parent || part.initial) ? createLayout(parts, canvas)() : [];
   const svg = useRef<SVGSVGElement>(null);
   const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
   const active = frame || clock ? "activity" : clip ? "clip" : undefined;
@@ -65,8 +67,8 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`${origin[0]} ${origin[1]} ${canvas} ${canvas}`}
       className={className} width={size} height={size} style={size === undefined ? undefined : { width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
-      {parts.map(part => (
-        <g key={`${definition.id}:${part.id}`} data-part={part.id} opacity={part.motion?.temporary ? 0 : undefined}>
+      {parts.map((part, i) => (
+        <g key={`${definition.id}:${part.id}`} data-part={part.id} transform={initial[i]} opacity={part.motion?.temporary ? 0 : undefined}>
           {part.paths.map((path, index) => {
             const key = `${artwork}-${index}`;
             const { fill, darkFill, stroke } = path;

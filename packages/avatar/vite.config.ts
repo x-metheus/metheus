@@ -11,6 +11,7 @@ export default defineConfig({
         "styles/initial-face": "src/styles/initial-face.ts",
         "styles/moods": "src/styles/moods.ts",
         "styles/pixelbot": "src/styles/pixelbot.ts",
+        "styles/sprouts": "src/styles/sprouts.ts",
       },
       formats: ["es"],
     },
