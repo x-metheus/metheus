@@ -380,6 +380,17 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ("Set my reply language to es-419.", "es-419"),
         ("Always respond in en-IN.", "en-IN"),
         ("My preferred language is English (IN).", "English (IN)"),
+        ("My preferred language is Biao Mon.", "Biao Mon"),
+        ("Always reply in Old Mon.", "Old Mon"),
+        (
+            "My preferred language is Santali (sat-IN).",
+            "Santali (sat-IN)",
+        ),
+        ("My preferred language is Marathi (mar).", "Marathi (mar)"),
+        (
+            "My preferred language is Mongolian (mon).",
+            "Mongolian (mon)",
+        ),
         (
             "My preferred language is en-IN-u-nu-latn.",
             "en-IN-u-nu-latn",
@@ -465,6 +476,8 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
             "French for this Bot",
         ),
         ("Always reply in English (Mon-Fri).", "English (Mon-Fri)"),
+        ("Always reply in English (Mar–Jun).", "English (Mar–Jun)"),
+        ("Always reply in French on Sat.", "French on Sat"),
         (
             "Please respond in French (Work Hours) by default.",
             "French (Work Hours)",

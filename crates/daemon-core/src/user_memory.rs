@@ -268,16 +268,19 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
 // or subtag (English (IN), en-IN-u-nu-latn) is not a preposition in a clause.
 fn scoped_language(lower: &str) -> bool {
     static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?x)\b(?:
+        // Short dates overlap ISO language codes and names such as Biao Mon.
+        // A range supplies independent schedule evidence even without “on”.
+        let short_date = "mon|tues?|wed|thu|thurs?|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec";
+        Regex::new(&format!(r"(?x)\b(?:
+            (?:{short_date})\.?\s*(?:[-–—]|\bto\b)\s*(?:{short_date})|
             (?:across|after|at|before|by|during|except|for|from|if|in|on|through|unless|until|when|whenever|while)\s+|
-            here|just|only|this|each|every|next|now|once|occasionally|sometimes|temporar(?:y|ily)|
+            here|just|only|this|each|every|next|once|occasionally|sometimes|temporar(?:y|ily)|
             today|tonight|tomorrow|daily|nightly|weekly|monthly|yearly|spring|summer|autumn|fall|winter|
-            january|february|march|april|may|june|july|august|september|october|november|december|
-            jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|
-            (?:mon|tues|wednes|thurs|fri|satur|sun)days?|mon|tues?|wed|thu|thurs?|fri|sat|sun|
+            january|february|march|april|june|july|august|september|october|november|december|
+            (?:mon|tues|wednes|thurs|fri|satur|sun)days?|
             [0-9]+\s*(?:s|m|h|d|w|mins?|hrs?|days?|weeks?)|
             (?:morning|afternoon|evening|night|minute|hour|day|weekday|weekend|week|month|year)s?
-        )\b").expect("valid preference scope pattern")
+        )\b")).expect("valid preference scope pattern")
     });
     lower
         .split_once([' ', '(', '['])
