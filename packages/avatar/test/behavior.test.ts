@@ -88,13 +88,34 @@ test("pointer reactions are opt-in, yield to urgent and reduced poses, and relea
     expect(result).toEqual({ optedOut: true, reactions: 4, released: true, protectedPoses: [true, true, true],
       running: true, stopped: true, listeners: 0 });
     await page.emulateMedia({ reducedMotion: "reduce" });
-    expect(await page.evaluate(() => {
+    expect(await page.evaluate(async () => {
       window.show(96, { pose: "idle" }, undefined, undefined, { interaction: { trackPointer: true, hover: true, press: true } });
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
       const svg = document.querySelector("svg")!;
       const before = svg.innerHTML;
       svg.dispatchEvent(new PointerEvent("pointerdown"));
+      await new Promise(requestAnimationFrame);
       return before === svg.innerHTML;
     })).toBe(true);
+  });
+}, 15000);
+
+test("changing personality during live activity does not repeat a completed gesture", async () => {
+  await withOfflineHost(async page => {
+    await page.clock.install();
+    const show = (personality: AvatarPersonality) => page.evaluate(personality => {
+      window.show(96, { pose: "idle", cue: { kind: "done", id: "one" } }, { personality }, undefined,
+        { behavior: { blink: false, gaze: false, breathing: false } });
+    }, personality);
+    const eye = page.locator('[data-part="left-eye"]');
+    await show("calm");
+    await eye.waitFor();
+    await page.clock.runFor(1200);
+    const settled = await eye.boundingBox();
+    await show("playful");
+    await page.clock.runFor(290);
+    expect(await eye.boundingBox()).toEqual(settled);
   });
 }, 15000);
 

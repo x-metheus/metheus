@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { BehaviorControls } from "./BehaviorControls";
 import { useControls } from "./controls";
 
 function label(id: string) {
@@ -37,7 +38,7 @@ function Choice({ axis, choices }: { axis: string; choices: string[] }) {
 export function Inspector() {
   const { definition, identity, appearance } = useControls();
   return (
-    <aside aria-label="Inspector" className="flex flex-col gap-5 p-5 lg:border-l">
+    <aside aria-label="Inspector" className="flex flex-col gap-5 p-5 lg:max-h-[calc(100dvh-3.5rem)] lg:overflow-y-auto lg:border-l">
       <h2 className="flex items-center gap-2 font-semibold"><SlidersHorizontal className="size-4" />Inspector</h2>
       <FieldGroup className="gap-3">
         <Field className="gap-2">
@@ -49,6 +50,7 @@ export function Inspector() {
           <Shuffle data-icon="inline-start" />Reroll unlocked
         </Button>
       </FieldGroup>
+      <BehaviorControls />
       <section className="flex flex-col gap-3 border-t pt-4">
         <Choice axis="palette" choices={Object.keys(definition.palettes)} />
         <dl className="flex flex-col gap-2">

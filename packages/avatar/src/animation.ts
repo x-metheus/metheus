@@ -34,7 +34,7 @@ export class Animation {
   private pending: AvatarEvent | undefined;
   private trajectory: (ms: number) => Pose;
 
-  constructor(private readonly definition: AvatarDefinition, private readonly personality: Personality,
+  constructor(private readonly definition: AvatarDefinition, private personality: Personality,
     private frame: AvatarFrame, at = 0) {
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
@@ -47,8 +47,9 @@ export class Animation {
     return !important(pose);
   }
 
-  update(frame: AvatarFrame, at: number) {
+  update(frame: AvatarFrame, at: number, personality = this.personality) {
     this.advance(at);
+    this.personality = personality;
     const trigger = this.consume(frame);
     if (!trigger && same(frame, this.pending?.frame ?? this.frame)) return;
     this.pending = undefined;
@@ -115,18 +116,20 @@ export class Animation {
 export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock) {
   let events: readonly AvatarEvent[] | undefined;
   let animation: Animation;
+  let emotion = clock.emotion;
   let index = 0, last = -1;
   return () => {
-    if (clock.events !== events || clock.time < last) {
+    if (clock.events !== events || clock.time < last || emotion !== clock.emotion) {
       events = clock.events;
-      animation = new Animation(definition, personality, events[0]!.frame);
+      emotion = clock.emotion;
+      animation = new Animation(definition, personality, clock.present(events[0]!.frame));
       index = 1;
     }
     last = clock.time;
     while (index < events.length) {
       const { at, frame } = events[index]!;
       if (at > last) break;
-      animation.update(frame, at);
+      animation.update(clock.present(frame), at);
       index++;
     }
     return animation.sample(last);

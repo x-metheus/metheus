@@ -1,5 +1,5 @@
 import { createContext, useContext, useReducer, type Dispatch, type ReactNode } from "react";
-import type { AvatarDefinition, AvatarIdentity } from "@metheus/avatar";
+import type { AvatarBehavior, AvatarDefinition, AvatarEmotion, AvatarIdentity, AvatarInteraction } from "@metheus/avatar";
 import { useAppearance } from "./useAppearance";
 import { catalog } from "@metheus/avatar/catalog";
 
@@ -11,9 +11,16 @@ interface Controls {
   background: typeof backgrounds[number];
   size: number;
   visible: boolean;
+  behaviorSeed: string;
+  behavior: AvatarBehavior;
+  interaction: AvatarInteraction;
+  emotion: AvatarEmotion | undefined;
 }
 
-const defaults: Controls = { style: "pixelbot", background: "Checkerboard", size: 256, visible: true };
+const defaults: Controls = {
+  style: "pixelbot", background: "Checkerboard", size: 256, visible: true,
+  behaviorSeed: "preview", behavior: {}, interaction: {}, emotion: undefined,
+};
 
 function reducer(state: Controls, changes: Partial<Controls>): Controls {
   return { ...state, ...changes };

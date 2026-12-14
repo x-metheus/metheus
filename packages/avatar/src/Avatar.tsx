@@ -41,14 +41,18 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
   const active = !!(frame || clock);
   useLayoutEffect(() => {
     if (!active) return;
-    const mounted = mountAvatar(svg.current!, definition, behaviorSeed ?? instance, personalities[personality], clock);
+    const mounted = mountAvatar(svg.current!, definition, clock);
     engine.current = mounted;
     return () => {
       engine.current = null;
       mounted.dispose();
     };
-  }, [active, definition, clock, behaviorSeed, instance, personality]);
-  useLayoutEffect(() => { engine.current?.update(frame, mode, artwork, parts, behavior, interaction); });
+  }, [active, definition, clock]);
+  useLayoutEffect(() => {
+    engine.current?.update(frame, mode, artwork, parts, {
+      seed: behaviorSeed ?? instance, personality: personalities[personality], behavior, interaction,
+    });
+  });
   return (
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}

@@ -8,15 +8,21 @@ import { bindPointer, type AvatarInteraction } from "./interaction";
 import { createPainter } from "./paint";
 import { onFrame } from "./scheduler";
 
+interface Settings {
+  seed: string;
+  personality: Personality;
+  behavior: AvatarBehavior | undefined;
+  interaction: AvatarInteraction | undefined;
+}
+
 /** React supplies new inputs. Only this binding subscribes to time and writes to SVG. */
-export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, seed: string, personality: Personality, clock?: AvatarClock) {
+export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, clock?: AvatarClock) {
   let paint: ReturnType<typeof createPainter>;
   let artwork: string | undefined;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const recorded = clock && replay(definition, personality, clock);
-  const cycles = createBehavior(seed, personality);
-  let behavior: AvatarBehavior | undefined;
-  let interaction: AvatarInteraction | undefined;
+  let settings: Settings;
+  let recorded: ReturnType<typeof replay> | undefined;
+  let cycles: ReturnType<typeof createBehavior>;
   let pointer: ReturnType<typeof bindPointer> | undefined;
   const start = performance.now();
   let frame: AvatarFrame | undefined;
@@ -31,16 +37,17 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
     const input = clock?.frame ?? frame;
     if (!input) return;
     if (reduced.matches || mode === "static") {
-      if (stillFrame?.pose !== input.pose || stillFrame.emotion !== input.emotion) {
-        paint(target(definition, input), mode);
-        stillFrame = input;
+      const still = clock ? clock.present(input) : input;
+      if (stillFrame?.pose !== still.pose || stillFrame.emotion !== still.emotion) {
+        paint(target(definition, still), mode);
+        stillFrame = still;
       }
       return;
     }
     stillFrame = undefined;
     const at = clock?.time ?? now - start;
-    const pose = cycles(recorded ? recorded() : animation!.sample(at), at, behavior);
-    pointer?.apply(pose, input.pose, personality.amplitude);
+    const pose = cycles(recorded ? recorded() : animation!.sample(at), at, settings.behavior);
+    pointer?.apply(pose, input.pose, settings.personality.amplitude);
     paint(pose, mode);
   }
 
@@ -52,6 +59,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
     if (disposed || document.hidden || !inView) return;
     draw(performance.now());
     if (reduced.matches || mode === "static") return;
+    const { interaction } = settings;
     if (interaction?.trackPointer || interaction?.hover || interaction?.press) {
       pointer = bindPointer(svg, interaction, () => {
         // A paused recording has no scheduled frame to pick up the pointer change.
@@ -73,14 +81,17 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   });
 
   return {
-    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[],
-      options?: AvatarBehavior, reactions?: AvatarInteraction) {
-      const changed = mode !== nextMode || artwork !== key || reactions?.trackPointer !== interaction?.trackPointer ||
-        reactions?.hover !== interaction?.hover || reactions?.press !== interaction?.press;
-      const movementChanged = behavior?.blink !== options?.blink || behavior?.gaze !== options?.gaze ||
-        behavior?.breathing !== options?.breathing;
-      interaction = reactions;
-      behavior = options;
+    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[], next: Settings) {
+      const { personality, seed, interaction, behavior } = next;
+      const previous = settings?.interaction;
+      const changed = mode !== nextMode || artwork !== key || previous?.trackPointer !== interaction?.trackPointer ||
+        previous?.hover !== interaction?.hover || previous?.press !== interaction?.press;
+      const recalculate = settings?.personality !== personality || settings.seed !== seed;
+      const movementChanged = recalculate || settings.behavior?.blink !== behavior?.blink ||
+        settings.behavior?.gaze !== behavior?.gaze || settings.behavior?.breathing !== behavior?.breathing;
+      if (recalculate) cycles = createBehavior(seed, personality);
+      if (clock && settings?.personality !== personality) recorded = replay(definition, personality, clock);
+      settings = next;
       if (artwork !== key) {
         paint = createPainter(svg, parts, definition.canvas);
         artwork = key;
@@ -88,7 +99,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
       mode = nextMode;
       if (input && !clock) {
         const at = performance.now() - start;
-        if (animation) animation.update(input, at);
+        if (animation) animation.update(input, at, personality);
         else animation = new Animation(definition, personality, input, at);
       }
       frame = input;
