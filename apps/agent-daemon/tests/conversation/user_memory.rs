@@ -372,6 +372,10 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ),
         ("My preferred language is हिन्दी.", "हिन्दी"),
         ("Always respond in English (UK).", "English (UK)"),
+        (
+            "Always reply in English (United States).",
+            "English (United States)",
+        ),
         ("Set my reply language to es-419.", "es-419"),
         (
             "Remember to always respond in German for all Bots.",
@@ -415,7 +419,28 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let key = "preferences.reply_language";
+    let initial = "My preferred language is Chinese.";
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), initial).await);
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "remember_user_memory").await;
+    propose(call, key, "Chinese", initial).await;
+    let continued = provider.next().await;
+    assert_tool_result(&continued, "Saved UserMemory.");
+    chat_reply(continued, &mut stream, "Saved.").await;
+
     for (text, value) in [
+        (
+            "Please reply in French (today) by default.",
+            "French (today)",
+        ),
+        (
+            "From now on, remember to reply in French on Fridays.",
+            "French on Fridays",
+        ),
+        (
+            "Reply in French (this week) by default.",
+            "French (this week)",
+        ),
         ("Reply in French across all my Bots.", "French"),
         ("Please respond in French by default this time.", "French"),
         ("From now on, do not reply in French by default.", "French"),
@@ -469,7 +494,7 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
 
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
     let call = provider.next().await;
-    assert!(!system_prompt(&call).contains(key));
+    assert!(system_prompt(&call).contains(&format!(r#""{key}":"Chinese""#)));
     chat_reply(call, &mut stream, "Hello.").await;
     daemon.stop().await;
 }

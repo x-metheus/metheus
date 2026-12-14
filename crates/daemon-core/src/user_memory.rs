@@ -184,7 +184,10 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
         .into_iter()
         .find_map(|verb| prefix.strip_prefix(verb)?.strip_suffix(" to "))
         .is_some_and(|subject| subject_matches_key(key, subject));
-    let value_lower = value.to_lowercase();
+    let mut value_lower = value.to_lowercase();
+    if key == REPLY_LANGUAGE {
+        value_lower = language_label_words(&value_lower)?;
+    }
     let value_words = format!(" {value_lower} ");
     if [
         " today ",
@@ -225,8 +228,7 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                     prefix,
                     "my default reply language is " | "my preferred language is "
                 );
-            language_label(&value_lower)
-                && ((declaration && suffix.is_empty()) || reply_language_directive(prefix, suffix))
+            (declaration && suffix.is_empty()) || reply_language_directive(prefix, suffix)
         }
         UNITS => {
             (correction
@@ -256,12 +258,12 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
     clear.then_some((start, start + proposal.evidence.len()))
 }
 
-fn language_label(value: &str) -> bool {
+fn language_label_words(value: &str) -> Option<String> {
     // UserMemory stores the user's own label, including compound names and combining marks.
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         let word = r"\p{L}[\p{L}\p{M}]*";
         Regex::new(&format!(
-            r"\A{word}(?:[ ’'-]{word})*(?:-[0-9]{{3}}| \({word}\))?\z"
+            r"\A{word}(?:[ ’'-]{word})*(?:-[0-9]{{3}}| \({word}(?:[ ’'-]{word})*\))?\z"
         ))
         .expect("valid language label pattern")
     });
@@ -269,7 +271,11 @@ fn language_label(value: &str) -> bool {
     // conditions outside the label so they cannot bypass the directive check.
     const QUALIFIERS: &[&str] = &[
         "across",
+        "after",
+        "before",
         "by",
+        "during",
+        "except",
         "for",
         "from",
         "here",
@@ -279,20 +285,31 @@ fn language_label(value: &str) -> bool {
         "next",
         "now",
         "occasionally",
+        "on",
         "once",
         "only",
         "sometimes",
         "temporarily",
         "this",
+        "through",
         "unless",
         "until",
         "when",
+        "whenever",
         "while",
     ];
-    LABEL.is_match(value)
-        && !value
-            .split(' ')
-            .any(|word| QUALIFIERS.contains(&word.trim_matches(['(', ')'])))
+    if !LABEL.is_match(value) {
+        return None;
+    }
+    // Check parenthesized words both here and in the shared temporary-value guard.
+    let normalized = value.replace(['(', ')'], " ");
+    if normalized
+        .split_whitespace()
+        .any(|word| QUALIFIERS.contains(&word))
+    {
+        return None;
+    }
+    Some(normalized)
 }
 
 fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
