@@ -2,6 +2,7 @@ import { createCatalog } from "./definition";
 import { gaze } from "./styles/gaze";
 import { gaze3d } from "./styles/gaze-3d";
 import { initialFace } from "./styles/initial-face";
+import { moods } from "./styles/moods";
 import { pixelbot } from "./styles/pixelbot";
 
-export const catalog = createCatalog(pixelbot, gaze, gaze3d, initialFace);
+export const catalog = createCatalog(pixelbot, moods, gaze, gaze3d, initialFace);
