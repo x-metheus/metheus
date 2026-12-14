@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "run_id": "mock-small-text",
-  "runner_revision": "5b46db68bd6e73e81455774492c78c817fc6c643",
+  "runner_revision": "6ece7d682391a24bae85ecf0eaeb07fcdb571ba8",
   "level": "L2",
   "scope": "component",
   "mode": "diagnostic",
