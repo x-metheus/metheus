@@ -10,15 +10,30 @@ from workload import LIMITS, memory_fixture
 
 
 @contextmanager
-def session(daemon, record, respond):
-    """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
+def serving(provider):
+    provider.stopped = False
+    thread = threading.Thread(target=provider.serve_forever, args=(0.02,), daemon=True)
+    thread.start()
+    try:
+        yield provider
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join(timeout=5)
+        provider.stopped = not thread.is_alive()
+
+
+@contextmanager
+def session(daemon, record, respond, *, endpoint=None):
+    """Yield HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     api = memory_fixture()
     cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **dict.fromkeys(api.POLICY))
-    workload = {"model": "scripted-model", "advertised_model_metadata": {"scripted-model": LIMITS}}
-    provider = api.Provider(cfg, workload, "\x00", scripted_reply=respond)
-    thread = threading.Thread(target=provider.serve_forever, args=(0.05,), daemon=True)
-    thread.start()
-    home = None
+    if endpoint is None:
+        workload = {"model": "scripted-model", "advertised_model_metadata": {"scripted-model": LIMITS}}
+        servers = serving(api.Provider(cfg, workload, "\x00", scripted_reply=respond))
+    else:
+        servers = endpoint.serve(respond, record)
+    home = provider = None
     stopped = False
 
     def observe(kind, value):
@@ -27,14 +42,12 @@ def session(daemon, record, respond):
             stopped = value
 
     try:
-        with tempfile.TemporaryDirectory(prefix="metheus-core-") as tmp:
+        with servers as provider, tempfile.TemporaryDirectory(prefix="metheus-core-") as tmp:
             home = Path(tmp).resolve()
-            with api.daemon(cfg, workload, provider, home, observe=observe) as (base, key, root):
+            with api.daemon(cfg, provider.workload, provider, home, observe=observe) as (base, key, root):
                 yield api, base, key, root
     finally:
-        provider.shutdown()
-        provider.server_close()
-        thread.join(timeout=5)
         removed = home is not None and not home.exists()
-        record("cleanup", "session", daemon_stopped=stopped, provider_stopped=not thread.is_alive(),
-               home_removed=removed, verified=stopped and removed and not thread.is_alive())
+        closed = provider is not None and provider.stopped
+        record("cleanup", "session", daemon_stopped=stopped, provider_stopped=closed,
+               home_removed=removed, verified=stopped and removed and closed)
