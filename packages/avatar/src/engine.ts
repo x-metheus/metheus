@@ -1,6 +1,7 @@
 import { Animation, replay } from "./animation";
 import { createBehavior, type AvatarBehavior, type Personality } from "./behavior";
 import type { AvatarClock } from "./clock";
+import { playClip, type ClipCue, type Playback } from "./clip";
 import type { AvatarDefinition, AvatarPart } from "./definition";
 import type { AvatarFrame, MotionMode } from "./frame";
 import { target } from "./motion";
@@ -14,6 +15,7 @@ interface Settings {
   personality: Personality;
   behavior: AvatarBehavior | undefined;
   interaction: AvatarInteraction | undefined;
+  clip: ClipCue | undefined;
 }
 
 /** React supplies new inputs. Only this binding subscribes to time and writes to SVG. */
@@ -29,12 +31,23 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
   let frame: AvatarFrame | undefined;
   let mode: MotionMode = "full";
   let animation: Animation | undefined;
+  let playback: Playback | undefined;
   let stop: (() => void) | undefined;
   let inView: boolean | undefined;
   let disposed = false;
   let stillFrame: AvatarFrame | undefined;
 
   function draw(now: number) {
+    if (playback) {
+      if (reduced.matches || mode === "static" || now >= playback.end) {
+        paint();
+        stop?.();
+        stop = undefined;
+      } else {
+        paint(playback.sample(now), mode);
+      }
+      return;
+    }
     const input = clock?.frame ?? frame;
     if (!input) return;
     if (reduced.matches || mode === "static") {
@@ -59,10 +72,11 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     pointer?.dispose();
     pointer = undefined;
     if (disposed || document.hidden || !inView) return;
-    draw(performance.now());
-    if (reduced.matches || mode === "static") return;
+    const now = performance.now();
+    draw(now);
+    if (reduced.matches || mode === "static" || (playback && now >= playback.end)) return;
     const { interaction } = settings;
-    if (interaction?.trackPointer || interaction?.hover || interaction?.press) {
+    if (!playback && (interaction?.trackPointer || interaction?.hover || interaction?.press)) {
       pointer = bindPointer(svg, interaction, () => {
         // A paused recording has no scheduled frame to pick up the pointer change.
         if (clock && !clock.playing) draw(performance.now());
@@ -84,9 +98,11 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
 
   return {
     update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[], next: Settings) {
-      const { personality, seed, interaction, behavior } = next;
+      const { personality, seed, interaction, behavior, clip } = next;
+      const trigger = clip && (clip.name !== playback?.cue.name || clip.id !== playback.cue.id);
+      if (trigger) playback = playClip(definition, clip, performance.now(), playback);
       const previous = settings?.interaction;
-      const changed = mode !== nextMode || artwork !== key || settings?.turn !== next.turn ||
+      const changed = trigger || mode !== nextMode || artwork !== key || settings?.turn !== next.turn ||
         previous?.trackPointer !== interaction?.trackPointer || previous?.hover !== interaction?.hover ||
         previous?.press !== interaction?.press;
       const recalculate = settings?.personality !== personality || settings.seed !== seed;

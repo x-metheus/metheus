@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { avatarStates, type AvatarClock, type AvatarFrame, type AvatarIdentity, type AvatarProps } from "../src";
 import { withOfflineHost } from "./offline";
 import { workSequence } from "../src/replay";
+import { pixelbot } from "../src/styles/pixelbot";
 
 declare global {
   interface Window {
@@ -79,7 +80,7 @@ test("the wide grin stays below the eyes during speech, attention and completion
 
 test("live updates keep phase and stop scheduling when still, offscreen, hidden or unmounted", async () => {
   await withOfflineHost(async page => {
-    const result = await page.evaluate(async () => {
+    const result = await page.evaluate(async definition => {
       const tick = window.requestAnimationFrame.bind(window);
       let scheduled = 0;
       window.requestAnimationFrame = callback => { scheduled++; return tick(callback); };
@@ -118,10 +119,27 @@ test("live updates keep phase and stop scheduling when still, offscreen, hidden 
       await frames(3);
       window.hide();
       const unmounted = await running();
-      return { active, animated, preserved: before === repeated, resumed, offscreen, hidden, still, identity, unmounted };
-    });
+      const play = (name: string) => window.show(96, undefined, undefined, undefined, { definition, clip: { name, id: 1 } });
+      play("loop");
+      const looping = await running();
+      window.show(96, undefined, undefined, undefined, { definition });
+      const stopped = await running();
+      play("once");
+      await new Promise(resolve => setTimeout(resolve, 120));
+      const finished = await running();
+      play("loop");
+      await frames(3);
+      window.hide();
+      const left = await running();
+      return { active, animated, preserved: before === repeated, resumed, offscreen, hidden, still, identity, unmounted,
+        looping, stopped, finished, left };
+    }, { ...pixelbot, motion: { clips: {
+      once: { duration: 100, keyframes: [{ at: 50, pose: { lean: 5 } }] },
+      loop: { repeat: true, duration: 100, keyframes: [{ at: 50, pose: { lean: 5 } }] },
+    } } });
     expect(result).toEqual({ active: true, animated: true, preserved: true, resumed: true,
-      offscreen: false, hidden: false, still: false, identity: false, unmounted: false });
+      offscreen: false, hidden: false, still: false, identity: false, unmounted: false,
+      looping: true, stopped: false, finished: false, left: false });
   });
 }, 15000);
 
