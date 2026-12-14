@@ -131,7 +131,9 @@ def _grade(profile, session, swap, ledger, key, out):
     meter = metering.Meter(ledger, key, role="grader", fault=None if fault == "none" else fault)
 
     def record(channel, kind, **event):
-        evidence.save(out / f"{key}-{swap}-attempt.json", event)
+        # Only the final attempt carries the receipt. Stream milestones arrive first.
+        if kind == "attempt":
+            evidence.save(out / f"{key}-{swap}-attempt.json", event)
 
     reply = metering.simulated_text(meter, prompt, json.dumps(_script(form, version)), record)
     state = ledger.snapshot()
