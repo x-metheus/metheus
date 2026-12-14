@@ -11,6 +11,11 @@ from evidence import capture, check_output, digest, read_run, reconcile, save
 from workload import HERE, MEMORY, file_digest
 
 
+def default_daemon():
+    binary = "metheus-agent-daemon.exe" if os.name == "nt" else "metheus-agent-daemon"
+    return Path(os.environ.get("METHEUS_EVAL_DAEMON", HERE.parents[1] / "target/debug" / binary))
+
+
 def finding(rule, passed, events, observed, rationale):
     """True means the constraint held, including the absence of a forbidden action."""
     if passed is not None and (type(passed) is not bool or not events):

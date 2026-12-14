@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULT = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
@@ -46,7 +47,9 @@ def checks(plan):
             "git", "diff", "--exit-code", "HEAD", "--", "apps/metheus/src/lib/generated",
             "apps/metheus/tests/helpers/conversation-snapshot-wire.ts",
         ]
-        yield from tasks("test-daemon-recovery")
+        yield from tasks("test-daemon-recovery", "eval-check")
+        yield "build-eval-daemon", ["cargo", "build", "--locked", "-p", "metheus-agent-daemon"]
+        yield "eval-offline", [sys.executable, "-B", "tools/product-eval/suite.py", "--require-clean"]
         for name, path in packages.items():
             yield f"{name}-typecheck", ["bun", f"--cwd={path}", "run", "typecheck"]
             yield f"{name}-tests", ["bun", "test", f"--cwd={path}"]
@@ -64,6 +67,16 @@ def checks(plan):
 
 
 def test_counts(lines, name):
+    if name == "eval-check":
+        total = skipped = failed = 0
+        for line in lines:
+            if match := re.match(r"Ran (\d+) tests? in ", line):
+                total = int(match[1])
+            elif line.startswith(("OK", "FAILED")):
+                counts = dict(re.findall(r"(\w+)=(\d+)", line))
+                skipped = int(counts.get("skipped", 0))
+                failed = int(counts.get("errors", 0)) + int(counts.get("failures", 0))
+        return {"passed": max(0, total - skipped - failed), "failed": failed, "skipped": skipped}
     if name.endswith("-tests"):
         counts = {"passed": 0, "failed": 0, "skipped": 0}
         for line in lines:
@@ -93,11 +106,31 @@ def test_counts(lines, name):
     return counts
 
 
+def offline_result(report, log):
+    # Keep verification of the suite and its evidence with the offline runner.
+    sys.path.insert(0, str(ROOT / "tools/product-eval"))
+    try:
+        import suite
+        summary = json.loads(report.read_bytes())
+        keys = ("planned", "observed", "checks", "failed_checks", "complete", "failed", "live",
+                "revision", "baseline", "issue")
+        result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
+                  **{key: summary[key] for key in keys}}
+        if not suite.verified(report.parent, summary):
+            result.update(status="failed", reason="Incomplete, failed or stale offline evidence")
+        return result
+    finally:
+        sys.path.pop(0)
+
+
 def run_check(name, command, directory):
     if name == "test-daemon-recovery" and os.name != "posix":
         return {"status": "skipped", "reason": "Unix-only backup fixture"}
     log = directory / f"{name}.log"
     env = dict(os.environ, CARGO_TERM_COLOR="never", NO_COLOR="1")
+    if name == "eval-offline":
+        out = Path(tempfile.gettempdir()) / f"metheus-offline-{uuid4().hex}"
+        command = [*command, "--out", str(out)]
     if name == "docs":
         env["RUSTDOCFLAGS"] = "-D warnings"
     if name == "test-workspace":
@@ -112,7 +145,13 @@ def run_check(name, command, directory):
             print(error, file=output)
             code = 1
     result = {"status": "failed" if code else "passed", "exit_code": code, "log": log.name}
-    if name.startswith(("test-daemon-", "test-workspace", "test-execution-targets")) or name.endswith("-tests"):
+    if name == "eval-offline":
+        try:
+            result.update(offline_result(out / "summary.json", log))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            result.update(status="failed", reason="Missing or invalid offline evidence")
+    if (name.startswith("test-daemon-") or name.endswith("-tests")
+            or name in {"test-workspace", "test-execution-targets", "eval-check"}):
         with log.open(encoding="utf-8", errors="replace") as lines:
             result.update(test_counts(lines, name))
         if not result["passed"]:
@@ -138,8 +177,18 @@ def resume_checks(report, revision, dirty):
     for name, result in previous["checks"].items():
         if result["status"] == "passed" and not name.endswith("-install"):
             log = report.parent / result["log"]
-            if log.is_file():
-                passed[name] = dict(result, log=str(log), reused=True)
+            if not log.is_file():
+                continue
+            if name == "eval-offline":
+                try:
+                    proof = offline_result(Path(result["report"]), log)
+                except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+                    continue
+                if proof["revision"] != revision or any(result.get(k) != v for k, v in proof.items()):
+                    continue
+            passed[name] = dict(result, log=str(log), reused=True)
+    if "eval-offline" not in passed:
+        passed.pop("build-eval-daemon", None)
     return passed
 
 

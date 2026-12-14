@@ -13,6 +13,12 @@ Apply the relevant section when using a skill or delegating that step. Pass the 
 - Run the smallest relevant test while editing. For host/device dispatch, scheduling, transfer or recovery changes, use `mise run test-execution-targets` before integration. Skip that extra run if the full workspace suite will run on the same inputs. Keep the worktree's build outputs through the last check.
 - Hand off the commit, changed behavior, tests and report paths. The merger checks the integration result and any conflict resolutions. Reserve the full PR run for the integrated change.
 
+## Product behavior and evaluation changes
+
+- Link the Issue and approved expectation. Trace a real caller through its implementation and owning tests. Name one owner for each shared fixture, rubric and regression. Reconcile concurrent edits against [retained case history](../../tools/product-eval/maintenance.md) before accepting new pins.
+- Map changed paths and cross-cutting effects to the [minimum checks by impact](../specs/product-behavior-evaluations.md#select-checks-by-impact). Record affected case IDs, exclusions and reasons. Run the owning tests and [focused offline checks](../../DEVELOPMENT.md#offline-product-checks). For uncertain impact, flag it for triage and run the full supported matrix. For internal changes, justify unchanged behavior coverage.
+- Exercise an independently worded or changed-condition contrast for each behavioral fix. Keep Holdout private. Update affected live definitions without dispatch. Report unmeasured qualities explicitly.
+
 ## Reviewing a change
 
 Give both reviewers the same immutable base and head, spec and relevant compatibility decisions. Keep their reports separate and wait for both before issuing the final review.
@@ -21,9 +27,15 @@ Give both reviewers the same immutable base and head, spec and relevant compatib
 - Spec review follows each replacement or consolidation through every production entry point. Identify surviving old paths and check whether the spec requires them.
 - Distinguish reproduced failures, reachable defects with a complete call path, and hypotheses with missing preconditions. For historical data, identify a prior writer that could persist the record. Investigate hypotheses before adding workarounds.
 
+For product changes, **Standards** follows the caller through prompts, routing and execution. Block branches keyed to evaluation IDs, fixture markers, runner mode or test wording and leaked scoring material. Require a separately approved product basis and boundary tests for literal commands or exact formats.
+
+**Spec** checks the approval and contrast, case and rubric diffs, lost coverage and new failure modes. Compare judgments before and after on identical saved evidence where compatible. Explain any mismatch that prevents rescoring. Require explicit product owner disposition for a known regression, weaker standard or removal of a valid case.
+
 ## Before marking a PR ready
 
 Reconcile both reports against the final diff. Check the [verification report](../../DEVELOPMENT.md#checks) and affected platform jobs against the clean integration HEAD. Reuse completed checks for the same inputs. Report missing or pending coverage explicitly. If the head moves, verify the new revision before claiming a pass.
+
+For product evaluations, link the offline report, selection and exclusions. Block on deterministic failures, incomplete required evidence, invalid or duplicate cases, unsafe isolation, undisclosed coverage loss or unapproved obligation changes. L2/L3 studies are optional and require separate authorization. An unmeasured preference alone does not block merge.
 
 ## Maintaining downloaded skills
 
