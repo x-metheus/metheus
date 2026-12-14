@@ -1,6 +1,7 @@
 import { createStore, useSelector } from "@tanstack/react-store";
 import type { AgentBot } from "./agentDaemon.ts";
 import type { ConnectionGeneration, ConnectionScope, NotificationTarget } from "./generated/bindings.ts";
+import { savedMotion, type MotionLevel } from "./motion.ts";
 
 export type SettingsSectionId = "general" | "providers" | "connect-apps" | "credential-vault" | "bot" | "about";
 type ReturnFocus = () => HTMLElement | null;
@@ -21,7 +22,7 @@ type AppUiState = {
   settings: SettingsState;
   aboutOpen: boolean;
   appearanceMode: ColorMode;
-  animateBotAvatars: boolean;
+  motion: MotionLevel;
   automaticUpdateChecks: boolean;
   dismissedUpdateVersion: string | null;
   dismissedDaemonUpdateVersions: Readonly<Record<string, string | undefined>>;
@@ -36,7 +37,7 @@ type AppUiState = {
 };
 
 const appearanceKey = "metheus.appearance";
-const animateBotAvatarsKey = "metheus.animateBotAvatars";
+const motionKey = "metheus.motion";
 const automaticUpdateChecksKey = "metheus.automaticUpdateChecks";
 const dismissedUpdateVersionKey = "metheus.dismissedUpdateVersion";
 const dismissedDaemonUpdateKey = (origin: string) => `metheus.dismissedDaemonUpdateVersion:${origin}`;
@@ -44,7 +45,7 @@ const dismissedCombinedUpdateKey = (origin: string) => `metheus.dismissedCombine
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
 const appUiStore = createStore<AppUiState>({
-  settings: closedSettings, aboutOpen: false, appearanceMode: "system", animateBotAvatars: true,
+  settings: closedSettings, aboutOpen: false, appearanceMode: "system", motion: "full",
   automaticUpdateChecks: true, dismissedUpdateVersion: null,
   dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, providerStepSkipped: false,
   onboardingConnectionTab: "local", notificationTargets: [], tasksOpen: false, botAction: undefined,
@@ -111,14 +112,17 @@ export function isColorMode(value: unknown): value is ColorMode {
 export function restoreAppearancePreference() {
   const saved = readPreference(appearanceKey);
   const appearanceMode = isColorMode(saved) ? saved : "system";
-  const animateBotAvatars = readPreference(animateBotAvatarsKey) !== "false";
-  appUiStore.setState(state => state.appearanceMode === appearanceMode && state.animateBotAvatars === animateBotAvatars
-    ? state : { ...state, appearanceMode, animateBotAvatars });
+  appUiStore.setState(state => state.appearanceMode === appearanceMode ? state : { ...state, appearanceMode });
 }
 
-export function setAnimateBotAvatars(animateBotAvatars: boolean) {
-  writePreference(animateBotAvatarsKey, String(animateBotAvatars));
-  appUiStore.setState(state => ({ ...state, animateBotAvatars }));
+export function restoreMotionPreference() {
+  const motion = savedMotion(readPreference(motionKey), readPreference("metheus.animateBotAvatars"));
+  appUiStore.setState(state => state.motion === motion ? state : { ...state, motion });
+}
+
+export function setMotion(motion: MotionLevel) {
+  writePreference(motionKey, motion);
+  appUiStore.setState(state => ({ ...state, motion }));
 }
 
 export function setAppearanceMode(appearanceMode: ColorMode) {

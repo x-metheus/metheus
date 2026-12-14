@@ -2,15 +2,15 @@ import { useMutation } from "@tanstack/react-query";
 import { MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { setAnimateBotAvatars, useAppUi } from "../../lib/appUiStore.ts";
+import { setMotion, useAppUi } from "../../lib/appUiStore.ts";
 import { isColorMode, useAppearance } from "../../lib/appearance.ts";
 import type { LocalLifecycleMode } from "../../lib/generated/bindings.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { isLanguagePreference, languageNames } from "../../lib/i18n/locale.ts";
 import type { LocalDaemonController } from "../../lib/localDaemon.ts";
+import { isMotionLevel, motionLevels } from "../../lib/motion.ts";
 import { shellNotice } from "../../lib/problems.ts";
 import { useMutationGuard } from "../../lib/useMutationGuard.ts";
 import { LocalLifecycleOptions } from "../LocalLifecycleOptions.tsx";
@@ -29,7 +29,7 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
   const failedMode = changeMode.isError ? changeMode.variables : undefined;
   const modeError = changeMode.isError && shellNotice(changeMode.error, { code: "shell_local_autostart_failed" });
   const { mode, setMode } = useAppearance();
-  const animateBotAvatars = useAppUi(state => state.animateBotAvatars);
+  const motion = useAppUi(state => state.motion);
   const { locale, preference, setPreference, systemFallsBackToEnglish } = useDisplayLanguage();
   const systemLabel = systemFallsBackToEnglish
     ? translate(locale, "general.systemFallback", { language: languageNames.en })
@@ -58,11 +58,15 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
         <ToggleGroupItem value="dark"><MoonIcon data-icon="inline-start" /> {translate(locale, "general.dark")}</ToggleGroupItem>
       </ToggleGroup>
     </Field>
-    <Field orientation="horizontal">
-      <FieldLabel id="avatar-motion-label" htmlFor="avatar-motion" tabIndex={-1} className="flex-1">
-        {translate(locale, "general.animateBotAvatars")}
-      </FieldLabel>
-      <Switch id="avatar-motion" aria-labelledby="avatar-motion-label" checked={animateBotAvatars} onCheckedChange={setAnimateBotAvatars} />
+    <Field orientation="responsive">
+      <FieldLabel id="motion-label" tabIndex={-1} className="flex-1">{translate(locale, "general.motion")}</FieldLabel>
+      <ToggleGroup aria-labelledby="motion-label" size="sm" variant="outline" spacing={0} value={[motion]} onValueChange={([value]) => {
+        if (isMotionLevel(value)) setMotion(value);
+      }}>
+        {motionLevels.map(level =>
+          <ToggleGroupItem key={level} value={level}>{translate(locale, `general.motion.${level}`)}</ToggleGroupItem>,
+        )}
+      </ToggleGroup>
     </Field>
     <Field orientation="responsive">
       <FieldLabel id="display-language-label" tabIndex={-1} className="flex-1">{translate(locale, "general.language")}</FieldLabel>

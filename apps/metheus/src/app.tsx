@@ -11,7 +11,7 @@ import { AgentDesktop, type DaemonReadiness } from "./components/AgentDesktop.ts
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
 import { useDaemonUpdate } from "./hooks/use-daemon-update.ts";
 import {
-  getAutomaticUpdateChecks, openSettings, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference,
+  getAutomaticUpdateChecks, openSettings, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference, restoreMotionPreference,
   setAboutOpen, setOnboardingConnectionTab, setUiConnectionGeneration, useAppUi,
 } from "./lib/appUiStore.ts";
 import { syncAutomaticUpdateChecks } from "./lib/appUpdates.ts";
@@ -24,6 +24,7 @@ import { subscribeNativeEvent } from "./lib/nativeEvents.ts";
 import { connectionState, initializeConnection, isCurrentConnection, resolvePairingLink, subscribeConnection, subscribePairingRequests, watchConnection } from "./lib/pairing.ts";
 import { translate } from "./lib/i18n/catalogs.ts";
 import { problemFromError, shellNotice, type ShellNotice } from "./lib/problems.ts";
+import { MotionProvider } from "./lib/MotionProvider.tsx";
 import { useSyncAppearance } from "./lib/appearance.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "./lib/i18n/displayLanguage.tsx";
 import "./index.css";
@@ -157,6 +158,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
 
 export async function startApp(): Promise<void> {
   const root = createRoot(document.getElementById("root")!);
+  restoreMotionPreference();
   restoreDismissedUpdatePreference();
   restoreAutomaticUpdateChecksPreference();
   syncAutomaticUpdateChecks(getAutomaticUpdateChecks());
@@ -166,8 +168,10 @@ export async function startApp(): Promise<void> {
   } catch (error) {
     root.render(
       <DisplayLanguageProvider preferredLanguages={navigator.languages}>
-        <AppUpdateBanner />
-        <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
+        <MotionProvider>
+          <AppUpdateBanner />
+          <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
+        </MotionProvider>
       </DisplayLanguageProvider>,
     );
     return;
@@ -179,7 +183,7 @@ export async function startApp(): Promise<void> {
   root.render(
     <StrictMode>
       <DisplayLanguageProvider preferredLanguages={bootstrap.preferredLanguages}>
-        <TooltipProvider><Root bootstrap={bootstrap} /></TooltipProvider>
+        <MotionProvider><TooltipProvider><Root bootstrap={bootstrap} /></TooltipProvider></MotionProvider>
       </DisplayLanguageProvider>
     </StrictMode>,
   );

@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { motion, useAnimation, type MotionProps, type SVGMotionProps } from "motion/react";
+import { useMotionLevel } from "../../lib/MotionProvider.tsx";
 
 type IconControls = ReturnType<typeof useAnimation>;
 export type AnimatedIconProps = Omit<ComponentPropsWithoutRef<"svg">, keyof MotionProps | "children"> & {
@@ -16,32 +17,22 @@ const triggerSelector = [
 export function useIconMotion(enabled: boolean) {
   const ref = useRef<SVGSVGElement>(null);
   const controls = useAnimation();
+  const interactive = useMotionLevel() === "full" && enabled;
 
   useEffect(() => {
     const svg = ref.current;
-    if (!enabled || !svg) return;
+    if (!interactive || !svg) return;
     const target = svg.closest(triggerSelector) ?? svg;
-    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
     let hovered = target.matches(":hover");
     let focused = target.matches(":focus-visible");
     let active = false;
 
     function sync() {
       const disabled = target.matches(":disabled, [aria-disabled='true'], [data-disabled]");
-      const next = !preference.matches && !disabled && (hovered || focused || target.hasAttribute("data-highlighted"));
+      const next = !disabled && (hovered || focused || target.hasAttribute("data-highlighted"));
       if (next === active) return;
       active = next;
       void controls.start(active ? "animate" : "normal");
-    }
-
-    function preferenceChanged() {
-      if (!preference.matches) {
-        sync();
-        return;
-      }
-      active = false;
-      controls.stop();
-      void controls.start("normal", { duration: 0, delay: 0 });
     }
 
     function enter(event: Event) {
@@ -69,7 +60,6 @@ export function useIconMotion(enabled: boolean) {
     target.addEventListener("pointerleave", leave);
     target.addEventListener("focus", focus);
     target.addEventListener("blur", blur);
-    preference.addEventListener("change", preferenceChanged);
     // Combobox options use aria-activedescendant, so keyboard focus stays on the input.
     const highlight = target.matches("[role='option']") ? new MutationObserver(sync) : undefined;
     highlight?.observe(target, { attributeFilter: ["data-highlighted"] });
@@ -79,12 +69,14 @@ export function useIconMotion(enabled: boolean) {
       target.removeEventListener("pointerleave", leave);
       target.removeEventListener("focus", focus);
       target.removeEventListener("blur", blur);
-      preference.removeEventListener("change", preferenceChanged);
       highlight?.disconnect();
+      controls.stop();
     };
-  }, [controls, enabled]);
+  }, [controls, interactive]);
 
-  return { ref, controls };
+  // Motion reads its config at mount. Replace just the glyph to reset every
+  // delayed child variant to its initial geometry without losing button focus.
+  return { ref, controls, glyphKey: interactive ? "interactive" : "static" };
 }
 
 type AnimatedIconOptions = Pick<SVGMotionProps<SVGSVGElement>, "variants" | "transition" | "style">;
@@ -92,9 +84,9 @@ type AnimatedIconOptions = Pick<SVGMotionProps<SVGSVGElement>, "variants" | "tra
 export function AnimatedIcon({ children, size = 24, animateOnInteraction = true, ...props }: AnimatedIconProps & AnimatedIconOptions & {
   children: (controls: IconControls) => ReactNode;
 }) {
-  const { ref, controls } = useIconMotion(animateOnInteraction);
+  const { ref, controls, glyphKey } = useIconMotion(animateOnInteraction);
 
-  return <motion.svg ref={ref} data-animated-icon="" aria-hidden="true" initial="normal" animate={controls}
+  return <motion.svg key={glyphKey} ref={ref} data-animated-icon="" aria-hidden="true" initial="normal" animate={controls}
     width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" xmlns="http://www.w3.org/2000/svg" {...props}>
     {children(controls)}

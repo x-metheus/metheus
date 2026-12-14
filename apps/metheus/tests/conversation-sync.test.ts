@@ -127,7 +127,7 @@ test.each([
   });
   const markup = conversationMarkup(feed, locale);
   expect(markup).toContain(label);
-  expect(markup).toContain("shimmer motion-reduce:shimmer-none");
+  expect(markup).toContain("motion-full:shimmer");
   applyConversationFrame(feed, messageFrame("22", "1", user, {
     messageId: user.id, status: "queued", reason: "provider_unconfigured",
   }));
