@@ -57,7 +57,7 @@ async function withDesktop(
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData, File: browser.File,
-    MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    DOMRect: browser.DOMRect, MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
     IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
@@ -451,7 +451,7 @@ test("Conversation navigation follows the Display Language", async () => {
       await chooseLanguage(browser, "繁體中文");
       expect(browser.document.querySelector('nav[aria-label="Bot 清單"]') !== null).toBe(true);
       expect(browser.document.querySelector('button[aria-label="新增 Bot"]') !== null).toBe(true);
-      expect(browser.document.querySelector('button[aria-label="切換側邊欄"]') !== null).toBe(true);
+      expect(browser.document.querySelector('[role="separator"][aria-label="側邊欄"]')).not.toBeNull();
 
       const newBot = await waitForSettingsElement(browser, 'button[aria-label="新增 Bot"]');
       await act(async () => (newBot as BrowserElement).click());
@@ -948,6 +948,7 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
     await waitForSettingsElement(browser, 'main [data-slot="empty-title"]');
     expect(browser.document.querySelector("main h1.sr-only")?.textContent).toBe("Bots");
     expect(browser.document.querySelector("main header, main h1 button")).toBeNull();
+    expect(browser.document.querySelector('[data-slot="resizable-handle"]')).toBeNull();
     const toggle = browser.document.querySelector<BrowserButton>('main button[aria-label="Toggle Sidebar"]')!;
     await act(async () => toggle.click());
     const settings = await waitForSettingsElement(browser, 'button[aria-label="Settings"]') as BrowserButton;
@@ -955,6 +956,15 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
     const close = await waitForSettingsElement(browser, 'button[aria-label="Close Settings"]') as BrowserButton;
     await act(async () => close.click());
     expect(browser.document.activeElement).toBe(toggle);
+
+    const content = browser.document.querySelector('main [data-slot="empty-title"]');
+    await act(async () => {
+      // Happy DOM records the initial media query match on its first resize event.
+      browser.dispatchEvent(new browser.Event("resize"));
+      browser.happyDOM.setInnerWidth(1024);
+    });
+    expect(browser.document.querySelector('[role="separator"][aria-label="Sidebar"]')).not.toBeNull();
+    expect(browser.document.querySelector('main [data-slot="empty-title"]')).toBe(content);
   }, workspace());
 });
 
@@ -993,18 +1003,30 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     await act(async () => setAppearanceMode("dark"));
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
     expect(avatarColors(drawer, 80)).toEqual(colors);
-    const wrapper = browser.document.querySelector<BrowserElement>('[data-slot="sidebar-wrapper"]')!;
-    expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("5.5rem");
+    expect(browser.document.querySelectorAll('button[aria-label="Toggle Sidebar"]')).toHaveLength(0);
+    const divider = browser.document.querySelector<BrowserElement>('[role="separator"][aria-label="Sidebar"]')!;
+    expect(divider.childElementCount).toBe(0);
     expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
     expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="New Bot"]')).toBeNull();
-    const sidebar = browser.document.querySelector<BrowserButton>('button[aria-label="Toggle Sidebar"]')!;
-    await act(async () => { sidebar.focus(); sidebar.click(); });
+    // Happy DOM has no layout. Give the resizable panels a measurable horizontal axis.
+    for (const panel of browser.document.querySelectorAll("[data-panel]")) {
+      Object.defineProperty(panel, "offsetWidth", { value: 512 });
+    }
+    await act(async () => { divider.focus(); divider.click(); });
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
-    expect(browser.document.activeElement).toBe(sidebar);
+    expect(browser.document.activeElement).toBe(divider);
+    await act(async () => {
+      divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true }));
+    });
     expect(avatarColors(selected, 48)).toEqual(colors);
     expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
     expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
-    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBe(sidebar);
+    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBeNull();
+    await act(async () => {
+      divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(avatarColors(selected, 52)).toEqual(colors);
+    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).not.toBeNull();
     const expectRestored = () => {
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
       const restored = browser.document.querySelector<BrowserButton>(trigger)!;
