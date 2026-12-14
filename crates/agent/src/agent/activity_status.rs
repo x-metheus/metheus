@@ -1,7 +1,9 @@
 //! Publish short, ephemeral progress phrases for interactive root turns.
 
+mod purpose;
 use super::tool_discovery::{Loading, Native};
 use metheus_credential_redaction::Scrubber;
+pub(super) use purpose::WithPurpose;
 use rig_core::tool::{ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
@@ -31,6 +33,7 @@ pub(super) struct SetStatusArgs {
 }
 
 pub(super) fn register(app: &mut App) {
+    purpose::extend_task(app.world_mut());
     Native::root_only(
         Loading::Deferred,
         SET_STATUS,

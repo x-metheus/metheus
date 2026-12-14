@@ -189,7 +189,7 @@ fn list_called(
 }
 
 fn request_called(
-    called: On<ToolCalled<RequestArgs>>,
+    called: On<ToolCalled<super::activity_status::WithPurpose<RequestArgs>>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
     delegations: Query<&Delegations>,
@@ -206,7 +206,10 @@ fn request_called(
     };
     let scope = scopes.for_call(called.call, called.agent);
     if scope.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
-        && !matches!(called.args.method, HttpMethod::Get | HttpMethod::Head)
+        && !matches!(
+            called.args.operation.method,
+            HttpMethod::Get | HttpMethod::Head
+        )
     {
         commands
             .entity(called.call)
@@ -216,7 +219,7 @@ fn request_called(
     let store = journal.store.clone();
     let credential_scope = credential_scopes.for_call(called.call, called.agent);
     let owner = owners.for_call(called.call, called.agent, scope);
-    let args = called.args.clone();
+    let args = called.args.operation.clone();
     let source = source.map(|source| source.0.message_id);
     let delegated = if scope.is_none() && source.is_none() && !args.credentials.is_empty() {
         let mut agent = called.agent;
