@@ -2,6 +2,7 @@ import { SVGPathData } from "svg-pathdata";
 import { morphPaths, type AvatarPart } from "./definition";
 import type { MotionMode } from "./frame";
 import type { Pose } from "./motion";
+import { createLayout } from "./layout";
 
 function expressionPath(path: Element, d: string, frown: string) {
   const { from, to } = morphPaths(d, frown);
@@ -28,44 +29,22 @@ function expressionPath(path: Element, d: string, frown: string) {
   };
 }
 
-export function partTransform(part: AvatarPart, pose: Pose, mode: MotionMode, unit: number) {
-  const { role, body = 1, gaze = 1 } = part.motion!;
-  const weight = mode === "face-only" ? 0 : body;
-  const face = mode !== "body-only" && role !== "body";
-  const scale = 1 + weight * (pose.scale - 1);
-  const stretch = 1 + weight * (pose.stretch - 1);
-  let sx = scale / stretch;
-  let sy = scale * stretch;
-  let x = 0;
-  let y = weight * pose.lift;
-  if (face) {
-    x = gaze * pose.gazeX;
-    y += gaze * pose.gazeY;
-    if (role === "eye") sy *= Math.max(0.07, pose.eyes);
-    if (role === "mouth") {
-      sx *= 1 - 0.52 * pose.jaw;
-      sy *= 1 + 0.45 * pose.jaw;
-      y += 2 * pose.jaw;
-    }
-  }
-  const [cx, cy] = part.pivot;
-  return `translate(${cx + x * unit} ${cy + y * unit}) rotate(${weight * pose.lean}) scale(${sx} ${sy}) translate(${-cx} ${-cy})`;
-}
-
 /** Bind once per artwork change. React owns the paths, the engine owns their motion. */
 export function createPainter(svg: SVGSVGElement, parts: AvatarPart[], canvas: number) {
+  const layout = createLayout(parts, canvas);
   const draw = parts.flatMap((part, index) => {
-    if (part.fixed || !part.motion) return [];
+    if (!part.parent && (part.fixed || !part.motion)) return [];
     const node = svg.children[index];
     const morphs = part.paths.flatMap(({ d, frown }, i) =>
       frown ? [expressionPath(node.children[i], d, frown)] : []);
-    return [(pose?: Pose, mode: MotionMode = "full") => {
-      if (pose) node.setAttribute("transform", partTransform(part, pose, mode, canvas / 100));
+    return [(transforms: (string | undefined)[], pose?: Pose, mode?: MotionMode) => {
+      if (transforms[index]) node.setAttribute("transform", transforms[index]);
       else node.removeAttribute("transform");
       for (const morph of morphs) morph(pose && mode !== "body-only" ? pose.smile * (1 - pose.jaw) : 1);
     }];
   });
   return (pose?: Pose, mode?: MotionMode) => {
-    for (const paint of draw) paint(pose, mode);
+    const transforms = layout(pose, mode);
+    for (const paint of draw) paint(transforms, pose, mode);
   };
 }

@@ -7,6 +7,7 @@ export default defineConfig({
         index: "src/index.ts",
         catalog: "src/catalog.ts",
         "styles/pixelbot": "src/styles/pixelbot.ts",
+        "styles/sprouts": "src/styles/sprouts.ts",
       },
       formats: ["es"],
     },

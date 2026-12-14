@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "id": "sprouts",
+  "name": "Sprouts",
+  "canvas": 100,
+  "motion": {
+    "states": {
+      "idle": { "eyes": 0.86 },
+      "queued": { "stretch": 0.88, "lift": 1.5 },
+      "thinking": { "lean": 6, "gazeX": 3.5 },
+      "working": { "lean": 3, "eyes": 1.1, "smile": 0.6 },
+      "reading": { "lean": -4 },
+      "writing": { "lean": 5 },
+      "replying": { "stretch": 1.03, "eyes": 1.22 },
+      "searching": { "scale": 1.03, "lean": -5 },
+      "executing": { "lean": 4, "stretch": 0.94 },
+      "waiting": { "gazeX": -5.5, "lean": -9, "eyes": 0.81 },
+      "attention": { "scale": 1.07, "eyes": 1.65, "jaw": 0.65 },
+      "blocked": { "lean": 7, "eyes": 0.7, "stretch": 0.88 },
+      "sleeping": { "eyes": 0.24, "lean": -7 },
+      "unknown": { "scale": 0.86, "eyes": 0.75 }
+    }
+  },
+  "defaultPalette": "peony",
+  "palettes": {
+    "peony": { "pot": "#fda4af", "glaze": "#ffbdc4", "shade": "#e394a0", "leaf": "#86efac", "vein": "#45b68a", "petal": "#f9a8d4", "ink": "#1e293b" },
+    "marigold": { "pot": "#ffbf73", "glaze": "#ffda97", "shade": "#eb9354", "leaf": "#62c693", "vein": "#328271", "petal": "#ff764e", "ink": "#452537" },
+    "lagoon": { "pot": "#73dbdd", "glaze": "#a4ece9", "shade": "#4ab7c4", "leaf": "#99d971", "vein": "#48a36e", "petal": "#ff9a71", "ink": "#153853" },
+    "wisteria": { "pot": "#c7b9ff", "glaze": "#dfd5ff", "shade": "#a89ae0", "leaf": "#6fddc3", "vein": "#46aa9c", "petal": "#af7ce3", "ink": "#382755" },
+    "buttercup": { "pot": "#f7de79", "glaze": "#fff1a5", "shade": "#e4b85f", "leaf": "#74bf75", "vein": "#46855a", "petal": "#ed839a", "ink": "#403332" },
+    "jade": { "pot": "#96dfbb", "glaze": "#c8f2cf", "shade": "#67b59e", "leaf": "#45b89c", "vein": "#348571", "petal": "#ec76a8", "ink": "#193a3e" },
+    "porcelain": { "pot": "#adcfff", "glaze": "#e0ecff", "shade": "#83ace4", "leaf": "#77c997", "vein": "#448e8a", "petal": "#708be7", "ink": "#162e5b" },
+    "poppy": { "pot": "#ed866e", "glaze": "#ffa58b", "shade": "#cc665b", "leaf": "#afd565", "vein": "#72a64a", "petal": "#f06478", "ink": "#341f33" }
+  },
+  "contrast": [["ink", "pot"]],
+  "variants": {
+    "pot": { "default": "tapered", "choices": ["tapered", "round", "footed"] },
+    "flowers": { "default": "buds", "choices": ["buds", "daisies", "tulips"] },
+    "leaves": { "default": "oval", "choices": ["oval", "heart", "blade"] }
+  },
+  "parts": [
+    {
+      "id": "pot", "pivot": [50, 86], "motion": { "role": "body", "body": 0.84 },
+      "anchors": { "rim": [50, 46], "left": [40, 59], "right": [60, 59], "mouth": [50, 67] },
+      "paths": [
+        { "when": { "pot": "tapered" }, "fill": "shade", "d": "M26 46H74L69 86H31Z", "compact": "M20 46H80L74 89H26Z" },
+        { "when": { "pot": "tapered" }, "fill": "pot", "d": "M26 46H71L66 83H31Z", "compact": "M20 46H80L74 86H26Z" },
+        { "when": { "pot": "tapered" }, "fill": "glaze", "d": "M26 46H74L73.6 49H29.5L34 83H31Z", "compact": "M20 46H80L79.6 49H20.4Z" },
+        { "when": { "pot": "round" }, "fill": "shade", "d": "M27 46H73C82 69 72 86 50 86S18 69 27 46Z", "compact": "M22 46H78C90 71 75 90 50 90S10 71 22 46Z" },
+        { "when": { "pot": "round" }, "fill": "pot", "d": "M27 46H70C78 68 70 82 48 82S19 67 27 46Z", "compact": "M22 46H78C87 70 73 86 50 86S13 70 22 46Z" },
+        { "when": { "pot": "round" }, "fill": "glaze", "d": "M27 46H73L74 49H30Q26 57 28 69Q22 60 27 46Z", "compact": "M22 46H78L79 49H21Z" },
+        { "when": { "pot": "footed" }, "fill": "shade", "d": "M34 77H66V86H34ZM25 46H75V73Q75 81 67 81H33Q25 81 25 73Z", "compact": "M30 78H70V90H30ZM19 46H81V74Q81 83 72 83H28Q19 83 19 74Z" },
+        { "when": { "pot": "footed" }, "fill": "pot", "d": "M25 46H72V71Q72 78 65 78H31Q25 78 25 72Z", "compact": "M19 46H81V73Q81 80 72 80H28Q19 80 19 73Z" },
+        { "when": { "pot": "footed" }, "fill": "glaze", "d": "M23 46H77V51H23ZM34 83H61V86H34Z", "compact": "M17 46H83V51H17Z" }
+      ]
+    },
+    {
+      "id": "stem", "order": -3, "pivot": [0, 0], "parent": { "part": "pot", "anchor": "rim", "follow": 0.55 },
+      "anchors": { "left": [-11, -22], "right": [11, -26], "shoot": [0, -6] },
+      "paths": [
+        { "fill": "vein", "d": "M-5 5Q-6 -9 -12 -21L-9 -22Q-3 -12 -1 4ZM2 5Q4 -17 10 -27L13 -25Q8 -12 6 5Z" },
+        { "fill": "leaf", "d": "M-6 5Q-8 -13 -13 -22L-10 -24Q-4 -14 -3 5ZM1 5Q3 -17 9 -27L12 -26Q7 -14 5 5Z", "compact": "M-7 5Q-9 -13 -14 -22L-9 -24Q-3 -14 -2 5ZM1 5Q3 -17 9 -28L14 -26Q8 -14 6 5Z" }
+      ]
+    },
+    {
+      "id": "leaves", "order": -2, "pivot": [0, 0], "parent": { "part": "stem", "anchor": "shoot" },
+      "paths": [
+        { "when": { "leaves": "oval" }, "fill": "leaf", "d": "M0 1Q-9 1 -9 -8Q0 -8 0 1Q9 1 9 -8Q0 -8 0 1Z", "compact": "M0 2Q-11 2 -11 -9Q0 -9 0 2Q11 2 11 -9Q0 -9 0 2Z" },
+        { "when": { "leaves": "heart" }, "fill": "leaf", "d": "M0 2C-18 -8 -5 -17 0 -10C5 -17 18 -8 0 2Z" },
+        { "when": { "leaves": "blade" }, "fill": "leaf", "d": "M0 2Q-8 -5 0 -19Q8 -5 0 2ZM0 2Q-5 -7 -16 -5Q-9 3 0 2ZM0 2Q6 -7 16 -5Q9 3 0 2Z" }
+      ]
+    },
+    {
+      "id": "left-flower", "order": -1, "pivot": [0, 0], "parent": { "part": "stem", "anchor": "left" },
+      "paths": [
+        { "when": { "flowers": "buds" }, "fill": "petal", "d": "M-4.5 0a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0", "compact": "M-6.5 0a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0" },
+        { "when": { "flowers": "daisies" }, "fill": "petal", "d": "M-3 -3C-3 -9 3 -9 3 -3C9 -3 9 3 3 3C3 9 -3 9 -3 3C-9 3 -9 -3 -3 -3Z" },
+        { "when": { "flowers": "daisies" }, "fill": "glaze", "d": "M-2.6 0a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0" },
+        { "when": { "flowers": "tulips" }, "fill": "petal", "d": "M-7 -4L-3 -2L-2 -7L2 -3L5 -7Q9 2 2 5Q-5 7 -7 -4Z" }
+      ]
+    },
+    {
+      "id": "right-flower", "order": -1, "pivot": [0, 0], "parent": { "part": "stem", "anchor": "right" },
+      "paths": [
+        { "when": { "flowers": "buds" }, "fill": "petal", "d": "M-4.5 0a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0", "compact": "M-6.5 0a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0" },
+        { "when": { "flowers": "daisies" }, "fill": "petal", "d": "M-3 -3C-3 -9 3 -9 3 -3C9 -3 9 3 3 3C3 9 -3 9 -3 3C-9 3 -9 -3 -3 -3Z" },
+        { "when": { "flowers": "daisies" }, "fill": "glaze", "d": "M-2.6 0a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0 -5.2 0" },
+        { "when": { "flowers": "tulips" }, "fill": "petal", "d": "M7 -4L3 -2L2 -7L-2 -3L-5 -7Q-9 2 -2 5Q5 7 7 -4Z" }
+      ]
+    },
+    {
+      "id": "left-eye", "pivot": [0, 0], "parent": { "part": "pot", "anchor": "left" }, "motion": { "role": "eye", "gaze": 0.58 },
+      "paths": [{ "fill": "ink", "d": "M-6 0Q0 5 6 0Q7 -3 4 -2Q0 1 -4 -2Q-7 -3 -6 0Z", "compact": "M-7 0Q0 8 7 0Q8 -4 4 -3Q0 0 -4 -3Q-8 -4 -7 0Z" }]
+    },
+    {
+      "id": "right-eye", "pivot": [0, 0], "parent": { "part": "pot", "anchor": "right" }, "motion": { "role": "eye", "gaze": 0.58 },
+      "paths": [{ "fill": "ink", "d": "M-6 0Q0 5 6 0Q7 -3 4 -2Q0 1 -4 -2Q-7 -3 -6 0Z", "compact": "M-7 0Q0 8 7 0Q8 -4 4 -3Q0 0 -4 -3Q-8 -4 -7 0Z" }]
+    },
+    {
+      "id": "mouth", "pivot": [0, 0], "parent": { "part": "pot", "anchor": "mouth" }, "motion": { "role": "mouth", "gaze": 0.28 },
+      "paths": [{ "fill": "ink", "d": "M-5 0Q0 5 5 0Q6 -3 3 -2Q0 0 -3 -2Q-6 -3 -5 0Z", "frown": "M-5 1Q0 -2 5 1Q6 -1 3 -2Q0 -5 -3 -2Q-6 -1 -5 1Z", "compact": "M-6 1Q0 8 6 1Q7 -3 3 -2Q0 0 -3 -2Q-7 -3 -6 1Z", "compactFrown": "M-6 3Q0 -1 6 3Q7 -1 3 -2Q0 -5 -3 -2Q-7 -1 -6 3Z" }]
+    }
+  ]
+}

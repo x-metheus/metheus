@@ -1,0 +1,81 @@
+import type { AvatarPart } from "./definition";
+import type { MotionMode } from "./frame";
+import type { Pose } from "./motion";
+
+type Matrix = { a: number; b: number; c: number; d: number; e: number; f: number };
+const identity: Matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+// Interpolate rotation separately so a half-following child never collapses
+// when the parent's rotation reaches 180 degrees. Translation stays exact.
+function inherit(m: Matrix, follow = 1) {
+  if (follow === 1) return m;
+  if (follow === 0) return identity;
+  const angle = Math.atan2(m.b, m.a);
+  const x = Math.cos(angle * (follow - 1)) * follow;
+  const y = Math.sin(angle * (follow - 1)) * follow;
+  const u = Math.cos(angle * follow) * (1 - follow);
+  const v = Math.sin(angle * follow) * (1 - follow);
+  return {
+    a: x * m.a - y * m.b + u, b: y * m.a + x * m.b + v,
+    c: x * m.c - y * m.d - v, d: y * m.c + x * m.d + u,
+  };
+}
+
+function local(part: AvatarPart, unit: number, mode: MotionMode, pose?: Pose) {
+  const { x = 0, y = 0, rotation = 0, scaleX = 1, scaleY = 1 } = part.initial ?? {};
+  if (!pose || part.fixed || !part.motion) return { x, y, rotation, scaleX, scaleY };
+  const { role, body = part.parent ? 0 : 1, gaze = 1 } = part.motion;
+  const weight = mode === "face-only" ? 0 : body;
+  const scale = 1 + weight * (pose.scale - 1);
+  const stretch = 1 + weight * (pose.stretch - 1);
+  const moving = {
+    x, y: y + weight * pose.lift * unit, rotation: rotation + weight * pose.lean,
+    scaleX: scaleX * scale / stretch, scaleY: scaleY * scale * stretch,
+  };
+  if (mode !== "body-only" && role !== "body") {
+    moving.x += gaze * pose.gazeX * unit;
+    moving.y += gaze * pose.gazeY * unit;
+    if (role === "eye") moving.scaleY *= Math.max(0.07, pose.eyes);
+    if (role === "mouth") {
+      moving.scaleX *= 1 - 0.52 * pose.jaw;
+      moving.scaleY *= 1 + 0.45 * pose.jaw;
+      moving.y += 2 * pose.jaw * unit;
+    }
+  }
+  return moving;
+}
+
+/** Resolve parents first without nesting SVG groups or changing paint order. */
+export function createLayout(parts: AvatarPart[], canvas: number) {
+  const indices = new Map(parts.map((part, i) => [part.id, i]));
+  const parents = parts.map(({ parent }) => {
+    if (!parent) return;
+    const index = indices.get(parent.part)!;
+    return { index, anchor: parts[index].anchors![parent.anchor], follow: parent.follow };
+  });
+  return (pose?: Pose, mode: MotionMode = "full") => {
+    const matrices: Matrix[] = [];
+    function resolve(i: number): Matrix {
+      if (matrices[i]) return matrices[i];
+      const part = parts[i], parent = parents[i];
+      const [px, py] = part.pivot;
+      const [ax, ay] = parent?.anchor ?? part.pivot;
+      const base = parent ? resolve(parent.index) : identity;
+      const basis = inherit(base, parent?.follow);
+      const { x, y, rotation, scaleX, scaleY } = local(part, canvas / 100, mode, pose);
+      const cos = Math.cos(rotation * Math.PI / 180), sin = Math.sin(rotation * Math.PI / 180);
+      const a = (basis.a * cos + basis.c * sin) * scaleX;
+      const b = (basis.b * cos + basis.d * sin) * scaleX;
+      const c = (basis.c * cos - basis.a * sin) * scaleY;
+      const d = (basis.d * cos - basis.b * sin) * scaleY;
+      const e = base.a * (ax + x) + base.c * (ay + y) + base.e - a * px - c * py;
+      const f = base.b * (ax + x) + base.d * (ay + y) + base.f - b * px - d * py;
+      return matrices[i] = { a, b, c, d, e, f };
+    }
+    return parts.map((part, i) => {
+      if (!part.initial && !part.parent && (!pose || part.fixed || !part.motion)) return;
+      const { a, b, c, d, e, f } = resolve(i);
+      return `matrix(${a} ${b} ${c} ${d} ${e} ${f})`;
+    });
+  };
+}

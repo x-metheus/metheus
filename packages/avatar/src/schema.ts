@@ -31,7 +31,14 @@ const path = z.union([
   z.strictObject({ ...paint, svg: z.string().endsWith(".svg") }),
 ]);
 
-// Parts are painted in document order, in the same square coordinate space.
+const point = z.tuple([z.number(), z.number()]);
+// A child's pivot sits on a named point in its parent's local coordinates.
+// Follow scales inherited rotation and deformation, never the attachment position.
+const parent = z.strictObject({
+  part: id, anchor: id, follow: z.number().min(0).max(1).optional(),
+});
+
+// Equal paint orders retain document order.
 export const definitionSchema = z.strictObject({
   version: z.literal(1),
   id,
@@ -56,11 +63,18 @@ export const definitionSchema = z.strictObject({
   parts: z.array(z.strictObject({
     id,
     fixed: z.boolean().optional(),
+    order: z.number().int().optional(),
+    anchors: z.record(id, point).optional(),
+    parent: parent.optional(),
+    initial: z.strictObject({
+      x: z.number().optional(), y: z.number().optional(), rotation: z.number().optional(),
+      scaleX: z.number().positive().optional(), scaleY: z.number().positive().optional(),
+    }).optional(),
     motion: z.strictObject({
       role: z.enum(["eye", "mouth", "body"]),
       body: z.number().optional(), gaze: z.number().optional(),
     }).optional(),
-    pivot: z.tuple([z.number(), z.number()]),
+    pivot: point,
     paths: z.array(path).min(1),
   })).min(1),
 });

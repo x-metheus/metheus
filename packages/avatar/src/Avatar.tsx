@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import type { AvatarDefinition } from "./definition";
 import { mountAvatar } from "./engine";
+import { createLayout } from "./layout";
 import type { AvatarClock } from "./clock";
 import type { AvatarFrame, MotionMode } from "./frame";
 import { resolveIdentity, type AvatarIdentity } from "./identity";
@@ -31,6 +32,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       .map(path => small && path.compact
         ? { ...path, d: path.compact, stroke: undefined, frown: path.compactFrown } : path),
   }));
+  const initial = createLayout(parts, canvas)();
   const svg = useRef<SVGSVGElement>(null);
   const engine = useRef<ReturnType<typeof mountAvatar> | null>(null);
   const active = !!(frame || clock);
@@ -48,8 +50,8 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
     <svg ref={svg} xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${canvas} ${canvas}`}
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
-      {parts.map(part => (
-        <g key={part.id} data-part={part.id}>
+      {parts.map((part, i) => (
+        <g key={part.id} data-part={part.id} transform={initial[i]}>
           {part.paths.map(({ d, fill, stroke }, index) => (
             <path key={`${artwork}-${index}`} d={d} fill={colors[fill]} stroke={stroke && colors[stroke]} strokeLinejoin="round" />
           ))}

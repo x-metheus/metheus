@@ -1,4 +1,6 @@
 import { createCatalog } from "./definition";
 import { pixelbot } from "./styles/pixelbot";
 
-export const catalog = createCatalog(pixelbot);
+import { sprouts } from "./styles/sprouts";
+
+export const catalog = createCatalog(pixelbot, sprouts);
