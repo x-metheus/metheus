@@ -1,0 +1,173 @@
+"""Synthetic notebook studies through explicit activation and saved evidence."""
+
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+import budget
+import evidence
+import plan
+import runner
+import study
+import study_memory
+import study_report
+from workload import file_digest
+
+
+DAEMON = runner.default_daemon().resolve()
+LINUX_DAEMON = sys.platform == "linux" and DAEMON.is_file()
+
+
+class MemoryStudy(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.out = Path(work.name) / "run"
+
+    def run_study(self, profile):
+        manifest = plan.prepare(profile)
+        return study.run(manifest, approved=profile, request_sha256=evidence.digest(manifest),
+                         expires_at=int(time.time()) + 1800, daemon=DAEMON,
+                         daemon_sha256=file_digest(DAEMON) if LINUX_DAEMON else None, out=self.out)
+
+    def test_worker_roles_are_explicit_and_cannot_be_combined_with_other_treatments(self):
+        for change in ("reflection", "observation", "permission", "alias", "user", "capability", "sampling"):
+            with self.subTest(change=change):
+                profile = study_memory.matrix_profile()
+                roles = profile["arms"][0]["roles"]
+                if change in ("reflection", "observation"):
+                    del roles[change]
+                elif change == "permission":
+                    profile["recipients"]["reflection"]["data"] = ["synthetic-intent"]
+                elif change == "alias":
+                    roles["observation"]["recipient"] = "main"
+                elif change == "user":
+                    profile["controls"]["user"] = "model"
+                elif change == "capability":
+                    profile["capabilities"].remove("reflection")
+                else:
+                    roles["reflection"]["temperature"] = 0
+                plan.prepare(profile)
+                with self.assertRaises(budget.Refused):
+                    study.authorize(profile)
+                self.assertFalse(self.out.exists())
+
+    def test_frozen_policy_rejects_undeclared_drift_or_partial_pins(self):
+        profile = study_memory.example_profile()
+        plan.prepare(profile)
+        candidate = profile["arms"][1]["memory_policy"]
+        candidate["message_tokens"] = 1600
+        with self.assertRaisesRegex(ValueError, "exact arm differences"):
+            plan.prepare(profile)
+        del candidate["message_tokens"]
+        with self.assertRaises(ValueError):
+            plan.prepare(profile)
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_unsupported_policy_and_language_are_unavailable_without_dispatch(self):
+        profile = study_memory.example_profile()
+        for arm in profile["arms"]:
+            arm["memory_policy"]["batch_tokens"] += 1
+        profile["languages"] = ["en", "ja"]
+        summary = self.run_study(profile)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["received"], [])
+        self.assertEqual({row["status"] for row in summary["rows"]}, {"unavailable"})
+        self.assertEqual({r["reasons"][0] for r in summary["rows"]},
+                         {"unsupported notebook thresholds", "missing reviewed notebook case or language"})
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_worker_budget_exhaustion_leaves_gaps_and_recovery_cannot_invent_measurements(self):
+        profile = study_memory.matrix_profile()
+        profile["limits"]["requests"] = 3
+        summary = self.run_study(profile)
+        self.assertFalse(summary["complete"])
+        self.assertEqual(summary["stop"]["reason"], "exhausted")
+        # The next main request can exhaust admission before the concurrent Observer's
+        # reserved ticket reaches the peer. Reconcile actual receipts, never count a hold as a send.
+        attempts = budget.Ledger(self.out / "study.db", plan.prepare(profile)).snapshot()["attempts"]
+        self.assertEqual(len(attempts), 3)
+        self.assertIn(len(summary["received"]), (2, 3))
+        self.assertCountEqual(summary["received"], [a["attempt_id"] for a in attempts if "received_ns" in a])
+        row, = summary["rows"]
+        self.assertIn("corrected", row["memory"]["missing"])
+        self.assertNotIn("corrected", row["memory"]["scenarios"])
+        self.assertEqual(study.recover(self.out)["rows"], summary["rows"])
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_diagnostic_matches_histories_and_checks_policy_at_the_wire(self):
+        summary = self.run_study(study_memory.matrix_profile())
+        self.assertTrue(summary["complete"], summary["rows"])
+        self.assertFalse(summary["failed"])
+        row, = summary["rows"]
+        matrix = row["memory"]
+        self.assertEqual(matrix["missing"], [])
+        self.assertFalse(matrix["causal_attribution"])
+        self.assertEqual(matrix["billing"]["settled"], len(summary["received"]))
+        _, _, trial, _, events = runner.original_assessment(self.out / row["trial_id"])
+        self.assertEqual(trial["counts"], dict(planned=155, committed=155))
+        self.assertCountEqual([e["attempt_id"] for e in events if e["kind"] == "memory_request"], summary["received"])
+        self.assertEqual(sum(e["kind"] == "provider_finish" and e["finished_s"] is not None for e in events),
+                         len(summary["received"]))
+        for e in events:
+            if e["kind"] == "memory_request":
+                self.assertIsNone(e["provider_usage"])
+                self.assertGreater(e["wire_input_tokens_estimate"], 0)
+        controls = matrix["scenarios"]
+        for value, raw in ((149999, 16000), (150000, 60000), (150001, 60000)):
+            for name, expected in (("defaults", raw), ("fixed", 60000)):
+                control = controls[f"{name}-{value + 8192}"]
+                self.assertEqual(control["derived_input"], value)
+                self.assertEqual(control["policy"]["message_tokens"], expected)
+        paths = {"large": [149999, 149999], "small": [4725, 4725],
+                 "down": [149999, 4725], "up": [4725, 149999]}
+        for name, sizes in paths.items():
+            self.assertEqual(controls[name]["capacities"], sizes)
+            self.assertEqual(controls[name]["history_sha256"], controls["large"]["history_sha256"])
+            self.assertEqual(controls[name]["policy"], controls["large"]["policy"])
+            self.assertEqual(controls[name]["loss"], [])
+            self.assertEqual(controls[name]["duplicates"], [])
+        for name, threshold in (("raw", "message_tokens"), ("batch", "batch_tokens"),
+                                ("tail", "retain_tokens"), ("reflection", "reflection_tokens")):
+            self.assertEqual([key for key, value in controls["large"]["policy"].items()
+                              if controls[name]["policy"][key] != value], [threshold])
+            self.assertEqual(controls[name]["history_sha256"], controls["large"]["history_sha256"])
+        for name, prepared, injected in (("before-preparation", False, False), ("prepared", True, False),
+                                         ("included", True, True), ("restarted", True, True)):
+            self.assertEqual(controls[name]["prepared"], prepared)
+            self.assertEqual(controls[name]["injected"], injected)
+        self.assertTrue(controls["restarted"]["restarted"])
+        self.assertIn("station-current", controls["corrected"]["facts"])
+        self.assertNotIn("station-old", controls["corrected"]["facts"])
+        self.assertIn("irrelevant", controls["irrelevant"]["facts"])
+        self.assertNotIn("unknown", controls["unknown"]["facts"])
+        self.assertEqual(study_report.read(self.out)["source_summary"]["rows"], summary["rows"])
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_paired_batch_treatment_uses_the_actual_switch_and_both_metered_workers(self):
+        profile = study_memory.example_profile()
+        self.assertEqual(profile["differences"], ["memory_policy.batch_tokens"])
+        summary = self.run_study(profile)
+        self.assertTrue(summary["complete"], summary["rows"])
+        self.assertFalse(summary["failed"])
+        self.assertEqual(len(summary["rows"]), 6)
+        attempts = []
+        for row, batch in zip(summary["rows"], (500, 600, 600, 500, 500, 600)):
+            _, manifest, trial, score, events = runner.original_assessment(self.out / row["trial_id"])
+            self.assertIn("product-eval/study_memory.py", manifest["inputs"])
+            self.assertEqual(score["verdict"], "pass")
+            self.assertEqual(trial["counts"], dict(planned=50, committed=50))
+            self.assertEqual(sum(e["kind"] == "switch" for e in events), 5)
+            logs = [e["runtime"] for e in events if e["kind"] == "ledger"]
+            self.assertEqual(len(logs), 5)
+            for log in logs:
+                self.assertEqual({t["batch_tokens"] for t in log}, {batch})
+                self.assertEqual(log[-1]["reflection_tokens"], 2362)
+                self.assertTrue(log[-1]["waited"])
+            attempts.extend(e for e in events if e["kind"] == "attempt")
+        self.assertEqual({a["role"] for a in attempts}, {"main", "observation", "reflection"})
+        self.assertCountEqual(summary["received"], [a["attempt_id"] for a in attempts])
+        self.assertEqual(summary["settled_nanos"], sum(a["known_nanos"] for a in attempts))
+        self.assertEqual(study_report.read(self.out)["decision"], "abstain")

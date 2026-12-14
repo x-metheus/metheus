@@ -66,9 +66,16 @@ def is_grading(profile):
     return profile["scope"] == "component" and profile["cases"] == ["blinded-review"]
 
 
-def _validate_roles(arm, recipients, *, grading):
-    factors = contrasts.FACTORS.keys() & arm.keys() if isinstance(arm, dict) and not grading else ()
-    _fields(arm, "id", "product_revision", "roles", *factors)
+def _validate_roles(arm, recipients, *, grading, memory):
+    if memory:
+        _fields(arm, "id", "product_revision", "roles", "memory_policy")
+        policy = arm["memory_policy"]
+        _fields(policy, "message_tokens", "batch_tokens", "retain_tokens", "reflection_tokens")
+        if any(type(value) is not int or value < 1 for value in policy.values()):
+            raise ValueError("expected positive memory thresholds")
+    else:
+        factors = contrasts.FACTORS.keys() & arm.keys() if isinstance(arm, dict) and not grading else ()
+        _fields(arm, "id", "product_revision", "roles", *factors)
     _revision(arm["product_revision"])
     roles = arm["roles"]
     if not isinstance(roles, dict) or roles.keys() - ROLES or (
@@ -95,7 +102,8 @@ def _settings(arms):
     shared = set.intersection(*(set(arm["roles"]) for arm in arms))
     settings = []
     for arm in arms:
-        fields = {k: v for k, v in arm.items() if k not in ("id", "roles")}
+        fields = {k: v for k, v in arm.items() if k not in ("id", "roles", "memory_policy")}
+        fields.update({f"memory_policy.{key}": value for key, value in arm.get("memory_policy", {}).items()})
         for name, role in arm["roles"].items():
             if name in shared:
                 fields.update({f"roles.{name}.{key}": value for key, value in role.items()})
@@ -175,8 +183,9 @@ def _validate(profile):
     arms = profile["arms"]
     if not isinstance(arms, list):
         raise ValueError("expected study arms")
+    memory = profile["scope"] == "product" and controls["memory"] in ("notebook-switch", "notebook-matrix")
     for arm in arms:
-        _validate_roles(arm, recipients, grading=grading)
+        _validate_roles(arm, recipients, grading=grading, memory=memory)
     _labels([arm["id"] for arm in arms])
     contrasts.validate(profile)
     diagnostic = profile["mode"] == "diagnostic"
@@ -277,7 +286,8 @@ def _trials(profile, cases):
                 key = digest([profile["controls"], fixed, case["pins"], cell])
                 order = len(trials) // len(arms) % len(arms)
                 for arm in arms[order:] + arms[:order]:
-                    trials.append({**cell, "pair_key": key, "arm": arm["id"], "unavailable": gaps.copy(),
+                    treatment = {"memory_policy": arm["memory_policy"]} if "memory_policy" in arm else {}
+                    trials.append({**cell, **treatment, "pair_key": key, "arm": arm["id"], "unavailable": gaps.copy(),
                                    "trial_id": f"{profile['run_id']}-{len(trials) + 1}"})
                     contrasts.apply(trials[-1], arm)
     return trials

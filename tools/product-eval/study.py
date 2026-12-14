@@ -23,6 +23,7 @@ import inspect_adapter
 import metering
 import plan
 import runner
+import study_memory
 import study_report
 from workload import HERE, file_digest
 
@@ -61,7 +62,11 @@ def authorize(profile):
     controls = profile["controls"]
     expected = dict(initial_state="fresh-home", memory="product-default", cache="unprimed", clock="system",
                     prompt="product-default", visibility="product-default", tools=[])
-    allowed = contrasts.capabilities(profile)
+    memory = "memory_policy" in profile["arms"][0]
+    if memory:
+        study_memory.authorize(profile)
+        expected["memory"] = controls["memory"]
+    allowed = study_memory.CAPABILITIES if memory else contrasts.capabilities(profile)
     if (not allowed or set(profile["capabilities"]) - allowed or any(controls[k] != v for k, v in expected.items())
             or controls["user"] not in ("scripted", "model")
             or controls["fault_script"] not in ("none", "missing_usage", "drop", "stall")):
@@ -72,6 +77,8 @@ def authorize(profile):
     current = revision()
     recipients = profile["recipients"]
     permissions = {"main": (["synthetic-messages"], ["test-home-writes"])}
+    if memory:
+        permissions = study_memory.PERMISSIONS
     if controls["user"] == "model":
         permissions["user"] = (["synthetic-intent"], [])
     used = set()
@@ -96,6 +103,8 @@ def unavailable(row):
     """Check actual executor support independently of claimed profile capabilities."""
     if row["unavailable"]:
         return row["unavailable"]
+    if "memory_policy" in row:
+        return study_memory.unavailable(row)
     if contrasts.supported(row):
         contrasts.request(row)
         return []
@@ -123,6 +132,8 @@ class StudyRow:
             trial["status"] = "canceled" if stop["reason"] == "operator" else "error"
 
     def execute(self, module, packet, daemon, record, trial):
+        if "memory_policy" in self.planned:
+            return study_memory.execute(self, module, packet, daemon, record, trial)
         contrast = module is cases_memory and contrasts.supported(self.planned)
         if module is not cases_conversation and not contrast:
             raise runner.Unavailable("no controlled executor")
@@ -181,6 +192,9 @@ def _finalize(out, manifest, activation, state):
                 trials.append(trial)
                 assessments.append(score)
                 result.update(status=trial["status"], verdict=score["verdict"])
+        if "memory_policy" in row and key in events:
+            matrix = manifest["profile"]["controls"]["memory"] == "notebook-matrix"
+            result["memory"] = study_memory.observations(row, events[key], matrix)
         rows.append(result)
     if activation["inspect"]:
         try:
@@ -199,6 +213,9 @@ def _finalize(out, manifest, activation, state):
                    received=received, missing_attempt_evidence=missing,
                    unmeasured=["live model behavior", "live prices"], **{k: state[k] for k in
                    ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
+    memory = [row["memory"] for row in rows if "memory" in row]
+    summary["failed"] |= any(m["failed"] for m in memory)
+    summary["complete"] &= not any(m["missing"] for m in memory)
     summary["complete"] &= (state["stop"]["reason"] == "completed" and not state["reserved_nanos"] and not missing
                             and all(s["cleanup"] == "reclaimed" for s in state["sessions"]))
     receipts = [event["receipt"] for stream in events.values() for event in stream
@@ -265,6 +282,8 @@ def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, dae
             raise budget.Refused("expected a pinned Linux fixture Daemon")
     inputs = {"product-eval/" + name: file_digest(HERE / name) for name in
               ("study.py", "plan.py", "budget.py", "recovery.py", "metering.py", "inspect_adapter.py")}
+    if "memory_policy" in profile["arms"][0]:
+        inputs["product-eval/study_memory.py"] = file_digest(HERE / "study_memory.py")
     if set(profile["differences"]).intersection(contrasts.FACTORS):
         for name in ("contrasts.py", "memory_observations.py", "cases_tools.py", "controlled_mcp.py"):
             inputs["product-eval/" + name] = file_digest(HERE / name)
