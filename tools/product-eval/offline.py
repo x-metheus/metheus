@@ -1,4 +1,4 @@
-"""Disposable loopback fixture for scripted Core cases. Host tools stay disabled."""
+"""Disposable loopback fixture for scripted Core cases. Host tools default off."""
 
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +12,17 @@ from workload import LIMITS, memory_fixture
 @contextmanager
 def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
+    with fixture(daemon, record, respond, metadata=metadata, policy=policy, observe_request=observe_request) as start:
+        with start() as instance:
+            yield instance
+
+
+@contextmanager
+def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, workspace=False):
+    """Keep one private Home and Provider across sequential Daemon starts."""
+    if workspace:
+        from confined import require
+        require("workspace", record)
     api = memory_fixture()
     thresholds = dict.fromkeys(api.POLICY)
     if policy:
@@ -34,8 +45,16 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     try:
         with tempfile.TemporaryDirectory(prefix="metheus-core-") as tmp:
             home = Path(tmp).resolve()
-            with api.daemon(cfg, workload, provider, home, observe=observe) as (base, key, root):
-                yield api, base, key, root
+
+            @contextmanager
+            def start():
+                nonlocal stopped
+                resume, stopped = stopped, False
+                with api.daemon(cfg, workload, provider, home, observe=observe,
+                                resume=resume, workspace=workspace) as (base, key, root):
+                    yield api, base, key, root
+
+            yield start
     finally:
         provider.shutdown()
         provider.server_close()

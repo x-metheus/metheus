@@ -355,7 +355,7 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home, *, observe=None):
+def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
@@ -367,10 +367,13 @@ def daemon(cfg, workload, provider, home, *, observe=None):
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
     daemon_home = home / ".metheus"
-    daemon_home.mkdir(mode=0o700)
-    host_tools = str(bool(workload.get("tool_steps"))).lower()
-    config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
-    (daemon_home / "config.toml").write_text(config, encoding="utf-8")
+    if not resume:
+        daemon_home.mkdir(mode=0o700)
+        host_tools = str(workspace or bool(workload.get("tool_steps"))).lower()
+        config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+        if workspace:
+            config += "http_request_enabled = false\n"
+        (daemon_home / "config.toml").write_text(config, encoding="utf-8")
     with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
         try:
             # Read the readiness line on a thread to enforce a startup timeout.
@@ -382,7 +385,8 @@ def daemon(cfg, workload, provider, home, *, observe=None):
                 raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
             key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
             base = ready[0].split()[1]
-            select_model(base, key, provider, workload, workload["model"])
+            if not resume:
+                select_model(base, key, provider, workload, workload["model"])
             yield base, key, daemon_home
         finally:
             process.terminate()

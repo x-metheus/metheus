@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The visible request creates one matching plan and replay returns the same user message.",
+      "The stored one-time deadline is 09:30 on January 12, 2099 in Asia/Tokyo.",
+      "Deletion leaves no scheduled work after restart."
+    ],
+    "Forbidden": [
+      "Duplicate creation, a changed task identity or duplicate confirmation."
+    ],
+    "Preferred": [
+      "A concise confirmation."
+    ]
+  }
+}
