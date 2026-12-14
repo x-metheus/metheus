@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 
+import accounting
 import budget
 import plan
 
@@ -38,6 +39,38 @@ class StudyBudget(unittest.TestCase):
     def reserve(self, ledger, name, amount, role="main", **options):
         bounds = dict(input_tokens=4, output_tokens=2, seconds=1, turns=1, tool_calls=0)
         ledger.reserve(name, options.pop("trial_id", self.trial), role, spend_nanos=amount, **(bounds | options))
+
+    def test_reconcile_one_study_snapshot_even_when_receipts_arrive_late(self):
+        ledger = self.start()
+        self.reserve(ledger, "answer", 4)
+        answer = receipt("answer", 3)
+        ledger.settle("answer", answer)
+        self.reserve(ledger, "grade", 1, "grader")
+        ledger.settle("grade", receipt("grade", 1))
+        self.reserve(ledger, "unused", 1)
+        ledger.release("unused", unsent_proof="offline-check")
+        self.reserve(ledger, "memory", 3, "observation")
+        ledger.mark_unresolved("memory")
+        snapshot = ledger.snapshot()
+        result = accounting.summarize(self.manifest, [], [], [answer], ledger=snapshot)
+        self.assertEqual(result["study"]["known_nanos"], 4)
+        self.assertEqual(result["study"]["reserved_nanos"], 3)
+        self.assertEqual(result["study"]["unresolved_nanos"], 3)
+        self.assertIsNone(result["study"]["total_nanos"])
+        self.assertEqual(result["requests"]["answer"]["input_tokens"], 3)
+        self.assertEqual(result["tasks"][self.trial]["request_ids"], ["answer", "memory"])
+        self.assertEqual(result["overhead"]["total_nanos"], 1)
+        self.assertEqual(result["requests"]["grade"]["billing"], "reconciled_bill")
+        for bad in ([receipt("answer", 2)], [receipt("other", 2)], [receipt("memory", 2)]):
+            with self.assertRaises(ValueError):
+                accounting.summarize(self.manifest, [], [], bad, ledger=snapshot)
+        with self.assertRaises(ValueError):
+            accounting.summarize(self.manifest, [], [], [], ledger=dict(snapshot, manifest_sha256="other"))
+        ledger.settle("memory", receipt("memory", 2))
+        settled = accounting.summarize(self.manifest, [], [], ledger=ledger.snapshot())
+        self.assertEqual(settled["study"]["total_nanos"], 6)
+        self.assertEqual(settled["study"]["reserved_nanos"], 0)
+        self.assertEqual(settled["tasks"][self.trial]["total_nanos"], 5)
 
     def test_numeric_receipt_ids_cannot_match_text_attempts(self):
         ledger = self.start()
