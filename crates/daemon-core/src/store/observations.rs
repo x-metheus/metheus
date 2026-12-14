@@ -143,7 +143,8 @@ impl Store {
         let reflection = staged_reflection(&tx, bot, &observations)?;
         let messages = {
             let mut query = tx.prepare_cached(
-                "SELECT m.id, m.role,
+                // The model receives a question answer as user input with its structured provenance.
+                "SELECT m.id, CASE WHEN m.role = ?3 THEN ?4 ELSE m.role END,
                     CASE WHEN r.message_id IS NOT NULL THEN 'Result superseded by the user''s correction.'
                          WHEN report.message_id IS NOT NULL THEN 'Subagent report from ' || report.sender || ': ' || m.text
                          ELSE coalesce(card.response, m.text) END,
@@ -163,8 +164,14 @@ impl Store {
                  ))
                  ORDER BY m.id",
             )?;
-            let rows =
-                query.query_map(params![key, serde_json::to_string(retry_inputs)?], |row| {
+            let rows = query.query_map(
+                params![
+                    key,
+                    serde_json::to_string(retry_inputs)?,
+                    super::QUESTION_INPUT,
+                    Role::User as i64
+                ],
+                |row| {
                     let id = row.get(0)?;
                     let mut text: String = row.get(2)?;
                     if let Some(cards) = super::card_responses::read_cards(row, 6, id)? {
@@ -186,7 +193,8 @@ impl Store {
                         eligible: row.get(4)?,
                         previous_id: row.get(5)?,
                     })
-                })?;
+                },
+            )?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut snapshot = MemorySnapshot {

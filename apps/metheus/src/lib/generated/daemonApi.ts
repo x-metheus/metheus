@@ -163,6 +163,7 @@ export type CardState = {
 	groupId?: string,
 	itemKey?: string,
 	repeatRequestId?: string,
+	work?: Work,
 	outcome: CardOutcome,
 };
 
@@ -522,6 +523,9 @@ export type Reason = ProblemBody | string;
 export type RecallAvailability = { status: "loading" } | { status: "ready" } | { status: "unavailable"; reason: RecallUnavailable };
 
 export type RecallUnavailable = "not_configured" | "model_missing" | "model_unreadable" | "verification_failed" | "initialization_failed" | "download_failed";
+
+/**  Only text and composed card actions have their own chat message. */
+export type Receipt = Message | { id: number; cardResponse: CardResponse };
 
 export type Recurrence = { kind: "daily"; time: string } | { kind: "weekdays";
 /**  ISO weekdays, Monday = 1 through Sunday = 7. */

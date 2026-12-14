@@ -128,6 +128,8 @@ pub struct CardState {
     pub item_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_request_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
     pub outcome: CardOutcome,
 }
 
@@ -227,7 +229,11 @@ pub(super) fn answer_card(
             answer.request_key.as_deref().unwrap_or_default()
         ])?;
     anyhow::ensure!(updated == 1, "selected card request was no longer open");
-    publish_card_states(db, bot, card.message_id)
+    // For a question, work admission publishes the answer and queued status together.
+    if answer.response.group_id().is_some() {
+        publish_card_states(db, bot, card.message_id)?;
+    }
+    Ok(())
 }
 
 pub(super) fn skip_cards(db: &Connection, bot: Uuid) -> Result<()> {
@@ -244,25 +250,36 @@ pub(super) fn skip_cards(db: &Connection, bot: Uuid) -> Result<()> {
     Ok(())
 }
 
-// Availability is per request. The timeline flag only controls outstanding attention.
-pub(super) fn publish_card_states(db: &Connection, bot: Uuid, id: i64) -> Result<()> {
-    let position = db
-        .prepare_cached(
-            "UPDATE conversation_timeline SET settled = NOT EXISTS (
-             SELECT 1 FROM card_requests WHERE message_id = ?1 AND blocking = 1
-             AND skipped = 0 AND response_id IS NULL
+// An older reply must stay in the snapshot while any question still needs work.
+fn update_card_position(db: &Connection, id: i64) -> rusqlite::Result<i64> {
+    db.prepare_cached(
+        "UPDATE conversation_timeline SET settled = NOT EXISTS (
+             SELECT 1 FROM card_requests q LEFT JOIN conversation_work w ON w.message_id = q.response_id
+             WHERE q.message_id = ?1 AND ((q.blocking = 1 AND q.skipped = 0 AND q.response_id IS NULL)
+                OR (q.group_id = '' AND w.status IN ('queued', 'running', 'waiting', 'interrupted')))
          ) WHERE message_id = ?1 RETURNING position",
-        )?
-        .query_row([id], |row| row.get(0))?;
+    )?.query_row([id], |row| row.get(0))
+}
+
+pub(super) fn publish_card_states(db: &Connection, bot: Uuid, id: i64) -> Result<()> {
+    let position = update_card_position(db, id)?;
     publish_item(db, bot, position, true)?;
     Ok(())
 }
 
 pub(super) fn update_work(db: &Connection, message: i64, status: &str) -> rusqlite::Result<i64> {
-    db.prepare_cached(
+    if let Some(position) = db.prepare_cached(
         "UPDATE conversation_timeline SET settled = ?2 WHERE message_id = ?1 RETURNING position",
     )?
-    .query_row(params![message, !non_terminal(status)], |row| row.get(0))
+    .query_row(params![message, !non_terminal(status)], |row| row.get(0)).optional()? {
+        return Ok(position);
+    }
+    let source = db
+        .prepare_cached(
+            "SELECT message_id FROM card_requests WHERE response_id = ?1 AND group_id = ''",
+        )?
+        .query_row([message], |row| row.get(0))?;
+    update_card_position(db, source)
 }
 
 /// Append the same item a snapshot would read, inside the mutation's transaction.
@@ -509,10 +526,16 @@ fn load(
         .chain(&page.items)
         .filter_map(|item| match &item.content {
             Content::Message {
-                work: Some(work), ..
-            } if non_terminal(&work.status) => Some(work.clone()),
+                work, card_states, ..
+            } => Some(
+                work.iter()
+                    .chain(card_states.iter().filter_map(|state| state.work.as_ref())),
+            ),
             _ => None,
         })
+        .flatten()
+        .filter(|work| non_terminal(&work.status))
+        .cloned()
         .collect();
     let cursor: i64 = db
         .prepare_cached("SELECT coalesce(max(id), 0) FROM conversation_events WHERE bot_id = ?1")?
@@ -591,19 +614,23 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
             ))
         })?;
     Message::load_attachments(db, None, id, std::iter::once(&mut message))?;
-    let work = status.map(|status| Work {
-        message_id: id,
+    let make_work = |message_id, status: String, problem| Work {
+        message_id,
         reason: (status == "queued" && !configured).then_some("provider_unconfigured"),
         status,
         problem,
-    });
+    };
+    let work = status.map(|status| make_work(id, status, problem));
     let card_states = if message.cards.is_empty() {
         Vec::new()
     } else {
         db.prepare_cached(
             "SELECT q.card_id, q.skipped, r.response, NULLIF(q.group_id, ''),
-                    CASE WHEN q.repeatable = 1 THEN r.request_id END, NULLIF(q.item_key, '') FROM card_requests q
+                    CASE WHEN q.repeatable = 1 THEN r.request_id END, NULLIF(q.item_key, ''),
+                    w.message_id, w.status, CASE WHEN w.status IN ('failed', 'interrupted') THEN w.problem END
+             FROM card_requests q
              LEFT JOIN card_responses r ON r.message_id = q.response_id
+             LEFT JOIN conversation_work w ON q.group_id = '' AND w.message_id = q.response_id
              WHERE q.message_id = ?1 ORDER BY q.rowid",
         )?
         .query_map([id], |row| {
@@ -618,6 +645,10 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
                 group_id: row.get(3)?,
                 item_key: row.get(5)?,
                 repeat_request_id: row.get::<_, Option<[u8; 16]>>(4)?.map(Uuid::from_bytes),
+                work: match row.get(6)? {
+                    Some(id) => Some(make_work(id, row.get(7)?, super::card_responses::read_json(row, 8)?)),
+                    None => None,
+                },
                 outcome,
             })
         })?

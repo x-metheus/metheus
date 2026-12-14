@@ -852,7 +852,10 @@ async fn conversation_catch_up_separates_replayed_work_from_live_items() {
         assert_eq!(events.cursor, None);
         let mut legacy = ReplyStream::new(
             subscribe(cursor)
-                .header(PROTOCOL_VERSION_HEADER, 13)
+                .header(
+                    PROTOCOL_VERSION_HEADER,
+                    metheus_protocol::MIN_CLIENT_PROTOCOL_VERSION,
+                )
                 .send()
                 .await
                 .unwrap(),

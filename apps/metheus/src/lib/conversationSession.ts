@@ -5,6 +5,7 @@ import {
   agentDaemon,
   DaemonError,
   followConversation,
+  itemWork,
   MessageSendUnconfirmed,
   probePairedDaemonProtocol,
   workNeedsProvider,
@@ -16,6 +17,7 @@ import {
   type BotApproval,
   type BotQuestion,
   type CardOutcome,
+  type CardReceipt,
   type CardState,
   type CardResponseInput,
   type CardResponseRequest,
@@ -28,7 +30,7 @@ import {
   type WireTimelinePage,
 } from "./agentDaemon.ts";
 import { ConversationActivity } from "./conversationActivity.ts";
-import { cardSelector, forgetCardSubmission, isQuestionResponse, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
+import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
@@ -45,6 +47,7 @@ export interface ConversationCard<T extends ReplyCard = ReplyCard> {
   messageId: number;
   outcome: T extends BotQuestion ? CardOutcome : CardOutcome | undefined;
   decisions?: ReadonlyMap<string, Decision> | undefined;
+  work?: AgentWork | undefined;
 }
 
 export type ConversationQuestion = ConversationCard<BotQuestion>;
@@ -126,7 +129,7 @@ export interface ConversationTransport {
   ) => Promise<void>;
   retry: (botId: string, messageId: number) => Promise<void>;
   respondApproval?: (botId: string, approval: string, decision: ApprovalDecision) => Promise<void>;
-  respondToCard?: (botId: string, request: CardResponseRequest) => Promise<AgentMessage>;
+  respondToCard?: (botId: string, request: CardResponseRequest) => Promise<CardReceipt>;
 }
 
 export function createConversationFeed(drafts?: ConversationFeed["drafts"]): ConversationFeed {
@@ -250,8 +253,10 @@ export function applyConversationFrame(
       if (outsidePage) feed.timelineRequest?.items.set(wireItem.position, wireItem);
       const item = decodeTimelineItem(wireItem);
       if (!item) return false;
-      const clearedError = feed.error?.messageId !== undefined && item.kind === "message" && item.message.id === feed.error.messageId
-        && (!item.work || !getWorkNoticeProblem(item.work) || workNeedsProvider(item.work));
+      const failedId = feed.error?.messageId;
+      const clearedError = failedId !== undefined && item.kind === "message" && (
+        (item.message.id === failedId && !item.work) || itemWork(item).some(work =>
+          work.messageId === failedId && (!getWorkNoticeProblem(work) || workNeedsProvider(work))));
       if (clearedError) feed.error = undefined;
       // Updates for an unsettled item outside the page keep it in the pending area.
       // A settled item outside the page will be shown in its place when paged in.
@@ -335,7 +340,7 @@ function placeTimelineItem(
       const id = item.message.id;
       feed.messages.set(id, item.message);
       restoreCardSubmissions(feed, item.message, item.cardStates);
-      if (item.work) feed.work.set(id, item.work);
+      for (const work of itemWork(item)) feed.work.set(work.messageId, work);
       if (!item.cardStates) feed.cardOutcomes.delete(id);
       else {
         feed.cardOutcomes.set(id, item.cardStates);
@@ -466,11 +471,10 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
   const selectCard = cardSelector(feed, messages);
   for (const message of messages) {
     const work = feed.work.get(message.id);
-    // The original question shows the answer. Only its work notice needs a separate row.
-    if (isQuestionResponse(message.cardResponse) && !(work && getWorkNoticeProblem(work))) continue;
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
     const cards = message.cards?.map(card => selectCard(card, message.id));
-    const visibleCards = area === "page" ? cards : cards?.filter(blockingDecision);
+    const visibleCards = area === "page" ? cards : cards?.filter(card =>
+      blockingDecision(card) || (card.work && getWorkNoticeProblem(card.work)));
     add(message.id, visibleCards?.length ? { kind: "message", message, cards: visibleCards } : { kind: "message", message },
       pendingWork || Boolean(visibleCards?.length));
   }
@@ -492,7 +496,7 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
 export async function submitCardResponse(
   feed: ConversationFeed,
   input: CardResponseInput,
-  submit: (request: CardResponseRequest) => Promise<AgentMessage>,
+  submit: (request: CardResponseRequest) => Promise<CardReceipt>,
   onAccepted?: OnAccepted,
 ): Promise<void> {
   const id = submissionKey(feed, input);
@@ -509,12 +513,21 @@ export async function submitCardResponse(
   feed.cardResponseFeedback.delete(id);
   notifyConversationFeed(feed);
   try {
-    const message = await submit(attempt.request);
-    if (!feed.messages.has(message.id)) feed.messages.set(message.id, message);
+    const receipt = await submit(attempt.request);
+    if ("role" in receipt) {
+      if (!feed.messages.has(receipt.id)) feed.messages.set(receipt.id, receipt);
+    } else {
+      const { messageId, cardId } = receipt.cardResponse.card;
+      const states = feed.cardOutcomes.get(messageId) ?? [];
+      const state = states.find(state => state.cardId === cardId);
+      // A live update may already have attached running or interrupted work.
+      if (!state) feed.cardOutcomes.set(messageId, [...states, { cardId, outcome: receipt.cardResponse }]);
+      else if (state.outcome === "pending") state.outcome = receipt.cardResponse;
+    }
     // A single-use decision can already be closed by the synced message.
     attempt.onAccepted?.();
     if (feed.cardSubmissions.get(id) === attempt) forgetCardSubmission(feed, id);
-    reconcileCardSubmission(feed, message);
+    if ("role" in receipt) reconcileCardSubmission(feed, receipt);
   } catch (error) {
     if (feed.cardSubmissions.get(id) !== attempt) return;
     if (isTerminalDaemonError(error)) {
