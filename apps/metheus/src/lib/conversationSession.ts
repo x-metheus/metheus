@@ -565,7 +565,7 @@ export function useConversationSession(
   options: {
     onMissing: (botId: string, problem?: DisplayProblem) => void;
     onScheduledTasksChanged?: (botId: string) => void;
-    onBotChanged?: ((bot: AgentBot) => void) | undefined;
+    onBotChanged?: ((bot: AgentBot, source: "snapshot" | "event") => void) | undefined;
     cache?: CachedConversationTimeline | undefined;
     target?: { messageId: string } | undefined;
     reconnectDelayMs?: number;
@@ -604,7 +604,7 @@ export function useConversationSession(
     const result = await activeTransport.conversation(botId, signal);
     if (signal.aborted) return;
     reconcileConversationSnapshot(feed, result, cache);
-    onBotChanged?.(result.bot);
+    onBotChanged?.(result.bot, "snapshot");
     notify();
     let latest = result.items.at(-1)?.position ?? "0";
     const recordItem = cache && ((item: WireTimelineItem) => {
@@ -633,7 +633,7 @@ export function useConversationSession(
           if (completed && live?.pose(selectUserInput(feed).attention) === "idle") {
             live.cue = { kind: "done", id: completed };
           }
-          if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot);
+          if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot, "event");
           notify();
         }
       },

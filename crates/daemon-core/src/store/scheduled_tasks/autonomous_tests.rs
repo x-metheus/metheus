@@ -443,7 +443,7 @@ async fn autonomous_runs_publish_only_new_cards_and_necessary_input() {
             .iter()
             .map(|event| match event {
                 LiveEvent::Notification(notice) => notice.summary.as_deref(),
-                LiveEvent::CredentialRequest(_) => panic!("unexpected credential request"),
+                _ => panic!("expected a Device Notification"),
             })
             .collect::<Vec<_>>(),
         [

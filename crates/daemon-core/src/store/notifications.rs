@@ -57,6 +57,7 @@ pub struct Notification {
 pub enum LiveEvent {
     Notification(Notification),
     CredentialRequest(ConversationEvent),
+    BotProfileChanged { sequence: i64, bot: Uuid },
 }
 
 impl LiveEvent {
@@ -64,6 +65,7 @@ impl LiveEvent {
         match self {
             Self::Notification(notification) => notification.sequence,
             Self::CredentialRequest(event) => event.id,
+            Self::BotProfileChanged { sequence, .. } => *sequence,
         }
     }
 }
@@ -116,7 +118,7 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
     let mut select = db.prepare_cached(
         "SELECT e.id, b.id, e.name, e.data, b.name FROM conversation_events e
          JOIN bots b ON b.id = e.bot_id
-         WHERE e.name IN ('device_notification', 'credential_request') AND e.id > ?1
+         WHERE e.name IN ('device_notification', 'credential_request', 'bot') AND e.id > ?1
          ORDER BY e.id LIMIT 128",
     )?;
     let mut rows = select.query([after])?;
@@ -155,6 +157,11 @@ fn read_page(db: &Connection, after: i64) -> Result<Vec<LiveEvent>> {
                 request_id,
                 summary,
             })
+        } else if name == "bot" {
+            LiveEvent::BotProfileChanged {
+                sequence,
+                bot: Uuid::from_bytes(row.get(1)?),
+            }
         } else {
             LiveEvent::CredentialRequest(ConversationEvent {
                 id: sequence,
@@ -259,7 +266,7 @@ mod tests {
                 .iter()
                 .map(|event| match event {
                     LiveEvent::Notification(event) => event.kind,
-                    LiveEvent::CredentialRequest(_) => panic!("expected a Device Notification"),
+                    _ => panic!("expected a Device Notification"),
                 })
                 .collect::<Vec<_>>(),
             [Kind::BackgroundResult]
@@ -297,7 +304,7 @@ mod tests {
                 .iter()
                 .map(|entry| match entry {
                     LiveEvent::Notification(entry) => (entry.kind, entry.destination),
-                    LiveEvent::CredentialRequest(_) => panic!("expected a Device Notification"),
+                    _ => panic!("expected a Device Notification"),
                 })
                 .collect::<Vec<_>>(),
             [

@@ -163,7 +163,12 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         apply: |tx, _| {
-            tx.execute_batch("ALTER TABLE bots ADD COLUMN avatar TEXT")?;
+            tx.execute_batch(
+                "ALTER TABLE bots ADD COLUMN avatar TEXT;
+                 DROP INDEX conversation_live_events;
+                 CREATE INDEX conversation_live_events ON conversation_events(id)
+                     WHERE name IN ('device_notification', 'credential_request', 'bot');",
+            )?;
             Ok(())
         },
         disable_foreign_keys: false,

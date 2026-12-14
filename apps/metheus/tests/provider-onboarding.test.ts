@@ -42,6 +42,14 @@ test("Bot Avatars survive live renames and yield to actionable credential alerts
   await exerciseOnboarding("bot-avatars");
 });
 
+test("the Bot list catches up on missed avatar edits when workspace sync reconnects", async () => {
+  await exerciseOnboarding("bot-avatar-sync");
+});
+
+test("late snapshots cannot replace confirmed Bot avatars across sync or connection changes", async () => {
+  await exerciseOnboarding("bot-avatar-races");
+});
+
 test("a failed initial settings fetch shows Retry and then loads the provider form", async () => {
   await exerciseOnboarding("retry");
 });

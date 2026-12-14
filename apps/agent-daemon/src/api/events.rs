@@ -184,6 +184,7 @@ impl LiveEvents {
                     LiveEvent::CredentialRequest(event) => {
                         Event::default().event(event.name).data(event.data)
                     }
+                    LiveEvent::BotProfileChanged { bot, .. } => event("bot_profile_changed", bot),
                 }));
             }
             if let Some(after) = self.after {

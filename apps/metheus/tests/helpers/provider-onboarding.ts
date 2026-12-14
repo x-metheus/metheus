@@ -51,7 +51,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
-  const avatars = scenario === "bot-avatars";
+  const avatars = scenario === "bot-avatars" || scenario === "bot-avatar-sync" || scenario === "bot-avatar-races";
   if (avatars) browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
     : providerRemoval || loginAutostartRetry || scenario.startsWith("bot-") ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
@@ -71,6 +71,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
   } satisfies CredentialRequest;
   const streams = new Map<string, Channel<StreamFrame>>();
+  const disconnectSync = Promise.withResolvers<JsonResponse>();
+  const snapshot = Promise.withResolvers<void>();
+  let holdSnapshot = scenario === "bot-avatar-races";
+  let readingSnapshot = false;
+  const initialList = Promise.withResolvers<void>();
+  let holdList = scenario === "bot-avatar-sync" ? initialList.promise : undefined;
   let pollSettings: (() => void) | undefined;
   if (scenario === "provider-removal-poll") {
     const { timeoutManager } = await import("@tanstack/react-query");
@@ -149,7 +155,15 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           bots.push(created);
           return reply(created);
         }
-        if (path === "/bots") return reply([...bots]);
+        if (path === "/bots") {
+          const list = [...bots];
+          if (holdList) {
+            const waiting = holdList;
+            holdList = undefined;
+            await waiting;
+          }
+          return reply(list);
+        }
         if (path.endsWith("/credential-requests") || path.endsWith("/credential-requests?status=pending")) return reply([]);
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot && method === "PATCH") {
@@ -160,6 +174,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           const changed = { ...bot, ...patch };
           bots[bots.indexOf(bot)] = changed;
           return reply(changed);
+        }
+        if (bot && holdSnapshot) {
+          readingSnapshot = true;
+          holdSnapshot = false;
+          await snapshot.promise;
         }
         if (bot) return reply({
           bot, cursor: "0", hasEarlier: false, items: avatars && bot.id === request.bot ? [
@@ -172,8 +191,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       case "stream_daemon_events": {
         const { connectionGeneration } = args.handle as CancellationHandle;
         assert.equal(connectionGeneration, current.connectionGeneration);
-        streams.set((args.request as { path: string }).path, args.frames as Channel<StreamFrame>);
+        const { path } = args.request as { path: string };
+        const first = !streams.has(path);
+        streams.set(path, args.frames as Channel<StreamFrame>);
         (args.frames as Channel<StreamFrame>).onmessage({ connectionGeneration, sequence: 0, payload: { kind: "connected" } });
+        if (scenario === "bot-avatar-sync" && path === "/conversations/events" && first) return disconnectSync.promise;
         return new Promise<JsonResponse>(() => {});
       }
       default: return nativeDefaults(command);
@@ -260,6 +282,83 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await element(`${newBot}:not([disabled])`);
       break;
     }
+    case "bot-avatar-races": {
+      const header = await element('header:has(h1[title="Other Bot"])');
+      await until(() => readingSnapshot, "initial Conversation snapshot");
+      const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
+      const frame = (sequence: number, event: string, data: unknown) => act(async () => sync.onmessage({
+        connectionGeneration: "0", sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
+      }));
+      await frame(1, "caught_up", null);
+      bots[0] = { ...otherBot, avatar: metheusAvatar };
+      await frame(2, "bot_profile_changed", otherBot.id);
+      const brand = () => avatarColors(header, 32).includes(metheusAvatar.colors.flame);
+      await until(brand, "selected profile refresh");
+      await act(async () => snapshot.resolve());
+      const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
+      assert.ok(brand(), "an older Conversation snapshot must not replace the refreshed avatar");
+
+      const delayRefresh = async (sequence: number) => {
+        const list = Promise.withResolvers<void>();
+        holdList = list.promise;
+        await frame(sequence, "bot_profile_changed", notifiedBot.id);
+        await until(() => !holdList, "pending list refresh");
+        return () => act(async () => list.resolve());
+      };
+      bots[1] = { ...notifiedBot, avatar: metheusAvatar };
+      const release = await delayRefresh(3);
+      bots[0] = { ...otherBot, avatar: {
+        style: "pixelbot", seed: "draft", palette: "mint", personality: "playful",
+        colors: { panel: "#152f38", light: "#86efac", rim: "#11634c", accent: "#5edcce" },
+        variants: { eyes: "block", mouth: "grin", cheeks: "dots" },
+      } };
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+        kind: "event", id: "1", event: "bot", data: JSON.stringify(bots[0]),
+      } }));
+      await until(() => !brand(), "selected Bot event");
+      await release();
+      const other = await element('nav button[aria-label="Notification Bot"]');
+      await until(() => avatarColors(other, 24).includes(metheusAvatar.colors.flame), "unselected edit survives the race");
+      assert.ok(!brand(), "an older Bot list must not replace a live edit");
+
+      const releaseOldDaemon = await delayRefresh(4);
+      bots.splice(0, 2, { ...otherBot, name: "New daemon", avatar: metheusAvatar });
+      current = { ...current, baseUrl: "https://another.example", connectionGeneration: "1" };
+      await act(async () => emit("connection-changed", current));
+      const replacement = await element('header:has(h1[title="New daemon"])');
+      await releaseOldDaemon();
+      await frame(5, "bot_profile_changed", otherBot.id);
+      assert.ok(avatarColors(replacement, 32).includes(metheusAvatar.colors.flame));
+      assert.equal(root.querySelector('nav [aria-current="page"]')?.textContent, "New daemon");
+      assert.equal(root.querySelector('nav button[aria-label="Notification Bot"]'), null);
+      break;
+    }
+    case "bot-avatar-sync": {
+      await until(() => !holdList, "initial list read");
+      const first = await until(() => streams.get("/conversations/events"), "workspace sync");
+      const caughtUp = { connectionGeneration: "0", sequence: 1, payload: {
+        kind: "event", id: null, event: "caught_up", data: "null",
+      } } satisfies StreamFrame;
+      // This edit predates the subscription, but the initial list request is still in flight.
+      const renamed = { ...notifiedBot, name: "Reports Bot" };
+      bots[1] = renamed;
+      await act(async () => first.onmessage(caughtUp));
+      await act(async () => initialList.resolve());
+      const other = await element('nav button[aria-label="Reports Bot"]');
+      const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
+      assert.ok(!avatarColors(other, 24).includes(metheusAvatar.colors.flame));
+      await act(async () => disconnectSync.resolve({ connectionGeneration: "0", status: 200, outcome: { kind: "json", body: null } }));
+      bots[1] = { ...renamed, avatar: metheusAvatar };
+      const next = await until(() => {
+        const current = streams.get("/conversations/events");
+        return current !== first ? current : undefined;
+      }, "reconnected workspace sync");
+      await act(async () => next.onmessage(caughtUp));
+      await until(() => avatarColors(other, 24).includes(metheusAvatar.colors.flame), "missed avatar edit");
+      assert.equal(streams.get("/bots/other/events"), conversation);
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
     case "bot-avatars": {
       const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
       const other = await element('nav button[aria-label="Notification Bot"]:not([aria-current])');
@@ -271,8 +370,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(selected.querySelector(moving));
       assert.equal(other.querySelector(moving), null);
       assert.notEqual(face.innerHTML, other.querySelector("svg")!.innerHTML);
+      bots[0] = { ...otherBot, name: "Renamed Bot" };
       await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
-        kind: "event", id: "1", event: "bot", data: JSON.stringify({ ...otherBot, name: "Renamed Bot" }),
+        kind: "event", id: "1", event: "bot", data: JSON.stringify(bots[0]),
       } }));
       const header = await element('header:has(h1[title="Renamed Bot"])');
       assert.deepEqual(avatarColors(header, 32), colors);
@@ -305,7 +405,23 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
         kind: "event", id: null, event: "caught_up", data: "",
       } }));
-      await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 2, payload: {
+      const composer = 'textarea[aria-label="Message"]';
+      await fill(composer, "Keep this draft");
+      // Another desktop edits the unselected Bot. The daemon now lists it first by name.
+      bots.splice(0, 2, { ...notifiedBot, avatar: metheusAvatar }, bots[0]!);
+      for (const sequence of [2, 3]) {
+        await act(async () => sync.onmessage({ connectionGeneration: "0", sequence, payload: {
+          kind: "event", id: null, event: "bot_profile_changed", data: JSON.stringify(notifiedBot.id),
+        } }));
+      }
+      await until(() => avatarColors(other, 24).includes(metheusAvatar.colors.flame), "updated sidebar avatar");
+      assert.notDeepEqual(avatarColors(other, 24), otherColors);
+      assert.equal(renamed.getAttribute("aria-current"), "page");
+      assert.deepEqual(stillPose(header), attention);
+      assert.equal(streams.get("/bots/other/events"), conversation);
+      assert.equal((await element(composer) as HTMLTextAreaElement).value, "Keep this draft");
+      assert.ok(await element('header button[aria-haspopup="menu"]:not([disabled])'));
+      await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 4, payload: {
         kind: "event", id: null, event: "credential_request", data: JSON.stringify(request),
       } }));
       const label = "Notification Bot · Credential requested";
@@ -315,7 +431,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       await click(label);
       await element('nav [aria-current="page"][aria-label="Notification Bot · Credential requested"]');
-      assert.deepEqual(avatarColors(header, 32), otherColors);
+      assert.ok(avatarColors(header, 32).includes(metheusAvatar.colors.flame));
       await until(() => browser.document.activeElement?.id === "credential-request-capture", "focused credential request");
       assert.equal(renamed.querySelector(moving), null);
       assert.ok(header.querySelector(moving));

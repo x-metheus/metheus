@@ -46,7 +46,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   unconfiguredSettings?: AgentSettings | undefined;
   onMissing: (botId: string, problem?: DisplayProblem) => void;
   onScheduledTasksChanged: (botId: string) => void;
-  onBotChanged?: (bot: AgentBot) => void;
+  onBotChanged?: (bot: AgentBot, source: "snapshot" | "event") => void;
   onAvatar?: (frame: AvatarFrame) => void;
   target: { messageId: string } | undefined;
   onTargetReached?: (target: { messageId: string }) => void;

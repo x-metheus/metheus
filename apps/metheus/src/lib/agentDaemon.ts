@@ -467,7 +467,8 @@ export type ConversationFrame = DurableConversationFrame | ReplyFragmentFrame | 
 export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
-  | { event: "caught_up" };
+  | { event: "caught_up" }
+  | { event: "bot_profile_changed"; data: string };
 
 export async function followConversation(
   botId: string,
@@ -522,6 +523,7 @@ export async function followConversationSync(
     if (payload.kind !== "event" || payload.id) return;
     const { event, data } = payload;
     if (event === "caught_up") received({ event });
+    else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
     else if (event === "error") readStreamError(data, scope);
