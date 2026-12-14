@@ -10,6 +10,7 @@ on:
       - 'tools/release/**'
       - 'tools/reply-baseline/**'
       - 'tools/memory-eval/**'
+      - 'tools/product-eval/**'
       - 'tools/repo-invariants/**'
       - '.agents/skills/**'
       - 'skills-lock.json'
@@ -83,7 +84,7 @@ jobs:
           {
             echo "rig_acl=$(match_any '^(crates/agent/|tools/rig-acl/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/checks\.yml$)')"
             echo "desktop=$(match_any '^(apps/metheus/|crates/(protocol|daemon-instance|credential-redaction|logging|private-fs)/|Cargo\.(toml|lock)$|clippy\.toml$|rust-toolchain\.toml$|mise\.toml$|\.github/workflows/checks\.yml$)')"
-            echo "agent_daemon=$(match_any '^(apps/agent-daemon/|crates/|Cargo\.(toml|lock)$|clippy\.toml$|rust-toolchain\.toml$|mise\.toml$|\.github/workflows/checks\.yml$)')"
+            echo "agent_daemon=$(match_any '^(apps/agent-daemon/|crates/|tools/(product-eval|memory-eval)/|Cargo\.(toml|lock)$|clippy\.toml$|rust-toolchain\.toml$|mise\.toml$|\.github/workflows/checks\.yml$)')"
             echo "native_vault=$(match_any '^(apps/agent-daemon/|apps/metheus/|crates/(daemon-core|daemon-instance|local-tools|private-fs)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/checks\.yml$)')"
             echo "bot_screen_executor=$(match_any '^(apps/bot-screen-executor/|crates/bot-screen-protocol/|crates/daemon-core/(src/bot_computer(/|\.rs$)|tests/takeover\.rs$)|deploy/agent-daemon/browser-seccomp\.json$|tools/verify-daemon/test-ignored\.sh$|mise\.toml$|\.github/workflows/checks\.yml$)')"
             echo "agent_daemon_image=$(match_any '^(deploy/agent-daemon/|apps/bot-screen-executor/chromium-policy\.json$)')"
@@ -155,6 +156,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: jdx/mise-action@v3
       - run: cargo test --locked -p metheus-protocol -p metheus-daemon-instance -p metheus-egress -p metheus-local-tools -p metheus-private-fs
       - run: cargo build --locked -p metheus-daemon-core
@@ -163,6 +166,10 @@ jobs:
       - run: cargo test --locked -p metheus-agent
       - run: mise run test-daemon-default
       - run: mise run test-daemon-recovery
+      - run: cargo build --locked -p metheus-agent-daemon
+      - run: mise run eval-offline -- --require-clean
+        env:
+          METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}
 
   windows-check:
     needs: changes
@@ -209,6 +216,8 @@ jobs:
       - run: python3 -B -m unittest discover -s tools/reply-baseline -p 'test_*.py'
         working-directory: .
       - run: python3 -B -m unittest discover -s tools/memory-eval -p 'test_*.py'
+        working-directory: .
+      - run: mise run eval-check
         working-directory: .
       - run: python3 -B -m unittest discover -s tools/verify-daemon -p 'test_*.py'
         working-directory: .

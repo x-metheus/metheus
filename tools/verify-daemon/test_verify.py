@@ -84,6 +84,59 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertIn("apps/metheus/src/lib/generated", plan["generated-diff"])
         self.assertIn("apps/metheus/tests/helpers/conversation-snapshot-wire.ts", plan["generated-diff"])
 
+    def test_pr_builds_before_offline_replay_and_rejects_success_without_evidence(self):
+        plan = dict(verify.checks("pr"))
+        self.assertLess(list(plan).index("build-eval-daemon"), list(plan).index("eval-offline"))
+        self.assertIn("eval-check", plan)
+        self.assertFalse(any("eval-study" in args for args in plan.values()))
+        code, report, _ = self.run_checks(("eval-offline", command('{"complete": true, "planned": 0}')))
+        self.assertEqual(code, 1)
+        check = report["checks"]["eval-offline"]
+        self.assertEqual(check["exit_code"], 0)
+        self.assertIn("evidence", check["reason"])
+
+    def test_tooling_requires_runnable_tests_even_if_discovery_exits_zero(self):
+        for count, skipped in ((0, 0), (2, 2), (3, 1)):
+            with self.subTest(count=count, skipped=skipped):
+                output = f"Ran {count} tests in 0.121s\n\nOK (skipped={skipped})"
+                code, report, _ = self.run_checks(("eval-check", command(output)))
+                self.assertEqual(code, int(count == skipped))
+                self.assertEqual(report["checks"]["eval-check"]["passed"], count - skipped)
+
+    def test_offline_retry_requires_a_retained_report_even_with_an_existing_log(self):
+        log = self.directory / "eval-offline.log"
+        log.write_text("old output")
+        report = self.directory / "summary.json"
+        report.write_text(json.dumps({
+            "plan": "pr", "status": "passed", "revision": "abc", "end_revision": "abc",
+            "dirty": False, "end_dirty": False, "checks": {
+                "eval-offline": {"status": "passed", "log": log.name, "report": str(self.directory / "absent")},
+            },
+        }))
+        self.assertFalse(verify.resume_checks(report, "abc", False))
+
+    def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
+        if not os.environ.get("METHEUS_EVAL_DAEMON"):
+            self.skipTest("set METHEUS_EVAL_DAEMON to exercise the integrated offline stage")
+        revision, dirty = verify.checkout()
+        if dirty:
+            self.skipTest("PR evidence requires a clean checkout")
+        command = dict(verify.checks("pr"))["eval-offline"]
+        with patch.object(verify, "checks", return_value=[("eval-offline", command)]), redirect_stdout(io.StringIO()), \
+                patch.object(tempfile, "gettempdir", return_value=str(self.directory)):
+            self.assertEqual(verify.verify(self.directory, revision, False, "pr"), 0)
+        report = self.directory / "summary.json"
+        result = verify.resume_checks(report, revision, False)["eval-offline"]
+        self.assertTrue(result["reused"])
+        self.assertGreater(result["checks"], 0)
+        self.assertEqual(result["planned"], result["observed"])
+        with patch.dict(os.environ, METHEUS_EVAL_ISSUE="1234567"):
+            self.assertFalse(verify.resume_checks(report, revision, False))
+        evidence = Path(result["report"]).parent / "conversation.feeling/events.jsonl"
+        evidence.chmod(0o600)
+        evidence.unlink()
+        self.assertFalse(verify.resume_checks(report, revision, False))
+
     def test_workspace_generates_snapshots_only_during_workspace_tests(self):
         probe = [sys.executable, "-c", (
             "import os\n"

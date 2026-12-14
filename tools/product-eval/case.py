@@ -6,7 +6,6 @@ from pathlib import Path
 import sys
 
 import runner
-from workload import HERE
 
 
 def main():
@@ -15,7 +14,7 @@ def main():
     execute = commands.add_parser("run")
     execute.add_argument("--case", required=True)
     execute.add_argument("--revision", type=int)
-    execute.add_argument("--daemon", type=Path, default=HERE.parents[1] / "target/debug/metheus-agent-daemon")
+    execute.add_argument("--daemon", type=Path, default=runner.default_daemon())
     execute.add_argument("--out", type=Path, required=True)
     commands.add_parser("report").add_argument("--run", type=Path, required=True)
     rescore = commands.add_parser("rescore")
