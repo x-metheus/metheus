@@ -101,15 +101,16 @@ def offline_result(report, log):
     sys.path.insert(0, str(ROOT / "tools/product-eval"))
     try:
         import suite
+        summary = json.loads(report.read_bytes())
+        keys = ("planned", "observed", "checks", "failed_checks", "complete", "failed", "live",
+                "revision", "baseline", "issue")
+        result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
+                  **{key: summary[key] for key in keys}}
+        if not suite.verified(report.parent, summary):
+            result.update(status="failed", reason="Incomplete, failed or stale offline evidence")
+        return result
     finally:
         sys.path.pop(0)
-    summary = json.loads(report.read_bytes())
-    result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
-              **{key: summary[key] for key in ("planned", "observed", "checks", "failed_checks", "complete",
-                                                "failed", "live", "revision", "baseline", "issue")}}
-    if not suite.verified(report.parent, summary):
-        result.update(status="failed", reason="Incomplete, failed or stale offline evidence")
-    return result
 
 
 def run_check(name, command, directory):
