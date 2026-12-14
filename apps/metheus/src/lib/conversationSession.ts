@@ -28,7 +28,7 @@ import {
   type WireTimelinePage,
 } from "./agentDaemon.ts";
 import { ConversationActivity } from "./conversationActivity.ts";
-import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
+import { cardSelector, forgetCardSubmission, isQuestionResponse, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
@@ -466,6 +466,8 @@ export function selectConversationTimeline(feed: ConversationFeed, area: "page" 
   const selectCard = cardSelector(feed, messages);
   for (const message of messages) {
     const work = feed.work.get(message.id);
+    // The original question shows the answer. Only its work notice needs a separate row.
+    if (isQuestionResponse(message.cardResponse) && !(work && getWorkNoticeProblem(work))) continue;
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
     const cards = message.cards?.map(card => selectCard(card, message.id));
     const visibleCards = area === "page" ? cards : cards?.filter(blockingDecision);

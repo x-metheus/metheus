@@ -68,7 +68,7 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
   </Card>;
 }
 
-export function AnsweredQuestions({ response }: { response: CardResponse }) {
+function AnsweredQuestions({ response }: { response: CardResponse }) {
   const { locale } = useDisplayLanguage();
   const { botAuthored } = response;
   if ("actionName" in botAuthored) return null;

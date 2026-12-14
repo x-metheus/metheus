@@ -16,6 +16,7 @@ import { MessageScroller, MessageScrollerButton, MessageScrollerContent, Message
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
+import { isQuestionResponse } from "../lib/conversationCards.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -28,7 +29,7 @@ import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentM
 import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
-import { AnsweredQuestions, BotQuestionCard } from "./BotQuestionCard.tsx";
+import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -268,15 +269,14 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const { role, text } = message;
   const fromUser = role === "user";
   const response = "cardResponse" in message ? message.cardResponse : undefined;
+  if (isQuestionResponse(response)) return children;
   const align = fromUser ? "end" : "start";
   const attachments = attachmentContext && "id" in message && message.attachments?.length
     ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>
     <MessageContent>
-      {response ? ("actionName" in response.botAuthored
-        ? <ActionAnswer answer={response} />
-        : <AnsweredQuestions response={response} />)
+      {response ? <ActionAnswer answer={response} />
         : !fromUser && "id" in message ? <AssistantMarkdown text={text} reply attachments={attachments} /> : <Bubble align={align} variant={fromUser ? "secondary" : "muted"}>
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
