@@ -4,7 +4,7 @@ import type { AvatarClock } from "./clock";
 import { playClip, type ClipCue, type Playback } from "./clip";
 import type { AvatarDefinition, AvatarPart } from "./definition";
 import type { AvatarFrame, MotionMode } from "./frame";
-import { target } from "./motion";
+import { target, type Pose } from "./motion";
 import { bindPointer, type AvatarInteraction } from "./interaction";
 import { createPainter } from "./paint";
 import { onFrame } from "./scheduler";
@@ -26,6 +26,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
   let settings: Settings;
   let recorded: ReturnType<typeof replay> | undefined;
   let cycles: ReturnType<typeof createBehavior>;
+  const move = (pose: Pose, at: number) => cycles(pose, at, settings.behavior);
   let pointer: ReturnType<typeof bindPointer> | undefined;
   const start = performance.now();
   let frame: AvatarFrame | undefined;
@@ -60,7 +61,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
     }
     stillFrame = undefined;
     const at = clock?.time ?? now - start;
-    const pose = cycles(recorded ? recorded() : animation!.sample(at), at, settings.behavior);
+    const pose = recorded ? recorded() : animation!.sample(at);
     if (settings.turn) pose.lean += pose.turn;
     pointer?.apply(pose, input.pose, settings.personality.amplitude);
     paint(pose, mode);
@@ -109,7 +110,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       const movementChanged = recalculate || settings.behavior?.blink !== behavior?.blink ||
         settings.behavior?.gaze !== behavior?.gaze || settings.behavior?.breathing !== behavior?.breathing;
       if (recalculate) cycles = createBehavior(seed, personality);
-      if (clock && settings?.personality !== personality) recorded = replay(definition, personality, clock);
+      if (clock && movementChanged) recorded = replay(definition, personality, clock, move);
       settings = next;
       if (artwork !== key) {
         paint = createPainter(svg, parts, definition.canvas, definition.motion?.bodyPivot);
@@ -119,7 +120,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, cl
       if (input && !clock) {
         const at = performance.now() - start;
         if (animation) animation.update(input, at, personality);
-        else animation = new Animation(definition, personality, input, at);
+        else animation = new Animation(definition, personality, input, move, at);
       }
       frame = input;
       if (changed) {

@@ -4,6 +4,7 @@ import type { AvatarDefinition } from "./definition";
 import type { AvatarFrame } from "./frame";
 import { important, target, type Pose } from "./motion";
 import { spring } from "./spring";
+import { secondaryMotion, type Sample } from "./secondary";
 
 // at (ms), lift, lean, stretch, eyelid change. Anticipation, jump, landing, settle.
 const done = [
@@ -15,6 +16,7 @@ const leap = [
   [680, 4, 0, -0.18, -0.2], [815, -2, 0, 0.07, 0], [970, 0, 0, 0, 0],
 ] as const;
 type Gesture = typeof done | typeof leap;
+type Movement = (pose: Pose, at: number) => Pose;
 
 function smooth(t: number) {
   return t * t * (3 - 2 * t);
@@ -48,13 +50,15 @@ export class Animation {
   private action = -Infinity;
   private pending: AvatarEvent | undefined;
   private trajectory: (ms: number) => Pose;
+  private readonly secondary: ReturnType<typeof secondaryMotion>;
 
   constructor(private readonly definition: AvatarDefinition, private personality: Personality,
-    private frame: AvatarFrame, at = 0) {
+    private frame: AvatarFrame, private readonly move: Movement, at = 0) {
     this.steps = definition.motion?.turnAtSize ? leap : done;
     const initial = target(definition, frame);
     this.trajectory = () => ({ ...initial });
     if (this.consume(frame)) this.action = at;
+    this.secondary = secondaryMotion(definition, at, time => this.body(time));
   }
 
   private consume({ cue, pose }: AvatarFrame) {
@@ -86,6 +90,7 @@ export class Animation {
   }
 
   private transition(frame: AvatarFrame, at: number, trigger: boolean) {
+    this.secondary?.(at);
     const next = target(this.definition, frame);
     const timing = this.definition.motion?.transitions;
     const urgent = important(frame.pose);
@@ -102,16 +107,21 @@ export class Animation {
     this.frame = frame;
   }
 
-  sample(at: number) {
+  sample(at: number): Sample {
     this.advance(at);
+    const pose = this.body(at);
+    return this.secondary ? { ...pose, secondary: this.secondary(at, pose) } : pose;
+  }
+
+  private body(at: number) {
     const pose = this.trajectory(at);
     gesture(pose, at - this.action, this.steps);
-    return pose;
+    return this.move(pose, at);
   }
 }
 
-/** Rebuild only on rewinds or edits. Sampling in between events is stateless. */
-export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock) {
+/** Rebuild only on rewinds or edits. Forward seeks advance the same springs as playback. */
+export function replay(definition: AvatarDefinition, personality: Personality, clock: AvatarClock, move: Movement) {
   let events: readonly AvatarEvent[] | undefined;
   let animation: Animation;
   let emotion = clock.emotion;
@@ -120,7 +130,7 @@ export function replay(definition: AvatarDefinition, personality: Personality, c
     if (clock.events !== events || clock.time < last || emotion !== clock.emotion) {
       events = clock.events;
       emotion = clock.emotion;
-      animation = new Animation(definition, personality, clock.present(events[0]!.frame));
+      animation = new Animation(definition, personality, clock.present(events[0]!.frame), move);
       index = 1;
     }
     last = clock.time;

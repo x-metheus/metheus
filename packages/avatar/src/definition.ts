@@ -63,6 +63,27 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
       previous = at;
     }
   }
+  const byId = new Map(parts.map(part => [part.id, part]));
+  const checked = new Set<string>();
+  for (const part of parts) {
+    if (!part.parent) continue;
+    if (part.fixed) errors.push(`Fixed part ${part.id} cannot have a parent`);
+    const { part: name, anchor } = part.parent;
+    const parent = byId.get(name);
+    if (!parent) errors.push(`${part.id} needs parent ${name}`);
+    else if (!Object.hasOwn(parent.anchors ?? {}, anchor)) errors.push(`${part.id} needs anchor ${name}.${anchor}`);
+    const chain = new Set<string>();
+    let node: PartSource | undefined = part;
+    while (node?.parent && !checked.has(node.id)) {
+      if (chain.has(node.id)) {
+        errors.push(`Parent cycle through ${node.id}`);
+        break;
+      }
+      chain.add(node.id);
+      node = byId.get(node.parent.part);
+    }
+    for (const id of chain) checked.add(id);
+  }
   const ids = new Set<string>();
   const resolved = parts.map(part => {
     if (ids.has(part.id)) errors.push(`Duplicate part ${part.id}`);
@@ -85,13 +106,18 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
           const commands = SVGPathData.parse(geometry);
           if (commands[0]?.type !== SVGPathData.MOVE_TO || commands.length < 2) throw new Error("Expected a drawable path");
         }
-        const { fill, darkFill, stroke, when, compact, frown, compactFrown } = path;
+        const { fill, darkFill, stroke, when, compact, frown, compactFrown, openEye } = path;
+        if (openEye) {
+          if (part.motion?.role !== "eye" || frown || compactFrown) throw new Error("openEye requires an eye without a mouth morph");
+          morphPaths(d, openEye);
+          if (compact) morphPaths(compact, openEye);
+        }
         if (frown) morphPaths(d, frown);
         if (compactFrown) {
           if (!compact) throw new Error("compactFrown requires a compact path");
           morphPaths(compact, compactFrown);
         }
-        return { fill, darkFill, stroke, when, compact, frown, compactFrown, d };
+        return { fill, darkFill, stroke, when, compact, frown, compactFrown, openEye, d };
       } catch (error) {
         throw new DefinitionError([`${part.id} (${file}) invalid SVG path. ${error}`]);
       }
@@ -99,6 +125,7 @@ export function loadDefinition(input: unknown, artwork: Readonly<Record<string, 
     return { ...part, paths };
   });
   if (errors.length) throw new DefinitionError(errors);
+  resolved.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   return { ...result.data, parts: resolved };
 }
 

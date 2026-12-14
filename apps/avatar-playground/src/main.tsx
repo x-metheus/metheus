@@ -45,7 +45,7 @@ function Playground() {
           <span className="text-muted-foreground">Preview</span>
         </header>
         <div className="grid grow lg:grid-cols-[13rem_minmax(0,1fr)_16rem]">
-          <aside className="lg:border-r">
+          <aside className="lg:max-h-[calc(100dvh-3.5rem)] lg:overflow-y-auto lg:border-r">
             <BrandPreview />
             <Characters />
           </aside>

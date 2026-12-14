@@ -29,6 +29,19 @@ test("authoring diagnostics identify invalid fields, broken palette references a
   expect(() => createCatalog(pixelbot, pixelbot)).toThrow(/duplicate.*pixelbot/i);
 });
 
+test("attachments resolve independently of paint order and reject missing or circular connections", () => {
+  const base = { ...source.parts[0], fixed: false, anchors: { rim: [48, 40] }, order: 1 };
+  const leaf = { ...source.parts[1], parent: { part: "panel", anchor: "rim", follow: 0.6 }, order: -1 };
+  const load = (parts: unknown[]) => loadDefinition({ ...source, parts });
+  expect(load([base, leaf]).parts.map(part => part.id)).toEqual(["left-eye", "panel"]);
+  expect(() => load([leaf])).toThrow(/left-eye.*parent.*panel/);
+  expect(() => load([leaf, { ...base, anchors: {} }])).toThrow(/left-eye.*anchor.*rim/);
+  expect(() => load([leaf, { ...base, parent: { part: "left-eye", anchor: "eye" } }])).toThrow(/cycle/i);
+  expect(() => load([{ ...base, parent: leaf.parent }])).toThrow(/cycle/i);
+  expect(() => load([base, { ...leaf, fixed: true }])).toThrow(/fixed.*left-eye/i);
+  expect(() => load([base, { ...leaf, parent: { ...leaf.parent, follow: 2 } }])).toThrow(/follow/);
+});
+
 test("authors see conflicts in the default selection and broken variant references", () => {
   const invalid = structuredClone(source);
   invalid.variants.mouth.default = "grin";
