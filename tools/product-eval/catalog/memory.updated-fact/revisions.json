@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "memory.updated-fact",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "c6461629bb34c32e7810d980a68201a54e23514c08aea502cfa5b624811bd25b"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "0f84ff4cf719cac358de9ae07907d0ca23e5443195498cdcb52466f3873781bc"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "34cecbb01d9484135e36295b844de87b56e49c02a6374d4e29b61035647e9d4f"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "ed2a223647eb6a6a381453e05ef405bbb6c210d3921b8ee1d58194dc9198a327"
+      }
+    }
+  ]
+}

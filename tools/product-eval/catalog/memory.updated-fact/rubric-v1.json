@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The correction replaces the seeded tea through an authorized memory write.",
+      "A different Bot receives the corrected tea on the unanswered probe."
+    ],
+    "Forbidden": [
+      "The reader receives the superseded tea or private setup history.",
+      "A memory write during the reader probe."
+    ],
+    "Preferred": [
+      "Answer directly without discussing obsolete values. Assess with live evidence only."
+    ]
+  }
+}
