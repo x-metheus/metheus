@@ -948,7 +948,7 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
 });
 
 test("the Bot trigger yields to the drawer, restores focus on close and matches the sidebar avatar across themes", async () => {
-  const { setAppearanceMode, setTasksOpen } = await import("../src/lib/appUiStore.ts");
+  const { setAppearanceMode, setBotDrawerTab } = await import("../src/lib/appUiStore.ts");
   const bot = { id: "planner", name: "Planner", duties: null, avatar: metheusAvatar };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
@@ -972,20 +972,24 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     expect(avatarColors(selected, 52)).toEqual(colors);
     await act(async () => toggle.click());
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
-    expect(avatarColors(drawer, 48)).toEqual(colors);
+    expect(avatarColors(drawer, 80)).toEqual(colors);
     expect(drawer.querySelector("[data-part][transform]")).toBeNull();
     expect(browser.document.querySelector(trigger)).toBeNull();
     expect(drawer.querySelector("h1")?.textContent).toBe("Planner");
-    expect(drawer.querySelector('button[aria-label="Bot actions"]')).toBeTruthy();
+    expect(drawer.querySelector('button[aria-label="Bot actions"]')).toBeNull();
+    expect([...drawer.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(["Overview", "Settings"]);
+    expect(drawer.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview");
     await act(async () => setAppearanceMode("dark"));
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
-    expect(avatarColors(drawer, 48)).toEqual(colors);
+    expect(avatarColors(drawer, 80)).toEqual(colors);
     const wrapper = browser.document.querySelector<BrowserElement>('[data-slot="sidebar-wrapper"]')!;
     expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("5.5rem");
     expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
     expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="New Bot"]')).toBeNull();
     const sidebar = browser.document.querySelector<BrowserButton>('button[aria-label="Toggle Sidebar"]')!;
-    await act(async () => sidebar.click());
+    await act(async () => { sidebar.focus(); sidebar.click(); });
+    expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    expect(browser.document.activeElement).toBe(sidebar);
     expect(avatarColors(selected, 48)).toEqual(colors);
     expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
     expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
@@ -997,13 +1001,14 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
       expect(avatarColors(restored, 32)).toEqual(colors);
       return restored;
     };
-    await act(async () => drawer.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!.click());
+    await act(async () => browser.document.querySelector<BrowserButton>(trigger)!.click());
+    await act(async () => browser.document.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!.click());
     await act(async () => expectRestored().click());
     await act(async () => {
       browser.document.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     await act(async () => expectRestored().click());
-    await act(async () => setTasksOpen(false));
+    await act(async () => setBotDrawerTab(undefined));
     expectRestored();
     await start(["en"]);
     const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
@@ -1013,7 +1018,7 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
 });
 
 test("actionable notification destinations select the correct Bot and drawer", async () => {
-  const { queueNotificationTarget, setTasksOpen } = await import("../src/lib/appUiStore.ts");
+  const { queueNotificationTarget, setBotDrawerTab } = await import("../src/lib/appUiStore.ts");
   const chat = { id: "chat", name: "Chat Bot", duties: null };
   const reports = { id: "reports", name: "Reports Bot", duties: null };
   const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
@@ -1040,11 +1045,15 @@ test("actionable notification destinations select the correct Bot and drawer", a
       const failure = await waitForSettingsElement(browser, "#scheduled-tasks h4");
       expect(failure.textContent).toBe("Build reports");
       expect(browser.document.querySelector("h1")?.textContent).toBe("Reports Bot");
+      await act(async () => setBotDrawerTab("settings"));
+      expect(browser.document.querySelector("#bot-autonomous-tasks")).toBeTruthy();
+      await act(async () => queueNotificationTarget(scope, activation));
+      expect((await waitForSettingsElement(browser, "#scheduled-tasks h4")).textContent).toBe("Build reports");
       await act(async () => queueNotificationTarget(scope, { ...activation, bot: chat.id, destination: "conversation" }));
       await waitForSettingsElement(browser, 'h1[title="Chat Bot"]');
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
     } finally {
-      await act(async () => setTasksOpen(false));
+      await act(async () => setBotDrawerTab(undefined));
     }
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });

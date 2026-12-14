@@ -5,15 +5,14 @@ import { BotIcon, CircleAlertIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
-  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setTasksOpen, useAppUi, useNotificationTarget,
+  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setBotDrawerTab, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
@@ -40,7 +39,7 @@ import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
-import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
+import { BotAvatar } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -252,7 +251,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const firstBotButton = useRef<HTMLButtonElement>(null);
   const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
-  const tasksOpen = useAppUi(state => state.tasksOpen);
+  const drawerOpen = useAppUi(state => state.botDrawerTab !== undefined);
   const refreshTasks = useCallback((botId: string) => {
     void queryClient.invalidateQueries({ queryKey: daemonQueries.scheduledTasks(scope, botId).queryKey });
   }, [scope, queryClient]);
@@ -264,7 +263,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const bot = bots.data?.find(candidate => candidate.id === selected)
     ?? bots.data?.find(candidate => candidate.id === fallback) ?? bots.data?.[0];
   const botId = bot?.id;
-  useLayoutEffect(() => setFallback(botId), [botId]);
+  const activeBotId = useRef(botId);
+  useLayoutEffect(() => {
+    activeBotId.current = botId;
+    setFallback(botId);
+  }, [botId]);
   const feed = bot && conversationFeed(feeds, bot.id);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
@@ -342,11 +345,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     const { bot, destination, requestId } = notificationTarget.target;
     if (destination === "scheduled_tasks") {
       select(bot);
-      setTasksOpen(true);
+      setBotDrawerTab("overview");
       refreshTasks(bot);
     } else {
       select(bot, requestId ? `credential-request-${requestId}` : undefined);
-      setTasksOpen(false);
+      setBotDrawerTab(undefined);
     }
     void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
   }, [notificationTarget, queryClient, refreshTasks, scope, select]);
@@ -410,22 +413,22 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
             </div>}
         </div>
       </div>
-      {bot && tasksOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} reload={() => void bots.refetch()}
-        saveAvatar={async avatar => cacheSavedBot(await agentDaemon.updateBot(bot.id, { avatar }, scope))} />}
+      {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} reload={() => void bots.refetch()}
+        save={async patch => cacheSavedBot(await agentDaemon.updateBot(bot.id, patch, scope))} />}
     </SidebarInset>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
       setBotAction(undefined, action);
       void bots.refetch();
-    }} submit={async (name, update, avatar) => {
+    }} submit={async (name, avatar) => {
       if (action.kind === "delete") {
         await agentDaemon.remove(action.bot.id, scope);
         if (!isCurrentConnection(scope)) return;
+        if (activeBotId.current === action.bot.id) setBotDrawerTab(undefined);
         forget(action.bot.id);
       } else {
-        const changed = action.kind === "create" ? await agentDaemon.create(name, scope, avatar) : await agentDaemon.updateBot(action.bot.id, update, scope);
-        await cacheSavedBot(changed, action.kind === "create");
+        await cacheSavedBot(await agentDaemon.create(name, scope, avatar), true);
       }
       setBotAction(undefined, action);
     }} />}
@@ -523,25 +526,22 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
   unconfiguredSettings: AgentSettings | undefined;
   close: () => void;
   reload: () => void;
-  submit: (name: string, update: BotUpdate, avatar: AgentBot["avatar"]) => Promise<void>;
+  submit: (name: string, avatar: AgentBot["avatar"]) => Promise<void>;
 }) {
   const { locale } = useDisplayLanguage();
-  const [name, setName] = useState(action.kind === "create" ? "" : action.bot.name);
+  const [name, setName] = useState("");
   const avatarSupported = useBotAvatarSupport(scope);
-  const [initialAvatar] = useState(() => action.kind === "create" ? newAvatarDraft()
-    : action.kind === "edit" ? botAppearance(action.bot.id, action.bot.avatar).identity : undefined);
-  const [avatar, setAvatar] = useState(initialAvatar);
-  const originalAllowance = action.kind === "create" ? true : (action.bot.allowAutonomousTaskCreation ?? true);
-  const [allowAutonomousTaskCreation, setAllowAutonomousTaskCreation] = useState(originalAllowance);
+  const [avatar, setAvatar] = useState(() => action.kind === "create" ? newAvatarDraft() : undefined);
   const nameRef = useRef<HTMLInputElement>(null);
   const deleting = action.kind === "delete";
   const providerRequired = action.kind === "create" ? unconfiguredSettings : undefined;
   const write = useMutationGuard();
   const saveMutation = useMutation({
     networkMode: "always",
-    mutationFn: ({ name, update }: { name: string; update: BotUpdate }) => {
-      if (!deleting && !name) throw new ProblemError({ code: "bot_name_required", field: "name" });
-      return submit(name, update, avatarSupported ? avatar : undefined);
+    mutationFn: () => {
+      const trimmed = name.trim();
+      if (!deleting && !trimmed) throw new ProblemError({ code: "bot_name_required", field: "name" });
+      return submit(trimmed, avatarSupported ? avatar : undefined);
     },
   });
   const busy = saveMutation.isPending;
@@ -550,15 +550,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
 
   function save() {
     if (busy || providerRequired) return;
-    const trimmed = name.trim();
-    const update: BotUpdate = {};
-    if (action.kind === "edit") {
-      if (trimmed !== action.bot.name) update.name = trimmed;
-      // A rename must preserve even a newer avatar saved elsewhere while this dialog was open.
-      if (avatarSupported && avatar && replaceEqualDeep(initialAvatar, avatar) !== initialAvatar) update.avatar = avatar;
-    }
-    if (allowAutonomousTaskCreation !== originalAllowance) update.allowAutonomousTaskCreation = allowAutonomousTaskCreation;
-    void write.run(() => saveMutation.mutateAsync({ name: trimmed, update }));
+    void write.run(() => saveMutation.mutateAsync());
   }
 
   const cancel = () => { if (!busy && !write.isRunning()) close(); };
@@ -576,8 +568,8 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
   return <Dialog open onOpenChange={closeOnDismiss}>
     <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader>
-        <DialogTitle>{translate(locale, action.kind === "create" ? "conversation.nav.newBot" : "conversation.nav.editBot")}</DialogTitle>
-        {action.kind === "create" && <DialogDescription>{translate(locale, "conversation.nav.chooseBotName")}</DialogDescription>}
+        <DialogTitle>{translate(locale, "conversation.nav.newBot")}</DialogTitle>
+        <DialogDescription>{translate(locale, "conversation.nav.chooseBotName")}</DialogDescription>
       </DialogHeader>
       <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); save(); }}>
         {!nameProblem.error && notice}
@@ -595,20 +587,11 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
           {avatarSupported && avatar
             ? <BotAvatarPicker draft={avatar} onChange={setAvatar} disabled={busy} />
             : <AvatarUpdateRequired />}
-          {action.kind === "edit" && <Field orientation="horizontal" data-disabled={busy}>
-            <FieldContent>
-              <FieldLabel htmlFor="bot-autonomous-tasks">{translate(locale, "conversation.nav.allowAutonomousTaskCreation")}</FieldLabel>
-              <FieldDescription id="bot-autonomous-tasks-description">{translate(locale, "conversation.nav.allowAutonomousTaskCreationHint")}</FieldDescription>
-            </FieldContent>
-            <Switch id="bot-autonomous-tasks" aria-describedby="bot-autonomous-tasks-description"
-              checked={allowAutonomousTaskCreation} onCheckedChange={setAllowAutonomousTaskCreation} disabled={busy}
-              nativeButton render={<button type="button" />} />
-          </Field>}
         </FieldGroup>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy || Boolean(providerRequired)}>
-            {busy && <Spinner data-icon="inline-start" />}{translate(locale, action.kind === "create" ? "conversation.nav.createBot" : "conversation.nav.saveChanges")}
+            {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.createBot")}
           </Button>
         </DialogFooter>
       </form>
