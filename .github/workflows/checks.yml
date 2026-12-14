@@ -161,8 +161,12 @@ jobs:
       - uses: jdx/mise-action@v3
       - name: Install Bubblewrap for isolated offline cases
         run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          if [[ ! -x /usr/bin/bwrap ]]; then
+            # Only the Ubuntu archive is needed. Other runner feeds can be offline.
+            archive=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${archive[@]}" update
+            sudo apt-get "${archive[@]}" install -y bubblewrap
+          fi
           probe_namespaces() {
             /usr/bin/bwrap --unshare-all --ro-bind / / -- /usr/bin/true
           }

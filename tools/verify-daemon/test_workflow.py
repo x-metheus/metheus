@@ -14,7 +14,13 @@ class WorkflowTest(unittest.TestCase):
     def test_daemon_checks_private_namespaces_before_testing(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yml").read_text()
         daemon = workflow.split("\n  agent-daemon:\n")[1].split("\n  windows-check:")[0]
-        setup = daemon.split("apt-get install -y bubblewrap", 1)[1].split("\n      - ", 1)[0]
+        setup = daemon.split("Install Bubblewrap", 1)[1].split("run: |\n", 1)[1].split("\n      - ", 1)[0]
+        # A broken third-party feed must not block the namespace probe.
+        install = textwrap.dedent(setup.split("probe_namespaces()", 1)[0])
+        apt = "apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-"
+        result = subprocess.check_output(["bash", "-eu", "-c", "sudo() { echo \"$*\"; }\n" +
+                                          install.replace("/usr/bin/bwrap", "/dev/null")], text=True)
+        self.assertEqual(result.splitlines(), [f"{apt} update", f"{apt} install -y bubblewrap"])
         self.assertIn("/usr/bin/bwrap --unshare-all", setup)
         self.assertIn("/usr/bin/bwrap flags=(unconfined)", setup)
         self.assertNotIn("sysctl", setup)
@@ -22,9 +28,10 @@ class WorkflowTest(unittest.TestCase):
         for attempts, expected in ((0, 0), (1, 0), (2, 1)):
             with self.subTest(blocked_attempts=attempts):
                 script = textwrap.dedent(setup).replace("/usr/bin/bwrap --", "fake_bwrap --")
+                script = script.replace("-x /usr/bin/bwrap", "-x /bin/bash")
                 stubs = '''
                     fake_bwrap() { (( ++calls > blocked )); }
-                    sudo() { [[ $1 == apparmor_parser ]] && grep -q 'userns,'; echo profile; }
+                    sudo() { [[ $1 == apparmor_parser ]] && grep -q 'userns,' && echo profile; }
                 '''
                 result = subprocess.run(["bash", "-eu", "-c", stubs + script], capture_output=True, text=True,
                                         env=dict(os.environ, calls="0", blocked=str(attempts)))
@@ -57,7 +64,7 @@ class WorkflowTest(unittest.TestCase):
         checkout = daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("fetch-depth: 0", checkout)
         self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", daemon)
-        self.assertLess(daemon.index("apt-get install -y bubblewrap"), daemon.index("mise run eval-offline"))
+        self.assertLess(daemon.index("install -y bubblewrap"), daemon.index("mise run eval-offline"))
         self.assertLess(daemon.index("cargo build --locked -p metheus-agent-daemon"),
                         daemon.index("mise run eval-offline"))
         self.assertIn("mise run eval-check", workflow.split("\n  tooling:\n")[1])
