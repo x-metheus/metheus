@@ -23,6 +23,23 @@ class GitDiffParserTest(unittest.TestCase):
             ],
         )
 
+    def test_preserves_hidden_directories_while_stripping_explicit_dot_slash_prefixes(self):
+        payload = (
+            b"M\x00.github/workflows/checks.yml\x00"
+            b"M\x00./.github/workflows/checks.yml\x00"
+            b"M\x00././apps/metheus/src/App.tsx\x00"
+            b"M\x00.agents/skills/pr/SKILL.md\x00"
+        )
+        self.assertEqual(
+            plan.parse_git_name_status_z(payload),
+            [
+                ".github/workflows/checks.yml",
+                ".github/workflows/checks.yml",
+                "apps/metheus/src/App.tsx",
+                ".agents/skills/pr/SKILL.md",
+            ],
+        )
+
     def test_empty_diff_returns_empty_list(self):
         self.assertEqual(plan.parse_git_name_status_z(b""), [])
 
@@ -213,6 +230,25 @@ class CiPlanTest(unittest.TestCase):
         )
         self.assertTrue(full_dispatch.bot_screen_executor)
         self.assertTrue(full_dispatch.agent_daemon_image)
+
+    def test_workflow_file_alone_exercises_pr_jobs_without_container_image_build(self):
+        changed = plan.parse_git_name_status_z(b"M\x00.github/workflows/checks.yml\x00")
+        result = plan.plan(changed, "pull_request")
+        self.assertTrue(result.static_invariants)
+        self.assertTrue(result.cargo_invariants)
+        self.assertTrue(result.frontend)
+        self.assertTrue(result.avatar)
+        self.assertTrue(result.rust_headless)
+        self.assertTrue(result.desktop_native)
+        self.assertTrue(result.agent_daemon)
+        self.assertEqual(result.rig_acl_matrix, plan.ALL_RIG_OS)
+        self.assertTrue(result.windows_native)
+        self.assertTrue(result.macos_native)
+        self.assertTrue(result.native_vault)
+        self.assertTrue(result.bot_screen_executor)
+        self.assertTrue(result.tools_release)
+        self.assertTrue(result.tools_python)
+        self.assertFalse(result.agent_daemon_image)
 
     def test_planner_self_change_exercises_pr_jobs_without_container_image_build(self):
         result = plan.plan(["tools/ci-plan/plan.py"], "pull_request")
