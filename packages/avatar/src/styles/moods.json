@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "id": "moods",
+  "name": "Moods",
+  "canvas": 100,
+  "motion": {
+    "expressions": {
+      "focused": { "smile": 0.6, "eyes": 0.91 },
+      "happy": { "smile": 1, "eyes": 0.78 },
+      "concerned": { "smile": -1, "eyes": 0.83 }
+    },
+    "states": {
+      "queued": { "stretch": 0.9 },
+      "thinking": { "gazeX": 3.4, "gazeY": 0.3 },
+      "working": { "gazeY": 0.15 },
+      "reading": { "gazeY": 0.3, "scan": 4 },
+      "writing": { "gazeY": 0 },
+      "replying": { "gazeY": -0.35 },
+      "searching": { "gazeY": -0.1, "scan": 4.8 },
+      "waiting": { "gazeX": -4.6, "gazeY": 0.45, "smile": 0.46 },
+      "attention": { "eyes": 1.16, "gazeY": -1.8, "jaw": 0.7 },
+      "blocked": { "stretch": 0.87 },
+      "sleeping": { "eyes": 0.16, "smile": 0.65 }
+    }
+  },
+  "defaultPalette": "sunshine",
+  "palettes": {
+    "sunshine": { "face": "#fcd34d", "light": "#ffe589", "shade": "#dda739", "white": "#ffffff", "ink": "#1e293b" },
+    "melon": { "face": "#ff976e", "light": "#ffbb94", "shade": "#df6556", "white": "#fffaf1", "ink": "#46213a" },
+    "rose": { "face": "#f88daf", "light": "#ffb6c9", "shade": "#d85c8d", "white": "#fff9f9", "ink": "#401a40" },
+    "orchid": { "face": "#bd9df9", "light": "#dac5ff", "shade": "#9772d7", "white": "#fdfbff", "ink": "#281b4a" },
+    "lagoon": { "face": "#69b9f6", "light": "#a0daff", "shade": "#4986d6", "white": "#f9ffff", "ink": "#102b50" },
+    "jade": { "face": "#50d6bb", "light": "#8bf0d2", "shade": "#2aa99e", "white": "#f6fffc", "ink": "#113639" },
+    "pear": { "face": "#b0dc68", "light": "#d6ef94", "shade": "#8ab44a", "white": "#fdfff6", "ink": "#233622" },
+    "biscuit": { "face": "#e7b182", "light": "#ffd4a3", "shade": "#bf815d", "white": "#fffaf2", "ink": "#3c2431" }
+  },
+  "contrast": [["ink", "face"], ["ink", "white"]],
+  "variants": {
+    "face": { "default": "wide", "choices": ["wide", "round", "cushion"] },
+    "eyes": { "default": "round", "choices": ["round", "tall", "almond"] },
+    "mouth": { "default": "smirk", "choices": ["smirk", "bow", "grin"] }
+  },
+  "parts": [
+    {
+      "id": "face", "pivot": [50, 54], "motion": { "role": "body" },
+      "paths": [
+        { "when": { "face": "wide" }, "fill": "face", "d": "M10 51a40 35 0 1 0 80 0a40 35 0 1 0 -80 0Z" },
+        { "when": { "face": "wide" }, "fill": "light", "d": "M18 72A40 35 0 0 1 74 23C39 9 2 38 18 72Z" },
+        { "when": { "face": "wide" }, "fill": "shade", "d": "M82 30A40 35 0 0 1 26 79C61 93 98 64 82 30Z" },
+        { "when": { "face": "round" }, "fill": "face", "d": "M14 51a36 36 0 1 0 72 0a36 36 0 1 0 -72 0Z" },
+        { "when": { "face": "round" }, "fill": "light", "d": "M21.2 72.6A36 36 0 0 1 71.6 22.2C38 9 8 39 21.2 72.6Z" },
+        { "when": { "face": "round" }, "fill": "shade", "d": "M78.8 29.4A36 36 0 0 1 28.4 79.8C62 93 92 63 78.8 29.4Z" },
+        { "when": { "face": "cushion" }, "fill": "face", "d": "M50 17C81 17 88 24 88 51S81 85 50 85S12 78 12 51S19 17 50 17Z" },
+        { "when": { "face": "cushion" }, "fill": "light", "d": "M15 69Q12 63 12 51C12 24 19 17 50 17Q71 17 78 23C25 16 14 22 15 69Z" },
+        { "when": { "face": "cushion" }, "fill": "shade", "d": "M85 33Q88 39 88 51C88 78 81 85 50 85Q29 85 22 79C75 86 86 80 85 33Z" },
+        { "fill": "light", "d": "M23 56a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0ZM68 56a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0Z" }
+      ]
+    },
+    {
+      "id": "eyes", "pivot": [50, 44], "motion": { "role": "eye", "gaze": 0.2 },
+      "paths": [
+        { "when": { "eyes": "round" }, "fill": "white",
+          "d": "M28 44C28 35 42 35 42 44C42 53 28 53 28 44ZM58 44C58 35 72 35 72 44C72 53 58 53 58 44Z",
+          "frown": "M28 44C28 39 42 32 42 44C42 54 28 54 28 44ZM58 44C58 32 72 39 72 44C72 54 58 54 58 44Z",
+          "compact": "M25 43C25 30 45 30 45 43C45 56 25 56 25 43ZM55 43C55 30 75 30 75 43C75 56 55 56 55 43Z",
+          "compactFrown": "M25 43C25 37 45 27 45 43C45 56 25 56 25 43ZM55 43C55 27 75 37 75 43C75 56 55 56 55 43Z" },
+        { "when": { "eyes": "tall" }, "fill": "white",
+          "d": "M28.5 44C28.5 31 41.5 31 41.5 44C41.5 57 28.5 57 28.5 44ZM58.5 44C58.5 31 71.5 31 71.5 44C71.5 57 58.5 57 58.5 44Z",
+          "frown": "M28.5 44C28.5 37 41.5 28 41.5 44C41.5 57 28.5 57 28.5 44ZM58.5 44C58.5 28 71.5 37 71.5 44C71.5 57 58.5 57 58.5 44Z",
+          "compact": "M26 43C26 26 44 26 44 43C44 60 26 60 26 43ZM56 43C56 26 74 26 74 43C74 60 56 60 56 43Z",
+          "compactFrown": "M26 43C26 35 44 22 44 43C44 60 26 60 26 43ZM56 43C56 22 74 35 74 43C74 60 56 60 56 43Z" },
+        { "when": { "eyes": "almond" }, "fill": "white",
+          "d": "M25 44Q35 31 45 44Q35 57 25 44ZM55 44Q65 31 75 44Q65 57 55 44Z",
+          "frown": "M25 45Q39 30 45 43Q35 58 25 45ZM55 43Q61 30 75 45Q65 58 55 43Z",
+          "compact": "M22 43Q35 25 48 43Q35 61 22 43ZM52 43Q65 25 78 43Q65 61 52 43Z",
+          "compactFrown": "M22 45Q41 24 48 41Q35 62 22 45ZM52 41Q59 24 78 45Q65 62 52 41Z" }
+      ]
+    },
+    {
+      "id": "pupils", "pivot": [50, 44], "motion": { "role": "eye", "gaze": 0.78 },
+      "paths": [
+        { "fill": "ink",
+          "d": "M31.5 45a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0ZM61.5 45a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0Z",
+          "compact": "M29.5 44a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0ZM59.5 44a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0Z" }
+      ]
+    },
+    {
+      "id": "mouth", "pivot": [50, 62], "motion": { "role": "mouth", "gaze": 0.28 },
+      "paths": [
+        { "when": { "mouth": "smirk" }, "fill": "ink",
+          "d": "M43 60Q50 63 56 57C58 55 62 58 60 61Q52 69 41 65C38 64 40 59 43 60Z",
+          "frown": "M43 60Q51 55 59 62C61 64 58 68 56 66Q51 62 45 65C42 66 40 62 43 60Z",
+          "compact": "M41 62Q50 66 59 58C63 54 68 60 65 64Q54 75 38 70C32 68 36 60 41 62Z",
+          "compactFrown": "M40 62Q52 54 64 64C68 68 63 74 59 71Q51 65 44 70C38 74 34 66 40 62Z" },
+        { "when": { "mouth": "bow" }, "fill": "ink",
+          "d": "M42 60Q45 64 50 59Q55 64 58 60C60 57 64 60 62 63Q57 70 50 65Q43 70 38 63C36 60 40 57 42 60Z",
+          "frown": "M38 62Q43 55 50 59Q57 55 62 62C64 65 60 68 58 65Q55 61 50 65Q45 61 42 65C40 68 36 65 38 62Z",
+          "compact": "M40 61Q44 66 50 59Q56 66 60 61C64 56 70 61 67 66Q61 75 50 69Q39 75 33 66C30 61 36 56 40 61Z",
+          "compactFrown": "M33 64Q39 55 50 60Q61 55 67 64C70 69 64 74 60 69Q56 64 50 70Q44 64 40 69C36 74 30 69 33 64Z" },
+        { "when": { "mouth": "grin" }, "fill": "ink",
+          "d": "M39 58Q50 61 61 58C65 57 61 70 50 70C39 70 35 57 39 58Z",
+          "frown": "M39 64Q50 48 61 64C65 71 57 65 50 65C43 65 35 71 39 64Z",
+          "compact": "M36 59Q50 62 64 59C70 58 64 74 50 74C36 74 30 58 36 59Z",
+          "compactFrown": "M36 67Q50 46 64 67C69 76 59 68 50 68C41 68 31 76 36 67Z" }
+      ]
+    }
+  ]
+}
