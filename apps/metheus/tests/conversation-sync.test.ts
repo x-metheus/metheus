@@ -122,7 +122,9 @@ test.each([
   applyConversationFrame(feed, messageFrame("22", "1", user, {
     messageId: user.id, status: "queued", reason: "provider_unconfigured",
   }));
-  expect(conversationMarkup(feed, locale)).not.toContain(label);
+  const blocked = conversationMarkup(feed, locale);
+  expect(blocked).not.toContain(label);
+  expect(blocked).not.toContain("data-part=");
 });
 
 test("Activity Status hides during each kind of user input and restores the waiting phrase", () => {
@@ -134,12 +136,15 @@ test("Activity Status hides during each kind of user input and restores the wait
     work: [{ messageId: user.id, status: "waiting" }],
   });
   const phrase = activityStatus.text;
-  expect(conversationMarkup(feed)).not.toContain(phrase);
+  const awaitingConsent = conversationMarkup(feed);
+  expect(awaitingConsent).not.toContain(phrase);
+  expect(awaitingConsent).not.toContain("data-part=");
   applyConversationFrame(feed, { event: "native_desktop_consent", data: false });
   const visible = conversationMarkup(feed);
   expect(visible.match(/Checking the report totals/g)).toHaveLength(1);
   expect(visible.indexOf(phrase)).toBeGreaterThan(visible.indexOf("A provisional reply"));
   expect(visible).toContain('data-slot="marker-icon"');
+  expect(visible).toContain("data-part=");
 
   const approval = {
     id: "approve-write", bot: bot.id, botName: bot.name, tool: "write", target: "Workspace",

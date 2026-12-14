@@ -3,9 +3,9 @@ import type { AvatarEmotion, AvatarFrame, AvatarState } from "./frame";
 
 // Translations use hundredths of the canvas. Angles use degrees.
 const rest = {
-  gazeX: 0, gazeY: 0, eyes: 1, smile: 1, jaw: 0,
-  lean: 0, lift: 0, scale: 1, stretch: 1,
-  scan: 0, bob: 0, speech: 0, blink: 1, breath: 1,
+  gazeX: 0, gazeY: 0, eyes: 1, smile: 1, jaw: 0, mouthOpacity: 1,
+  lean: 0, turn: 0, lift: 0, scale: 1, stretch: 1,
+  scan: 0, bob: 0, speech: 0, blink: 1, breath: 1, pulse: 0,
 };
 export type Pose = typeof rest;
 type State = Partial<Pose> & { emotion: AvatarEmotion };
@@ -43,7 +43,12 @@ export function target(definition: AvatarDefinition, frame: AvatarFrame): Pose {
   const { motion } = definition;
   const { emotion, ...state } = { ...states[frame.pose], ...motion?.states?.[frame.pose] };
   const override = !important(frame.pose) && frame.emotion;
-  const name = override || emotion;
+  const name = override || emotion || states[frame.pose].emotion;
   const face = { ...expressions[name], ...motion?.expressions?.[name] };
-  return override ? { ...rest, ...state, ...face } : { ...rest, ...face, ...state };
+  const changes = override ? { ...state, ...face } : { ...face, ...state };
+  const pose = { ...rest };
+  for (const key of Object.keys(rest) as (keyof Pose)[]) {
+    pose[key] = changes[key] ?? rest[key];
+  }
+  return pose;
 }

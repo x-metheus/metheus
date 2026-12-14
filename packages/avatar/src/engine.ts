@@ -15,6 +15,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   const start = performance.now();
   let frame: AvatarFrame | undefined;
   let mode: MotionMode = "full";
+  let turn = false;
   let animation: Animation | undefined;
   let stop: (() => void) | undefined;
   let inView: boolean | undefined;
@@ -32,7 +33,9 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
       return;
     }
     stillFrame = undefined;
-    paint(recorded ? recorded() : animation!.sample(now - start), mode);
+    const pose = recorded ? recorded() : animation!.sample(now - start);
+    if (turn) pose.lean += pose.turn;
+    paint(pose, mode);
   }
 
   function refresh() {
@@ -44,7 +47,7 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   }
 
   const observer = new IntersectionObserver(entries => {
-    inView = entries[entries.length - 1].isIntersecting;
+    inView = entries.at(-1)?.isIntersecting;
     refresh();
   });
   observer.observe(svg);
@@ -55,10 +58,11 @@ export function mountAvatar(svg: SVGSVGElement, definition: AvatarDefinition, se
   });
 
   return {
-    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[]) {
-      const changed = mode !== nextMode || artwork !== key;
+    update(input: AvatarFrame | undefined, nextMode: MotionMode, key: string, parts: AvatarPart[], allowTurn: boolean) {
+      const changed = mode !== nextMode || artwork !== key || turn !== allowTurn;
+      turn = allowTurn;
       if (artwork !== key) {
-        paint = createPainter(svg, parts, definition.canvas);
+        paint = createPainter(svg, parts, definition.canvas, definition.motion?.bodyPivot);
         artwork = key;
       }
       mode = nextMode;
