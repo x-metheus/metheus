@@ -383,6 +383,14 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ("My preferred language is Biao Mon.", "Biao Mon"),
         ("Always reply in Old Mon.", "Old Mon"),
         (
+            "My preferred language is Land Dayak languages (day).",
+            "Land Dayak languages (day)",
+        ),
+        (
+            "My preferred language is Korean (alias for Hangul + Han).",
+            "Korean (alias for Hangul + Han)",
+        ),
+        (
             "My preferred language is Santali (sat-IN).",
             "Santali (sat-IN)",
         ),
@@ -478,6 +486,11 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
         ("Always reply in English (Mon-Fri).", "English (Mon-Fri)"),
         ("Always reply in English (Mar–Jun).", "English (Mar–Jun)"),
         ("Always reply in French on Sat.", "French on Sat"),
+        ("Always reply in French (one day).", "French (one day)"),
+        (
+            "Always reply in French (for meetings).",
+            "French (for meetings)",
+        ),
         (
             "Please respond in French (Work Hours) by default.",
             "French (Work Hours)",

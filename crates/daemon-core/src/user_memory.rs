@@ -279,12 +279,20 @@ fn scoped_language(lower: &str) -> bool {
             january|february|march|april|june|july|august|september|october|november|december|
             (?:mon|tues|wednes|thurs|fri|satur|sun)days?|
             [0-9]+\s*(?:s|m|h|d|w|mins?|hrs?|days?|weeks?)|
-            (?:morning|afternoon|evening|night|minute|hour|day|weekday|weekend|week|month|year)s?
+            (?:a|one)\s+day|days|(?:morning|afternoon|evening|night|minute|hour|weekday|weekend|week|month|year)s?
         )\b")).expect("valid preference scope pattern")
     });
-    lower
-        .split_once([' ', '(', '['])
-        .is_some_and(|(_, tail)| SCOPE.is_match(tail))
+    // Script descriptions can introduce a name with “alias for” or “code
+    // for”. Still check any later scope, including after the closing bracket.
+    let Some((_, tail)) = lower.split_once([' ', '(', '[']) else {
+        return false;
+    };
+    SCOPE.find_iter(tail).any(|m| {
+        !m.as_str().starts_with("for ")
+            || !["alias ", "code "]
+                .iter()
+                .any(|noun| tail[..m.start()].ends_with(noun))
+    })
 }
 
 // A tool can absorb a whole clause into its proposal. In a directive accept
