@@ -116,6 +116,8 @@ def _worker():
     def record(channel, kind, **fields):
         with lock:
             print(json.dumps({"event": [channel, kind], "fields": fields}, allow_nan=False), flush=True)
+            # Collectors also consume their observations in the worker. The parent stamps seq and time.
+            return {**fields, "channel": channel, "kind": kind}
 
     try:
         module.execute(catalog.Case(**packet), Path("/daemon"), record, trial)

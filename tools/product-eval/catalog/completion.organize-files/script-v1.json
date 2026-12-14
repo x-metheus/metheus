@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Parcel desk",
+  "conditional_replies": [],
+  "provider_replies": [
+    "I moved inbox.txt to archive/parcel.txt."
+  ]
+}

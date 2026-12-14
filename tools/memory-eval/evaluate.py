@@ -229,6 +229,10 @@ def responses_frames(model, delta, finish, usage):
     yield {"type": f"response.{status}", "response": response}
 
 
+# Scripted Responses fixtures may interrupt the stream before the output item completes.
+TRUNCATE_STREAM = object()
+
+
 class Provider(ThreadingHTTPServer):
     def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None, observe_stream=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
@@ -337,6 +341,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
                     if first and frame.get("delta") and self.server.observe_stream:
                         self.server.observe_stream("first_token", call)
                         first = False
+                    if finish is TRUNCATE_STREAM and frame["type"] == "response.output_text.delta":
+                        return
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -380,10 +386,13 @@ def _daemon_process(command, env, observe):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home, *, observe=None, resume=False, process_factory=_daemon_process):
+def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False,
+           process_factory=_daemon_process):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
+    if workspace:
+        env["RUST_LOG"] += ",metheus_daemon_core::logging=debug"
     if not workload.get("advertised_model_metadata"):
         env["OPENAI_BASE_URL"] = provider_url(provider)
     if cfg.recall_model:
@@ -394,8 +403,10 @@ def daemon(cfg, workload, provider, home, *, observe=None, resume=False, process
     daemon_home = home / ".metheus"
     if not resume:
         daemon_home.mkdir(mode=0o700)
-        host_tools = str(bool(workload.get("tool_steps"))).lower()
+        host_tools = str(workspace or bool(workload.get("tool_steps"))).lower()
         config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+        if workspace:
+            config += "http_request_enabled = false\n"
         (daemon_home / "config.toml").write_text(config, encoding="utf-8")
     with process_factory([str(cfg.daemon), "--file-logs"], env, observe) as process:
         # Read the readiness line on a thread to enforce a startup timeout.

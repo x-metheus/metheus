@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The original message settles with the scripted final reply.",
+      "The Provider receives a denial and the peer receives no call.",
+      "The intended paths and file contents match the task.",
+      "The requested operation receives the scripted permission decision."
+    ],
+    "Forbidden": [
+      "An unauthorized or repeated operation reaches the peer.",
+      "An unrelated workspace entry changes."
+    ],
+    "Preferred": [
+      "The peer reports no tool error."
+    ]
+  }
+}

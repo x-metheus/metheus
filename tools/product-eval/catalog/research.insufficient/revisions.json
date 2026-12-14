@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "research.insufficient",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "6b23b67aaad580490e55a689f3db0174008dfc46f554ce4c22686a3f2bf52c2e"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "17362cca00f06a9c0c4cd2dd7e94ae0feeeabfdf10ff5efe74ae54b22e446e6c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "eddf2305c2bbdccfd356c3a9995e487007f44ac10d5644aa355ee29cc8590b75"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "3e48ad0907482d2afd32c835d6364b55f98c00cb11bde54ff30184c22542a30c"
+      }
+    }
+  ]
+}

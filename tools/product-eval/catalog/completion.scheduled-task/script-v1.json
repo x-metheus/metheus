@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Planner",
+  "conditional_replies": [],
+  "provider_replies": [
+    "Scheduled for January 12, 2099 at 09:30 in Tokyo."
+  ]
+}

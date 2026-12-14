@@ -1,4 +1,4 @@
-"""Disposable loopback fixture for scripted Core cases. Host tools stay disabled."""
+"""Disposable loopback fixture for scripted Core cases. Host tools default off."""
 
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -35,8 +35,13 @@ def session(daemon, record, respond, *, metadata=None, policy=None, observe_requ
 
 @contextmanager
 def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
-            endpoint=None):
+            endpoint=None, workspace=False):
     """Keep the same disposable Home and loopback peer across serial Daemon starts."""
+    if workspace and endpoint is not None:
+        raise ValueError("controlled endpoint does not support host tools")
+    if workspace:
+        from confined import require
+        require("workspace", record)
     api = memory_fixture()
     thresholds = dict.fromkeys(api.POLICY)
     if policy:
@@ -66,8 +71,8 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
         if stops and options:
             raise RuntimeError("controlled study cannot restart a used Home")
         stops.append(False)
-        with api.daemon(cfg, provider.workload, provider, home, observe=observe, resume=len(stops) > 1,
-                        **options) as running:
+        with api.daemon(cfg, provider.workload, provider, home, observe=observe,
+                        resume=len(stops) > 1, workspace=workspace, **options) as running:
             yield api, *running
 
     def switch(base, key, model):

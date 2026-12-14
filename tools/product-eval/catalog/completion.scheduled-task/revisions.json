@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "completion.scheduled-task",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "2a047758b9d5c5bf9cab2b7e421063fd94913999742675d21de182972cc5f15b"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "bc7a95fad46b70efb63a55172f55f844554f49e0fbc324c2b3722df16cae68f6"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "5c81881920292d638834fb726d938107016890ac452837404bec3893c7c9ad30"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "9ca6dab565b18fe6b9bf15f241c41d063fd02bb2f1bdf13980ce303e7d938195"
+      }
+    }
+  ]
+}
