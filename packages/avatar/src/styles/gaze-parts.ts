@@ -19,17 +19,16 @@ export const gazeVariants = {
   spacing: { default: "regular", choices: ["close", "regular", "wide"] },
 };
 
-// At the neutral end of the morph the lips coincide, leaving no visible ink.
-// The jaw rounds the open contour while the smile adjusts its curvature.
-export const faceMotion: AvatarDefinition["motion"] = {
+export const gazeMotion: AvatarDefinition["motion"] = {
+  bodyPivot: [50, 50],
   expressions: {
-    neutral: { smile: 1 }, happy: { smile: 0.32 }, focused: { smile: 0.12 },
-    curious: { smile: -0.16 }, concerned: { smile: -0.85 },
+    happy: { mouthOpacity: 1 }, focused: { smile: 0.64, mouthOpacity: 1 },
+    curious: { mouthOpacity: 1 }, concerned: { mouthOpacity: 1 },
   },
   states: {
-    waiting: { gazeX: -6, gazeY: -4 }, attention: { eyes: 1.22 },
-    queued: { stretch: 0.89 }, blocked: { stretch: 0.88 },
-    replying: { smile: 0, jaw: 0.5 }, sleeping: { smile: -0.12 },
+    idle: { mouthOpacity: 0 }, queued: { stretch: 0.89, mouthOpacity: 0 },
+    waiting: { gazeX: -6, gazeY: -4, mouthOpacity: 0 }, attention: { eyes: 1.22 },
+    blocked: { stretch: 0.88 }, unknown: { mouthOpacity: 0 },
   },
 };
 
@@ -58,18 +57,18 @@ export function gazeEye(side: "left" | "right", depth: boolean): AvatarPart {
       paths.push({ when, fill: "ink", d: eyeShape(eyes, x, y, false, depth), compact: eyeShape(eyes, x, y, true, depth) });
     }
   }
-  return { id: `${side}-eye`, pivot: [center + direction * 12, y], motion: { role: "eye" }, paths };
+  return { id: `${side}-eye`, pivot: [center + direction * 12, y], motion: { role: "eye", body: 0.8 }, paths };
 }
 
 export function gazeMouth(x: number): AvatarPart {
   return {
-    id: "mouth", pivot: [x, 68], motion: { role: "mouth", body: 0.75, gaze: 0.45 },
+    id: "mouth", pivot: [x, 68], motion: { role: "mouth", temporary: true, body: 0.8, gaze: 0.45, jawScale: 0.9 },
     paths: [{
       fill: "ink",
-      d: `M${x - 10} 62q5 8 10 8q5 0 10 -8q-5 8 -10 8q-5 0 -10 -8z`,
-      frown: `M${x - 10} 71q0 -11 10 -11q10 0 10 11q0 3 -10 2q-10 1 -10 -2z`,
-      compact: `M${x - 12} 62q6 8 12 8q6 0 12 -8q-6 8 -12 8q-6 0 -12 -8z`,
-      compactFrown: `M${x - 12} 72q0 -13 12 -13q12 0 12 13q0 4 -12 3q-12 1 -12 -3z`,
+      d: `M${x - 10} 64q5 4 10 4q5 0 10 -4q0 9 -10 9q-10 0 -10 -9z`,
+      frown: `M${x - 10} 71q0 -10 10 -10q10 0 10 10q-5 -4 -10 -4q-5 0 -10 4z`,
+      compact: `M${x - 12} 64q6 4 12 4q6 0 12 -4q0 11 -12 11q-12 0 -12 -11z`,
+      compactFrown: `M${x - 12} 72q0 -11 12 -11q12 0 12 11q-6 -4 -12 -4q-6 0 -12 4z`,
     }],
   };
 }

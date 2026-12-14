@@ -1,10 +1,10 @@
 import { loadDefinition } from "../definition";
-import { faceMotion, gazeEye, gazeMouth, gazePalettes, gazeVariants } from "./gaze-parts";
+import { gazeEye, gazeMotion, gazeMouth, gazePalettes, gazeVariants } from "./gaze-parts";
 
 export const gaze3d = loadDefinition({
   version: 1, id: "gaze-3d", name: "Gaze 3D", canvas: 100,
   defaultPalette: "leaf", palettes: gazePalettes,
-  contrast: [["ink", "face"], ["ink", "shadow"], ["ink", "side"]], variants: gazeVariants, motion: faceMotion,
+  contrast: [["ink", "face"], ["ink", "shadow"], ["ink", "side"]], variants: gazeVariants, motion: gazeMotion,
   parts: [
     {
       // Each pair shares a contour on the left. The visible rim and front turn together.

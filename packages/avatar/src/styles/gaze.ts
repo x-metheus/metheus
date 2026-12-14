@@ -1,11 +1,11 @@
 import { loadDefinition } from "../definition";
-import { faceMotion, gazeEye, gazeMouth, gazePalettes, gazeVariants } from "./gaze-parts";
+import { gazeEye, gazeMotion, gazeMouth, gazePalettes, gazeVariants } from "./gaze-parts";
 
 export const gaze = loadDefinition({
   version: 1, id: "gaze", name: "Gaze", canvas: 100,
   defaultPalette: "leaf",
   palettes: Object.fromEntries(Object.entries(gazePalettes).map(([name, { face, ink }]) => [name, { face, ink }])),
-  contrast: [["ink", "face"]], variants: gazeVariants, motion: faceMotion,
+  contrast: [["ink", "face"]], variants: gazeVariants, motion: gazeMotion,
   parts: [
     {
       id: "orb", pivot: [50, 50], motion: { role: "body", body: 0.8 },

@@ -51,7 +51,7 @@ export function Avatar({ definition, identity = resolveIdentity(definition), fra
       width={size} height={size} style={{ width: size, height: size }} role={label ? "img" : undefined}
       aria-label={label} aria-hidden={label ? undefined : true}>
       {parts.map(part => (
-        <g key={part.id} data-part={part.id} opacity={part.motion?.temporary ? 0 : undefined}>
+        <g key={`${definition.id}:${part.id}`} data-part={part.id} opacity={part.motion?.temporary ? 0 : undefined}>
           {part.paths.map(({ d, fill, darkFill, stroke }, index) => (
             <path key={`${artwork}-${index}`} d={d} stroke={stroke && colors[stroke]} strokeLinejoin="round"
               fill={darkFill ? `light-dark(${colors[fill]}, ${colors[darkFill]})` : colors[fill]} />

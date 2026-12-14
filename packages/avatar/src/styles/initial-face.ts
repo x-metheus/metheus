@@ -1,5 +1,4 @@
 import { loadDefinition, type AvatarPart } from "../definition";
-import { faceMotion } from "./gaze-parts";
 
 function eye(side: "left" | "right"): AvatarPart {
   const direction = side === "left" ? -1 : 1;
@@ -26,15 +25,15 @@ function eye(side: "left" | "right"): AvatarPart {
 
 // Draw letters as closed outlines so the same identity works without fonts.
 // Fold each outline into the center of the opening mouth as the expression changes.
-const initials = {
-  m: "M44 77L40 59L45 58L52 66L55 56L60 55L64 73L59 74L57 64L54 73L50 74L46 67L48 76Z",
-  w: "M40 59L45 58L50 69L51 57L55 56L60 67L60 55L65 54L64 73L58 74L54 65L53 75L47 76Z",
-  u: "M41 59L46 58L48 69L51 71L55 70L57 68L55 56L60 55L63 68L60 73L51 76L44 73Z",
+const initials: Record<string, [number, number][]> = {
+  m: [[44,77], [40,59], [45,58], [52,66], [55,56], [60,55], [64,73], [59,74], [57,64], [54,73], [50,74], [46,67], [48,76]],
+  w: [[40,59], [45,58], [50,69], [51,57], [55,56], [60,67], [60,55], [65,54], [64,73], [58,74], [54,65], [53,75], [47,76]],
+  u: [[41,59], [46,58], [48,69], [51,71], [55,70], [57,68], [55,56], [60,55], [63,68], [60,73], [51,76], [44,73]],
 };
-const letters = Object.entries(initials).map(([initial, d]) => ({
-  when: { initial }, fill: "ink", d,
+const letters = Object.entries(initials).map(([initial, outline]) => ({
+  when: { initial }, fill: "ink", d: `M${outline.join("L")}Z`,
   // Collapse before the lips fully open. The face-colored inset covers the folded outline.
-  frown: d.replace(/(\d+) (\d+)/g, (_, x, y) => `${53 - (x - 53) / 2} ${66 - (y - 66) / 2}`),
+  frown: `M${outline.map(([x, y]) => [53 - (x - 53) / 2, 66 - (y - 66) / 2]).join("L")}Z`,
 }));
 
 export const initialFace = loadDefinition({
@@ -50,7 +49,18 @@ export const initialFace = loadDefinition({
     glacier: { face: "#aff1fa", ink: "#1c3451" },
     orchid: { face: "#e4b5f6", ink: "#361648" },
   },
-  contrast: [["ink", "face"]], motion: faceMotion,
+  contrast: [["ink", "face"]],
+  motion: {
+    expressions: {
+      neutral: { smile: 1 }, happy: { smile: 0.32 }, focused: { smile: 0.12 },
+      curious: { smile: -0.16 }, concerned: { smile: -0.85 },
+    },
+    states: {
+      waiting: { gazeX: -6, gazeY: -4 }, attention: { eyes: 1.22 },
+      queued: { stretch: 0.89 }, blocked: { stretch: 0.88 },
+      replying: { smile: 0, jaw: 0.5 }, sleeping: { smile: -0.12 },
+    },
+  },
   variants: {
     initial: { default: "m", choices: Object.keys(initials) },
     eyes: { default: "pinch", choices: ["pinch", "drops", "crescent"] },

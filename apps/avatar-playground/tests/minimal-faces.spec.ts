@@ -28,6 +28,7 @@ for (const name of ["Gaze", "Gaze 3D", "Initial Face"]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/");
     const button = (name: string) => page.getByRole("button", { name, exact: true });
+    if (name === "Initial Face") await button("Gaze 3D").click();
     await button(name).click();
     const preview = page.getByRole("img", { name: `${name} preview` });
     const state = page.getByRole("combobox", { name: "State", exact: true });
@@ -68,6 +69,14 @@ for (const name of ["Gaze", "Gaze 3D", "Initial Face"]) {
       }
       expect(appearances.size).toBe(3);
     }
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await button("Done").click();
+    for (let i = 0; i < 7; i++) await button("Next frame").click();
+    const midGesture = await pixels(preview);
+    await state.selectOption("replying");
+    expect((await pixels(preview)).image).toBe(midGesture.image);
+    await page.getByRole("slider", { name: "Motion timeline" }).press("End");
+    expect((await pixels(preview)).image).not.toBe(midGesture.image);
     await button("Hide preview").click();
     await expect(preview).toHaveCount(0);
     await button("Show preview").click();
