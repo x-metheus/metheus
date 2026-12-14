@@ -157,7 +157,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: jdx/mise-action@v3
       - name: Install Bubblewrap for isolated offline cases
         run: sudo apt-get update && sudo apt-get install -y bubblewrap

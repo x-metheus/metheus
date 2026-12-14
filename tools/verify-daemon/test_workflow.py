@@ -25,6 +25,10 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual({line for line in result.splitlines() if line.endswith("=true")},
                                  {"tooling=true", "agent_daemon=true"})
         daemon = workflow.split("\n  agent-daemon:\n")[1].split("\n  windows-check:")[0]
+        # The event base may be many commits behind the checked-out revision.
+        checkout = daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("fetch-depth: 0", checkout)
+        self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", daemon)
         self.assertLess(daemon.index("apt-get install -y bubblewrap"), daemon.index("mise run eval-offline"))
         self.assertLess(daemon.index("cargo build --locked -p metheus-agent-daemon"),
                         daemon.index("mise run eval-offline"))
