@@ -51,6 +51,8 @@ Both aggregate modes exit 0 on successful preview or save, even for a partial st
 - The local disclosure rule requires decisive judgments for at least three distinct cases per arm. Languages and repeats cannot independently qualify a case. Only full-arm planned, decisive, pass and distinct decided-case counts appear. Labels are assigned in eligible arm order. The gap prototype shows 9 passes from 12 decisive trials for Arm 1 and 9 from 11 for Arm 2, with 12 planned per arm. One case with 18 trials produces no preview.
 - All examples, case and arm names, breakdowns, matched subsets, costs, private notes and evidence links stay private. The fixed method and limitations describe pooled trial counts. The threshold cannot guarantee anonymity across multiple exports.
 
+For the [scripted study](study.md) walkthrough, an English-only Core matrix currently supports just two distinct cases. Expect an empty preview even when all of those trials finish. A frozen study covering both `en` and `zh` can reach three distinct supported cases per arm. Missing decisions may still prevent disclosure. Never combine separate runs to bypass suppression.
+
 For offline integration, use `study_report.preview_export(run, measured_on="2026-01-17")` on the saved run directory `Path`. It returns immutable JSON bytes or `None`. `study_report.export(run, out, measured_on=..., review=review)` passes the exact proposed bytes to the owner's review callback. Display them unmodified and return `True` only for a new explicit approval. The tool recomputes the preview before writing and rejects a mismatch. It returns the new file `Path` on success or `None` for cancellation or no eligible arms. Neither API accepts a caller-supplied payload or authorizes external sharing.
 
 ## Integration
