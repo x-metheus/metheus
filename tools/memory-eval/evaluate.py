@@ -370,10 +370,12 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home, *, observe=None, resume=False):
+def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
+    if workspace:
+        env["RUST_LOG"] += ",metheus_daemon_core::logging=debug"
     if not workload.get("advertised_model_metadata"):
         env["OPENAI_BASE_URL"] = provider_url(provider)
     if cfg.recall_model:
@@ -384,8 +386,10 @@ def daemon(cfg, workload, provider, home, *, observe=None, resume=False):
     daemon_home = home / ".metheus"
     if not resume:
         daemon_home.mkdir(mode=0o700)
-        host_tools = str(bool(workload.get("tool_steps"))).lower()
+        host_tools = str(workspace or bool(workload.get("tool_steps"))).lower()
         config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
+        if workspace:
+            config += "http_request_enabled = false\n"
         (daemon_home / "config.toml").write_text(config, encoding="utf-8")
     with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
         try:

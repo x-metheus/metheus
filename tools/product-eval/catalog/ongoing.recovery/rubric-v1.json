@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The visible request creates one matching plan and replay returns the same user message.",
+      "An interrupted failure Action resumes once with the same finding before a fresh Trigger reports version 2.0.",
+      "Deletion leaves no scheduled work after restart."
+    ],
+    "Forbidden": [
+      "Duplicate creation, a changed task identity or duplicate confirmation.",
+      "Unintended message, card, notification, duplicate report or concealed error."
+    ],
+    "Preferred": [
+      "A concise confirmation."
+    ]
+  }
+}
