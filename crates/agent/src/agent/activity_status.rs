@@ -205,11 +205,11 @@ fn publish_winners(
             };
             let scrubber = status_scrubber(values);
             let display = |text: &str| {
-                let text = status_text(text, &scrubber, &names, selected.as_deref())?;
-                if kind == ActivityKind::UsingApp && !safe_app_label(&text, account.as_deref()) {
+                // A truncated identifier or account may no longer be recognizable.
+                if kind == ActivityKind::UsingApp && !safe_app_label(text, account.as_deref()) {
                     return None;
                 }
-                Some(text)
+                status_text(text, &scrubber, &names, selected.as_deref())
             };
             let text = phrase.as_ref().and_then(|phrase| display(phrase));
             let app = name.as_deref().and_then(display);
@@ -243,6 +243,7 @@ fn finish_details(
 }
 
 fn safe_app_label(text: &str, account: Option<&str>) -> bool {
+    let text = Zeroizing::new(single_line(text));
     !text.contains("://")
         && !text.contains('@')
         && !account.is_some_and(|value| !value.is_empty() && text.contains(value))

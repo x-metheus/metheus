@@ -6,6 +6,7 @@ use metheus_daemon_core::store::{Store, events::ActivityStart};
 fn app_labels_never_fall_back_to_accounts_destinations_or_identifiers() {
     for value in [
         "Checking Warehouse A",
+        "Checking Warehouse\nA",
         "account@example.org",
         "https://example.org/apps",
         "App 00000000-0000-0000-0000-000000000001",
