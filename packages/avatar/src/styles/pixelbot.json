@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "pixelbot",
+  "name": "Pixelbot",
+  "canvas": 96,
+  "defaultPalette": "mint",
+  "palettes": {
+    "mint": { "panel": "#152f38", "light": "#86efac", "rim": "#11634c" }
+  },
+  "parts": [
+    {
+      "id": "panel", "fixed": true, "pivot": [48, 48],
+      "paths": [
+        { "fill": "panel", "d": "M21 4H75Q92 4 92 21V75Q92 92 75 92H21Q4 92 4 75V21Q4 4 21 4Z" }
+      ]
+    },
+    {
+      "id": "left-eye", "pivot": [28, 36],
+      "paths": [
+        { "fill": "light", "stroke": "rim", "d": "M24 24h8v8h-8zM16 32h8v8h-8zM24 32h8v8h-8zM32 32h8v8h-8zM24 40h8v8h-8z" }
+      ]
+    },
+    {
+      "id": "right-eye", "pivot": [68, 36],
+      "paths": [
+        { "fill": "light", "stroke": "rim", "d": "M64 24h8v8h-8zM56 32h8v8h-8zM64 32h8v8h-8zM72 32h8v8h-8zM64 40h8v8h-8z" }
+      ]
+    },
+    {
+      "id": "mouth", "pivot": [48, 64],
+      "paths": [
+        { "fill": "light", "stroke": "rim", "d": "M32 56h8v8h-8zM40 64h8v8h-8zM48 64h8v8h-8zM56 56h8v8h-8z" }
+      ]
+    }
+  ]
+}

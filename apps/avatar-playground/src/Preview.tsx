@@ -1,0 +1,84 @@
+import { Avatar } from "@metheus/avatar";
+import { Grid2x2, Moon, RotateCcw, Sun } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { backgrounds, referenceSizes, useControls } from "./controls";
+import { Playback } from "./Playback";
+
+const icons = { Light: Sun, Dark: Moon, Checkerboard: Grid2x2 };
+
+function BackgroundControl() {
+  const { controls, update } = useControls();
+  return (
+    <ToggleGroup aria-label="Background" variant="outline" spacing={0} value={[controls.background]}
+      onValueChange={([value]) => {
+        const background = backgrounds.find(item => item === value);
+        if (background) update({ background });
+      }}>
+      {backgrounds.map(name => {
+        const Icon = icons[name];
+        return <ToggleGroupItem key={name} value={name} title={name} aria-label={name}>
+          <Icon data-icon="inline-start" /><span className="hidden xl:inline">{name}</span>
+        </ToggleGroupItem>;
+      })}
+    </ToggleGroup>
+  );
+}
+
+function SizeControl() {
+  const { controls, update } = useControls();
+  return (
+    <div className="flex items-center gap-3 border-b bg-background px-4 py-3">
+      <span className="text-muted-foreground">Size</span>
+      <Slider min={16} max={512} value={[controls.size]} thumbLabel="Preview size"
+        onValueChange={value => update({ size: Array.isArray(value) ? value[0] : value })} />
+      <output className="w-14 shrink-0 text-right tabular-nums">{controls.size} px</output>
+      <Button variant="ghost" size="icon-sm" aria-label="Reset size" title="Reset size" onClick={() => update({ size: 256 })}>
+        <RotateCcw />
+      </Button>
+    </div>
+  );
+}
+
+function Comparison() {
+  const { definition, identity, controls } = useControls();
+  return (
+    <section aria-label="Size comparison" className="flex flex-col gap-3">
+      <h3 className="font-medium">Desktop sizes</h3>
+      <div data-background={controls.background} className="flex flex-wrap justify-around gap-4 rounded-2xl border px-3 py-3">
+        {referenceSizes.map(size => (
+          <figure key={size} className="flex flex-col items-center gap-2">
+            <div className="grid h-24 place-items-center">
+              <Avatar definition={definition} identity={identity} label={`${definition.name} at ${size} px`} size={size} />
+            </div>
+            <figcaption className="text-xs font-medium tabular-nums">{size} px</figcaption>
+          </figure>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function Preview() {
+  const { definition, identity, controls } = useControls();
+  return (
+    <main className="flex min-w-0 flex-col gap-4 bg-muted/40 p-4 md:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold tracking-tight">{definition.name}</h2>
+        <BackgroundControl />
+      </div>
+      <div className="flex grow flex-col overflow-hidden rounded-2xl border shadow-xs">
+        <SizeControl />
+        <section aria-label="Canvas" data-background={controls.background} className="grid min-h-72 grow overflow-auto">
+          <div className="m-auto p-4">
+            {controls.visible && <Avatar definition={definition} identity={identity}
+              label={`${definition.name} preview`} size={controls.size} />}
+          </div>
+        </section>
+        <Playback />
+      </div>
+      <Comparison />
+    </main>
+  );
+}
