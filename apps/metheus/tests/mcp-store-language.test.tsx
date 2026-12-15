@@ -36,7 +36,7 @@ const local: LocalDaemonController = {
 const daemon = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
 
-async function withStore(responses: Response[], run: (browser: Window, client: QueryClient) => Promise<void>, language = "en") {
+async function withStore(responses: Response[], run: (browser: Window, client: QueryClient, opened: string[]) => Promise<void>, language = "en") {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const mount = browser.document.createElement("div");
   browser.document.body.append(mount);
@@ -51,10 +51,11 @@ async function withStore(responses: Response[], run: (browser: Window, client: Q
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
+  const opened: string[] = [];
   const restoreNative = installNativeFixture({
     baseUrl: daemon,
     protocol: { version: 9, minDaemonVersion: 9 },
-    handlers: { open_browser: () => null },
+    handlers: { open_browser: ({ value }) => { opened.push(String(value)); return null; } },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Agent Daemon request"));
   for (const response of responses) fetcher.mockResolvedValueOnce(response);
@@ -69,7 +70,7 @@ async function withStore(responses: Response[], run: (browser: Window, client: Q
         </QueryClientProvider>
       </DisplayLanguageProvider>,
     ));
-    await run(browser, client);
+    await run(browser, client, opened);
     return fetcher.mock.calls.map(([url, options]) => ({ url, method: options?.method ?? "GET", body: options?.body }));
   } finally {
     await act(async () => root.unmount());
@@ -219,6 +220,76 @@ test("the Connector settings page renders unreadable list responses as coded pro
     await waitForText(() => browser.document.body.textContent, "The address did not return a valid Agent Daemon response.");
     expect(browser.document.querySelector('[role="alert"] button')?.textContent).toBe("Try again");
     expect(browser.document.body.textContent).not.toContain("Proxy error");
+  });
+});
+
+test("the plus shortcut authorizes once, refreshes the connected row and keeps Read-only and write tools separate", async () => {
+  const app: McpApp = {
+    ...official, status: "not_connected",
+    official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
+  };
+  const connected: McpApp = {
+    ...app, status: "connected", connectionCount: 1,
+    connections: [{ id: "workspace", status: "connected", account: "My team", identity: null, tools: [
+      { name: "list_tasks", readOnly: true }, { name: "create_task", readOnly: false },
+    ] }],
+  };
+  const authorizationUrl = "https://mcp.example/authorize";
+  const requests = await withStore([
+    Response.json([app]), Response.json(app), Response.json({ id: "attempt", authorizationUrl }),
+    Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),
+  ], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, app.name);
+    const shortcut = 'li button[aria-label="Connect to Asana"]';
+    await click(browser, shortcut);
+    const dialog = () => browser.document.querySelector('[role="dialog"]')!;
+    await waitForText(() => dialog().textContent, "My team");
+    expect(opened).toEqual([authorizationUrl]);
+    await waitForText(() => browser.document.body.textContent, "1 connected");
+    expect(browser.document.querySelectorAll(shortcut)).toHaveLength(0);
+    expect(dialog().textContent).not.toContain("list_tasks");
+    await click(browser, '[data-slot="collapsible-trigger"]', "Read-only1");
+    expect(dialog().textContent).toContain("list_tasks");
+    expect(dialog().textContent).not.toContain("create_task");
+    await click(browser, '[data-slot="collapsible-trigger"]', "May write1");
+    expect(dialog().textContent).toContain("create_task");
+  });
+  expect(requests.filter(request => request.method === "POST")).toHaveLength(1);
+});
+
+test("opening the listing shows the provider's website and MCP documentation without starting authorization", async () => {
+  const app: McpApp = { ...official, official: { serviceId: "google-drive", category: "Files and documents",
+    documentationUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers", authorizationMode: "direct" }, name: "Google Drive" };
+  const requests = await withStore([Response.json([app]), Response.json(app)], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, app.name);
+    await click(browser, 'button[aria-label="Details for Google Drive"]');
+    await waitForText(() => browser.document.body.textContent, "drive.google.com");
+    expect(opened).toEqual([]);
+    const info = browser.document.querySelector('[role="dialog"] section:last-of-type');
+    expect(info?.textContent).toContain("Google");
+    await click(browser, '[role="dialog"] a', "drive.google.com");
+    await click(browser, '[role="dialog"] a', "Official MCP documentation");
+    expect(opened).toEqual(["https://drive.google.com/", app.official!.documentationUrl]);
+  });
+  expect(requests.map(request => request.method)).toEqual(["GET", "GET"]);
+});
+
+test("the shortcut respects unavailable OAuth setup and never opens a provider for a Custom Connector", async () => {
+  const bearer: McpApp = { ...custom, name: "Asana", authentication: "bearer", status: "authorization_required", connectionCount: 0 };
+  const requests = await withStore([Response.json([official]), Response.json(official)], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, official.name);
+    await click(browser, 'li button[aria-label="Connect to Asana"]');
+    await waitForText(() => browser.document.body.textContent, "Agent Daemon");
+    expect(opened).toEqual([]);
+  });
+  expect(requests.map(request => request.method)).toEqual(["GET", "GET"]);
+  await withStore([Response.json([bearer]), Response.json(bearer)], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, bearer.name);
+    await click(browser, 'li button[aria-label="Connect to Asana"]');
+    await waitForText(() => browser.document.body.textContent, "Enter a Bearer token for this endpoint and account.");
+    expect(browser.document.querySelector('#mcp-credential')).not.toBeNull();
+    expect(browser.document.querySelectorAll('[role="dialog"] a')).toHaveLength(0);
+    expect(opened).toEqual([]);
   });
 });
 
