@@ -31,7 +31,7 @@ Most AI chats start from zero every time. Metheus gives you **Bots**: named team
 - **Remembers what matters.** Facts and preferences you state are shared by all your Bots. Each Conversation keeps a running summary, and Bots can recall earlier messages with their sources.
 - **Acts on your devices, with your approval.** Attach files, or just say *"Find the contract in Documents on the Mac mini."* Your Bot follows your approval rules on both the host and paired devices. Sending credentials to a device also requires HTTPS and confirmation on that device.
 - **Delegates and reports back.** A Bot can hand work to Subagents and bring the results back to the same Conversation.
-- **Connects to your tools.** Add official or custom MCP servers from the built-in MCP App Store, with permission controls for each one.
+- **Connects to your tools.** Use official or custom Connectors to access MCP services, with separate permissions for each Connector.
 - **Keeps secrets out of the model.** Saved credentials live in the Credential Vault, and one-time secrets expire after use. Neither reaches the model or the Message History.
 - **Your models, your machine.** Bring your own provider keys and pick models in Settings. Conversations and memory are stored on the host you choose.
 - **Speaks your language.** The desktop is available in English, 简体中文, 繁體中文, and 日本語.

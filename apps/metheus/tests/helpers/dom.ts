@@ -1,4 +1,8 @@
 import { Window } from "happy-dom";
+import { catalogLogos } from "../../build/mcpLogos.ts";
+
+// Bun bypasses Vite's build-time defines.
+Object.assign(globalThis, { __MCP_LOGOS__: catalogLogos() });
 
 // Base UI enables its layout effects only when a document exists at module load time.
 // Tests that render into the DOM install and restore their own Window.
