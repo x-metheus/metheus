@@ -266,6 +266,7 @@ export const en = {
   "conversation.nav.toggleSidebar": "Toggle Sidebar",
   "conversation.nav.newBot": "New Bot",
   "conversation.nav.overview": "Overview",
+  "conversation.nav.rename": "Rename Bot",
   "conversation.nav.renameBot": "Double-click to rename this Bot",
   "conversation.nav.delete": "Delete",
   "conversation.nav.deleteBot": "Delete Bot",

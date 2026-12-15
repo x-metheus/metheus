@@ -8,7 +8,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
   consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setBotDrawerTab, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
@@ -379,9 +379,10 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     void queryClient.invalidateQueries({ queryKey });
   }
 
+  const saveBot = async (id: string, patch: BotUpdate) => cacheSavedBot(await agentDaemon.updateBot(id, patch, scope));
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
+  return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
@@ -413,7 +414,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         </div>
       </div>
       {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={() => void bots.refetch()}
-        save={async patch => cacheSavedBot(await agentDaemon.updateBot(bot.id, patch, scope))} />}
+        save={patch => saveBot(bot.id, patch)} />}
     </>}>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}

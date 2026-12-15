@@ -268,6 +268,7 @@ export const ja = {
   "conversation.nav.toggleSidebar": "サイドバーの表示を切り替える",
   "conversation.nav.newBot": "新しい Bot",
   "conversation.nav.overview": "概要",
+  "conversation.nav.rename": "Bot 名を変更",
   "conversation.nav.renameBot": "ダブルクリックして Bot 名を変更",
   "conversation.nav.delete": "削除",
   "conversation.nav.deleteBot": "Bot を削除",

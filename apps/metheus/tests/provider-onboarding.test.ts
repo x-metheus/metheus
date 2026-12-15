@@ -58,6 +58,10 @@ test("the sidebar confirms deletion, returns focus to a neighbor and keeps the c
   await exerciseOnboarding("bot-sidebar-delete");
 });
 
+test("inline sidebar rename cancels, validates, saves on blur and retries with Enter on protocol 16", async () => {
+  await exerciseOnboarding("bot-sidebar-old-peer");
+});
+
 test("Bot previews track unread replies, pending actions and collapsed indicators without opening background streams", async () => {
   await exerciseOnboarding("bot-previews");
 });

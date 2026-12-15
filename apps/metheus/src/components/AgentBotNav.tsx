@@ -4,7 +4,7 @@ import { PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { AgentBot } from "../lib/agentDaemon.ts";
+import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -13,7 +13,9 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotNavItem } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 
-export function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, feeds }: {
+export function AgentBotNav({ bots, saveBot, reload, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, feeds }: {
+  saveBot: (id: string, patch: BotUpdate) => Promise<void>;
+  reload: () => void;
   previews: ReadonlyMap<string, BotPreview> | undefined;
   feeds: ReadonlyMap<string, ConversationFeed>;
   bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
@@ -59,6 +61,7 @@ export function AgentBotNav({ bots, selected, select, avatarFrame, create, creat
             <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1.5">{bots.map((bot, index) => {
               const request = credentialRequests.get(bot.id);
               return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
+                save={patch => saveBot(bot.id, patch)} reload={reload}
                 frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} feed={feeds.get(bot.id)}
                 credentialRequested={!!request} onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))} />;
             })}</SidebarMenu>

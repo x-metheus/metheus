@@ -1,17 +1,18 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useRef, useSyncExternalStore } from "react";
-import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, Trash2Icon } from "@/components/icons";
-import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
+import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import type { AgentBot } from "../lib/agentDaemon.ts";
+import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
 import { setBotAction } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
+import { InlineBotName, useBotUpdate } from "./BotEditor.tsx";
 
 // Older daemons don't publish workspace previews. Use already-opened Conversations
 // without starting a stream or loading history for each Bot in the sidebar.
@@ -48,7 +49,19 @@ const indicators = {
   unread: null,
 };
 
-export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, credentialRequested, neighbor, onClick }: {
+function RenameRow({ bot, save, reload, close }: {
+  bot: AgentBot; save: (patch: BotUpdate) => Promise<void>; reload: () => void; close: () => void;
+}) {
+  const editor = useBotUpdate(save, reload, close);
+  return <SidebarMenuItem className="flex min-h-16 items-start gap-2 py-1.5 pl-1.5">
+    <BotAvatar botId={bot.id} avatar={bot.avatar} size={52} />
+    <InlineBotName bot={bot} editor={editor} id={`sidebar-name-${bot.id}`} />
+  </SidebarMenuItem>;
+}
+
+export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, credentialRequested, neighbor, save, reload, onClick }: {
+  save: (patch: BotUpdate) => Promise<void>;
+  reload: () => void;
   bot: AgentBot;
   selected: boolean;
   collapsed: boolean;
@@ -61,6 +74,14 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
 }) {
   const { locale } = useDisplayLanguage();
   const button = useRef<HTMLButtonElement>(null);
+  const [renaming, setRenaming] = useState(false);
+  const editing = useRef(false);
+  useLayoutEffect(() => {
+    if (!renaming && editing.current) {
+      editing.current = false;
+      if (document.activeElement === document.body) button.current?.focus();
+    }
+  }, [renaming]);
   const returnFocus = () => button.current ?? neighbor();
   const fallback = useLastMessage(preview ? undefined : feed);
   const text = (preview?.text ?? fallback)?.replace(/\s+/gu, " ").trim();
@@ -72,6 +93,8 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
   const description = status === "working" ? translate(locale, "conversation.activityStatus.working")
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
+
+  if (renaming) return <RenameRow bot={bot} save={save} reload={reload} close={() => setRenaming(false)} />;
 
   return <SidebarMenuItem><ContextMenu>
     <SidebarMenuButton ref={button} data-bot-id={bot.id} className="relative h-16 gap-2 pl-1.5 data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl"
@@ -96,7 +119,13 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
         {Icon ? <Icon /> : <span className="size-2 rounded-full bg-unread" />}
       </span>}
     </SidebarMenuButton>
-    <ContextMenuContent finalFocus={returnFocus}>
+    <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>
+      <ContextMenuGroup>
+        <ContextMenuItem onClick={() => { editing.current = true; setRenaming(true); }}>
+          <PencilIcon />{translate(locale, "conversation.nav.rename")}
+        </ContextMenuItem>
+      </ContextMenuGroup>
+      <ContextMenuSeparator />
       <ContextMenuGroup>
         <ContextMenuItem variant="destructive" onClick={() => setBotAction({ kind: "delete", bot, returnFocus })}>
           <Trash2Icon />{translate(locale, "conversation.nav.delete")}

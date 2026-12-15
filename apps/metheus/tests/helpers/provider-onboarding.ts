@@ -179,7 +179,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
-          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer") && edits.length === 1) {
+          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-sidebar-old-peer") && edits.length === 1) {
             await writeResponse.promise;
             return { connectionGeneration, status: 503,
               outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
@@ -294,7 +294,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     return element("#drawer-bot-name");
   }
   async function nameKey(key: string, isComposing = false) {
-    const input = await element("#drawer-bot-name");
+    const input = await element(sidebar ? 'nav input, [role="dialog"] input' : "#drawer-bot-name");
     await act(async () => input.dispatchEvent(new browser.KeyboardEvent("keydown", { key, isComposing, bubbles: true, cancelable: true })));
   }
   async function choose(selector: string, label: string) {
@@ -463,6 +463,36 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(drawer.isConnected);
       assert.equal(active.getAttribute("aria-current"), "page");
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-old-peer": {
+      const drawer = await openDrawer();
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      const name = "nav input";
+      const input = await element(name) as HTMLInputElement;
+      assert.equal(input.value, notifiedBot.name);
+      assert.ok(document.activeElement === input, "focus on the new editor");
+      await fill(name, "Discard me");
+      await nameKey("Enter", true);
+      await nameKey("Escape");
+      assert.ok(!input.isConnected && drawer.isConnected);
+      assert.equal(document.activeElement?.getAttribute("aria-label"), notifiedBot.name);
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      await fill(name, "  ");
+      await nameKey("Enter");
+      const editing = await element('nav input[aria-invalid="true"]') as HTMLInputElement;
+      assert.equal(edits.length, 0);
+      await fill(name, " Reports ");
+      await act(async () => editing.blur());
+      await until(() => edits.length === 1, "save on blur");
+      await act(async () => writeResponse.resolve());
+      await until(() => document.querySelector("nav")?.textContent.includes("Could not reach the Agent Daemon."), "failed sidebar rename");
+      await fill(name, " Revised ");
+      await nameKey("Enter");
+      await element('nav button[aria-label="Revised"]');
+      assert.deepEqual(edits, [{ name: "Reports" }, { name: "Revised" }]);
+      assert.equal(streams.has("/bots/notified/events"), false);
+      assert.ok(document.querySelector('nav [aria-current="page"][aria-label="Other Bot"]'));
       break;
     }
     case "bot-previews": {
