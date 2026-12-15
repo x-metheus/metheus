@@ -343,7 +343,6 @@ mod graphical {
             reviewer
                 .text(r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#)
                 .await;
-            reviewer.finish().await;
             let call = provider.next().await;
             assert!(
                 call.last_message()

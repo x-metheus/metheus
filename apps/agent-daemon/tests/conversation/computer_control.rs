@@ -1338,7 +1338,6 @@ async fn scheduled_run_reports_takeover_and_cannot_observe_the_paused_bot() {
         "{blocked}"
     );
     run.text("The Bot Computer is paused.").await;
-    run.finish().await;
     let mut events = daemon.events(&client, id, 0).await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
@@ -1448,7 +1447,6 @@ async fn paused_subagent_can_be_cancelled_and_a_run_cannot_observe() {
     let (run, result) = search(&mut provider, run, "retry", json!({"query":WINDOWS})).await;
     assert_eq!(result["status"], "no_match");
     run.text("Waiting for handback.").await;
-    run.finish().await;
     events.until("committed").await;
     session.handback(&mut executor, id).await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Continue chat.").await);

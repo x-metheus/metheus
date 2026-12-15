@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
 use futures::{StreamExt, stream};
-use metheus_protocol::conversation::{ActivityStatusUpdate, ReplyFragment, ReplySegment};
+use metheus_protocol::conversation::ActivityStatusUpdate;
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -74,23 +74,14 @@ pub(super) async fn read(
         },
     );
     let snapshot = subscription.snapshot;
-    let initial = snapshot
-        .closed_segments
-        .into_iter()
-        .map(|position| event(ReplySegment::DISCARDED_NAME, position))
-        .chain(
-            snapshot
-                .provisional
-                .into_iter()
-                .map(|fragment| event(ReplyFragment::SNAPSHOT_NAME, fragment)),
-        )
-        .chain([
-            event(ActivityStatusUpdate::NAME, snapshot.activity_status),
-            event(
-                "native_desktop_consent",
-                snapshot.native_desktop_consent_pending,
-            ),
-        ]);
+    let initial = [
+        event(ActivityStatusUpdate::NAME, snapshot.current_activity),
+        event(
+            "native_desktop_consent",
+            snapshot.native_desktop_consent_pending,
+        ),
+    ]
+    .into_iter();
     let events = stream::unfold(
         Some((Box::pin(durable), initial, subscription.replies, None)),
         |state| async move {

@@ -5,6 +5,43 @@
 @import "./typeset.css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant motion-full (&:where([data-motion="full"] *));
+@custom-variant motion-limited (&:where([data-motion="reduced"] *, [data-motion="off"] *));
+
+/* Mirrors lib/motionTokens.ts. */
+:root {
+    --motion-fast: 100ms;
+    --motion-normal: 200ms;
+    --motion-slow: 400ms;
+    --motion-enter: cubic-bezier(0.23, 1, 0.32, 1);
+    --motion-exit: cubic-bezier(0.7, 0, 0.84, 0);
+    --motion-spring-stiffness: 400;
+    --motion-spring-damping: 36;
+    --motion-spring-mass: 1;
+}
+
+@utility motion-popup {
+    @apply duration-(--motion-fast) ease-(--motion-enter);
+    &[data-closed] {
+        @apply ease-(--motion-exit);
+    }
+}
+
+/* Include portals and generated content. Removing a property from the
+   transition list also cancels an in-flight transition to its final value. */
+:root:is([data-motion="reduced"], [data-motion="off"]) {
+    &, & *, & *::before, & *::after, & *::backdrop {
+        animation: none !important;
+        transition-property: opacity !important;
+        scroll-behavior: auto !important;
+    }
+}
+
+:root[data-motion="off"] {
+    &, & *, & *::before, & *::after, & *::backdrop {
+        transition: none !important;
+    }
+}
 
 @theme inline {
     --font-heading: var(--font-sans);

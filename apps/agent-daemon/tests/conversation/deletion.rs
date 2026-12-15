@@ -43,18 +43,10 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let mut queued = ReplyStream::new(daemon.send(&client, bot, "Check the next swatch.").await);
     let history = daemon.read(&client, bot).await;
     let queued_id = history["messages"][1]["id"].as_i64().unwrap();
-    root.text("The check is underway.").await;
-    assert_eq!(
-        active.expect("fragment").await["text"],
-        "The check is underway."
-    );
     let snapshot = daemon.snapshot(&client, bot).await;
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut events = daemon.events(&client, bot, cursor).await;
-    assert_eq!(
-        events.expect("fragment_snapshot").await,
-        snapshot["provisional"][0]
-    );
+    assert_eq!(snapshot["provisional"], serde_json::json!([]));
 
     let mut other = ReplyStream::new(daemon.send(&client, survivor, "Record violet.").await);
     let other_call = provider.next().await;
@@ -64,8 +56,8 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
     timeout(DEADLINE, async {
-        root.frames.closed().await;
-        child.frames.closed().await;
+        root.response.closed().await;
+        child.response.closed().await;
     })
     .await
     .expect("deletion cancels the root and delegated provider calls");

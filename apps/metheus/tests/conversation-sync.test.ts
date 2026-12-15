@@ -11,11 +11,14 @@ import renderError from "../../agent-daemon/tests/fixtures/bot-card-error.json";
 import renameProject from "../../agent-daemon/tests/fixtures/bot-card-action.json";
 import extension from "../../../crates/daemon-core/src/cards/metheus-v1.json";
 import stagedSurface from "../../agent-daemon/tests/fixtures/bot-card-surface.json";
-import { AgentConversationView, BotQuestionCard, ConversationMessage } from "../src/components/AgentConversation.tsx";
+import { MessageScrollerContent, MessageScrollerProvider, MessageScrollerViewport } from "../src/components/ui/message-scroller.tsx";
+import { AgentConversationView, BotQuestionCard, ConversationMessage, ConversationRows } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { agentDaemon, DaemonError, followConversation, followConversationSync, type AgentBot, type AgentMessage, type AgentWork, type CardResponse, type CardResponseRequest, type ConversationFrame, type ConversationItem, type ConversationSnapshot, type ConversationTimelinePage, type DeviceNotification, type BotCardPart, type BotQuestion, type WireConversationSnapshot } from "../src/lib/agentDaemon.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotCard } from "../src/components/BotCard.tsx";
+import { MotionProvider } from "../src/lib/MotionProvider.tsx";
+import { setMotion } from "../src/lib/appUiStore.ts";
 import { removeCardDrafts } from "../src/lib/botCardDrafts.ts";
 import { isInteractiveCard } from "../src/lib/botCardGraph.ts";
 import { syncConversations } from "../src/lib/conversationSync.ts";
@@ -40,8 +43,10 @@ import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
+import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
+import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
@@ -127,13 +132,53 @@ test.each([
   });
   const markup = conversationMarkup(feed, locale);
   expect(markup).toContain(label);
-  expect(markup).toContain("shimmer motion-reduce:shimmer-none");
+  expect(markup).toContain("motion-full:shimmer");
   applyConversationFrame(feed, messageFrame("22", "1", user, {
     messageId: user.id, status: "queued", reason: "provider_unconfigured",
   }));
   const blocked = conversationMarkup(feed, locale);
   expect(blocked).not.toContain(label);
   expect(blocked).not.toContain("data-part=");
+});
+
+test("Activity Status restores a kind, prefers purpose and handles turn-addressed clears", () => {
+  const feed = createConversationFeed();
+  const turnId = "current";
+  reconcileConversationSnapshot(feed, {
+    ...messageSnapshot([user]), work: [{ messageId: user.id, status: "running" }],
+    activityStep: { turnId, kind: "using_app", app: "Calendar" },
+  });
+  expect(conversationMarkup(feed)).toContain("Using Calendar…");
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId, kind: "searching", text: "Finding a train" } });
+  expect(conversationMarkup(feed, "ja")).toContain("Finding a train");
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId, kind: "using_app", text: null } });
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId: "previous", text: null } });
+  expect(conversationMarkup(feed)).toContain("Using an app…");
+  const future = JSON.parse('{"turnId":"current","kind":"future_kind","text":null}');
+  applyConversationFrame(feed, { event: "activity_status", data: future });
+  expect(conversationMarkup(feed)).toContain("Working…");
+  applyConversationFrame(feed, { event: "activity_status", data: { ...future, text: "Checking the timetable" } });
+  expect(conversationMarkup(feed)).toContain("Checking the timetable");
+  applyConversationFrame(feed, { event: "activity_status", data: { turnId, text: null } });
+  expect(conversationMarkup(feed)).toContain("Working…");
+});
+
+test("a legacy Conversation Snapshot shows only committed messages", () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, conversationSnapshot);
+  const markup = conversationMarkup(feed);
+  expect(markup).toContain("One question");
+  expect(markup).not.toContain("Draft reply");
+});
+
+test("an empty Conversation moves from loading to the start prompt even with a legacy draft", () => {
+  const feed = createConversationFeed();
+  expect(conversationMarkup(feed)).toContain("Loading Conversation…");
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
+  const markup = conversationMarkup(feed);
+  expect(markup).toContain("Start a Conversation with Proofreader");
+  expect(markup).not.toContain("Loading Conversation…");
+  expect(markup).not.toContain("Draft reply");
 });
 
 test("Activity Status hides during each kind of user input and restores the waiting phrase", () => {
@@ -151,7 +196,7 @@ test("Activity Status hides during each kind of user input and restores the wait
   applyConversationFrame(feed, { event: "native_desktop_consent", data: false });
   const visible = conversationMarkup(feed);
   expect(visible.match(/Checking the report totals/g)).toHaveLength(1);
-  expect(visible.indexOf(phrase)).toBeGreaterThan(visible.indexOf("A provisional reply"));
+  expect(visible).not.toContain("A provisional reply");
   expect(visible).toContain('data-slot="marker-icon"');
   expect(visible).toContain("data-part=");
 
@@ -190,6 +235,7 @@ test("Activity Status hides during each kind of user input and restores the wait
 test.each([
   ["interrupted", { code: "turn_daemon_interrupted", message: "Operator diagnostic" }],
   ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }],
+  ["failed", { code: "turn_stream_truncated", message: "Operator diagnostic" }],
 ] as const)("a Turn with %s work renders the same retry notice live, after reopening, and on an older page", async (status, problem) => {
   const feed = createConversationFeed();
   const explanation = enProblems[problem.code];
@@ -207,6 +253,7 @@ test.each([
   };
 
   applyConversationFrame(feed, { id: "19", event: "error", data: { ...problem, turnId: "first", messageId: user.id } });
+  expect(feed.cursor).toBe("19");
   assertNotice();
   applyConversationFrame(feed, itemFrame("20", failed));
   assertNotice();
@@ -267,7 +314,7 @@ test("a live Turn write failure remains visible after reconnecting", async () =>
   ));
   try {
     await followConversation(bot.id, feed.cursor, new AbortController().signal, () => {}, frame => applyConversationFrame(feed, frame), daemonScope);
-    expect(feed.provisional.size).toBe(0);
+    expect(conversationMarkup(feed)).not.toContain("Partial reply");
     expect(feed.cursor).toBe(snapshot.cursor);
     reconcileConversationSnapshot(feed, snapshot);
     const markup = conversationMarkup(feed);
@@ -773,7 +820,7 @@ type OpenConversation = (snapshot: WireConversationSnapshot, options?: SessionOp
   scrollEarlier: () => Promise<void>;
 }>;
 
-async function withConversationSession(run: (open: OpenConversation) => Promise<void>) {
+async function withConversationSession(run: (open: OpenConversation) => Promise<void>, render?: (session: Session) => ReactNode) {
   const browser = new Window();
   const container = browser.document.createElement("div") as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -798,7 +845,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
     current = useConversationSession(botId, feed, { scope, transport, cache, onMissing: unexpected, target, onBotChanged });
     const { avatar } = current;
     useLayoutEffect(() => { if (avatar.cue) gestures.push(avatar.cue.kind); }, [avatar]);
-    return null;
+    return render?.(current) ?? null;
   }
 
   try {
@@ -838,25 +885,298 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 }
 
-test("the Bot Avatar follows visible work through an Interim Reply without restarting on text or stale fragments", async () => {
+type Entrance = {
+  node: HTMLElement; frames: Keyframe[]; timing: KeyframeAnimationOptions; cancelled: boolean; onfinish?: () => void;
+};
+
+async function withConversationRows(run: (open: OpenConversation, effects: Entrance[], viewport: () => HTMLElement) => Promise<void>) {
+  const effects: Entrance[] = [];
+  let viewport!: HTMLElement;
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: "static" } } });
+  client.setQueryData(daemonQueries.vault(daemonScope).queryKey, []);
   await withConversationSession(async open => {
-    const { receive, session, gestures } = await open(messageSnapshot([]));
+    const previousElement = globalThis.HTMLElement;
+    globalThis.HTMLElement = window.HTMLElement;
+    const prototype = window.HTMLElement.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "animate");
+    Object.defineProperty(prototype, "animate", { configurable: true, value(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+      const effect = { node: this, frames, timing, cancelled: false, cancel() { this.cancelled = true; } };
+      effects.push(effect);
+      return effect;
+    } });
+    try {
+      await run(open, effects, () => viewport);
+    } finally {
+      globalThis.HTMLElement = previousElement;
+      if (original) Object.defineProperty(prototype, "animate", original);
+      else Reflect.deleteProperty(prototype, "animate");
+      await act(async () => setMotion("full"));
+      client.clear();
+    }
+  }, session => inEnglish(createElement(QueryClientProvider, { client }, createElement(MotionProvider, {
+    children: createElement(MessageScrollerProvider, { autoScroll: true }, createElement(MessageScrollerViewport, {
+      ref: node => { if (node) viewport = node; },
+    }, createElement(MessageScrollerContent, {}, createElement(ConversationRows, { session, bot, scope: daemonScope })))),
+  }))));
+}
+
+test("live replies stagger inner content at Full, fade at Reduced and stop at Off", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive } = await open(messageSnapshot([user]));
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("22", "2", { ...question, text: reply.text }));
+    const row = viewport().querySelector('[data-message-id="10"]')!;
+    expect(effects).toHaveLength(2);
+    expect(effects[0]!.node.textContent).toContain(reply.text);
+    expect(effects[1]!.node.textContent).toContain(card.question.prompt);
+    expect(effects[1]!.timing.delay).toBeGreaterThan(Number(effects[0]!.timing.delay));
+    for (const { node, frames } of effects) {
+      expect(row.contains(node) && row !== node).toBe(true);
+      expect(frames[0]?.opacity).toBe(0);
+      expect(frames[0]?.transform).toContain("translateY");
+    }
+    await act(async () => setMotion("reduced"));
+    expect(effects.every(effect => effect.cancelled)).toBe(true);
+    await receive(messageFrame("23", "3", plain));
+    expect(effects.at(-1)?.frames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
+    await act(async () => setMotion("off"));
+    expect(effects.at(-1)?.cancelled).toBe(true);
+    await receive(messageFrame("24", "4", reply));
+    await act(async () => setMotion("full"));
+    expect(effects).toHaveLength(3);
+  });
+});
+
+test("Activity Status crossfades phrases, kinds and clears, then hands off to a batched final reply", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive, gestures } = await open(messageSnapshot([]));
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    const turnId = "review";
+    const status = () => viewport().querySelector('[role="status"]');
+    await receive(work("22", "running"));
+    expect(status()?.textContent).toBe("Working…");
+    const text = "Checking the draft";
+    for (const kind of ["reading", "searching"] as const) {
+      effects.length = 0;
+      await receive({ event: "activity_status", data: { turnId, kind, text } });
+      expect(status()?.textContent).toContain(text);
+      expect(effects.map(effect => effect.frames)).toContainEqual([{ opacity: 0 }, { opacity: 1 }]);
+      const exit = effects.find(effect => effect.frames[0]?.opacity === 1);
+      expect(exit?.frames).toEqual([{ opacity: 1 }, { opacity: 0 }]);
+      await act(async () => exit!.onfinish!());
+      expect(status()?.textContent).toBe(text);
+    }
+    await receive({ event: "activity_status", data: { turnId, text: null } });
+    expect(status()?.textContent).toContain("Working…");
+    await receive({ id: "23", event: "committed", data: { turnId, segment: 0 } }, { id: "24", event: "settled", data: { turnId } });
+    expect(status()).not.toBeNull();
+    expect(gestures).toEqual([]);
+    effects.length = 0;
+    await receive(messageFrame("25", "2", reply), work("26", "completed"));
+    expect(status()).toBeNull();
+    expect(viewport().querySelector('[data-message-id="activity-status"]')).toBeNull();
+    const exit = effects.find(effect => effect.frames[0]?.opacity === 1);
+    expect(exit?.node.textContent).toBe("Working…");
+    expect(exit?.node.getAttribute("aria-hidden")).toBe("true");
+    expect(exit?.node.closest('[data-message-id]')?.getAttribute("data-message-id")).toBe("9");
+    expect(effects.some(effect => effect.node.textContent === reply.text)).toBe(true);
+    expect(gestures).toEqual(["done"]);
+    await act(async () => setMotion("off"));
+    expect(viewport().textContent).not.toContain("Working…");
+  });
+});
+
+test("separate Interim Reply and empty completion keep Activity Status tied to work", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive, gestures } = await open(messageSnapshot([user]));
+    const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
+    await receive(work("22", "running"));
+    await receive(messageFrame("23", "2", reply));
+    expect(effects[0]?.node.textContent).toBe(reply.text);
+    expect(viewport().textContent).toContain("Working…");
+    await receive({ id: "24", event: "committed", data: { background: true } });
+    expect(viewport().textContent).toContain("Working…");
+    expect(gestures).toEqual([]);
+    await receive(work("25", "completed"));
+    expect(viewport().textContent).not.toContain("Working…");
+    expect(effects).toHaveLength(1);
+    expect(gestures).toEqual(["done"]);
+  });
+});
+
+test("unavailable animations leave final content and a failure ends Activity Status immediately", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    Object.defineProperty(window.HTMLElement.prototype, "animate", { configurable: true, value: undefined });
+    const { receive, gestures } = await open(messageSnapshot([]));
+    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+    await receive({ event: "activity_status", data: { turnId: "draft", text: "Reading the draft" } });
+    expect(viewport().textContent).toContain(user.text);
+    expect(viewport().querySelector('[role="status"]')?.textContent).toBe("Reading the draft");
+    await receive(messageFrame("23", "1", user, { messageId: user.id, status: "failed" }));
+    expect(viewport().textContent).not.toContain("Reading the draft");
+    expect(effects).toHaveLength(0);
+    expect(gestures).toEqual([]);
+  });
+});
+
+test("scrolled-away arrivals stay still when returning to the end", async () => {
+  await withConversationRows(async (open, effects, viewport) => {
+    const { receive } = await open(messageSnapshot([user]));
+    const view = viewport();
+    const row = view.querySelector<HTMLElement>('[data-message-id="5"]')!;
+    Object.defineProperty(view, "clientHeight", { value: 200 });
+    row.getBoundingClientRect = () => new window.DOMRect(0, -view.scrollTop, 400, 800);
+    await act(async () => {
+      view.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: -300 }));
+      view.scrollTop = 300;
+      view.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(view.dataset.scrollable).toContain("end");
+    await receive(messageFrame("22", "2", reply));
+    expect(view.scrollTop).toBe(300);
+    await act(async () => {
+      view.scrollTop = 600;
+      view.dispatchEvent(new window.Event("scroll"));
+    });
+    expect(view.dataset.scrollable).not.toContain("end");
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("23", "3", plain));
+    expect(effects).toHaveLength(1);
+    expect(effects[0]?.node.textContent).toBe(plain.text);
+  });
+});
+
+test("a live Credential Request delivered immediately after catch-up enters only once", async () => {
+  await withConversationRows(async (open, effects) => {
+    const credentialRequest: CredentialRequest = {
+      id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
+      label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
+    };
+    const item = { kind: "credential_request", position: "1", settled: false, credentialRequest } as const;
+    const { receive } = await open(messageSnapshot([]), {
+      follow: async (_, _cursor, signal, connected, deliver) => {
+        connected();
+        deliver({ event: "caught_up", data: null });
+        deliver(itemFrame("22", item));
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    expect(effects).toHaveLength(1);
+    await receive(itemFrame("23", { ...item, settled: true, credentialRequest: { ...credentialRequest, status: "declined" } }));
+    expect(effects).toHaveLength(1);
+  });
+});
+
+test("following the end survives a live reply, status removal and late measurement", async () => {
+  const original = globalThis.ResizeObserver;
+  let measure!: () => void;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly resize: () => void) {}
+    observe(node: HTMLElement) { if (node.getAttribute("role") === "log") measure = this.resize; }
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  try {
+    await withConversationRows(async (open, _effects, viewport) => {
+      const { receive } = await open(messageSnapshot([user]));
+      const view = viewport();
+      Object.defineProperty(view, "clientHeight", { value: 200 });
+      const resize = async (height: number) => {
+        Object.defineProperty(view, "scrollHeight", { configurable: true, value: height });
+        await act(async () => {
+          measure();
+          await new Promise(resolve => window.requestAnimationFrame(resolve));
+        });
+        expect(view.scrollTop).toBe(height - 200);
+      };
+      await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
+      await resize(400);
+      await receive(messageFrame("23", "2", reply));
+      await resize(1200);
+      await receive(messageFrame("24", "1", user, { messageId: user.id, status: "completed" }));
+      await resize(1150);
+      await resize(1600);
+    });
+  } finally {
+    if (original) globalThis.ResizeObserver = original;
+    else Reflect.deleteProperty(globalThis, "ResizeObserver");
+  }
+});
+
+test("only first live Timeline deliveries enter, including batched work and settlement", async () => {
+  await withConversationSession(async open => {
+    const { session, receive } = await open(messageSnapshot([user]), {
+      follow: async (_, _cursor, signal, connected) => {
+        connected();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    const arrivals = () => session().timeline.flatMap(part => part.liveArrival && part.kind === "message" ? [part.message.id] : []);
+    expect(arrivals()).toEqual([]);
+    await receive(messageFrame("22", "2", reply));
+    expect(arrivals()).toEqual([]);
+    await receive({ event: "caught_up", data: null }, messageFrame("23", "1", user), messageFrame("24", "2", reply));
+    expect(arrivals()).toEqual([]);
+    const work = (id: string, status: string) => messageFrame(id, "3", plain, { messageId: plain.id, status });
+    await receive(work("25", "queued"), work("26", "running"));
+    expect(arrivals()).toEqual([plain.id]);
+    await receive(work("26", "running"), work("27", "completed"));
+    expect(arrivals()).toEqual([]);
+    await receive(messageFrame("28", "4", question), messageFrame("29", "5", answer));
+    expect(arrivals()).toEqual([question.id, answer.id]);
+    await receive(itemFrame("30", { ...answeredItem(), position: "4" }));
+    expect(arrivals()).toEqual([]);
+  });
+});
+
+test("pending promotion, earlier history and Bot Card revisions never enter", async () => {
+  const snapshot = messageSnapshot([plain]);
+  snapshot.hasEarlier = true;
+  snapshot.items[0]!.position = "3";
+  const pending = { kind: "message", position: "2", message: question, settled: false } as const;
+  snapshot.unsettled.push(pending);
+  await withConversationSession(async open => {
+    const { session, receive, scrollEarlier } = await open(snapshot, {
+      timelinePage: async () => ({ items: [...messageSnapshot([user]).items, pending], hasEarlier: false }),
+    });
+    expect(session().pending[0]?.liveArrival).toBeUndefined();
+    await receive(itemFrame("22", pending));
+    expect(session().pending[0]?.liveArrival).toBeUndefined();
+    await scrollEarlier();
+    expect(session().pending).toHaveLength(0);
+    expect(session().timeline).toHaveLength(3);
+    expect(session().timeline.some(part => part.liveArrival)).toBe(false);
+    const revision = (revision: number): AgentMessage => ({ ...reply, cards: [{
+      kind: "bot_card", id: "summary", summary: "Totals", catalogVersion: 1, revision, messages: [],
+    }] });
+    await receive(messageFrame("23", "4", revision(1)));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
+    await receive(messageFrame("24", "4", revision(2)));
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+  });
+});
+
+test("the Bot Avatar follows work through an Interim Reply and ignores legacy snapshot text", async () => {
+  await withConversationSession(async open => {
+    const { receive, session, gestures } = await open({ ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
     const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
     expect(session().avatar).toEqual({ pose: "idle" });
     await receive(work("22", "queued"));
     expect(session().avatar).toEqual({ pose: "queued" });
     await receive(work("23", "running"));
     expect(session().avatar).toEqual({ pose: "working" });
-    const fragment = { turnId: "draft", segment: 0, text: "Checking" };
-    await receive({ event: "fragment", data: fragment });
-    const replying = session().avatar;
-    expect(replying).toEqual({ pose: "replying" });
-    await receive({ event: "fragment", data: { ...fragment, text: " the totals" } });
-    expect(session().avatar).toBe(replying);
+    const working = session().avatar;
     await receive({ id: "24", event: "committed", data: { turnId: "draft", segment: 0, interim: true } });
-    await receive({ event: "fragment", data: fragment });
-    expect(session().avatar).toEqual({ pose: "working" });
+    expect(session().avatar).toBe(working);
+    for (const [kind, pose] of [
+      ["thinking", "thinking"], ["searching", "searching"], ["reading", "reading"], ["writing", "writing"],
+      ["using_computer", "executing"], ["using_app", "working"], ["contacting_service", "working"],
+      ["delegating", "working"], ["running_command", "executing"],
+    ] as const) {
+      await receive({ event: "activity_status", data: { turnId: "draft", kind, text: null } });
+      expect(session().avatar.pose).toBe(pose);
+    }
     await receive(work("25", "waiting"));
+    expect(session().avatar.pose).toBe("waiting");
     await receive({ event: "activity_status", data: { turnId: "draft", text: "Searching for approvals" } });
     expect(session().avatar).toEqual({ pose: "waiting" });
     expect(session().activityStatus?.text).toBe("Searching for approvals");
@@ -867,11 +1187,13 @@ test("the Bot Avatar follows visible work through an Interim Reply without resta
       },
     });
     await receive(approval("26", "2", "pending"));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     await receive(approval("27", "3", "pending"));
     await receive(approval("28", "2", "allowed"));
     expect(session().avatar).toEqual({ pose: "attention" });
     expect(session().waitingForUser).toBe(true);
     await receive(approval("29", "3", "allowed"));
+    expect(session().timeline.some(part => part.liveArrival)).toBe(false);
     expect(session().avatar).toEqual({ pose: "waiting" });
     expect(session().waitingForUser).toBe(false);
     await receive({ id: "30", event: "settled", data: { turnId: "draft" } });
@@ -928,6 +1250,7 @@ test("cancelled computer help settles work without playing done, even in one del
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const help = { id: "verification", reason: { kind: "verification" } } as const;
     await receive(itemFrame("23", { kind: "computer_help", position: "2", settled: false, help: { ...help, status: "pending" } }));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     expect(session().avatar.pose).toBe("attention");
     await receive(
       itemFrame("24", { kind: "computer_help", position: "2", settled: true, help: { ...help, status: "cancelled" } }),
@@ -956,13 +1279,12 @@ test.each(["timeline", "pending"] as const)("the Avatar distinguishes blocking d
     snapshot.items[0]!.position = "3";
     snapshot.unsettled.push(item);
   } else snapshot.items.push(item);
-  snapshot.provisional.push({ turnId: "draft", segment: 0, text: "Still replying" });
   await withConversationSession(async open => {
     const { receive, session } = await open(snapshot);
     expect(session().avatar.pose).toBe("attention");
     expect(session().waitingForUser).toBe(false);
     await receive(messageFrame("22", "2", { ...question, cards: [{ ...card, blocking: false }] }));
-    expect(session().avatar.pose).toBe("replying");
+    expect(session().avatar.pose).toBe("idle");
     const message = { ...question, cards: [actions] };
     await receive(messageFrame("23", "2", message));
     expect(session().avatar.pose).toBe("attention");
@@ -970,7 +1292,7 @@ test.each(["timeline", "pending"] as const)("the Avatar distinguishes blocking d
       { cardId: surfaceId, groupId: "release", outcome: "skipped" },
       { cardId: surfaceId, groupId: "monitor", outcome: "pending" },
     ] }));
-    expect(session().avatar.pose).toBe("replying");
+    expect(session().avatar.pose).toBe("idle");
   });
 });
 
@@ -1082,7 +1404,7 @@ test("question work drives activity and retries without a user message", async (
   });
 });
 
-test("the Avatar never backfills done after a pending question closes or provisional text settles", async () => {
+test("the Avatar never backfills done after a pending question closes", async () => {
   await withConversationSession(async open => {
     const { receive, gestures } = await open(messageSnapshot([]));
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
@@ -1091,12 +1413,7 @@ test("the Avatar never backfills done after a pending question closes or provisi
       messageFrame("24", "1", user, { messageId: user.id, status: "completed" }),
       itemFrame("25", { ...answeredItem(), position: "2" }),
     );
-    await receive(messageFrame("26", "4", plain, { messageId: plain.id, status: "running" }));
-    await receive({ event: "fragment", data: { turnId: "reply", segment: 1, text: "Partial" } });
-    await receive(
-      messageFrame("27", "4", plain, { messageId: plain.id, status: "completed" }),
-      { id: "28", event: "settled", data: { turnId: "reply" } },
-    );
+    await receive({ id: "26", event: "settled", data: { turnId: "reply" } });
     expect(gestures).toEqual([]);
   });
 });
@@ -1106,12 +1423,16 @@ test("changing connection generation or Bot forgets live batches and ignores the
     const first = await open(messageSnapshot([]));
     await first.receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     const scope = { ...daemonScope, connectionGeneration: "1" };
-    const next = await open(messageSnapshot([]), { scope });
-    await first.receive({ event: "fragment", data: { turnId: "old", segment: 0, text: "Late" } });
+    expect(first.session().timeline[0]?.liveArrival).toBe(true);
+    const next = await open(messageSnapshot([user]), { scope });
+    expect(next.session().timeline[0]?.liveArrival).toBeUndefined();
+    await first.receive(messageFrame("23", "1", user, { messageId: user.id, status: "running" }));
     expect(next.session().avatar.pose).toBe("idle");
     await next.receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     await next.receive(messageFrame("24", "2", plain, { messageId: plain.id, status: "queued" }));
-    const other = await open({ ...messageSnapshot([]), bot: { ...bot, id: "other" } }, { scope });
+    expect(next.session().timeline.at(-1)?.liveArrival).toBe(true);
+    const other = await open({ ...messageSnapshot([plain]), bot: { ...bot, id: "other" } }, { scope });
+    expect(other.session().timeline[0]?.liveArrival).toBeUndefined();
     await next.receive(messageFrame("25", "2", plain, { messageId: plain.id, status: "completed" }));
     expect(other.session().avatar).toEqual({ pose: "idle" });
     expect(other.gestures).toEqual([]);
@@ -1146,6 +1467,7 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
         if (firstAttempt) {
           firstAttempt = false;
           stale = received;
+          received({ event: "caught_up", data: null });
           await first.promise;
           return;
         }
@@ -1153,6 +1475,8 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
         await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
       },
     });
+    await receive(messageFrame("22", "2", reply));
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
     await act(async () => first.reject(new DaemonError(200, { code: "shell_daemon_response_invalid" })));
     expect(session().connection).toBe("offline");
     expect(session().connectionProblem).toEqual({ code: "shell_daemon_response_invalid" });
@@ -1160,32 +1484,45 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
     await act(async () => reconnected.promise);
     expect(session().connection).toBe("connected");
     expect(session().connectionProblem).toBeUndefined();
-    await act(async () => stale({ event: "fragment", data: { turnId: "old", segment: 0, text: "Late" } }));
+    await act(async () => stale(messageFrame("22", "1", user, { messageId: user.id, status: "completed" })));
     expect(session().avatar.pose).toBe("working");
-    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "completed" }));
+    await receive(messageFrame("22", "2", reply));
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+    await receive(messageFrame("23", "1", user, { messageId: user.id, status: "completed" }));
     expect(session().avatar.pose).toBe("idle");
     expect(gestures).toEqual([]);
   });
 });
 
-test("a fragment snapshot replaces stale provisional text before live fragments append", async () => {
-  const turnId = "00000000-0000-4000-8000-000000000002";
+test("legacy fragments are ignored during replay and live delivery, and the committed reply appears once", async () => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, {
-    ...messageSnapshot([user]),
-    provisional: [{ turnId, segment: 3, text: "The quick" }],
-  });
-  const restoreNative = installNativeFixture({
-    protocol, baseUrl: "https://daemon.example",
-  });
-  const sse = (event: string, text: string) => `event: ${event}\ndata: ${JSON.stringify({ turnId, segment: 3, text })}\n\n`;
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([user]), provisional: conversationSnapshot.provisional });
+  const { turnId, segment } = conversationSnapshot.provisional[0]!;
+  const legacy = { turnId, segment };
+  const sse = (event: string, data: unknown, id?: string) =>
+    `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const item = sse("item", { kind: "message", position: "2", settled: true, message: reply }, "23");
+  const restoreNative = installNativeFixture({ protocol, baseUrl: "https://daemon.example" });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
-    sse("fragment_snapshot", "The quick fox") + sse("fragment", " jumps"),
+    sse("fragment_snapshot", { ...legacy, text: "Partial" }) + sse("caught_up", null) +
+    sse("fragment", { ...legacy, text: " text" }) + sse("fragment_discarded", legacy) +
+    sse("committed", { ...reply, ...legacy }, "22") + item + item +
+    sse("fragment", { ...legacy, text: "Late text" }) + sse("settled", { turnId }, "24"),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
-    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => applyConversationFrame(feed, frame), daemonScope);
-    expect([...feed.provisional.values()]).toEqual([{ turnId, segment: 3, text: "The quick fox jumps" }]);
+    const delivered: [event: string, cursor: string, replies: number][] = [];
+    await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, frame => {
+      applyConversationFrame(feed, frame);
+      const markup = conversationMarkup(feed);
+      expect(markup).not.toContain("Draft reply");
+      expect(markup).not.toContain("Partial");
+      expect(markup).not.toContain("Late text");
+      delivered.push([frame.event, feed.cursor, markup.split(reply.text).length - 1]);
+    }, daemonScope);
+    expect(delivered).toEqual([
+      ["caught_up", "21", 0], ["committed", "22", 0], ["item", "23", 1], ["settled", "24", 1],
+    ]);
   } finally {
     fetcher.mockRestore();
     restoreNative();
@@ -1222,65 +1559,18 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
   }
 });
 
-test.each(["committed", "error", "settled"])("%s clears only its Turn and drops late fragments", async event => {
-  const turnId = "00000000-0000-4000-8000-000000000002";
-  const otherId = "00000000-0000-4000-8000-000000000003";
-  await withConversationSession(async open => {
-    const { session, receive } = await open({
-      ...messageSnapshot([user]),
-      provisional: [{ turnId, segment: 0, text: "First partial reply" }],
-    });
-    expect([...session().provisional.values()]).toEqual(["First partial reply"]);
-
-    await receive({ event: "fragment", data: { turnId, segment: 0, text: " continues" } });
-    await receive({ event: "fragment", data: { turnId: otherId, segment: 0, text: "Second partial reply" } });
-    expect([...session().provisional.values()]).toEqual(["First partial reply continues", "Second partial reply"]);
-
-    if (event === "committed") {
-      await receive({ id: "22", event, data: { ...reply, turnId } });
-      expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      await receive(messageFrame("23", "2", reply));
-      expect(session().timeline).toContainEqual({ kind: "message", message: reply });
-    } else {
-      const problem = event === "error" ? { code: "turn_stream_truncated", message: "Reply failed" } : undefined;
-      const data = { turnId, ...problem };
-      await receive({ id: "22", event, data });
-      expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-      if (problem) expect(session().turnError?.problem).toMatchObject(problem);
-      else expect(session().turnError).toBeUndefined();
-    }
-    await receive({ event: "fragment_snapshot", data: { turnId, segment: 0, text: "Late snapshot" } });
-    await receive({ event: "fragment", data: { turnId, segment: 1, text: "Late text" } });
-    expect([...session().provisional.values()]).toEqual(["Second partial reply"]);
-  });
-});
-
-test("an interim commit closes its segment while a later segment and another Turn keep streaming", () => {
+test("only a foreground commit clears an unsaved Turn notice", () => {
   const feed = createConversationFeed();
-  const turnId = "active";
-  const provisionalText = () => [...feed.provisional.values()].map(reply => reply.text);
-  reconcileConversationSnapshot(feed, {
-    ...messageSnapshot([user]),
-    provisional: [{ turnId, segment: 0, text: "Checking the draft" }],
-  });
-  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: "Found" } });
-  applyConversationFrame(feed, { event: "fragment", data: { turnId: "other", segment: 0, text: "Other reply" } });
-  applyConversationFrame(feed, { id: "22", event: "committed", data: { turnId, segment: 0, interim: true } });
-  expect(feed.settledTurns.has(turnId)).toBe(false);
-  expect(provisionalText()).toEqual(["Found", "Other reply"]);
-  applyConversationFrame(feed, messageFrame("23", "2", { ...reply, text: "Checking the draft" }));
-  expect(selectOrderedMessages(feed).map(message => message.text)).toEqual([user.text, "Checking the draft"]);
-
-  const discarded = { turnId, segment: 1 };
-  applyConversationFrame(feed, { event: "fragment_discarded", data: discarded });
-  expect(applyConversationFrame(feed, { event: "fragment_snapshot", data: { ...discarded, text: "Stale status" } })).toBe(false);
-  expect(applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 0, text: "Late text" } })).toBe(false);
-  applyConversationFrame(feed, { event: "fragment", data: { turnId, segment: 2, text: " a typo" } });
-  expect(provisionalText()).toEqual(["Found a typo", "Other reply"]);
-
-  applyConversationFrame(feed, { id: "24", event: "settled", data: { turnId } });
-  expect(feed.settledTurns.has(turnId)).toBe(true);
-  expect(provisionalText()).toEqual(["Other reply"]);
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  applyConversationFrame(feed, { event: "error", data: { code: "turn_result_unsaved", message: "Diagnostic" } });
+  applyConversationFrame(feed, { id: "22", event: "committed", data: { turnId: "other", background: true } });
+  expect(feed.cursor).toBe("22");
+  expect(conversationMarkup(feed)).toContain(enProblems.turn_result_unsaved);
+  applyConversationFrame(feed, { id: "23", event: "settled", data: { turnId: "other" } });
+  expect(feed.cursor).toBe("23");
+  expect(conversationMarkup(feed)).toContain(enProblems.turn_result_unsaved);
+  applyConversationFrame(feed, { id: "24", event: "committed", data: { turnId: "current" } });
+  expect(conversationMarkup(feed)).not.toContain(enProblems.turn_result_unsaved);
 });
 
 const day = 24 * 60 * 60 * 1000;
@@ -1600,6 +1890,7 @@ test("an older Timeline page uses the oldest loaded position and promotes pendin
 
 test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name: "staged surface" },
   { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "per-item list drafts" },
+  { ...botCardVectors.find(vector => vector.name === "templated item action")!, name: "reordered metrics" },
   { ...botCardVectors.find(vector => vector.name === "independent actions")!, name: "withdrawn actions" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "local draft recovery" },
   { ...botCardVectors.find(vector => vector.name === "independent forms")!, name: "draft invalidation" },
@@ -1616,7 +1907,13 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
   const container = element as unknown as HTMLElement;
   const environment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const originalWindow = environment.window;
+  let resizeCard: ((height: number) => void) | undefined;
   const browserGlobals = {
+    ...(vector.name === "withdrawn actions" && { ResizeObserver: class {
+      constructor(private readonly notify: (entries: { contentRect: { height: number } }[]) => void) {}
+      observe() { resizeCard = height => this.notify([{ contentRect: { height } }]); }
+      disconnect() { resizeCard = undefined; }
+    } }),
     customElements: browser.customElements,
     MutationObserver: browser.MutationObserver,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
@@ -1683,6 +1980,18 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         { version: "1.0", updateDataModel: { surfaceId, path: "/", value: dataModel } },
       ],
     };
+    if (vector.name === "bounded storage report") {
+      const components = displayCard.messages[1]!.updateComponents!.components;
+      components[0]!.children = ["limit", "count", "status", "trend", "quota", "backup"];
+      components.push({ id: "count", component: "Metric", label: "Count", value: 2, "@catalogId": extension.catalogId });
+    }
+    if (vector.name === "reordered metrics") {
+      const components = displayCard.messages[1]!.updateComponents!.components;
+      components.find(component => component.id === "email")!.children = ["subject", "note", "archive", "score"];
+      components.push({ id: "score", component: "Metric", label: "Score", value: { "@path": "score" }, "@catalogId": extension.catalogId });
+      const data = displayCard.messages[2]!.updateDataModel!.value as Record<string, object[]>;
+      data["mail/items"] = data["mail/items"]!.map((row, index) => ({ ...row, score: index + 1 }));
+    }
     if (vector.name === "per-item list drafts") {
       displayCard.responses = displayCard.responses!.map(rule => rule.componentId === "archive"
         ? { ...rule, lifetime: "single_use_per_item", blocking: false }
@@ -1705,7 +2014,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     let receipt = Promise.withResolvers<AgentMessage>();
     const submitted: CardResponseRequest[] = [];
     const render = async (scope = daemonScope, botId = bot.id, language = "en") => {
-      await act(async () => root.render(inLanguage(createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
+      const children = createElement(Fragment, null, selectConversationTimeline(feed).map(part => {
         if (part.kind !== "message") return null;
         return createElement(ConversationMessage, { key: part.message.id, message: part.message },
           part.cards?.map(({ card, messageId, outcome, decisions }) => card.kind !== "question" && createElement(BotCard, {
@@ -1713,7 +2022,9 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
             ...(vector.name === "response buttons" && { reportError: (id: string) => agentDaemon.reportCardError(bot.id, id, daemonScope) }),
             respond: (input, onAccepted) => submitCardResponse(feed, input, request => { submitted.push(request); return receipt.promise; }, onAccepted),
           })));
-      })), language)));
+      }));
+      const content = ["bounded storage report", "build table"].includes(vector.name) ? createElement(MotionProvider, { children }) : children;
+      await act(async () => root.render(inLanguage(content, language)));
       return container.querySelector(`[aria-label="${summary}"]`);
     };
     const before = await render();
@@ -1749,6 +2060,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       ["chart only", checkChart],
       ["bounded storage report", checkStorageReport],
       ["per-item list drafts", checkItemDrafts],
+      ["reordered metrics", checkReorderedMetrics],
       ["empty templated list", checkEmptyList],
       ["local list functions", checkListFunctions],
       ["batch form", checkBatchForm],
@@ -1899,6 +2211,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const revised = structuredClone(displayCard);
       const components = revised.messages[1]!.updateComponents!.components;
       const items = components.find(component => component.id === "items")!;
+      (components[0]!.children as string[]).push("preview");
+      components.push({ id: "preview", component: "Metric", label: "Preview", value: { "@path": "/form/note" }, "@catalogId": extension.catalogId });
       const options = items.options as { label: unknown }[];
       options[0]!.label = { "@call": "formatString", args: { value: "Washers for ${/destination}" } };
       components.find(component => component.id === "note")!.label = { "@path": "/title" };
@@ -1918,7 +2232,14 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         note().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
         washers().click();
       });
+      expect(container.querySelector("dd")?.textContent).toBe("Local edit");
+      expect(container.querySelector("[data-card-highlight]")).toBeNull();
+      note().focus();
+      note().setSelectionRange(2, 4);
       await refresh("Atlas", "Note");
+      expect(container.querySelector("[data-card-highlight]")).toBeNull();
+      expect(container.ownerDocument.activeElement === note()).toBe(true);
+      expect(note().selectionStart).toBe(2);
       expect(warnings()).toHaveLength(0);
       await refresh("Orion", "Note");
       expect(container.textContent).toContain("Washers for Orion");
@@ -1926,6 +2247,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(washers().getAttribute("aria-checked")).toBe("false");
       await refresh("Orion", "Delivery note");
       expect(warnings()).toHaveLength(2);
+      expect(container.ownerDocument.activeElement === note()).toBe(true);
       expect(note().value).toBe("Local edit");
       expect(submitted).toHaveLength(0);
     }
@@ -2260,11 +2582,15 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       reconcileConversationSnapshot(feed, messageSnapshot([message]));
       await render();
       expect(button("Try again")).toBeDefined();
+      resizeCard!(180);
+      expect(container.querySelector('[style*="height: 180px"]')).toBeNull();
       const withdrawn: AgentMessage = { ...message, cards: [{ kind: "withdrawn", id: surfaceId, revision: 2,
         reason: "Release canceled.", messages: [{ version: "1.0", deleteSurface: { surfaceId } }] }] };
       applyConversationFrame(feed, messageFrame("22", "1", withdrawn));
       await render();
       expect(container.textContent).toContain("Release canceled.");
+      resizeCard!(72);
+      expect(container.querySelector('[style*="height: 180px"]')?.textContent).toContain("Release canceled.");
       expect(container.querySelector("button")).toBeNull();
       expect(feed.cardSubmissions.size).toBe(0);
       expect(feed.cardResponseFeedback.size).toBe(0);
@@ -2378,12 +2704,41 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(chart?.textContent).toContain("WedMissing");
       expect(chart?.textContent).toContain("Thu8 min");
       const original = chart?.textContent;
+      const readout = () => container.querySelector("figure [data-chart-readout]");
+      const pointAt = async (clientX: number, type = "pointermove") => {
+        const plot = container.querySelector("figure svg")!;
+        plot.getBoundingClientRect = () => new window.DOMRect(70, 20, 300, 80);
+        await act(async () => { plot.dispatchEvent(new window.PointerEvent(type, { bubbles: true, clientX, clientY: 60 })); });
+      };
+      // Wed is missing, exactly halfway between Tue and Thu.
+      await pointAt(270);
+      expect(readout()?.textContent).toContain("Tue");
+      expect(readout()?.textContent).toContain("12 min");
+      expect(readout()?.getAttribute("aria-hidden")).toBe("true");
+      expect(chart?.querySelector("svg [stroke-dasharray] line")?.getAttribute("x1")).toMatch(/^33\.33/);
+      await pointAt(271);
+      expect(readout()?.textContent).toContain("Thu");
+      await pointAt(271, "pointerout");
+      expect(readout()).toBeNull();
+      await pointAt(70);
+      expect(readout()?.textContent).toContain("0 min");
       const revised = structuredClone(displayCard);
+      revised.revision = 2;
       revised.messages.push({ version: "1.0", updateDataModel: { surfaceId, path: "/times/2/value", value: 4 } });
       reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
       expect((await render())?.textContent).toContain("Wed4 min");
+      expect(readout()).toBeNull();
+      // Filling the gap crossfades the two runs from the actual A2UI surfaces.
+      expect(container.querySelectorAll("figure svg circle")).toHaveLength(7);
       reconcileConversationSnapshot(feed, messageSnapshot([structuredClone(message)]));
       expect((await render())?.querySelector("figure")?.textContent).toBe(original);
+      await pointAt(170);
+      expect(readout()?.textContent).toContain("Tue");
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [{ kind: "withdrawn", id: surfaceId,
+        revision: 3, reason: "Superseded", messages: [{ version: "1.0", deleteSurface: { surfaceId } }] }] }]));
+      await render();
+      expect(readout()).toBeNull();
+      expect(container.textContent).toContain("Superseded");
       expect(submitted).toHaveLength(0);
       return;
     }
@@ -2401,8 +2756,72 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(bar?.getAttribute("aria-valuemin")).toBe("10");
       expect(bar?.getAttribute("aria-valuemax")).toBe("110");
       expect(bar?.getAttribute("aria-valuetext")).toContain("35 GB");
+      const highlights = () => container.querySelectorAll("[data-card-highlight]");
+      const count = () => container.querySelectorAll("dd")[1]!;
+      expect(highlights()).toHaveLength(0);
+      expect(count().textContent).toBe("2");
+      const revise = async (revision: number, value: number, max = 110) => {
+        const revised = structuredClone(displayCard);
+        revised.revision = revision;
+        const components = revised.messages[1]!.updateComponents!.components;
+        Object.assign(components.find(item => item.id === "count")!, { value });
+        Object.assign(components.find(item => item.id === "quota")!, { max });
+        Object.assign(components.find(item => item.id === "limit")!, { value: "12 GB" });
+        revised.messages[2]!.updateDataModel!.value = { ...dataModel, used: value, backup: 10 };
+        reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [revised] }]));
+        await render();
+      };
+      await revise(2, 50);
+      expect(highlights()).toHaveLength(4);
+      expect(count().querySelector('[aria-hidden="true"]')?.textContent).toBe("2");
+      expect(count().querySelector(".sr-only")?.textContent).toBe("50");
+      expect(container.querySelector('dd')?.textContent).toBe("12 GB");
+      expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("50");
+      expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuetext")).toContain("50 GB");
+      expect(container.querySelector('[data-slot="progress-indicator"]')?.getAttribute("style")).toContain("25%");
+      await revise(3, 60, 210);
+      expect(highlights()).toHaveLength(2);
+      expect(container.querySelector('[data-slot="progress-indicator"]')?.getAttribute("style")).toContain("25%");
+      try {
+        await act(async () => setMotion("reduced"));
+        expect(count().textContent).toBe("60");
+        await revise(4, 70, 210);
+        expect(count().textContent).toBe("70");
+        expect(highlights()).toHaveLength(2);
+        await act(async () => setMotion("off"));
+        expect(highlights()).toHaveLength(0);
+        await revise(5, 80, 210);
+        expect(count().textContent).toBe("80");
+        expect(highlights()).toHaveLength(0);
+      } finally {
+        await act(async () => setMotion("full"));
+      }
+      expect(count().textContent).toBe("80");
+      expect(highlights()).toHaveLength(0);
+      await revise(6, 80, 210);
+      expect(highlights()).toHaveLength(0);
       expect(submitted).toHaveLength(0);
       return;
+    }
+    async function checkReorderedMetrics() {
+      const rows = () => [...container.querySelectorAll("ul > li")];
+      expect(rows().map(row => row.querySelector("dd")?.textContent)).toEqual(["1", "2"]);
+      rows()[1]!.querySelector("button")!.focus();
+      const changed = structuredClone(displayCard);
+      changed.revision++;
+      const items = (changed.messages[2]!.updateDataModel!.value as Record<string, object[]>)["mail/items"]!;
+      items.reverse();
+      Object.assign(items[0]!, { score: 7 });
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [changed] }]));
+      await render();
+      expect(container.ownerDocument.activeElement === rows()[0]!.querySelector("button")).toBe(true);
+      expect(rows()[0]!.querySelector('dd [aria-hidden="true"]')?.textContent).toBe("2");
+      expect(rows()[0]!.querySelector("dd .sr-only")?.textContent).toBe("7");
+      expect(rows()[1]!.querySelector("dd")?.textContent).toBe("1");
+      expect(container.querySelectorAll("[data-card-highlight]")).toHaveLength(1);
+      await render(daemonScope, "different-bot");
+      expect(container.querySelectorAll("[data-card-highlight]")).toHaveLength(0);
+      expect(rows()[0]!.querySelector("dd")?.textContent).toBe("7");
     }
     async function checkItemDrafts() {
       const rows = () => [...container.querySelectorAll("ul > li")];
@@ -2808,6 +3227,10 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await act(async () => receipt.reject(new DaemonError(400, { code: "card_item_unavailable" })));
       await render();
       expect(container.textContent).toContain("This item is no longer available");
+      expect(container.textContent).toContain("No matching rows");
+      expect(before!.querySelector("tbody button")).toBeNull();
+      expect(before!.querySelector("[inert] button")).toBeNull();
+      await search("");
       expect(container.textContent).toContain("Gamma");
       expect(submitted).toHaveLength(3);
       // On reconnect, an earlier chat message cannot skip a newly added request.
@@ -2861,6 +3284,8 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(container.ownerDocument.activeElement).toBe(sort);
       expect(headers[1]!.getAttribute("aria-sort")).toBe("ascending");
       expect(names()).toEqual(["Gamma", "Beta"]);
+      expect(before!.querySelector<HTMLElement>("tbody tr")?.style.opacity).toBe("0");
+      expect(before!.querySelector('[inert][aria-hidden="true"]')?.textContent).toContain("Alpha");
       await act(async () => sort.click());
       expect(headers[1]!.getAttribute("aria-sort")).toBe("descending");
       expect(names()).toEqual(["Alpha", "Beta"]);
@@ -2883,7 +3308,25 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       });
       await search("fAiLed");
       expect(names()).toEqual(["Beta", "Gamma"]);
-      await search("12.5%");
+      // The DOM fixture has no layout engine. Give Gamma its second-row offset,
+      // then sort it to the top without remounting the row.
+      const gamma = before!.querySelectorAll<HTMLElement>("tbody tr")[1]!;
+      Object.defineProperty(gamma, "offsetTop", { get: () => gamma.previousElementSibling ? 36 : 0 });
+      await search("failed ");
+      await act(async () => sort.click());
+      expect(gamma.style.transform).toBe("translateY(36px)");
+      try {
+        await act(async () => setMotion("reduced"));
+        expect(gamma.style.transform).toBe("");
+        await act(async () => sort.click());
+        expect(gamma.style.transform).toBe("");
+        await act(async () => setMotion("off"));
+        await search("12.5%");
+        expect(before!.querySelector("[inert]")).toBeNull();
+      } finally {
+        await act(async () => setMotion("full"));
+      }
+      expect(before!.querySelector<HTMLElement>("tbody tr")?.style.opacity).toBe("");
       expect(names()).toEqual(["Alpha"]);
       await search("missing");
       expect(before!.textContent).toContain("No matching rows");
@@ -2898,10 +3341,33 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(filter.value).toBe("");
       expect(headers[1]!.hasAttribute("aria-sort")).toBe(false);
       expect(names()).toEqual(["Alpha", "Beta"]);
+      await act(async () => sort.click());
+      await search("a");
       await act(async () => button("Next page").click());
+      filter.focus();
+      filter.setSelectionRange(0, 1);
       expect(displayCard).toEqual(committed);
+      const reordered = structuredClone(displayCard);
+      reordered.revision++;
+      const columns = reordered.messages[1]!.updateComponents!.components[0]!.columns as unknown[];
+      columns.reverse();
+      reordered.messages.push({ version: "1.0", updateDataModel: { surfaceId, path: "/builds", value: [
+        { id: "d", name: "Delta", status: "Ready" }, { id: "a", name: "Alpha", checks: 1001, rate: 0.125, date: "2026-12-01", status: "Ready" },
+        { id: "c", name: "Gamma", checks: 2 }, { id: "b", name: "Beta", checks: 10 },
+      ] } });
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [reordered] }]));
+      const revised = (await render())!;
+      const searchBox = revised.querySelector<HTMLInputElement>('input[type="search"]')!;
+      expect(searchBox.value).toBe("a");
+      expect(container.ownerDocument.activeElement).toBe(searchBox);
+      expect(searchBox.selectionStart).toBe(0);
+      expect(revised.querySelector('[aria-sort="ascending"]')?.textContent).toBe("Checks");
+      expect(revised.textContent).toContain("Page 2 of 2");
+      expect([...revised.querySelectorAll("tbody tr td:last-child")].map(cell => cell.textContent)).toEqual(["Alpha", "Delta"]);
+      expect(revised.querySelectorAll("[data-card-highlight]")).toHaveLength(1);
+      expect(revised.querySelector("[data-card-highlight]")?.closest("td")?.textContent).toBe("1,001");
       const refreshed = structuredClone(displayCard);
-      refreshed.revision++;
+      refreshed.revision = 3;
       refreshed.messages.push({ version: "1.0", updateDataModel: {
         surfaceId, path: "/builds", value: [{ id: "b", name: "Beta", checks: 0, rate: 0 }],
       } });
@@ -2929,6 +3395,12 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await act(async () => image.dispatchEvent(new browser.Event("error") as unknown as Event));
       expect(before?.querySelector('[role="status"]')?.textContent).toBe("Content unavailable");
       expect(before?.querySelector("img")).toBeNull();
+      chart!.focus();
+      reconcileConversationSnapshot(feed, messageSnapshot([{ ...message, cards: [{ ...displayCard, revision: 2 }] }]));
+      await render();
+      const selected = before!.querySelector('[role="tab"][aria-selected="true"]');
+      expect(selected?.textContent).toBe("Chart");
+      expect(container.ownerDocument.activeElement === selected).toBe(true);
       return;
     }
     async function checkRefusedImage() {

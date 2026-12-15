@@ -234,7 +234,7 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
     call.tools(&[(
         "now-configured",
         "web_search",
-        json!({"query":"eclipse maps"}),
+        json!({"query":"eclipse maps", "purpose":"Checking eclipse visibility"}),
     )])
     .await;
     let proposal = review(

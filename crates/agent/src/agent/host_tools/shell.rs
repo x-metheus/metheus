@@ -10,6 +10,7 @@ use rig_harness::prelude::{CallPlace, PerCallTool};
 use serde_json::Value;
 
 use super::credentials::{Args, DESCRIPTION};
+use crate::agent::activity_status::WithPurpose;
 use crate::agent::host_approval::{authorize_shell, failed_settlement};
 use crate::agent::tool_errors::dispatch_error;
 use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell, shell};
@@ -39,7 +40,7 @@ impl PerCallTool for Shell {
 
 impl Tool for Shell {
     const NAME: &'static str = SHELL;
-    type Args = execution::Args<Args>;
+    type Args = WithPurpose<execution::Args<Args>>;
     type Output = ToolOutput;
     type Error = ToolExecutionError;
 
@@ -58,7 +59,7 @@ impl Tool for Shell {
     }
 
     fn parameters(&self) -> Value {
-        parameters(args_schema::<Args>())
+        parameters(args_schema::<WithPurpose<Args>>())
     }
 
     fn annotations(&self) -> ToolAnnotations {
@@ -70,6 +71,7 @@ impl Tool for Shell {
         context: &mut ToolContext,
         args: Self::Args,
     ) -> Result<ToolOutput, ToolExecutionError> {
+        let args = args.operation;
         let Args {
             command,
             cwd,

@@ -13,7 +13,7 @@ use metheus_daemon_core::runtime_port::test_support::NoPlanning;
 use metheus_daemon_core::store::{MessageInput, Store, scheduled_tasks::Arguments};
 
 #[tokio::test]
-async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
+async fn an_answerless_detached_turn_settles_without_a_failure_notification() {
     let database = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(database.path()).unwrap();
     let bot = store.create_bot("Silent Bot".into()).await.unwrap().id;
@@ -46,12 +46,7 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
         ))
         .id();
     let turn = world.spawn(TurnOf(root)).id();
-    let turn_id = {
-        let mut reply = world.get_mut::<ReplyTurn>(turn).unwrap();
-        reply.streamed = true;
-        reply.id
-    };
-    // A detached Turn has no Conversation work rows, even before it streams a fragment.
+    // A detached Turn has no Conversation work rows.
     assert!(matches!(
         store
             .update_settings(provider("gpt-4.1-mini"), Default::default())
@@ -59,15 +54,6 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
             .unwrap(),
         metheus_daemon_core::settings::Update::ConfirmationRequired
     ));
-    store.publish_fragment(
-        bot,
-        ReplyFragment {
-            turn_id,
-            segment: 0,
-            text: "Partial reply".into(),
-        },
-        &[],
-    );
     world.entity_mut(turn).insert(Settled);
     finish_turns(world);
     assert!(matches!(
@@ -96,12 +82,7 @@ async fn an_answerless_streamed_turn_settles_without_a_failure_notification() {
 
     let events = store.events_after(bot, 0).await.unwrap();
     assert!(store.live_events_after(0).await.unwrap().is_empty());
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].name, "settled");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&events[0].data).unwrap(),
-        json!({"turnId": turn_id})
-    );
+    assert!(events.is_empty());
     let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
     assert_eq!(
         serde_json::to_value(snapshot).unwrap()["provisional"],
@@ -175,54 +156,52 @@ async fn settlement_holds_the_execution_lease_until_the_writer_persists_it() {
     ));
 }
 
-#[tokio::test]
-async fn a_steered_post_subscriber_joins_at_the_next_model_step() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let store = Store::open(file.path()).unwrap();
-    let bot = store.create_bot("Steered Bot".into()).await.unwrap().id;
+#[test]
+fn interim_text_ignores_only_same_step_top_level_purpose_echoes() {
+    use rig_core::message::AssistantContent;
+    let text = "Checking reports";
+    let project = |name: &str, args: serde_json::Value| {
+        let function = ToolFunction::new(ToolName::new(name).unwrap(), args);
+        interim_text(&AssistantMessage::new(vec![
+            AssistantContent::text(format!("  {text}  ")),
+            AssistantContent::ToolCall(ToolCall::new(CallId::from_wire("a"), function)),
+        ]))
+    };
+    assert_eq!(
+        project("mcp_call", json!({"purpose":" Checking reports\n"})),
+        None
+    );
+    for (name, args) in [
+        ("mcp_call", json!({"arguments":{"purpose":text}})),
+        ("message", json!({"purpose":text})),
+        ("read", json!({"purpose":text})),
+        ("web_search", json!({"purpose":" "})),
+        ("web_fetch", json!({"purpose":"Different purpose"})),
+    ] {
+        assert_eq!(project(name, args).as_deref(), Some(text), "{name}");
+    }
+}
+
+#[test]
+fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),
-        streamed: false,
         started_reports: 0,
         model: None,
         last_interim: None,
     };
-    let (first_tx, mut first) = mpsc::channel(4);
+    let (first_tx, _first) = mpsc::channel(4);
     let mut delivery = TurnDelivery {
         streams: vec![ReplySink::new(first_tx)],
         ..Default::default()
     };
     turn.begin_model_step(EffectId::from_raw(1), delivery.streams.len());
     let original_step = turn.model.unwrap();
-    let (steered_tx, mut steered) = mpsc::channel(4);
+    let (steered_tx, _steered) = mpsc::channel(4);
     delivery.streams.push(ReplySink::new(steered_tx));
-    let publish = |step: ModelStep| {
-        store.publish_fragment(
-            bot,
-            ReplyFragment {
-                turn_id: step.position.turn_id,
-                segment: step.position.segment,
-                text: "Partial".into(),
-            },
-            delivery.admitted_streams(step),
-        );
-    };
-    publish(original_step);
-    assert!(first.try_recv().is_ok());
-    assert!(matches!(
-        steered.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
-
+    assert_eq!(delivery.admitted_streams(original_step).len(), 1);
     turn.begin_model_step(EffectId::from_raw(2), delivery.streams.len());
-    let next_step = turn.model.unwrap();
-    assert_eq!(
-        next_step.position.segment,
-        original_step.position.segment + 1
-    );
-    publish(next_step);
-    assert!(first.try_recv().is_ok());
-    assert!(steered.try_recv().is_ok());
+    assert_eq!(delivery.admitted_streams(turn.model.unwrap()).len(), 2);
 }
 
 #[tokio::test]

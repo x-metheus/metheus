@@ -14,6 +14,8 @@ function failed(work: AgentWork) {
 export class ConversationActivity {
   private readonly pending = new Set<number>();
   private caughtUp = false;
+  // Only the first placements awaiting this stream's next React commit.
+  readonly arrivals = new Set<string | number>();
   private eligible = false;
   private supersededError: ConversationFeed["error"];
   private failed: boolean;
@@ -27,6 +29,10 @@ export class ConversationActivity {
       if (!latest || item.messageId > latest.messageId) latest = item;
     }
     this.failed = !!latest && failed(latest);
+  }
+
+  recordArrival(id: string | number) {
+    if (this.caughtUp) this.arrivals.add(id);
   }
 
   observe(frame: ConversationFrame): string | undefined {
@@ -77,7 +83,7 @@ export class ConversationActivity {
   }
 
   pose(attention: boolean, providerMissing = false): AvatarState {
-    const { work, provisional, error } = this.feed;
+    const { work, error } = this.feed;
     let running = false, waiting = false, queued = false, missing = false, unknown = false;
     for (const item of work.values()) {
       switch (item.status) {
@@ -93,8 +99,14 @@ export class ConversationActivity {
     }
     if (unknown && !running && !waiting && !queued && !missing) return "unknown";
     if (attention) return "attention";
-    if ([...provisional.values()].some(reply => reply.text.trim())) return "replying";
-    if (running) return "working";
+    if (running) {
+      const kind = this.feed.activityStatus?.kind;
+      switch (kind) {
+        case "thinking": case "searching": case "reading": case "writing": return kind;
+        case "running_command": case "using_computer": return "executing";
+        default: return "working";
+      }
+    }
     if (waiting) return "waiting";
     if (queued) return "queued";
     if (missing || this.failed || (error && error !== this.supersededError)) return "blocked";

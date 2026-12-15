@@ -4,13 +4,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use futures::stream;
 use reqwest::Client;
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -203,6 +201,7 @@ async fn route(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    assert_ne!(body["stream"], true);
     if let Some([system, brief, continuation @ ..]) = body["messages"].as_array().map(Vec::as_slice)
     {
         let subagent = text_parts(system).any(|text| text.contains("<subagent_role>"));
@@ -237,7 +236,7 @@ async fn route(
         }
     }
 
-    // Forward real model SSE unchanged. Sanitize errors before returning to the daemon.
+    // Forward the complete model response and sanitize upstream errors.
     match gateway
         .client
         .post(&gateway.endpoint)
@@ -246,18 +245,10 @@ async fn route(
         .send()
         .await
     {
-        Ok(response) if response.status().is_success() => (
-            [("content-type", "text/event-stream")],
-            Body::from_stream(stream::unfold(Some(response), |state| async move {
-                let mut response = state?;
-                match response.chunk().await {
-                    Ok(Some(chunk)) => Some((Ok(chunk), Some(response))),
-                    Ok(None) => None,
-                    Err(_) => Some((Err(std::io::Error::other("model stream failed")), None)),
-                }
-            })),
-        )
-            .into_response(),
+        Ok(response) if response.status().is_success() => match response.json::<Value>().await {
+            Ok(body) => Json(body).into_response(),
+            Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+        },
         Ok(response) => {
             eprintln!("live model returned HTTP {}", response.status().as_u16());
             StatusCode::BAD_GATEWAY.into_response()
@@ -277,19 +268,7 @@ async fn next_lookup(provider: &mut Provider) -> ProviderCall {
 }
 
 async fn committed(stream: &mut ReplyStream) {
-    loop {
-        match stream
-            .next()
-            .await
-            .expect("Turn produced a terminal event")
-            .0
-            .as_str()
-        {
-            "committed" => return,
-            "fragment" => (),
-            event => panic!("unexpected live Turn event {event}"),
-        }
-    }
+    stream.expect("committed").await;
 }
 
 #[tokio::test]

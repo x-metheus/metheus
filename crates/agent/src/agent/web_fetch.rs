@@ -50,7 +50,7 @@ pub(super) fn register(app: &mut App) {
 }
 
 fn called(
-    called: On<ToolCalled<FetchArgs>>,
+    called: On<ToolCalled<super::activity_status::WithPurpose<FetchArgs>>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
     scopes: ExecutionScopes,
@@ -72,7 +72,7 @@ fn called(
         bot,
         source: scopes.approval_source(called.call, called.agent, bot, source),
     };
-    let url = called.args.url.clone();
+    let url = called.args.operation.url.clone();
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,

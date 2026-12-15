@@ -91,10 +91,11 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
             }})
         })
         .collect();
-    call.chunk(json!({"role": "assistant", "tool_calls": calls}), None)
-        .await;
-    call.chunk(json!({}), Some("tool_calls")).await;
-    call.frame("[DONE]").await;
+    call.chat(
+        json!({"role": "assistant", "tool_calls": calls}),
+        "tool_calls",
+    )
+    .await;
     let continuation = provider.next().await;
     let messages = continuation.body["messages"]
         .as_array()

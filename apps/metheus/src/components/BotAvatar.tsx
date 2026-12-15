@@ -2,7 +2,7 @@ import { Avatar, DefinitionError, resolveIdentity, type AvatarFrame, type Avatar
 import { catalog } from "@metheus/brand-avatars/catalog";
 import { memo, useMemo } from "react";
 import type { AgentBot } from "../lib/agentDaemon.ts";
-import { useAppUi } from "../lib/appUiStore.ts";
+import { useMotionLevel } from "../lib/MotionProvider.tsx";
 
 const defaultStyle = catalog.get("pixelbot")!;
 export const botAvatarInteraction = { trackPointer: true, hover: true, press: true } as const;
@@ -28,7 +28,7 @@ export function botAppearance(botId: string, avatar: AgentBot["avatar"]) {
 }
 
 export function useBotAvatarMotion() {
-  return useAppUi(state => state.animateBotAvatars) ? "full" : "static";
+  return useMotionLevel() === "full" ? "full" : "static";
 }
 
 /** Only a live Conversation frame drives continuous motion. */

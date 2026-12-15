@@ -585,18 +585,6 @@ impl ConversationWriter {
         Ok(id)
     }
 
-    pub fn settle_provisional(&self, bot: Uuid, turn_id: Uuid) {
-        let _ = self.0.send(ConversationCommand::run(move |ctx| {
-            Box::pin(async move {
-                let _ = ctx
-                    .store
-                    .settle_provisional(bot, turn_id)
-                    .await
-                    .map_err(log_storage_error);
-            })
-        }));
-    }
-
     pub fn settled(&self, turn: SettledTurn) {
         let _ = self.0.send(ConversationCommand::Settled(turn));
     }

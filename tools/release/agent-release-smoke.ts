@@ -29,15 +29,12 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
   try {
     assert.equal(new URL(request.url).pathname, "/v1/chat/completions");
     assert.equal(request.headers.get("authorization"), `Bearer ${settings.apiKey}`);
-    const { messages, model } = await request.json();
+    const { messages, model, stream } = await request.json();
+    assert.notEqual(stream, true);
     assert.equal(model, settings.model);
     const user = [...messages].reverse().find(message => message.role === "user");
     const input = JSON.stringify(user.content);
     const last = messages.at(-1);
-    function chunk(delta: object, finish_reason: string | null = null) {
-      return `data: ${JSON.stringify({ id: "release-smoke", object: "chat.completion.chunk", created: 1, model,
-        choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-    }
     let reply = "The swatch is cobalt.";
     let tool: { name: string; arguments: string } | undefined;
     if (JSON.stringify(messages[0].content).includes("Bot approval reviewer")) {
@@ -63,23 +60,11 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
         reply = "The host file contains cobalt.";
       } else tool = { name: "read", arguments: JSON.stringify({ target: "host", path: "sample.txt" }) };
     } else if (input.includes("Read the attachment")) assert.ok(input.includes(readMarker), "provider received the attached text");
-    const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `smoke_${tool.name}`, type: "function", function: tool }] }
+    const message = tool ? { role: "assistant", tool_calls: [{ id: `smoke_${tool.name}`, type: "function", function: tool }] }
       : { role: "assistant", content: reply };
-    const end = chunk({}, tool ? "tool_calls" : "stop") + "data: [DONE]\n\n";
-    const headers = { "content-type": "text/event-stream" };
-    if (input.includes(marker) && !tool) {
-      const bytes = new TextEncoder();
-      const midpoint = Math.floor(reply.length / 2);
-      return new Response(new ReadableStream({
-        async start(stream) {
-          stream.enqueue(bytes.encode(chunk({ role: "assistant", content: reply.slice(0, midpoint) })));
-          await Bun.sleep(300);
-          stream.enqueue(bytes.encode(chunk({ content: reply.slice(midpoint) }) + end));
-          stream.close();
-        },
-      }), { headers });
-    }
-    return new Response(chunk(delta) + end, { headers });
+    if (input.includes(marker) && !tool) await Bun.sleep(300);
+    return Response.json({ id: "release-smoke", object: "chat.completion", created: 1, model,
+      choices: [{ index: 0, message, finish_reason: tool ? "tool_calls" : "stop" }] });
   } catch (error) {
     failures.push(String(error));
     return new Response("fixture rejected request", { status: 500 });
