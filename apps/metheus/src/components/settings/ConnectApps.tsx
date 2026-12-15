@@ -114,9 +114,11 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
             <SelectTrigger id="mcp-category">
               <SelectValue>{category ? mcpCategoryLabel(locale, category) : translate(locale, "mcpStore.allCategories")}</SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="w-max min-w-(--anchor-width) max-w-(--available-width)">
               <SelectGroup>
-                {categoryOptions.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                {categoryOptions.map(({ value, label }) => <SelectItem key={value} value={value}>
+                  <span className="wrap-anywhere whitespace-normal">{label}</span>
+                </SelectItem>)}
               </SelectGroup>
             </SelectContent>
           </Select>
