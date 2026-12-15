@@ -1208,7 +1208,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const send = await workspaceEvents();
       await send("caught_up", null);
       await send("conversation_previews", [{
-        bot: notifiedBot.id, role: "assistant", position: "1", status: "approval", text: "Daily report",
+        bot: notifiedBot.id, role: "assistant", position: "1", status: "approval", text: "Daily **report**",
       }]);
       const area = 'nav [aria-label="Pinned Bots"]';
       const target = 'button[aria-label="Notification Bot"]';
@@ -1222,9 +1222,24 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(pinned.textContent, notifiedBot.name);
       assert.ok(pinned.querySelector('[data-bot-status="approval"]'));
       assert.deepEqual(avatarColors(pinned, 60), colors);
+      async function previewOf(button: typeof pinned) {
+        await act(async () => button.dispatchEvent(new browser.MouseEvent("mouseenter")));
+        return element('[data-slot="tooltip-content"]:not([hidden])');
+      }
+      const preview = await previewOf(pinned);
+      assert.ok(preview.textContent.includes(`${notifiedBot.name} · Approval required`));
+      assert.equal(pinned.hasAttribute("title"), false);
+      assert.deepEqual(avatarColors(preview, 16), colors);
+      assert.equal(preview.querySelector("strong")?.textContent, "report");
+      await send("conversation_previews", [{
+        bot: notifiedBot.id, role: "assistant", position: "2", status: "approval", text: "Updated report",
+      }]);
+      assert.ok(preview.textContent.includes("Updated report"));
+      await act(async () => pinned.dispatchEvent(new browser.MouseEvent("mouseleave")));
+      await until(() => !preview.isConnected, "dismissed pin preview");
       const menu = await botMenu(notifiedBot.name, "ContextMenu");
       const items = [...menu.querySelectorAll('[role="menuitem"]')];
-      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Move to", "Mark as unread", "Delete"]);
+      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Move to", "Mark as read", "Delete"]);
       assert.ok(items.every(item => item.querySelector("svg")));
       await dismissBotMenu(menu);
       await collapseSidebar();
@@ -1232,6 +1247,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.deepEqual(avatarColors(collapsed, 48), colors);
       assert.ok(collapsed.querySelector('[data-bot-status="approval"]'));
       assert.ok(root.querySelector('nav [data-sidebar="separator"]'));
+      assert.ok((await previewOf(collapsed)).textContent.includes("Updated report"));
       await chooseBotAction(notifiedBot.name, "Unpin");
       await until(() => !root.querySelector(area), "no pins left");
       await until(() => document.activeElement === root.querySelector(`nav ${target}`), "focus on the restored row");

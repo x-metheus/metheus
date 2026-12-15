@@ -133,7 +133,7 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
   const togglePin = () => placement.mutate({ id: bot.id, patch: { pin: pinned ? { kind: "unpin" } : { kind: "pin" } } });
   const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: { space: id ? { kind: "space", id } : { kind: "home" } } });
   const tile = pinned && !collapsed;
-  const fallback = useLastMessage(preview || pinned ? undefined : feed);
+  const fallback = useLastMessage(preview ? undefined : feed);
   const text = preview?.text ?? fallback;
   const summary = text?.trim() ? <ConversationPreviewMarkdown text={text} />
     : preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment");
@@ -142,6 +142,13 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
   const description = status === "working" ? translate(locale, "conversation.activityStatus.working")
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
+  const previewCard = pinned && summary ? <>
+    <span className="flex items-center gap-1 font-medium">
+      <BotAvatar botId={bot.id} avatar={bot.avatar} size={16} />
+      <span className="truncate">{tooltip}</span>
+    </span>
+    <span className="line-clamp-2 wrap-anywhere text-muted-foreground" dir="auto">{summary}</span>
+  </> : null;
 
   const drag = useDraggable({ id: bot.id, disabled });
 
@@ -155,7 +162,9 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
       tile ? "h-full flex-col gap-1 p-0.5" : "h-16 gap-2 pl-1.5",
     )}
       render={<ContextMenuTrigger render={<button type="button" />} />} isActive={selected} aria-current={selected ? "page" : undefined}
-      aria-label={label} aria-description={description} title={status ? tooltip : undefined} tooltip={tooltip} onClick={onClick}
+      aria-label={label} aria-description={description} title={status && !previewCard ? tooltip : undefined}
+      tooltip={previewCard ? { variant: "preview", sideOffset: 8, className: "w-65", children: previewCard } : tooltip}
+      onClick={onClick}
       onKeyDown={menu.onKeyDown}>
       <span className="relative flex shrink-0">
         <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : tile ? 60 : 52} interactive frame={frame} />
