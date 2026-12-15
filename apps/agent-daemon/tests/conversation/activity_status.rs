@@ -90,8 +90,8 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
     assert!(status_frame(&mut live).await.is_null());
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Check the report.").await);
     let call = provider.next().await;
-    let before = daemon.snapshot(&client, bot).await;
     let thinking = status_frame(&mut live).await;
+    let before = daemon.snapshot(&client, bot).await;
     assert_eq!(
         thinking,
         json!({"turnId":thinking["turnId"],"text":null,"kind":"thinking"})
