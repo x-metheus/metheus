@@ -104,7 +104,7 @@ export async function checkHints(browser: Window, shortcut: Shortcut, macos: boo
   const hints = () => [...document.querySelectorAll("nav [data-bot-id]")].map(button => [
     button.getAttribute("data-bot-id"), button.querySelector("kbd")?.textContent, button.querySelector("[data-bot-status]")?.getAttribute("data-bot-status"),
   ]);
-  const press = () => shortcut(macos ? "MetaLeft" : "ControlLeft", { key: macos ? "Meta" : "Control" });
+  const press = (repeat = false) => shortcut(macos ? "MetaLeft" : "ControlLeft", { key: macos ? "Meta" : "Control", repeat });
   const release = () => shortcut(macos ? "MetaLeft" : "ControlLeft", { key: macos ? "Meta" : "Control", ctrlKey: false, metaKey: false }, "keyup");
   const pause = () => act(async () => Bun.sleep(350));
   await press();
@@ -115,6 +115,7 @@ export async function checkHints(browser: Window, shortcut: Shortcut, macos: boo
   await release();
   await press();
   await pause();
+  await press(true);
   assert.deepEqual(hints(), [["notified", "1", "approval"], ["other", "2", undefined]]);
   await release();
   assert.deepEqual(hints(), [["notified", undefined, "approval"], ["other", undefined, "approval"]]);

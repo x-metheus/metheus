@@ -512,6 +512,7 @@ test("Conversation navigation follows the Display Language", async () => {
       await chooseLanguage(browser, "繁體中文");
       expect(browser.document.querySelector('nav[aria-label="Bot 清單"]') !== null).toBe(true);
       expect(browser.document.querySelector('button[aria-label="新增"]') !== null).toBe(true);
+      expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="設定"]') !== null).toBe(true);
       expect(browser.document.querySelector('[role="separator"][aria-label="側邊欄"]')).not.toBeNull();
 
       const add = await waitForSettingsElement(browser, 'button[aria-label="新增"]') as BrowserButton;

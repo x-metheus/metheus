@@ -15,6 +15,8 @@ function spaceOrder(spaces: Space[]) {
 }
 
 export function stepSpace({ spaces, currentSpace, switchSpace }: SpaceNavigation, direction: -1 | 1) {
+  // React drops the blur of a removed input, which would lose an unsaved Bot name.
+  if (document.activeElement?.matches("nav input")) return;
   const order = spaceOrder(spaces);
   const index = order.indexOf(currentSpace);
   const next = index + direction;

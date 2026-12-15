@@ -25,9 +25,10 @@ type SpaceActions = {
   deleteSpace: (id: string) => Promise<void>;
 };
 
-export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, previews, credentialRequests, settingsButton, ...actions }: SpaceActions & {
+export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, placing, previews, credentialRequests, settingsButton, ...actions }: SpaceActions & {
   spaces: Space[];
   bots: AgentBot[] | undefined;
+  placing: boolean;
   previews: ReadonlyMap<string, BotPreview> | undefined;
   credentialRequests: ReadonlyMap<string, unknown>;
   currentSpace: string | undefined;
@@ -63,7 +64,7 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, 
   return <div ref={row} role="group" aria-label={translate(locale, "conversation.nav.spaces")}
     className={collapsed ? "no-scrollbar flex max-h-[20vh] flex-col items-center overflow-y-auto" : "no-scrollbar flex overflow-x-auto"}>
     {[home, ...spaces].map(({ id, name }, index) => <SpaceDot key={id ?? "home"} id={id} name={name}
-      current={id === currentSpace ? current : undefined} collapsed={collapsed} mark={marks.get(id)} occupied={!bots || occupied.has(id)}
+      current={id === currentSpace ? current : undefined} collapsed={collapsed} mark={marks.get(id)} occupied={!bots || placing || occupied.has(id)}
       switchSpace={() => switchSpace(id)} neighbor={() => neighbor(index)} {...actions} />)}
   </div>;
 }

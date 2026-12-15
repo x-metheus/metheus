@@ -23,7 +23,8 @@ export function NameDialog({ title, label, submitLabel, initialName, save, close
   const { locale } = useDisplayLanguage();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState(initialName);
+  const [originalName] = useState(initialName);
+  const [name, setName] = useState(originalName);
   const write = useMutationGuard();
   const update = useMutation({ networkMode: "always", mutationFn: save });
   const busy = update.isPending;
@@ -37,7 +38,10 @@ export function NameDialog({ title, label, submitLabel, initialName, save, close
       <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
       <form noValidate className="flex flex-col gap-4" onSubmit={event => {
         event.preventDefault();
-        void write.run(() => update.mutateAsync(name.trim(), { onSuccess: close }));
+        const trimmed = name.trim();
+        // An untouched name must not undo a rename received while the dialog was open.
+        if (trimmed && trimmed === originalName) return cancel();
+        void write.run(() => update.mutateAsync(trimmed, { onSuccess: close }));
       }}>
         {error && !field.error && <ProblemDisplay problem={error} />}
         <FieldGroup>

@@ -372,26 +372,23 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    const { target } = notificationTarget;
-    const listed = bots.data?.find(item => item.id === target.bot);
-    if (placementSupported && (!listed || (listed.space && !listed.pinned && !spaces.data?.some(item => item.id === listed.space)))) {
-      void refreshList(daemonQueries.spaces(scope).queryKey);
-    }
+    if (placementSupported) void refreshList(daemonQueries.spaces(scope).queryKey);
     void refreshList(daemonQueries.bots(scope).queryKey);
-    setPendingNotification(target);
-  }, [notificationTarget, bots.data, spaces.data, placementSupported, refreshList, scope]);
+    setPendingNotification(notificationTarget.target);
+  }, [notificationTarget, placementSupported, refreshList, scope]);
 
   useEffect(() => {
     if (!pendingNotification || notificationTarget || !isCurrentConnection(scope)) return;
     const { bot, destination, requestId } = pendingNotification;
-    const listed = bots.data?.find(item => item.id === bot);
-    if (!listed && placementSupported) {
-      if (!bots.isFetching) setPendingNotification(undefined);
-      return;
-    }
-    if (placementSupported && listed && !listed.pinned) {
-      if (!listed.space || spaces.data?.some(item => item.id === listed.space)) switchSpace(baseUrl, listed.space);
-      else if (spaces.isFetching) return;
+    if (placementSupported) {
+      // Another desktop can move or create the Bot just before its notification opens.
+      if (bots.isFetching || spaces.isFetching) return;
+      const listed = bots.data?.find(item => item.id === bot);
+      if (!listed) {
+        setPendingNotification(undefined);
+        return;
+      }
+      if (!listed.pinned && (!listed.space || spaces.data?.some(item => item.id === listed.space))) switchSpace(baseUrl, listed.space);
     }
     if (destination === "scheduled_tasks") {
       select(bot);
@@ -447,7 +444,10 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   async function deleteSpace(id: string) {
     await agentDaemon.deleteSpace(id, scope);
     if (!isCurrentConnection(scope)) return;
-    await Promise.all([refreshList(daemonQueries.spaces(scope).queryKey), refreshList(daemonQueries.bots(scope).queryKey)]);
+    const { queryKey } = daemonQueries.spaces(scope);
+    await Promise.all([refreshList(queryKey), refreshList(daemonQueries.bots(scope).queryKey)]);
+    // A failed refresh must not leave the deleted Space on screen.
+    queryClient.setQueryData(queryKey, current => current?.filter(space => space.id !== id));
   }
 
   async function saveBot(id: string, patch: BotUpdate) {
@@ -506,11 +506,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
       title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
-      returnFocus={action.returnFocus} close={() => setBotAction(undefined, action)} save={async name => {
-        if (name !== action.bot.name && name !== bots.data?.find(bot => bot.id === action.bot.id)?.name) {
-          await saveBot(action.bot.id, { name });
-        }
-      }} /> : action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
+      returnFocus={action.returnFocus} close={() => setBotAction(undefined, action)} save={name => saveBot(action.bot.id, { name })} /> : action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
       setBotAction(undefined, action);
       void bots.refetch();

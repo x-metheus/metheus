@@ -2,7 +2,7 @@ import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
@@ -63,12 +63,17 @@ function BotStatusMark({ status, overlay }: { status: keyof typeof indicators; o
   </span>;
 }
 
-function RenameRow({ bot, save, reload, close }: {
-  bot: AgentBot; save: (patch: BotUpdate) => Promise<void>; reload: () => void; close: () => void;
+function RenameRow({ bot, collapsed, save, reload, close }: {
+  bot: AgentBot; collapsed: boolean; save: (patch: BotUpdate) => Promise<void>; reload: () => void; close: () => void;
 }) {
   const editor = useBotUpdate(save, reload, close);
-  return <SidebarMenuItem className="flex min-h-16 items-start gap-2 py-1.5 pl-1.5">
-    <BotAvatar botId={bot.id} avatar={bot.avatar} size={52} />
+  const row = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    // The rail has no room for an editor. Leaving it saves the name.
+    if (collapsed) row.current?.querySelector("input")?.blur();
+  }, [collapsed]);
+  return <SidebarMenuItem ref={row} className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
+    <span className="flex shrink-0"><BotAvatar botId={bot.id} avatar={bot.avatar} size={52} /></span>
     <InlineBotName bot={bot} editor={editor} id={`sidebar-name-${bot.id}`} />
   </SidebarMenuItem>;
 }
@@ -117,13 +122,13 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
   const tooltip = description ? `${label} · ${description}` : label;
 
   const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing || renaming });
-  if (renaming) return <RenameRow bot={bot} save={save} reload={reload} close={() => setRenaming(false)} />;
+  if (renaming) return <RenameRow bot={bot} collapsed={collapsed} save={save} reload={reload} close={() => setRenaming(false)} />;
 
   const number = hint && <kbd aria-hidden="true" className={cn(
     "grid size-4 shrink-0 place-items-center rounded-sm bg-primary font-sans text-xs font-medium text-primary-foreground",
     (collapsed || tile) && "absolute top-0 right-0 ring-2 ring-sidebar",
   )}>{hint}</kbd>;
-  return <SidebarMenuItem ref={drag.ref} className={drag.isDragging ? "opacity-50" : undefined}><ContextMenu>
+  return <SidebarMenuItem ref={drag.ref} className={drag.isDragSource ? "opacity-50" : undefined}><ContextMenu>
     <SidebarMenuButton ref={button} data-bot-id={bot.id} className={cn(
       "relative data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl",
       tile ? "h-full flex-col gap-1 p-0.5" : "h-16 gap-2 pl-1.5",

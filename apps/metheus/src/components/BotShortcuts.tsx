@@ -40,16 +40,17 @@ export function BotShortcuts({ macos, bots, select, credentialRequests, showHint
       timer = undefined;
       showHints(false);
     };
+    const modifier = macos ? "Meta" : "Control";
     const keydown = (event: KeyboardEvent) => {
+      // Windows repeats a held modifier.
+      if (event.repeat && event.key === modifier) return;
       hide();
       if (event.metaKey !== macos || event.ctrlKey === macos || event.shiftKey || event.defaultPrevented
         || event.isComposing || composing || blocked()) return;
-      if (event.key === (macos ? "Meta" : "Control") && !event.altKey && !event.repeat) {
+      if (event.key === modifier && !event.altKey) {
         timer = setTimeout(() => {
           if (blocked()) return;
           showHints(true);
-          // System shortcuts can swallow keyup without blurring the window.
-          timer = setTimeout(hide, 8000);
         }, 250);
       } else {
         handleKey(event);

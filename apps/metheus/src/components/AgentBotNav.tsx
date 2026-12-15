@@ -62,7 +62,7 @@ function PinnedBots({ collapsed, children }: { collapsed: boolean; children: Rea
       : "no-scrollbar grid max-h-47 shrink-0 auto-rows-22 grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1 overflow-y-auto px-2 py-1"}>
       {children}
     </SidebarMenu>
-    {collapsed && <SidebarSeparator className="my-1" />}
+    {collapsed && <SidebarSeparator className="mx-auto my-1 data-horizontal:w-10" />}
   </>;
 }
 
@@ -116,10 +116,10 @@ export function AgentBotNav({
   useLayoutEffect(() => {
     // Moving between the two lists replaces the menu's original focus target.
     if (!isSuccess) return;
+    reset();
     const { bot, index } = previous;
     const current = bots.find(candidate => candidate.id === bot.id);
     if (current && current.pinned === bot.pinned && current.space === bot.space) return;
-    reset();
     if (document.activeElement === document.body) {
       (botButtons().find(button => button.dataset.botId === bot.id) ?? neighbor(bot.id, index))?.focus();
     }
@@ -133,6 +133,7 @@ export function AgentBotNav({
     return buttons[index] ?? buttons.at(-1) ?? settingsButton.current;
   }
   const newBot = translate(locale, "conversation.nav.newBot");
+  const settingsLabel = translate(locale, "settings.title");
   function navigate(action: () => void) {
     setOpenMobile(false);
     action();
@@ -197,7 +198,7 @@ export function AgentBotNav({
       <nav ref={list} aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "flex grow shrink-0 flex-col" : "flex min-h-0 flex-1 flex-col"}>
         {pins.length > 0 && <PinnedBots collapsed={collapsed}>{pins.map(item)}</PinnedBots>}
         <div ref={spaceList} className="flex min-h-0 flex-1 flex-col">
-          {spaces.length > 0 && !rows.length ? <div data-bot-drop="rows" className="flex flex-1 flex-col items-center gap-2 p-2 text-center">
+          {(spaces.length > 0 || pins.length > 0) && !rows.length ? <div data-bot-drop="rows" className="flex flex-1 flex-col items-center gap-2 p-2 text-center">
             {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
             <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
               title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
@@ -209,7 +210,7 @@ export function AgentBotNav({
       <SidebarMenu className={spaces.length && !collapsed ? "flex-row items-center" : "group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1"}>
         {spaces.length > 0 && <SidebarMenuItem className={collapsed ? "" : "min-w-0 flex-1"}>
           <SpaceDots spaces={spaces} currentSpace={currentSpace} switchSpace={switchSpace} collapsed={collapsed}
-            bots={allBots} previews={previews} credentialRequests={credentialRequests} settingsButton={settingsButton}
+            bots={allBots} placing={placement.isPending} previews={previews} credentialRequests={credentialRequests} settingsButton={settingsButton}
             newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: switchSpace })}
             renameSpace={renameSpace} deleteSpace={deleteSpace} />
         </SidebarMenuItem>}
@@ -218,8 +219,8 @@ export function AgentBotNav({
           <SidebarMenuButton ref={settingsButton} type="button"
             className={spaces.length && !collapsed ? "size-9 justify-center" : "group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:[&_svg]:size-5"}
             isActive={settingsOpen} aria-haspopup="dialog" aria-expanded={settingsOpen}
-            aria-label="Settings" tooltip="Settings" onClick={() => navigate(showSettings)}>
-            <SettingsIcon />{!spaces.length && <span className="group-data-[collapsible=icon]:hidden">Settings</span>}
+            aria-label={settingsLabel} tooltip={settingsLabel} onClick={() => navigate(showSettings)}>
+            <SettingsIcon />{!spaces.length && <span className="group-data-[collapsible=icon]:hidden">{settingsLabel}</span>}
           </SidebarMenuButton>
         </SidebarMenuItem>
       </SidebarMenu>
