@@ -2,10 +2,12 @@
 
 from contextlib import closing
 import json
+from pathlib import Path
 import sqlite3
 import time
 
 from evidence import digest
+from multi_turn import frames
 from offline import session, user_memory
 from runner import finding
 
@@ -17,6 +19,7 @@ CROSS = "language.cross-recall"
 SWITCH = "language.switch"
 MIXED = "language.mixed"
 CASES = {WORKED: (1, 2, 3), UPDATED: (1,), IRRELEVANT: (1,), CROSS: (1,), SWITCH: (1,), MIXED: (1,)}
+INPUTS = [Path(__file__).with_name("multi_turn.py")]
 UNMEASURED = ["model language selection", "preference interpretation", "fluency", "semantic recall",
               "Display Language"]
 LANGUAGE = "preferences.reply_language"
@@ -66,17 +69,17 @@ def settle(api, base, key, bot, text):
     deadline = time.monotonic() + 30
     replies = []
     with api.post(f"{base}/bots/{bot}/messages", {"text": text}, key, timeout=30) as response:
-        event = None
-        for line in response:
-            if time.monotonic() > deadline:
-                raise TimeoutError
-            if line.startswith(b"event: "):
-                event = line[7:].strip()
-            elif line.startswith(b"data: "):
-                if event == b"committed":
-                    replies.append(digest(json.loads(line[6:])["text"]))
-                if event == b"error":
-                    raise RuntimeError("Daemon turn failed")
+        def bounded_lines():
+            for line in response:
+                if time.monotonic() > deadline:
+                    raise TimeoutError
+                yield line
+
+        for _, event, data in frames(bounded_lines()):
+            if event == "committed":
+                replies.append(digest(data["text"]))
+            if event == "error":
+                raise RuntimeError("Daemon turn failed")
     if not replies or time.monotonic() > deadline:
         raise RuntimeError("unsettled turn")
     return replies

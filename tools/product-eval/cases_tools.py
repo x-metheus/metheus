@@ -5,7 +5,7 @@ from pathlib import Path
 
 from controlled_mcp import ToolError, peer
 from evidence import digest
-from offline import session
+from offline import create_bot, session
 from runner import Unavailable, finding
 from workload import memory_fixture
 
@@ -90,8 +90,7 @@ def execute(packet, daemon, record, trial):
         for name in reads:
             steps.append({"id": "call_" + name, "name": "mcp_call",
                           "arguments": {"app": app, "account": "Warehouse A", "tool": name, "arguments": ITEM}})
-        with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
-            bot = json.load(response)["id"]
+        bot = create_bot(packet, api, base, key)
         result = api.send_turn(base, bot, key, packet.bot_input()["text"])
         committed = result["answer"] is not None
         trial["counts"]["committed"] = int(committed)

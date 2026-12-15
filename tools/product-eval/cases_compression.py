@@ -6,11 +6,11 @@ from pathlib import Path
 import threading
 import time
 
-from cases_activation import COMMITS, UNMEASURED as ACTIVATION_GAPS, commit_check, create_bot, projection, scoped, send
+from cases_activation import COMMITS, UNMEASURED as ACTIVATION_GAPS, commit_check, projection, scoped, send
 from evidence import digest
 from memory_observations import (MemoryRequests, committed_history, injected_summaries, measurements,
                                  model_budget, observation_snapshot, staged_reflection, wait_prepared)
-from offline import fixture
+from offline import create_bot, fixture
 from runner import finding
 from workload import LIMITS, memory_fixture
 

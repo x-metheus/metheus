@@ -10,7 +10,7 @@ from confined import require
 from controlled_mcp import ToolError, peer
 from evidence import digest
 from multi_turn import Conversation, turns
-from offline import session
+from offline import create_bot, session
 from runner import finding
 from workload import file_digest, memory_fixture
 
@@ -134,8 +134,7 @@ def execute(packet, daemon, record, trial):
             steps.extend([{"id": "load", "name": "tool_search",
                            "arguments": {"intent": "load", "target": app, "query": "save_label"}},
                           "fail", {"id": "repeat", "name": "mcp_call", "arguments": arguments}])
-        with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
-            bot = json.load(response)["id"]
+        bot = create_bot(packet, api, base, key)
         conversation = Conversation(api, base, key, bot, record, on_approval=approve)
         try:
             turn = conversation.send(packet.bot_input()["text"], on_replay=replayed.set if retry else None,

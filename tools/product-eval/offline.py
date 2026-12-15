@@ -11,6 +11,11 @@ from types import SimpleNamespace
 from workload import LIMITS, memory_fixture
 
 
+def create_bot(packet, api, base, key):
+    with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
+        return json.load(response)["id"]
+
+
 def user_memory(api, messages, *, absent):
     """Return the single assembled section and its facts. Ambiguous evidence stays unknown."""
     system = "\n".join(api.text(m["content"]) for m in messages if m["role"] == "system")

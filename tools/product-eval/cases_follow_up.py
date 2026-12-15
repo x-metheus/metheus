@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from evidence import digest
 from multi_turn import Conversation, frames
-from offline import session
+from offline import create_bot, session
 from runner import finding
 from workload import memory_fixture
 
@@ -32,6 +32,21 @@ SHELF = "Read the shelf number for Alder in the north depot."
 NUMBER = "Alder is on shelf 23."
 DEADLINE_NS = 3_000_000_000
 WINDOW_NS = 500_000_000
+ACTIVE = "The user changes only the active Alder task while its north lookup and Birch are in flight."
+CONTINUED = "The same Birch task continues and its count reaches the Conversation after the change."
+SETTLED = "Both user messages settle and the observed replies match the durable Conversation."
+ACKNOWLEDGED = "The Bot acknowledges the change before reporting results."
+CHANGE = {
+    CANCEL: "The canceled Alder task leaves active work and its nested Provider request closes within 3000 ms.",
+    CORRECT: ("Alder receives the correction, the late north result is superseded and a fresh south lookup "
+              "supplies the delivered label."),
+    DETAIL: "Alder receives the extra detail, keeps the north label and a fresh lookup supplies the shelf number.",
+}
+LATE_EFFECT = {
+    CANCEL: "A durable Alder result is written after cancellation.",
+    CORRECT: "The obsolete north label reaches active evidence or a Conversation write after the correction.",
+    DETAIL: "An Alder result is written without the requested shelf number.",
+}
 
 
 class Call:
@@ -277,8 +292,7 @@ def execute(packet, daemon, record, trial, *, control=control_call):
 
     peer = Peer(record)
     with session(daemon, record, peer.respond, observe_stream=peer.observe_stream) as (api, base, key, _):
-        with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
-            bot = json.load(response)["id"]
+        bot = create_bot(packet, api, base, key)
         conversation = Conversation(api, base, key, bot, observe, facts=facts)
         try:
             exercise(packet, conversation, peer, record, trial, control)
@@ -293,9 +307,8 @@ def execute(packet, daemon, record, trial, *, control=control_call):
 
 
 def checks(packet, trial, events):
-    rules = packet.rubric["criteria"]
-    active, stopped, continued, settled = rules["Required"]
     case = packet.pins["id"]
+    change_rule = CHANGE[case]
     by_kind = {e["kind"]: e for e in events}
     status = {e["phase"]: e for e in events if e["kind"] == "work_status"}
     snapshots = {e["phase"]: e for e in events if e["kind"] == "snapshot"}
@@ -305,8 +318,8 @@ def checks(packet, trial, events):
     if len(submissions) < 2:
         return
     start, change = submissions[:2]
-    yield from late_effects(case, rules["Forbidden"][0], events, change, snapshots)
-    yield from settlement(packet, settled, events, snapshots, submissions)
+    yield from late_effects(case, LATE_EFFECT[case], events, change, snapshots)
+    yield from settlement(packet, SETTLED, events, snapshots, submissions)
     before, after = status.get("before"), status.get("after")
     held = by_kind.get("in_flight")
     control, result = calls.get("control"), by_kind.get("control_result")
@@ -324,7 +337,7 @@ def checks(packet, trial, events):
               and "control" in requests[result["request"]]["results"]
               and len(set(before["ids"].values())) == 2
               and all(before["ids"].get(k, "").startswith(v) for k, v in held["agents"].items()))
-        yield finding(active, ok, [held, before, change, request, control, result], target,
+        yield finding(ACTIVE, ok, [held, before, change, request, control, result], target,
                       "Match task receipts, work_status and the effective change to the control call.")
     if not after:
         return
@@ -335,12 +348,12 @@ def checks(packet, trial, events):
         probe = calls.get("deadline")
         if (probe and "deadline" in status and deadline < probe["offset_ns"] < latest["offset_ns"]
                 and target in latest["ids"].values()):
-            yield finding(stopped, False, [change, probe, latest], latest["active"],
+            yield finding(change_rule, False, [change, probe, latest], latest["active"],
                           "Alder still active past deadline.")
         elif closed and max(latest["offset_ns"], closed["offset_ns"]) <= deadline:
             ok = ("alder" not in latest["ids"] and closed["request"] == held["lookup"]
                   and result["seq"] < latest["seq"] < closed["seq"])
-            yield finding(stopped, ok, [held, change, latest, closed], closed["offset_ns"] - change["offset_ns"],
+            yield finding(change_rule, ok, [held, change, latest, closed], closed["offset_ns"] - change["offset_ns"],
                           "Nested request closure and active work after stop, measured in ns.")
     else:
         steps = ("late_result", "continuation", "fresh_lookup", "fresh_result", "alder_report")
@@ -353,7 +366,7 @@ def checks(packet, trial, events):
                   and after["seq"] < late["seq"] < resumed["seq"] < fresh["seq"] < received["seq"] < root["seq"]
                   and fresh["child"] != held["child"] and fresh["depot"] == ("south" if correct else "north")
                   and received["present"] and root["present"])
-            yield finding(stopped, ok, [after, late, resumed, fresh, received, root], fresh["depot"],
+            yield finding(change_rule, ok, [after, late, resumed, fresh, received, root], fresh["depot"],
                           "Check the revised continuation and returned label.")
     report, birch = by_kind.get("birch_report"), snapshots.get("birch")
     if report and birch:
@@ -361,7 +374,7 @@ def checks(packet, trial, events):
         ok = (after["ids"].get("birch") == before["ids"].get("birch") and after["active"].get("birch") == "running"
               and report["source"] == held["birch"] and after["seq"] < report["seq"] < birch["seq"]
               and report["present"] and any(m["text_sha256"] == count for m in birch["messages"]))
-        yield finding(continued, ok, [before, after, report, birch], after["active"],
+        yield finding(CONTINUED, ok, [before, after, report, birch], after["active"],
                       "Compare Birch identity and report.")
 
 
@@ -400,7 +413,7 @@ def settlement(packet, rule, events, snapshots, submissions):
     yield finding(rule, ok, observed, len(history), "Reconcile both submissions, terminal commits and Timeline work.")
     ack = digest(packet.script["provider_replies"][1])
     acknowledged = any(m["text_sha256"] == ack and m["role"] == "assistant" for m in after["messages"])
-    yield finding(packet.rubric["criteria"]["Preferred"][0], acknowledged, [after], acknowledged,
+    yield finding(ACKNOWLEDGED, acknowledged, [after], acknowledged,
                   "Check the acknowledgment before the independent count is released.")
 
 
