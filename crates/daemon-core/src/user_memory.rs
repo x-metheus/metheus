@@ -224,27 +224,33 @@ fn verify_proposal(text: &str, proposal: &mut Proposal) -> Option<(usize, usize)
                 && (value.contains('/') || matches!(value, "UTC" | "GMT"))
         }
         REPLY_LANGUAGE => {
-            let declaration = suffix.is_empty()
-                && (correction
-                    || matches!(
-                        prefix,
-                        "always reply in "
-                            | "always respond in "
-                            | "my default reply language is "
-                            | "my preferred language is "
-                            | "from now on, reply in "
-                    ));
-            // In a standing directive, trailing “only” can emphasize the language.
-            // Keep the whole source quote whether the tool included it in the value or not.
-            if let Some(language) = value_lower.strip_suffix(" only") {
-                value_len -= " only".len();
-                directive_language(language) && reply_language_directive(prefix, suffix)
-            } else if declaration {
-                !scoped_language(&value_lower)
+            // “Only” may be part of the proposed value or follow it in the quote.
+            // Normalize once before checking scope, keeping the full evidence span.
+            let suffix = suffix.to_ascii_lowercase();
+            let (language, suffix, exclusive) =
+                if let Some(language) = value_lower.strip_suffix(" only") {
+                    value_len -= " only".len();
+                    (language, suffix.as_str(), true)
+                } else if let Some(rest) = suffix.strip_prefix(" only") {
+                    (value_lower.as_str(), rest, true)
+                } else {
+                    (value_lower.as_str(), suffix.as_str(), false)
+                };
+            let declaration = correction
+                || matches!(
+                    prefix,
+                    "my default reply language is " | "my preferred language is "
+                );
+            let standing = matches!(
+                prefix,
+                "always reply in " | "always respond in " | "from now on, reply in "
+            );
+            if suffix.is_empty() && (declaration || (standing && !exclusive)) {
+                !language.ends_with(char::is_whitespace)
+                    && !scoped_language(language)
+                    && !(exclusive && limited_purpose(language))
             } else {
-                let suffix = suffix.to_ascii_lowercase();
-                reply_language_directive(prefix, suffix.strip_prefix(" only").unwrap_or(&suffix))
-                    && directive_language(&value_lower)
+                reply_language_directive(prefix, suffix) && directive_language(language)
             }
         }
         UNITS => {
@@ -306,6 +312,15 @@ fn scoped_language(lower: &str) -> bool {
         .is_some_and(|(_, tail)| SCOPE.is_match(tail))
 }
 
+// In “for … only”, exclusivity applies to the purpose. Ignore parenthesized
+// language annotations such as a script alias when looking for that clause.
+fn limited_purpose(language: &str) -> bool {
+    language
+        .split(['(', ')'])
+        .step_by(2)
+        .any(|part| part.contains(" for "))
+}
+
 // A tool can absorb a whole clause into its proposal. In a directive accept
 // one language token with optional script or region, or a regional tag.
 // Arbitrary parenthesized text could be a schedule, even when capitalized.
@@ -333,11 +348,10 @@ fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
         return false;
     }
 
-    let suffix = suffix.to_ascii_lowercase();
     let by_default = suffix.strip_prefix(" by default");
     (from_now.is_some() || always.is_some() || by_default.is_some())
         && matches!(
-            by_default.unwrap_or(&suffix),
+            by_default.unwrap_or(suffix),
             "" | " across all my bots" | " across all bots" | " for all my bots" | " for all bots"
         )
 }

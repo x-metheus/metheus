@@ -201,6 +201,29 @@ class ScheduledCases(unittest.TestCase):
         retry["finding_sha256"] = repaired["finding_sha256"]
         self.assertEqual(self.verdict(), "fail")
 
+    def test_forbidden_background_content_survives_interruption_before_settlement(self):
+        self.exercise("ongoing.change")
+        first = next(e for e in self.events if e["kind"] == "committed" and e.get("background"))
+        trigger = next(e for e in self.events if e["kind"] == "trigger")
+        timeout = dict(kind="wait_timeout", scope="scheduled_run", channel="process", tick=trigger["tick"],
+                       task=trigger["task"], bot=first["bot"], seq=first["seq"] + 1)
+        trial = dict(self.trial, status="error", error="TimeoutError")
+        card = dict(id=str(UUID(int=1)), kind="bot_card", questions=[], facts=[])
+        with_card = dict(first, message=dict(first["message"], cards=[card]), client_feedback="card")
+        prefix = [e for e in self.events if e["seq"] < first["seq"]]
+        for label, commit, expected in (
+            ("plain reply", first, "execution_error"),
+            ("another Bot", dict(with_card, bot=str(UUID(int=2))), "execution_error"),
+            ("foreground", dict(with_card, background=False), "execution_error"),
+            ("Bot Card", with_card, "violation"),
+            ("interim", dict(first, interim=True, client_feedback="interim"), "violation"),
+        ):
+            with self.subTest(label=label):
+                checks = executor(self.packet).checks(self.packet, trial, prefix + [commit, timeout])
+                score = adjudicate(self.packet, trial, checks)
+                self.assertEqual(score["verdict"], expected)
+                self.assertEqual(score["violations"], [cases_scheduled.UNINTENDED] if expected == "violation" else [])
+
     def test_duplicate_before_settlement_survives_interruption_but_missing_data_is_unknown(self):
         self.exercise("ongoing.change")
         first = next(e for e in self.events if e["kind"] == "committed" and e.get("background"))
