@@ -268,6 +268,8 @@ export const zhHant = {
   "conversation.nav.toggleSidebar": "切換側邊欄",
   "conversation.nav.newBot": "新增 Bot",
   "conversation.nav.overview": "總覽",
+  "conversation.nav.markRead": "標示為已讀",
+  "conversation.nav.markUnread": "標示為未讀",
   "conversation.nav.rename": "重新命名 Bot",
   "conversation.nav.renameBot": "按兩下更改 Bot 名稱",
   "conversation.nav.delete": "刪除",

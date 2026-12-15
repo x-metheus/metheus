@@ -268,6 +268,8 @@ export const zhHans = {
   "conversation.nav.toggleSidebar": "切换侧栏",
   "conversation.nav.newBot": "新建 Bot",
   "conversation.nav.overview": "概览",
+  "conversation.nav.markRead": "标为已读",
+  "conversation.nav.markUnread": "标为未读",
   "conversation.nav.rename": "重命名 Bot",
   "conversation.nav.renameBot": "双击修改 Bot 名称",
   "conversation.nav.delete": "删除",

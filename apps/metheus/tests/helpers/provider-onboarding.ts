@@ -281,6 +281,21 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     await until(() => !menu.isConnected, "closed menu");
   }
 
+  function savedStorage() {
+    return Array.from({ length: browser.localStorage.length }, (_, index) => {
+      const key = browser.localStorage.key(index)!;
+      return [key, browser.localStorage.getItem(key)!] as [string, string];
+    });
+  }
+
+  async function workspaceEvents() {
+    const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
+    let sequence = 0;
+    return (event: string, data: unknown) => act(async () => sync.onmessage({
+      connectionGeneration: "0", sequence: ++sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
+    }));
+  }
+
   async function collapseSidebar() {
     for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
     const divider = await element('[role="separator"][aria-label="Sidebar"]');
@@ -524,13 +539,100 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-sidebar-unread":
+    case "bot-sidebar-restart": {
+      const button = await element('nav button[aria-label="Notification Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      const preview = (role: string, position: string) => send("conversation_previews", [{
+        bot: notifiedBot.id, role, position, status: null, text: "Daily report",
+      }]);
+      if (scenario === "bot-sidebar-unread") {
+        for (const state of ["absent", "user"]) {
+          if (state === "user") await preview("user", "9007199254740992");
+          const menu = await botMenu(notifiedBot.name);
+          const items = [...menu.querySelectorAll('[role="menuitem"]')];
+          assert.deepEqual(items.map(item => item.textContent.trim()), ["Mark as unread", "Rename Bot", "Delete"]);
+          assert.ok(items.every(item => item.querySelector("svg")));
+          assert.equal(items[0]!.getAttribute("aria-disabled"), "true");
+          await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+          await until(() => !menu.isConnected, "closed menu");
+        }
+        await preview("assistant", "9007199254740993");
+        await chooseBotAction(notifiedBot.name, "Mark as read");
+        assert.ok(!button.querySelector("[data-bot-status]"));
+        await chooseBotAction(notifiedBot.name, "Mark as unread");
+      } else {
+        await preview("assistant", "9007199254740993");
+      }
+      assert.ok(button.querySelector('[data-bot-status="unread"]'));
+      assert.equal(streams.has("/bots/notified/events"), false);
+      return savedStorage();
+    }
+    case "bot-sidebar-open": {
+      const button = await element('nav [aria-current="page"][aria-label="Other Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      const preview = (position: string, status: string | null = null) => send("conversation_previews", [{
+        bot: otherBot.id, role: "assistant", position, status, text: "Daily report",
+      }]);
+      const unread = () => !!button.querySelector('[data-bot-status="unread"]');
+      const visibility = (hidden: boolean) => act(async () => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new browser.Event("visibilitychange"));
+      });
+      await preview("1");
+      await chooseBotAction(otherBot.name, "Mark as unread");
+      assert.ok(unread());
+      await preview("1", "working");
+      assert.ok(unread());
+      await chooseBotAction(notifiedBot.name, "Delete");
+      await click("Cancel");
+      await visibility(true);
+      await visibility(false);
+      assert.ok(unread());
+      await chooseBotAction(otherBot.name, "Mark as read");
+      assert.ok(!unread());
+      await chooseBotAction(otherBot.name, "Mark as unread");
+      await click(notifiedBot.name);
+      assert.ok(unread());
+      await click(otherBot.name);
+      assert.ok(!unread());
+      await chooseBotAction(otherBot.name, "Mark as unread");
+      await visibility(true);
+      await preview("2");
+      assert.ok(unread());
+      await visibility(false);
+      assert.ok(!unread());
+      await chooseBotAction(otherBot.name, "Mark as unread");
+      await preview("3");
+      assert.ok(!unread());
+      break;
+    }
+    case "bot-sidebar-attention": {
+      const button = await element('nav button[aria-label="Notification Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      let position = 0;
+      const preview = (status: string | null) => send("conversation_previews", [{
+        bot: notifiedBot.id, role: "assistant", position: String(++position), status, text: "Daily report",
+      }]);
+      await preview(null);
+      for (const status of ["approval", "input", "failed", "credential"]) {
+        if (status === "credential") await send("credential_request", request);
+        await preview(status === "credential" ? null : status);
+        await chooseBotAction(button.getAttribute("aria-label")!, "Mark as read");
+        assert.ok(button.querySelector(`[data-bot-status="${status}"]`));
+        const menu = await botMenu(button.getAttribute("aria-label")!);
+        assert.ok(menu.textContent.includes("Mark as unread"));
+        await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+        await until(() => !menu.isConnected, "closed menu");
+      }
+      break;
+    }
     case "bot-previews": {
       const other = await element('nav button[aria-label="Notification Bot"]');
-      const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
-      let sequence = 0;
-      const send = (event: string, data: unknown) => act(async () => sync.onmessage({
-        connectionGeneration: "0", sequence: ++sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
-      }));
+      const send = await workspaceEvents();
       const update = (position: string, status: string | null, incoming = true) => send("conversation_previews", [{
         bot: notifiedBot.id, text: "Daily report\n  is ready", position, status, role: incoming ? "assistant" : "user",
       }]);
@@ -1036,10 +1138,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal((await element('nav [aria-current="page"]')).textContent, notifiedBot.name);
       await act(async () => emit("device-notification-opened", obsolete));
       assert.equal((await element('nav [aria-current="page"]')).textContent, notifiedBot.name);
-      return Array.from({ length: browser.localStorage.length }, (_, index) => {
-        const key = browser.localStorage.key(index)!;
-        return [key, browser.localStorage.getItem(key)!] as [string, string];
-      });
+      return savedStorage();
     }
     case "relaunch":
       await element("#builtin-model");

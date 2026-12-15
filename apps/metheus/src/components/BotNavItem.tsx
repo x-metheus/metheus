@@ -1,6 +1,6 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
-import { ShieldEllipsisIcon } from "lucide-react";
+import { MailIcon, MailOpenIcon, ShieldEllipsisIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -59,7 +59,7 @@ function RenameRow({ bot, save, reload, close }: {
   </SidebarMenuItem>;
 }
 
-export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, credentialRequested, neighbor, save, reload, onClick }: {
+export function BotNavItem({ bot, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
   bot: AgentBot;
@@ -67,6 +67,7 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
   collapsed: boolean;
   frame: AvatarFrame | undefined;
   preview: BotPreview | undefined;
+  setUnread: (row: BotPreview, unread: boolean) => void;
   feed: ConversationFeed | undefined;
   credentialRequested: boolean;
   neighbor: () => HTMLElement | null;
@@ -120,6 +121,13 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
       </span>}
     </SidebarMenuButton>
     <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>
+      <ContextMenuGroup>
+        <ContextMenuItem disabled={preview?.role !== "assistant"} onClick={() => preview && setUnread(preview, !preview.unread)}>
+          {preview?.unread ? <MailOpenIcon /> : <MailIcon />}
+          {translate(locale, preview?.unread ? "conversation.nav.markRead" : "conversation.nav.markUnread")}
+        </ContextMenuItem>
+      </ContextMenuGroup>
+      <ContextMenuSeparator />
       <ContextMenuGroup>
         <ContextMenuItem onClick={() => {
           if (collapsed) return setBotAction({ kind: "rename", bot, returnFocus });

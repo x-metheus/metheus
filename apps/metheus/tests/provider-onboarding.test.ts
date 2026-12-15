@@ -66,6 +66,19 @@ test("the collapsed sidebar renames in a dialog and keeps a failed save editable
   await exerciseOnboarding("bot-sidebar-dialog");
 });
 
+test("only Bot replies can be marked unread, and a closed Bot keeps the mark across restart", async () => {
+  const storage = await exerciseOnboarding("bot-sidebar-unread");
+  await exerciseOnboarding("bot-sidebar-restart", storage);
+});
+
+test("the open Bot keeps a manual unread mark until read, reopened or a newer message is visible", async () => {
+  await exerciseOnboarding("bot-sidebar-open");
+});
+
+test("marking read preserves credential, approval, answer and failure marks", async () => {
+  await exerciseOnboarding("bot-sidebar-attention");
+});
+
 test("Bot previews track unread replies, pending actions and collapsed indicators without opening background streams", async () => {
   await exerciseOnboarding("bot-previews");
 });

@@ -13,9 +13,10 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotNavItem } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 
-export function AgentBotNav({ bots, saveBot, reload, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, feeds }: {
+export function AgentBotNav({ bots, saveBot, reload, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds }: {
   saveBot: (id: string, patch: BotUpdate) => Promise<void>;
   reload: () => void;
+  setUnread: (row: BotPreview, unread: boolean) => void;
   previews: ReadonlyMap<string, BotPreview> | undefined;
   feeds: ReadonlyMap<string, ConversationFeed>;
   bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
@@ -62,7 +63,7 @@ export function AgentBotNav({ bots, saveBot, reload, selected, select, avatarFra
               const request = credentialRequests.get(bot.id);
               return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
                 save={patch => saveBot(bot.id, patch)} reload={reload}
-                frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} feed={feeds.get(bot.id)}
+                frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
                 credentialRequested={!!request} onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))} />;
             })}</SidebarMenu>
           </nav>

@@ -269,7 +269,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     setFallback(botId);
   }, [botId]);
   const feed = bot && conversationFeed(feeds, bot.id);
-  const { rows: previews, receive: receivePreviews } = useConversationPreviews(scope, settings.open || action ? undefined : botId, cacheAvailable);
+  const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!action);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
     if (feed) setPresentation({ feed, frame });
@@ -387,7 +387,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
-      previews={previews} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
+      previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
       <div className="flex min-w-0 flex-1 flex-col">
