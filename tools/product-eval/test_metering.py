@@ -92,7 +92,7 @@ class Metering(unittest.TestCase):
             self.assertTrue(second["input"][-2].pop("id").startswith("fc_"))
             self.assertIn("memory", second["input"][-1]["output"])
             for wire in wires:
-                self.assertIs(wire["stream"], True)
+                self.assertIs(wire.get("stream", False), False)
                 self.assertEqual(wire["model"], "synthetic")
                 self.assertEqual(wire["max_output_tokens"], 256)
                 # Every new Bot has a distinct prefix key and runtime context.
@@ -106,6 +106,8 @@ class Metering(unittest.TestCase):
         self.assertEqual(meter.received_ids, [a["attempt_id"] for a in holds])
         self.assertEqual([a["status"] for a in holds], ["settled", "settled"])
         self.assertTrue(all(a["actual_output_tokens"] > 0 for a in holds))
+        self.assertFalse(any(e["kind"] == "provider_first_token" for e in self.events))
+        self.assertTrue(all(e["first_frame_ns"] is None for e in self.events if e["kind"] == "attempt"))
         self.assertEqual([e["usage"] for e in self.events if e["kind"] == "direct"],
                          [e["receipt"]["usage"] for e in self.events if e["kind"] == "attempt"])
 
