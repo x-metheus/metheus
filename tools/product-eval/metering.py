@@ -68,8 +68,9 @@ def _serve(workload, handle, lease=None):
                 data = self.rfile.read(size)
                 wire = json.loads(data)
                 maximum = wire["max_output_tokens"]
+                self.streaming = wire.get("stream", False)
                 if (wire["model"] not in workload["advertised_model_metadata"]
-                        or wire["stream"] is not True or not wire["input"]
+                        or type(self.streaming) is not bool or not wire["input"]
                         or type(maximum) is not int or maximum < 1 or wire.get("background")
                         or any(tool["type"] != "function" for tool in wire.get("tools", []))):
                     raise Refused("unsupported request")
@@ -99,9 +100,24 @@ def _serve(workload, handle, lease=None):
                     server.stopped = False
 
 
-def _stream(handler):
+def _headers(handler):
     handler.send_response(200)
-    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Content-Type", "text/event-stream" if handler.streaming else "application/json")
+
+
+def _responses(response, streaming):
+    """Expose completion and text observations before forwarding their original bytes."""
+    if not streaming:
+        body = response.read()
+        if not body:
+            raise HTTPException("missing peer response")
+        result = json.loads(body)
+        yield body, result if result["status"] == "completed" else None, False
+        return
+    for line in response:
+        frame = json.loads(line[6:]) if line.startswith(b"data: ") else {}
+        result = frame["response"] if frame.get("type") == "response.completed" else None
+        yield line, result, frame.get("type") == "response.output_text.delta" and bool(frame.get("delta"))
 
 
 def _workload(maximum):
@@ -254,6 +270,7 @@ class Meter:
                     return
 
         status, outcome = "released", "disconnected"
+        sent_headers = False
         client = HTTPConnection("127.0.0.1", port)
         try:
             client.timeout = _remaining(deadline)
@@ -279,41 +296,39 @@ class Meter:
                 if response.status != 200 or response.headers.get("X-Attempt-ID") != attempt:
                     raise HTTPException("invalid peer response")
                 handler.connection.settimeout(_remaining(deadline))
-                _stream(handler)
-                handler.end_headers()
                 first_text = True
-                for line in response:
+                for data, result, has_text in _responses(response, handler.streaming):
                     handler.connection.settimeout(_remaining(deadline))
-                    if line.startswith(b"data: "):
-                        if event["first_frame_ns"] is None:
-                            event["first_frame_ns"] = time.monotonic_ns()
-                        frame = json.loads(line[6:])
-                        if first_text and frame["type"] == "response.output_text.delta" and frame.get("delta"):
-                            first_text = False
-                            record("process", "provider_first_token", role=hold["role"], attempt_id=attempt)
-                        if frame["type"] == "response.completed":
-                            result = frame["response"]
-                            # A controlled metadata switch changes the advertised label only.
-                            # The admitted and billed peer remains the same synthetic route.
-                            if result["model"] != wire_model:
-                                raise HTTPException("unexpected returned model")
-                            event["returned_model"] = result["model"]
-                            receipt["usage"] = result.get("usage")
-                            bill = response.headers.get("X-Bill-Nanos")
-                            if bill and receipt["usage"]:
-                                receipt["bill"] = {"currency": "USD", "source": "simulated-peer", "nanos": int(bill)}
-                                # The Daemon may start a continuation as soon as
-                                # it receives this terminal frame.
-                                self.ledger.settle(attempt, receipt)
-                                status = "settled"
-                                _remaining(deadline)
-                            outcome = "completed"
-                    handler.wfile.write(line)
+                    if handler.streaming and data.startswith(b"data: ") and event["first_frame_ns"] is None:
+                        event["first_frame_ns"] = time.monotonic_ns()
+                    if first_text and has_text:
+                        first_text = False
+                        record("process", "provider_first_token", role=hold["role"], attempt_id=attempt)
+                    if result is not None:
+                        # A controlled metadata switch changes the advertised label only.
+                        # The admitted and billed peer remains the same synthetic route.
+                        if result["model"] != wire_model:
+                            raise HTTPException("unexpected returned model")
+                        event["returned_model"] = result["model"]
+                        receipt["usage"] = result.get("usage")
+                        bill = response.headers.get("X-Bill-Nanos")
+                        if bill and receipt["usage"]:
+                            receipt["bill"] = {"currency": "USD", "source": "simulated-peer", "nanos": int(bill)}
+                            # Settle before the Daemon can start a continuation.
+                            self.ledger.settle(attempt, receipt)
+                            status = "settled"
+                            _remaining(deadline)
+                        outcome = "completed"
+                    if not sent_headers:
+                        _headers(handler)
+                        handler.end_headers()
+                        sent_headers = True
+                    handler.wfile.write(data)
         except Refused:
             canceled.set()
             handler.send_error(403)
         except (HTTPException, OSError):
-            if event["first_frame_ns"] is None:
+            if not sent_headers:
                 handler.send_error(504 if time.monotonic_ns() >= deadline else 502)
         finally:
             done.set()
@@ -408,7 +423,7 @@ def _reply(handler, data, request, kind, respond, fault=None, done=None, attempt
         raise Refused("script exceeds output bound")
     usage = {"prompt_tokens": inputs, "completion_tokens": outputs, "total_tokens": inputs + outputs,
              "prompt_tokens_details": {"cached_tokens": 0}}
-    _stream(handler)
+    _headers(handler)
     if attempt:
         handler.send_header("X-Attempt-ID", attempt)
     if fault == "missing_usage":
@@ -417,7 +432,10 @@ def _reply(handler, data, request, kind, respond, fault=None, done=None, attempt
         handler.send_header("X-Bill-Nanos", str(_charge(inputs, outputs)))
     handler.end_headers()
     for frame in memory_fixture().responses_frames(request["model"], delta, finish, usage):
-        handler.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+        if handler.streaming:
+            handler.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+        elif "response" in frame:
+            handler.wfile.write(json.dumps(frame["response"]).encode())
         if fault == "stall":
             done.wait(timeout=10)
             return None
