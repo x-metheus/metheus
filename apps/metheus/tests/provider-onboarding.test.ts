@@ -50,7 +50,11 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
-test("Bot Avatars survive live renames and yield to actionable credential alerts in the sidebar", async () => {
+test("Bot previews track unread replies, pending actions and collapsed indicators without opening background streams", async () => {
+  await exerciseOnboarding("bot-previews");
+});
+
+test("Bot Avatars survive live renames and remain visible alongside credential alerts in the sidebar", async () => {
   await exerciseOnboarding("bot-avatars");
 });
 

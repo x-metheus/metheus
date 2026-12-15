@@ -239,6 +239,7 @@ pub enum ActivityStart {
 
 /// Tracks native consent for one dispatched desktop request until it is approved or dropped.
 pub(crate) struct PendingDesktopConsent {
+    changes: watch::Sender<u64>,
     live: Arc<LiveReplies>,
     bot: Uuid,
 }
@@ -250,6 +251,7 @@ impl Drop for PendingDesktopConsent {
             replies.pending_desktop_consents -= 1;
             if replies.pending_desktop_consents == 0 {
                 replies.send(LiveReply::NativeDesktopConsent(false));
+                self.changes.send_modify(|_| {});
             }
         }
     }
@@ -376,8 +378,10 @@ impl Store {
         replies.pending_desktop_consents += 1;
         if replies.pending_desktop_consents == 1 {
             replies.send(LiveReply::NativeDesktopConsent(true));
+            self.events_changed();
         }
         Some(PendingDesktopConsent {
+            changes: self.changes.clone(),
             live: self.live.clone(),
             bot,
         })

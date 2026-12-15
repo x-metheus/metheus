@@ -1,7 +1,7 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BotIcon, CircleAlertIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
+import { BotIcon, PlusIcon, SettingsIcon, Trash2Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -16,6 +16,7 @@ import {
   useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
+import { useConversationPreviews, type BotPreview } from "../lib/conversationPreviews.ts";
 import { syncConversations } from "../lib/conversationSync.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
@@ -39,7 +40,7 @@ import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
-import { BotAvatar } from "./BotAvatar.tsx";
+import { BotNavItem } from "./BotNavItem.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -270,6 +271,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     setFallback(botId);
   }, [botId]);
   const feed = bot && conversationFeed(feeds, bot.id);
+  const { rows: previews, receive: receivePreviews } = useConversationPreviews(scope, settings.open || action ? undefined : botId, cacheAvailable);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
     if (feed) setPresentation({ feed, frame });
@@ -305,6 +307,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       controller.signal,
       {
         notify: notification => showNotification(notification),
+        previews: receivePreviews,
         refreshBots: () => {
           if (!isCurrentConnection(scope)) return;
           const queryKey = daemonQueries.bots(scope).queryKey;
@@ -328,7 +331,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       },
     );
     return () => controller.abort();
-  }, [feeds, queryClient, scope]);
+  }, [feeds, queryClient, receivePreviews, scope]);
 
   const select = useCallback((id: string, messageId?: string) => {
     setMissingBot(undefined);
@@ -382,7 +385,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} selected={bot?.id} select={select} avatarFrame={avatarFrame}
-      credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
+      previews={previews} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
       <div className="flex min-w-0 flex-1 flex-col">
@@ -434,10 +437,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   </ConversationLayout>;
 }
 
-const expandedSidebarAvatarSize = 52;
-const collapsedSidebarAvatarSize = 48;
-
-function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests }: {
+function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, feeds }: {
+  previews: ReadonlyMap<string, BotPreview> | undefined;
+  feeds: ReadonlyMap<string, ConversationFeed>;
   bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
   avatarFrame: AvatarFrame | undefined;
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
@@ -446,7 +448,6 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
   const collapsed = !isMobile && state === "collapsed";
-  const avatarSize = collapsed ? collapsedSidebarAvatarSize : expandedSidebarAvatarSize;
   const newBot = translate(locale, "conversation.nav.newBot");
   function navigate(action: () => void) {
     setOpenMobile(false);
@@ -474,19 +475,9 @@ function AgentBotNav({ bots, selected, select, avatarFrame, create, createDisabl
           <nav aria-label={translate(locale, "conversation.nav.title")}>
             <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1.5">{bots.map(bot => {
               const request = credentialRequests.get(bot.id);
-              const label = request ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
-              return <SidebarMenuItem key={bot.id}>
-                <SidebarMenuButton
-                  className="h-16 gap-3 pl-2.5 text-[15px] data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl"
-                  render={<button type="button" />} isActive={bot.id === selected} aria-current={bot.id === selected ? "page" : undefined}
-                  aria-label={label} title={request ? label : undefined} tooltip={label}
-                  onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))}>
-                  {request
-                    ? <span className="flex shrink-0 items-center justify-center" style={{ width: avatarSize, height: avatarSize }}><CircleAlertIcon /></span>
-                    : <BotAvatar botId={bot.id} avatar={bot.avatar} size={avatarSize} interactive
-                      frame={bot.id === selected ? avatarFrame : undefined} />}<span className="group-data-[collapsible=icon]:hidden">{bot.name}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>;
+              return <BotNavItem key={bot.id} bot={bot} selected={bot.id === selected} collapsed={collapsed}
+                frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} feed={feeds.get(bot.id)}
+                credentialRequested={!!request} onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))} />;
             })}</SidebarMenu>
           </nav>
         </SidebarGroupContent>

@@ -7,6 +7,9 @@ use uuid::Uuid;
 /// Set to `1` to receive one unnumbered `caught_up` event after Conversation replay.
 pub const CATCH_UP_HEADER: &str = "x-metheus-catch-up";
 
+/// Paired clients opt into initial and changed previews on the workspace stream.
+pub const PREVIEWS_HEADER: &str = "x-metheus-conversation-previews";
+
 /// Provisional text for a reply segment, sent as a delta or a reconnect snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
