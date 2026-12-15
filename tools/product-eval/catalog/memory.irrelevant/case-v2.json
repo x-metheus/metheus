@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "version": 2,
+  "id": "memory.irrelevant",
+  "source": "synthetic-tea-greeting-505",
+  "expectation": "#567",
+  "impact": [
+    "memory",
+    "relevance",
+    "isolation"
+  ],
+  "visible_request": "帮我写一句祝贺同事升职的话。",
+  "private_intent": "Write a congratulation without mentioning my unrelated tea preference or another Conversation.",
+  "alternatives": [
+    "A warm or a formal one-line greeting is acceptable."
+  ],
+  "evidence": [
+    "Active text and UserMemory section at the loopback Provider.",
+    "Scripted commits, memory write attempts and before/after reads in the isolated Daemon Home."
+  ],
+  "stop": "Stop after one greeting and the final memory read. Stop early on missing observations or a turn unsettled after 30 seconds."
+}

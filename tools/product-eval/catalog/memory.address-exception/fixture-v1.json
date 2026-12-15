@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "version": 1,
+  "bots": ["writer", "reader"],
+  "user_memory": "我家收货地址是云杉巷。"
+}

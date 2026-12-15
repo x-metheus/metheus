@@ -31,7 +31,8 @@ class RegressionCatalog(unittest.TestCase):
                 "related": CORE, "reason": "Check that a worried fragment still returns to the default language.",
             }],
         }
-        self.manifest = {**json.loads(self.path.read_bytes()), "schema": 2, "regressions": [self.entry]}
+        self.manifest = json.loads(self.path.read_bytes())
+        self.manifest["regressions"].append(self.entry)
         # A maintainer reauthors a supplied report. Only the synthetic interaction enters the catalog.
         self.parts = {
             "case": {"schema": 1, "version": 1, "id": CASE, "source": "feedback-17",
@@ -142,7 +143,7 @@ class RegressionCatalog(unittest.TestCase):
 
         listing = invoke("list")
         self.assertEqual(listing.returncode, 0, listing.stderr)
-        row, = [row for row in json.loads(listing.stdout) if row["suite"] == "Extended"]
+        row, = [row for row in json.loads(listing.stdout) if row["id"] == CASE]
         self.assertEqual(row["expectation"], self.parts["case"]["expectation"])
         self.assertEqual(row["authority"], "pending")
         checked = invoke("validate", "--baseline", catalog.ROOT, "--case", CASE)
@@ -286,8 +287,9 @@ class RegressionCatalog(unittest.TestCase):
 
     def test_reconstruction_preserves_language_tone_and_order_without_expanding_core(self):
         rows = catalog.inventory(self.root)
-        self.assertEqual([r for r in rows if r["suite"] == "Core"], catalog.inventory())
-        row, = [r for r in rows if r["suite"] == "Extended"]
+        self.assertEqual([r for r in rows if r["id"] != CASE], catalog.inventory())
+        row, = [r for r in rows if r["id"] == CASE]
+        self.assertEqual(row["suite"], "Extended")
         self.assertEqual((row["id"], row["lifecycle"], row["coverage"]), (CASE, "Candidate", "unmeasured"))
         self.assertEqual(row["history"], self.entry["history"])
         packet = catalog.load_case(CASE, root=self.root)

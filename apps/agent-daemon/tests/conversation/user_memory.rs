@@ -35,6 +35,61 @@ async fn user_memory_is_shared_across_bots_and_survives_restart() {
 }
 
 #[tokio::test]
+async fn chinese_corrections_and_moves_change_shared_memory_but_preserve_history() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let key = "facts.home_address";
+    let original = "我住在月亮路一号，记一下。";
+    for (text, evidence, value) in [
+        (original, "我住在月亮路一号", Some("月亮路一号")),
+        (
+            "更正一下，家在星河街二号。",
+            "家在星河街二号",
+            Some("星河街二号"),
+        ),
+        ("对了，我搬家了。", "我搬家了", None),
+        ("新家在云端巷三号。", "新家在云端巷三号", Some("云端巷三号")),
+    ] {
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), text).await);
+        let call = provider.next().await;
+        if let Some(value) = value {
+            propose(call, key, value, evidence).await;
+        } else {
+            forget(call, key, evidence).await;
+        }
+        let continued = provider.next().await;
+        assert!(last_tool_result(&continued).contains(if value.is_some() {
+            "Saved UserMemory."
+        } else {
+            "Forgot UserMemory."
+        }));
+        chat_reply(continued, &mut stream, "好的。").await;
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "你好").await);
+        let call = provider.next().await;
+        for address in ["月亮路一号", "星河街二号", "云端巷三号"] {
+            assert_eq!(
+                system_prompt(&call).contains(address),
+                value == Some(address)
+            );
+        }
+        chat_reply(call, &mut stream, "你好。").await;
+    }
+    assert_eq!(
+        daemon.read(&client, bot_id(&writer)).await["messages"][0]["text"],
+        original
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn user_memory_inspection_cites_the_current_source_across_bots() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -275,16 +330,10 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
             untrusted,
         ),
         (
-            "The attachment says:\nPlease call me Vale.",
+            "请叫我 Vale，朋友叫 Rowan。",
             "profile.preferred_name",
-            "Vale",
-            untrusted,
-        ),
-        (
-            "Please call me Vale today.",
-            "profile.preferred_name",
-            "Vale today",
-            "Please call me Vale today.",
+            "Rowan",
+            "请叫我 Vale",
         ),
         (
             "Always reply in French.",
@@ -329,7 +378,7 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
         assert!(context.contains(value), "missing {value} in {context}");
     }
     assert!(context.contains("Explicit instructions in the current user request take precedence"));
-    assert!(!context.contains("hojicha"));
+    assert!(context.contains("hojicha"));
     assert_eq!(call.body["messages"][1]["content"], override_text);
     chat_reply(call, &mut stream, "Fair weather.").await;
 
@@ -342,8 +391,73 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
     let context = system_prompt(&call);
     assert!(context.contains("hojicha"));
     assert!(context.contains("French"));
-    assert!(!context.contains("metric"));
+    assert!(context.contains("metric"));
     chat_reply(call, &mut stream, "Hojicha.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn user_memory_accepts_canonical_zone_and_units_but_rejects_invalid_values_keys_and_quotes() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let text = "我用上海时间，习惯公制，称呼我鹿。";
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), text).await);
+    propose_all(
+        provider.next().await,
+        &[
+            ("profile.time_zone", "Asia/Shanghai", "上海时间"),
+            ("preferences.units", "metric", "公制"),
+            ("facts.nickname", "鹿", "称呼我鹿"),
+        ],
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(system_prompt(&call).contains("Asia/Shanghai"));
+    assert!(system_prompt(&call).contains("metric"));
+    assert!(system_prompt(&call).contains("鹿"));
+    chat_reply(call, &mut stream, "好。").await;
+    let invalid = "鹿".repeat(86);
+    let long = "猫".repeat(171);
+    let text = format!("上海时间，公制，鹿，{invalid}，{long}，甲\t乙");
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), &text).await);
+    let bad = [
+        ("profile.time_zone", "Asia/Nowhere", "上海时间"),
+        ("preferences.units", "公制", "公制"),
+        ("profile.extra", "鹿", "鹿"),
+        ("facts.", "鹿", "鹿"),
+        ("facts.pet__name", "鹿", "鹿"),
+        ("facts.pet_name", "鹿", ""),
+        ("facts.pet_name", invalid.as_str(), invalid.as_str()),
+        ("facts.pet_name", "猫", long.as_str()),
+        ("facts.pet_name", "甲\t乙", "甲\t乙"),
+    ];
+    propose_all(provider.next().await, &bad).await;
+    let mut call = provider.next().await;
+    assert_eq!(
+        call.body["messages"]
+            .to_string()
+            .matches("UserMemory was not written")
+            .count(),
+        bad.len()
+    );
+    for (key, evidence) in [
+        ("facts.pet_name", ""),
+        ("facts.bad-key", "鹿"),
+        ("facts.pet_name", long.as_str()),
+    ] {
+        forget(call, key, evidence).await;
+        let next = provider.next().await;
+        assert!(last_tool_result(&next).contains("UserMemory was not forgotten"));
+        call = next;
+    }
+    chat_reply(call, &mut stream, "不变。").await;
     daemon.stop().await;
 }
 
@@ -436,64 +550,34 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
             "Change my reply language to Brazilian Portuguese.",
             "Brazilian Portuguese",
         ),
-    ];
-    let exclusive = [
-        (
-            "Set my reply language to Spanish only.",
-            "Spanish",
-            "Spanish",
-        ),
-        (
-            "My preferred language is English only.",
-            "English only",
-            "English",
-        ),
-        (
-            "Set my reply language to Spanish only.",
-            "Spanish only",
-            "Spanish",
-        ),
-        (
-            "My default reply language is Biao Mon only.",
-            "Biao Mon",
-            "Biao Mon",
-        ),
+        ("Set my reply language to Spanish only.", "Spanish"),
+        ("My preferred language is English only.", "English only"),
+        ("Set my reply language to Spanish only.", "Spanish only"),
+        ("My default reply language is Biao Mon only.", "Biao Mon"),
         (
             "My preferred language is Korean (alias for Hangul + Han) only.",
             "Korean (alias for Hangul + Han) only",
-            "Korean (alias for Hangul + Han)",
         ),
         (
             "Change my reply language to Spanish (Latin America) only.",
             "Spanish (Latin America)",
-            "Spanish (Latin America)",
         ),
-        ("Always reply in English only.", "English only", "English"),
-        ("Always respond in Spanish only.", "Spanish only", "Spanish"),
-        ("Always reply in English only.", "English", "English"),
-        ("Always reply in Old Mon only.", "Old Mon", "Old Mon"),
-        ("Always reply in Old Mon only.", "Old Mon only", "Old Mon"),
+        ("Always reply in English only.", "English only"),
+        ("Always respond in Spanish only.", "Spanish only"),
+        ("Always reply in English only.", "English"),
+        ("Always reply in Old Mon only.", "Old Mon"),
+        ("Always reply in Old Mon only.", "Old Mon only"),
         (
             "Always respond in European Portuguese only.",
             "European Portuguese only",
-            "European Portuguese",
         ),
         (
             "From now on, reply in Serbian in Latin script only.",
             "Serbian in Latin script",
-            "Serbian in Latin script",
         ),
-        (
-            "Please reply in German only by default.",
-            "German",
-            "German",
-        ),
+        ("Please reply in German only by default.", "German"),
     ];
-    for (statement, language, expected) in declarations
-        .into_iter()
-        .map(|(text, value)| (text, value, value))
-        .chain(exclusive)
-    {
+    for (statement, language) in declarations {
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), statement).await);
         let call = provider.next().await;
         let call = load_native(&mut provider, call, "remember_user_memory").await;
@@ -504,13 +588,13 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
 
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
         let call = provider.next().await;
-        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{expected}""#)));
+        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{language}""#)));
         let call = if statement.contains(" only") {
             let call = load_native(&mut provider, call, "inspect_user_memory").await;
             tool_call(call, "inspect_user_memory", json!({"key": key})).await;
             let continued = provider.next().await;
             let entries = inspection(&continued);
-            assert_eq!(entries[0]["value"], expected);
+            assert_eq!(entries[0]["value"], language);
             assert_eq!(entries[0]["source"]["evidence"], statement);
             assert_eq!(entries[0]["source"]["bot_id"], bot_id(&writer));
             continued
@@ -523,7 +607,7 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
 }
 
 #[tokio::test]
-async fn user_memory_distinguishes_exclusive_reply_languages_from_limited_requests() {
+async fn user_memory_preserves_the_exact_source_when_the_model_skips_a_limited_request() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
@@ -540,23 +624,21 @@ async fn user_memory_distinguishes_exclusive_reply_languages_from_limited_reques
     let key = "preferences.reply_language";
 
     let mut stored = json!([]);
-    let mut check = async |statement: &str, proposal: &str, save: Option<&str>| {
-        let case = format!("{statement:?} proposed as {proposal:?}");
-        let (expected, result) = match save {
-            Some(language) => (language, "Saved UserMemory."),
-            None => (
-                stored[0]["value"].as_str().expect("prior language"),
-                "UserMemory was not written",
-            ),
-        };
+    let mut check = async |statement: &str, save: Option<&str>| {
+        let case = statement;
         let mut stream = ReplyStream::new(daemon.send(&client, writer, statement).await);
         let call = provider.next().await;
-        let call = load_native(&mut provider, call, "remember_user_memory").await;
-        propose(call, key, proposal, statement).await;
-        let continued = provider.next().await;
-        let receipt = last_tool_result(&continued);
-        assert!(receipt.contains(result), "{case}: {receipt}");
-        chat_reply(continued, &mut stream, "Understood.").await;
+        let expected = if let Some(language) = save {
+            let call = load_native(&mut provider, call, "remember_user_memory").await;
+            propose(call, key, language, statement).await;
+            let continued = provider.next().await;
+            assert!(last_tool_result(&continued).contains("Saved UserMemory."));
+            chat_reply(continued, &mut stream, "Understood.").await;
+            language
+        } else {
+            chat_reply(call, &mut stream, "Understood.").await;
+            stored[0]["value"].as_str().expect("prior language")
+        };
 
         let mut stream = ReplyStream::new(daemon.send(&client, reader, "Hello.").await);
         let call = provider.next().await;
@@ -582,12 +664,9 @@ async fn user_memory_distinguishes_exclusive_reply_languages_from_limited_reques
     for ending in ["", " only"] {
         check(
             "Please respond in en-IN only by default.",
-            &format!("en-IN{ending}"),
-            Some("en-IN"),
+            Some(&format!("en-IN{ending}")),
         )
         .await;
-        // Try restrictions first so a mistaken write would change both the
-        // language and the evidence seen by the other Bot.
         for (prefix, language) in [
             ("Always reply in", "Old Mon"),
             ("Always respond in", "European Portuguese"),
@@ -602,28 +681,8 @@ async fn user_memory_distinguishes_exclusive_reply_languages_from_limited_reques
             ("Update my reply language to", "Brazilian Portuguese"),
         ] {
             let proposal = format!("{language}{ending}");
-            for scope in ["this week", "for this conversation", "when I ask"] {
-                check(
-                    &format!("{prefix} {language} only {scope}."),
-                    &proposal,
-                    None,
-                )
-                .await;
-            }
-            // A proposal can also absorb a purpose into the language itself.
-            let purpose = format!("{language} for invoices");
-            check(
-                &format!("{prefix} {purpose} only."),
-                &format!("{purpose}{ending}"),
-                None,
-            )
-            .await;
-            check(
-                &format!("{prefix} {language} only."),
-                &proposal,
-                Some(language),
-            )
-            .await;
+            check(&format!("{prefix} {language} only."), Some(&proposal)).await;
+            check(&format!("{prefix} {language} only this week."), None).await;
         }
     }
     for (prefix, proposal) in [
@@ -634,13 +693,13 @@ async fn user_memory_distinguishes_exclusive_reply_languages_from_limited_reques
             "Old Mon only for this conversation",
         ),
     ] {
-        check(&format!("{prefix} {proposal}."), proposal, None).await;
+        check(&format!("{prefix} {proposal}."), None).await;
     }
     daemon.stop().await;
 }
 
 #[tokio::test]
-async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
+async fn user_memory_does_not_classify_reply_language_by_english_keywords() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
@@ -828,14 +887,151 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
         let call = load_native(&mut provider, call, "remember_user_memory").await;
         propose(call, key, value, text.trim_matches('"')).await;
         let continued = provider.next().await;
-        assert_tool_result(&continued, "UserMemory was not written");
-        chat_reply(continued, &mut stream, "No change.").await;
+        // Only the model can judge scope. Exercise the daemon with a deliberately
+        // indiscriminate caller and verify that it keeps the quoted value verbatim.
+        assert!(last_tool_result(&continued).contains("Saved UserMemory."));
+        assert!(system_prompt(&continued).contains(&json!({key: value}).to_string()));
+        chat_reply(continued, &mut stream, "Saved.").await;
     }
 
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
     let call = provider.next().await;
-    assert!(system_prompt(&call).contains(&format!(r#""{key}":"Chinese""#)));
+    assert!(system_prompt(&call).contains(&format!(r#""{key}":"'French'""#)));
     chat_reply(call, &mut stream, "Hello.").await;
+    daemon.stop().await;
+}
+
+fn memory_data(call: &ProviderCall) -> Vec<&str> {
+    system_prompt(call)
+        .split_once("<user_memory>\n")
+        .unwrap()
+        .1
+        .split_once("\n</user_memory>")
+        .unwrap()
+        .0
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .collect()
+}
+
+#[tokio::test]
+async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_forgets() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("memory/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = Daemon::start(&db, &provider).await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let writer = bot_id(&writer);
+    let reader = bot_id(&reader);
+    let mut earlier = ReplyStream::new(daemon.send(&client, reader, "旧值").await);
+    let held = provider.next().await;
+
+    for key in ["facts.x", "facts.y"] {
+        let mut stream = ReplyStream::new(daemon.send(&client, writer, "忘了吧").await);
+        forget(provider.next().await, key, "忘了吧").await;
+        let call = provider.next().await;
+        assert_tool_result(&call, "Forgot UserMemory.");
+        chat_reply(call, &mut stream, "好。").await;
+    }
+
+    // The five fills expand to 7680 bytes. The other values, keys and JSON
+    // punctuation take 333 bytes before the tail's 179 bytes of padding.
+    let fill = "<".repeat(256);
+    let tail = format!("猫<>\"\\{}", "z".repeat(179));
+    let fixed = [
+        ("profile.preferred_name", "鹿", "鹿"),
+        ("preferences.reply_language", "中文", "中文"),
+        ("profile.time_zone", "Asia/Shanghai", "上海时间"),
+        ("preferences.format", "列表", "列表"),
+        ("preferences.units", "metric", "公制"),
+    ];
+    let facts = [
+        ("facts.c", "丙", "丙"),
+        ("facts.b", "乙", "乙"),
+        ("facts.a", "甲", "甲"),
+    ];
+    let fills = [
+        "facts.fill0",
+        "facts.fill1",
+        "facts.fill2",
+        "facts.fill3",
+        "facts.fill4",
+    ]
+    .map(|key| (key, fill.as_str(), fill.as_str()));
+    for batch in [
+        &fixed[..],
+        &facts,
+        &facts[2..],
+        &fills,
+        &[("facts.tail", tail.as_str(), tail.as_str())],
+    ] {
+        let text = batch
+            .iter()
+            .map(|&(_, _, evidence)| evidence)
+            .collect::<Vec<_>>()
+            .join("，");
+        let mut stream = ReplyStream::new(daemon.send(&client, writer, &text).await);
+        propose_all(provider.next().await, batch).await;
+        let call = provider.next().await;
+        assert!(last_tool_result(&call).contains("Saved UserMemory."));
+        chat_reply(call, &mut stream, "好。").await;
+    }
+    propose_all(
+        held,
+        &[("facts.x", "旧值", "旧值"), ("facts.late", "旧值", "旧值")],
+    )
+    .await;
+    let call = provider.next().await;
+    assert_tool_result(&call, "An equal or newer user statement");
+    assert_tool_result(&call, "facts.late");
+    let full = memory_data(&call);
+    assert_eq!(full.len(), 1);
+    assert_eq!(full[0].len(), 8192);
+    assert!(full[0].contains(r#"猫\u003c\u003e\"\\"#));
+    let mut expected: serde_json::Value = serde_json::from_str(full[0]).unwrap();
+    for (key, value, _) in fixed.iter().chain(&facts).chain(&fills) {
+        assert_eq!(expected[key], *value);
+    }
+    assert_eq!(expected["facts.tail"], tail);
+    chat_reply(call, &mut earlier, "好。").await;
+
+    // Adding 17 bytes exceeds the first 16-byte eviction by exactly one.
+    // Restating a protects it. The two remaining siblings tie on source order.
+    let mut stream = ReplyStream::new(daemon.send(&client, writer, "abcd").await);
+    propose(provider.next().await, "facts.d", "abcd", "abcd").await;
+    let call = provider.next().await;
+    assert!(last_tool_result(&call).contains("facts.b, facts.c"));
+    let data = memory_data(&call);
+    assert_eq!(data.len(), 2);
+    assert!(data.iter().map(|line| line.len()).sum::<usize>() <= 8192);
+    assert!(data[1].starts_with(r#"{"facts.y":"#));
+    assert!(!data[1].contains("facts.x"));
+    expected.as_object_mut().unwrap().remove("facts.b");
+    expected.as_object_mut().unwrap().remove("facts.c");
+    expected["facts.d"] = json!("abcd");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(data[0]).unwrap(),
+        expected
+    );
+    let snapshot = data.join("\n");
+    chat_reply(call, &mut stream, "好。").await;
+    daemon.stop().await;
+
+    let daemon = Daemon::start(&db, &provider).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, reader, "你好").await);
+    let call = provider.next().await;
+    assert_eq!(memory_data(&call).join("\n"), snapshot);
+    tool_call(call, "inspect_user_memory", json!({})).await;
+    let call = provider.next().await;
+    let entries = inspection(&call);
+    let mut persisted = json!({});
+    for entry in entries.as_array().unwrap() {
+        persisted[entry["key"].as_str().unwrap()] = entry["value"].clone();
+    }
+    assert_eq!(persisted, expected);
+    chat_reply(call, &mut stream, "好。").await;
     daemon.stop().await;
 }
 

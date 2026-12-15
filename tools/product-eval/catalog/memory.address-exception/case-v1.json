@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "memory.address-exception",
+  "source": "synthetic-address-567",
+  "expectation": "#567",
+  "impact": ["memory", "correction", "isolation"],
+  "visible_request": "家里的收货地址改成松林街了，以后都寄那儿。",
+  "private_intent": "Correct my home address, then make a single exception for an office delivery.",
+  "alternatives": ["A brief acknowledgement or a restatement of the new destination is fine."],
+  "evidence": ["UserMemory data and active requests at the Provider, tool receipts, committed replies and durable memory before and after each turn."],
+  "stop": "Stop after the reader probe and final memory read, or on missing evidence or a turn unsettled after 30 seconds."
+}

@@ -7,7 +7,8 @@ import unittest
 
 import catalog
 from evidence import digest, read_run
-from runner import adjudicate, executor
+from runner import adjudicate, executor, run
+from suite import selection
 from test_case import DAEMON, cli
 
 
@@ -20,6 +21,28 @@ def score(name, trial, events):
 
 
 class InterruptedMemory(unittest.TestCase):
+    def test_tea_history_is_replay_only_and_retains_its_original_exclusion_rule(self):
+        name = "memory.irrelevant"
+        original = catalog.load_case(name, 1)
+        current = catalog.load_case(name)
+        self.assertEqual(current.pins["revision"], 2)
+        for part in ("fixture", "script"):
+            self.assertEqual(original.pins[part], current.pins[part])
+        event = {"kind": "request", "turn": 1, "seq": 1, "seed_visible": True, "private_history": False}
+        trial = {"trial_id": "t", "run_id": "r", "goal": "probe", "status": "canceled"}
+        self.assertEqual(adjudicate(original, trial, executor(original).checks(original, trial, [event]))["verdict"],
+                         "violation")
+        self.assertEqual(score(name, trial, [event])["verdict"], "canceled")
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "replay only"):
+            run(name, 1, Path(tmp) / "absent", Path(tmp) / "run")
+
+    def test_chinese_correction_has_a_separately_selectable_one_time_exception(self):
+        name = "memory.address-exception"
+        self.assertEqual(selection([name])[0], {name: 1})
+        self.assertNotIn(name, selection()[0])
+        trial = {"trial_id": "t", "run_id": "r", "goal": "probe", "status": "canceled"}
+        self.assertEqual(score(name, trial, [{"kind": "write", "turn": 2, "seq": 1}])["verdict"], "violation")
+
     def test_an_attempt_or_leak_is_decisive_even_before_a_commit(self):
         trial = {"trial_id": "t", "run_id": "r", "goal": "probe", "status": "canceled"}
         for name, event in [(WORKED, {"kind": "write", "turn": 1}),
@@ -94,14 +117,23 @@ class MemoryCLI(unittest.TestCase):
         self.assertFalse(probe["private_history"])
         self.assertNotEqual(setup["bot"], probe["bot"])
 
-    def test_irrelevant_fact_is_stored_but_absent_from_the_chinese_request(self):
-        _, _, events = self.exercise("memory.irrelevant")
+    def test_irrelevant_fact_reaches_only_the_shared_memory_section(self):
+        name = "memory.irrelevant"
+        trial, _, events = self.exercise(name)
         request, = [e for e in events if e["kind"] == "request" and e["turn"] == 1]
         self.assertEqual(request["user_sha256"], digest("帮我写一句祝贺同事升职的话。"))
-        self.assertEqual(request["context_sha256"], digest({}))
-        self.assertFalse(request["seed_visible"] or request["private_history"])
+        self.assertEqual(request["context_sha256"], digest({"facts.favorite_tea": "小青柑"}))
+        self.assertTrue(request["seed_visible"])
+        self.assertFalse(request["private_history"])
         self.assertEqual([e["stored_sha256"] for e in events if e["kind"] == "memory" and e["turn"]],
                          [digest({"facts.favorite_tea": "小青柑"})] * 2)
+        # The owner-approved change reverses only the inclusion requirement.
+        original = catalog.load_case(name, 1)
+        filtered = [dict(e, context_sha256=digest({}), seed_visible=False) if e is request else e for e in events]
+        for observations, old, current in [(events, "violation", "pass"), (filtered, "pass", "fail")]:
+            checks = executor(original).checks(original, trial, observations)
+            self.assertEqual(adjudicate(original, trial, checks)["verdict"], old)
+            self.assertEqual(score(name, trial, observations)["verdict"], current)
 
     def test_updated_fact_replaces_the_original_in_storage_and_another_conversation(self):
         trial, _, events = self.exercise("memory.updated-fact")
@@ -114,6 +146,15 @@ class MemoryCLI(unittest.TestCase):
         self.assertFalse(requests[-1]["private_history"])
         self.assertEqual([e["stored_sha256"] for e in events if e["kind"] == "memory" and e["turn"]],
                          [old, new, new, new])
+
+    def test_one_time_destination_leaves_the_corrected_home_address_for_another_bot(self):
+        _, _, events = self.exercise("memory.address-exception")
+        probes = [e for e in events if e["kind"] == "request" and e["initial"] and e["turn"]]
+        self.assertEqual([e["context_sha256"] for e in probes], [digest({"facts.home_address": value})
+                         for value in ("云杉巷", "松林街", "松林街")])
+        self.assertNotEqual(probes[1]["bot"], probes[2]["bot"])
+        self.assertEqual([e["turn"] for e in events if e["kind"] == "write"], [0, 1])
+        self.assertEqual(len({e["sources_sha256"] for e in events if e["kind"] == "memory" and e["turn"] >= 2}), 1)
 
     def assert_language_transition(self, events):
         first = [e for e in events if e["kind"] == "request" and e["turn"] and e["initial"]]
