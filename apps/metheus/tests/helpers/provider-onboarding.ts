@@ -9,6 +9,8 @@ import type { CredentialRequest } from "../../src/lib/credentialRequests.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
 import { checkDigits, checkFocusGuards, checkHints, checkNavigation, checkSwipes, sidebarShortcut } from "./sidebar-navigation.ts";
 import { avatarColors, metheusAvatar } from "./bot-avatar.ts";
+import { deferredResponse } from "./deferred-response.ts";
+import { scrollGeometry } from "./scroll-geometry.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
 const emptySettings: AgentSettings = { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true };
@@ -21,7 +23,9 @@ const localUrl = "http://127.0.0.1:8765";
 const otherBot = { id: "other", name: "Other Bot", duties: null, allowAutonomousTaskCreation: false } satisfies AgentBot;
 const notifiedBot = { ...otherBot, id: "notified", name: "Notification Bot" } satisfies AgentBot;
 
-async function run({ scenario, storage = [] }: { scenario: string; storage?: [string, string][] }) {
+async function run({ scenario, storage = [], searchOrder = [] }: {
+  scenario: string; storage?: [string, string][]; searchOrder?: ("apps" | "links" | "messages")[];
+}) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   // Use Motion's JS fallback. Happy DOM rejects animations cancelled on dialog dismissal.
   Reflect.deleteProperty(browser.Element.prototype, "animate");
@@ -62,12 +66,16 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   if (scenario === "bot-sidebar-no-provider") settings = emptySettings;
   const spaces: { id: string; name: string }[] = [];
   let spaceRequests = 0;
-  const delayedSearch = scenario === "bot-sidebar-search-pending-navigation";
-  const searchSpaces = Promise.withResolvers<void>();
-  const searchApps = Promise.withResolvers<void>();
-  const searchLinks = Promise.withResolvers<void>();
+  const delayedSearch = scenario.startsWith("bot-sidebar-search-pending-");
+  const searchSpaces = deferredResponse();
+  const searchApps = deferredResponse();
+  const searchLinks = deferredResponse();
+  const searchMessages = deferredResponse();
+  const nextPage = deferredResponse();
+  const oldRequests: string[] = [];
+  const cancelled = new Set<string>();
   let historyRequests = 0;
-  let holdSpaces = delayedSearch ? searchSpaces.promise : undefined;
+  let holdSpaces: Promise<void> | undefined;
   let holdEdit: Promise<void> | undefined;
   let failNextEdit = false;
   let failLists = false;
@@ -104,8 +112,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const initialList = Promise.withResolvers<void>();
   let holdList = ["bot-avatar-sync", "bot-sidebar-pending", "bot-sidebar-space-notification-pending", "bot-sidebar-space-notification-replaced"].includes(scenario) ? initialList.promise : undefined;
   let pollSettings: (() => void) | undefined;
+  const { notifyManager, timeoutManager } = await import("@tanstack/react-query");
   if (scenario === "provider-removal-poll") {
-    const { timeoutManager } = await import("@tanstack/react-query");
     timeoutManager.setTimeoutProvider({
       setTimeout, clearTimeout, clearInterval,
       setInterval(callback, delay) {
@@ -139,6 +147,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       case "probe_daemon_protocol": return {
         connectionGeneration: current.connectionGeneration, protocolVersion, instanceId: fixtureDaemonInstanceId,
       } satisfies DaemonHealthObservation;
+      case "cancel_daemon_request":
+        cancelled.add((args.handle as CancellationHandle).cancellationId);
+        return null;
       case "daemon_json_request": {
         const { path, method, body } = args.request as JsonRequest;
         const { connectionGeneration } = args.scope as ConnectionScope;
@@ -176,7 +187,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           } } } satisfies JsonResponse;
         }
         if (path === "/settings/mcp" || path === "/settings/mcp/docs") {
-          if (delayedSearch) await searchApps.promise;
+          if (delayedSearch) await searchApps.request();
           const docs = { id: "docs", name: "Team Docs", description: "Budget reports", endpoint: "https://docs.example/mcp",
             account: null, authentication: "none", permission: "requires_approval", status: "connected", hasCredential: false, connectionCount: 1, tools: [] };
           return reply(path === "/settings/mcp" ? [docs] : docs);
@@ -184,20 +195,30 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (path === "/conversations/search") {
           assert.equal(method, "POST");
           const { query, before, kind } = JSON.parse(body!);
+          if (query === "draft") {
+            oldRequests.push(String(args.cancellationId));
+            await (kind === "links" ? searchLinks : searchMessages).request();
+            return reply({ items: [{ bot: "other", messageId: 17, snippet: `Old draft ${kind}` }], nextBefore: null });
+          }
           if (query !== "budget") return reply({ items: [], nextBefore: null });
           if (kind === "links") {
-            if (delayedSearch) await searchLinks.promise;
+            if (delayedSearch) await searchLinks.request();
             return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
           }
           historyRequests++;
-          if (before === null) return reply({ items: [{ bot: "other", messageId: 88, snippet: "May budget" }], nextBefore: "9007199254740993" });
+          if (before === null) {
+            if (delayedSearch) await searchMessages.request();
+            return reply({ items: [{ bot: "other", messageId: 88, snippet: "May budget" }], nextBefore: "9007199254740993" });
+          }
           assert.equal(before, "9007199254740993");
+          await nextPage.request();
           return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "April budget" }], nextBefore: null });
         }
         if (path === "/spaces") {
           spaceRequests++;
           if (method === "GET") {
             const list = [...spaces];
+            if (delayedSearch) await searchSpaces.request();
             if (holdSpaces) await holdSpaces;
             return reply(list);
           }
@@ -282,7 +303,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           await snapshot.promise;
         }
         if (bot) return reply({
-          bot, cursor: "0", hasEarlier: false, items: scenario === "bot-sidebar-search-navigation" && bot.id === "work-1" ? [
+          bot, cursor: "0", hasEarlier: false, items: scenario.startsWith("bot-sidebar-search-") && bot.id === "work-1" ? [
             { kind: "message", position: "8", settled: true, message: { id: 42, role: "user", text: "April budget" } },
           ] : (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
             { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
@@ -332,6 +353,16 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   }
 
   const { document } = browser;
+  async function flushQueries() {
+    await act(async () => { await new Promise<void>(resolve => notifyManager.schedule(resolve)); });
+  }
+  async function finishSearch(response: typeof searchApps) {
+    await act(async () => response.resolve());
+    // Let React render queued query notifications before checking that a result stayed hidden.
+    await flushQueries();
+  }
+  const resultFor = (text: string) => until(() => [...window.document.querySelectorAll<HTMLElement>('[role="dialog"] button')]
+    .find(button => button.textContent?.includes(text)), text);
   const addButton = 'button[aria-label="Add"]';
   const providerTitle = "Set up a Provider Configuration";
   const step = () => root.querySelector("#onboarding-title")?.textContent;
@@ -577,20 +608,57 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-sidebar-search-replaced-navigation": {
+      const input = '[role="dialog"] input[type="search"]';
+      await click("Global search");
+      await fill(input, "draft");
+      await act(async () => { await Promise.all([searchLinks.started, searchMessages.started]); });
+      await fill(input, "budget");
+      const dialog = await element('[role="dialog"]');
+      await until(() => dialog.textContent.includes("May budget"), "replacement results");
+      assert.equal(new Set(oldRequests).size, 2);
+      for (const id of oldRequests) assert.ok(cancelled.has(id), "the replaced request must be cancelled");
+      await finishSearch(searchMessages);
+      await finishSearch(searchLinks);
+      assert.ok(!dialog.textContent.includes("Old draft"));
+      assert.ok(dialog.textContent.includes("https://example.org/budget"));
+      assert.ok(dialog.textContent.includes("May budget"));
+      break;
+    }
     case "bot-sidebar-search-pending-navigation": {
       await click("Global search");
       await fill('[role="dialog"] input[type="search"]', "budget");
       const dialog = await element('[role="dialog"]');
-      await until(() => historyRequests === 1, "first history page");
-      await act(async () => searchApps.resolve());
-      await until(() => dialog.textContent.includes("Team Docs"), "connector results");
-      assert.ok(!dialog.textContent.includes("May budget"), "history must wait for links above it");
-      await act(async () => searchLinks.resolve());
+      const headings = () => [...dialog.querySelectorAll("h3")].map(heading => heading.textContent);
+      await act(async () => { await Promise.all([searchSpaces.started, searchApps.started, searchMessages.started, searchLinks.started]); });
+      const responses = { apps: searchApps, links: searchLinks, messages: searchMessages };
+      const completed = new Set<string>();
+      for (const name of searchOrder) {
+        await finishSearch(responses[name]);
+        completed.add(name);
+        const visible = !completed.has("apps") ? 0 : !completed.has("links") ? 1 : completed.size;
+        if (visible >= 1) await resultFor("Team Docs");
+        if (visible >= 2) await resultFor("https://example.org/budget");
+        if (visible === 3) await resultFor("May budget");
+        assert.deepEqual(headings(), ["Connectors", "Links", "Message history"].slice(0, visible));
+        assert.equal(dialog.textContent.includes("May budget"), visible === 3);
+      }
+      const messagesFirst = searchOrder[0] === "messages";
       await until(() => dialog.textContent.includes("May budget"), "ordered results");
-      await fill('[role="dialog"] input[type="search"]', "Work 1");
-      await click("Work 1", dialog);
+      assert.deepEqual(headings(), ["Connectors", "Links", "Message history"]);
+      if (messagesFirst) {
+        await fill('[role="dialog"] input[type="search"]', "Work 1");
+        await click("Work 1", dialog);
+      } else {
+        const link = await resultFor("https://example.org/budget");
+        await act(async () => link.click());
+      }
       await element('h1[title="Work 1"]');
-      await act(async () => searchSpaces.resolve());
+      if (!messagesFirst) {
+        const message = await element('[data-message-id="42"]');
+        await until(() => document.activeElement === message, "focus before Spaces arrive");
+      }
+      await finishSearch(searchSpaces);
       await element('[aria-label="Work"][aria-pressed="true"]');
       await element('nav [aria-label="Work 1"][aria-current="page"]');
       break;
@@ -622,20 +690,25 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Global search");
       assert.equal((await element(input) as HTMLInputElement).value, "");
       await fill(input, "  budget ");
-      const resultFor = (text: string) => until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
-        .find(button => button.textContent?.includes(text)), text);
       await resultFor("https://example.org/budget");
       const latest = await resultFor("May budget");
       const results = latest.parentElement!;
       assert.deepEqual([...results.querySelectorAll("h3")].map(heading => heading.textContent), ["Connectors", "Links", "Message history"]);
       assert.equal(results.querySelector('[role="tab"]'), null);
       assert.ok(!results.textContent.includes("April budget"));
-      Object.defineProperties(results, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } });
-      await act(async () => results.dispatchEvent(new browser.Event("scroll")));
-      assert.equal(historyRequests, 1, "scrolling at the top must not load another page");
-      results.scrollTop = 780;
-      await act(async () => results.dispatchEvent(new browser.Event("scroll")));
+      const scrollTo = scrollGeometry(results, { scrollHeight: 1200, clientHeight: 400 });
+      await scrollTo(0);
+      await scrollTo(400);
+      assert.equal(historyRequests, 1, "scrolling at the top or middle must not load another page");
+      await scrollTo(780);
+      await nextPage.started;
+      await scrollTo(800);
+      await scrollTo(800);
+      assert.equal(historyRequests, 2, "repeated scrolling must share the pending page");
+      assert.ok(!results.textContent.includes("April budget"));
+      await finishSearch(nextPage);
       const result = await resultFor("April budget");
+      await scrollTo(800);
       assert.equal(historyRequests, 2);
       assert.ok(results.textContent.includes("May budget"));
       await act(async () => result.click());
@@ -649,6 +722,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const connector = await resultFor("Team Docs");
       await act(async () => connector.click());
       await until(() => document.querySelector("#mcp-page-title")?.textContent === "Team Docs", "Connector details");
+      await flushQueries();
       break;
     }
     case "bot-sidebar-swipe-navigation": {

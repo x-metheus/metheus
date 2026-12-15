@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -331,6 +333,12 @@ class CompletionHandler(BaseHTTPRequestHandler):
                 delta, finish, call["usage"], call["upstream_input_tokens_estimate"] = upstream_reply(self.server.cfg, request, tool_step)
             elif self.server.scripted_reply is not None:
                 delta, finish = self.server.scripted_reply(request, kind)
+                # A held loopback request can be cancelled before the reply. Darwin may
+                # accept all the late writes, so also observe EOF without consuming data.
+                if (self.server.observe_stream and select.select([self.connection], [], [], 0)[0]
+                        and self.connection.recv(1, socket.MSG_PEEK) == b""):
+                    call["client_cancelled"] = True
+                    return
             else:
                 delta, finish = script_reply(transcript, kind, marker, tool_step)
             if responses:

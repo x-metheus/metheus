@@ -120,6 +120,62 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(review["spec"]["stale"])
         self.assertEqual(self.cli("history")[-1]["rows"], self.rows)
 
+    def test_target_moves_under_same_head_then_merges_an_unknown_path(self):
+        self.git("branch", "target", self.base)
+        self.git("checkout", "-q", "target")
+        next_base = self.commit({"shared": "v2"})
+        upstream = self.commit({"new caller": "use b"})
+        self.git("checkout", "-q", "--detach", self.head)
+        self.git("merge", "-q", "--no-edit", next_base)
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("branch", "-f", "target", self.base)
+        self.cli("init", "--target", "target", data={key: key for key in self.rows})
+        for axis in workflow.AXES:
+            self.cli("review", axis, data=self.report(axis))
+        self.assertTrue(self.cli("status")["both_reviews_clear"])
+
+        # Moving the base alone removes shared from the PR diff.
+        self.git("branch", "-f", "target", upstream)
+        status = self.cli("status")
+        self.assertEqual(status["base"], next_base)
+        self.assertFalse(status["both_reviews_clear"])
+        for axis in workflow.AXES:
+            self.assertTrue(status["review"][axis]["stale"])
+            plan = self.cli("impact", axis)
+            self.assertEqual(plan["previous_base"], self.base)
+            self.assertEqual(plan["changed"], ["shared"])
+            self.assertEqual(plan["needs_review"], ["1", "2"])
+            self.cli("review", axis, data=self.report(axis), error="wrong review")
+            self.cli("review", axis, data=self.report(
+                axis, base=next_base, report=f"next-{axis}.md", reuse_from=plan["previous"],
+                reuse=["3"], rows={k: self.rows[k] for k in plan["needs_review"]}))
+            self.assertEqual(self.cli("status")["both_reviews_clear"], axis == "spec")
+
+        self.git("merge", "-q", "--no-edit", "target")
+        for axis in workflow.AXES:
+            plan = self.cli("impact", axis)
+            self.assertEqual(plan["base"], upstream)
+            self.assertEqual(plan["unclassified"], ["new caller"])
+            self.assertEqual(plan["reuse_candidates"], [])
+
+    def test_scoped_findings_require_fresh_rows_even_if_fix_is_elsewhere(self):
+        self.start()
+        self.cli("review", "standards", data=self.report("standards"))
+        self.assertFalse(self.cli("status")["both_reviews_clear"])
+        for invalid in ([], ["unknown"], ["1", "1"]):
+            self.cli("review", "spec", data=self.report("spec", status="findings", finding_ids=invalid),
+                     error="finding_ids")
+        self.cli("review", "spec", data=self.report("spec", status="findings", finding_ids=["1"]))
+        self.assertFalse(self.cli("status")["both_reviews_clear"])
+        self.head = self.commit({"b": "fix"})
+        self.assertEqual(self.cli("impact", "standards")["needs_review"], ["2"])
+        plan = self.cli("impact", "spec")
+        self.assertEqual(plan["needs_review"], ["1", "2"])
+        self.cli("review", "spec", data=self.report("spec", rows={"2": self.rows["2"]},
+                 reuse=["1", "3"], reuse_from=plan["previous"]), error="reuse requires")
+        fresh = {k: self.rows[k] for k in plan["needs_review"]}
+        self.cli("review", "spec", data=self.report("spec", rows=fresh, reuse=["3"], reuse_from=plan["previous"]))
+
     def test_unknown_changes_block_all_reuse_and_incomplete_final_coverage(self):
         self.start()
         self.cli("review", "spec", data=self.report("spec"))
