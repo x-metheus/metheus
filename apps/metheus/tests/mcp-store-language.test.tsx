@@ -36,7 +36,7 @@ const local: LocalDaemonController = {
 const daemon = "https://daemon.example";
 const diagnostic = "English operator diagnostic";
 
-async function withStore(responses: Response[], run: (browser: Window, client: QueryClient) => Promise<void>, language = "en") {
+async function withStore(responses: (Response | Promise<Response>)[], run: (browser: Window, client: QueryClient, opened: string[]) => Promise<void>, language = "en") {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const mount = browser.document.createElement("div");
   browser.document.body.append(mount);
@@ -51,13 +51,14 @@ async function withStore(responses: Response[], run: (browser: Window, client: Q
   };
   const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflect.get(globalThis, key)]));
   Object.assign(globalThis, globals);
+  const opened: string[] = [];
   const restoreNative = installNativeFixture({
     baseUrl: daemon,
     protocol: { version: 9, minDaemonVersion: 9 },
-    handlers: { open_browser: () => null },
+    handlers: { open_browser: ({ value }) => { opened.push(String(value)); return null; } },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected Agent Daemon request"));
-  for (const response of responses) fetcher.mockResolvedValueOnce(response);
+  for (const response of responses) fetcher.mockReturnValueOnce(Promise.resolve(response));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   const root = createRoot(mount as unknown as HTMLElement);
   try {
@@ -65,11 +66,13 @@ async function withStore(responses: Response[], run: (browser: Window, client: Q
       <DisplayLanguageProvider preferredLanguages={[language]}>
         <QueryClientProvider client={client}>
           <GeneralSettings local={local} />
-          <ConnectApps scope={{ expectedOrigin: daemon, connectionGeneration: "0" }} />
+          <div role="region" aria-label="Connector">
+            <ConnectApps scope={{ expectedOrigin: daemon, connectionGeneration: "0" }} />
+          </div>
         </QueryClientProvider>
       </DisplayLanguageProvider>,
     ));
-    await run(browser, client);
+    await run(browser, client, opened);
     return fetcher.mock.calls.map(([url, options]) => ({ url, method: options?.method ?? "GET", body: options?.body }));
   } finally {
     await act(async () => root.unmount());
@@ -98,8 +101,8 @@ test.each([
     await waitForText(() => browser.document.body.textContent, custom.name);
     expect(browser.document.getElementById("settings-connect-apps")?.textContent).toBe(title);
     await click(browser, 'section[aria-labelledby="settings-connect-apps"] button', add);
-    expect(browser.document.querySelector('[role="dialog"] h2')?.textContent).toBe(add);
-    expect(browser.document.querySelector('[role="dialog"] button[type="submit"]')?.textContent.trim()).toBe(submit);
+    expect(browser.document.querySelector('[aria-labelledby="mcp-page-title"] h2')?.textContent).toBe(add);
+    expect(browser.document.querySelector('[aria-labelledby="mcp-page-title"] button[type="submit"]')?.textContent.trim()).toBe(submit);
   }, language);
 });
 
@@ -174,7 +177,7 @@ test("a rejected bearer-token save shows the endpoint error without retaining mu
     await waitForText(() => browser.document.body.textContent, app.name);
     await click(browser, details);
     await waitForText(() => browser.document.body.textContent, app.endpoint);
-    await click(browser, '[role="dialog"] button', "編集");
+    await click(browser, '[aria-labelledby="mcp-page-title"] button', "編集");
     const credential = browser.document.getElementById("mcp-credential")!;
     await act(async () => {
       const setValue = Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!;
@@ -205,7 +208,7 @@ test("a missing Bearer token is explained beside the credential field", async ()
     await waitForText(() => browser.document.body.textContent, custom.name);
     await click(browser, `button[aria-label="Details for ${custom.name}"]`);
     await waitForText(() => browser.document.body.textContent, custom.endpoint);
-    await click(browser, '[role="dialog"] button', "Edit");
+    await click(browser, '[aria-labelledby="mcp-page-title"] button', "Edit");
     const field = browser.document.getElementById("mcp-credential")!;
     const description = field.getAttribute("aria-describedby")?.split(" ")
       .map(id => browser.document.getElementById(id)?.textContent).join(" ");
@@ -219,6 +222,127 @@ test("the Connector settings page renders unreadable list responses as coded pro
     await waitForText(() => browser.document.body.textContent, "The address did not return a valid Agent Daemon response.");
     expect(browser.document.querySelector('[role="alert"] button')?.textContent).toBe("Try again");
     expect(browser.document.body.textContent).not.toContain("Proxy error");
+  });
+});
+
+test("Connector details replace the list in place, keeping the preview visible until the response arrives", async () => {
+  const detail = Promise.withResolvers<Response>();
+  await withStore([Response.json([official]), detail.promise], async browser => {
+    const { document } = browser;
+    await waitForText(() => document.body.textContent, official.name);
+    await click(browser, 'button[aria-label="Details for Asana"]');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector("#mcp-app-search")).toBeNull();
+    const page = document.querySelector('[role="region"] [aria-labelledby="mcp-page-title"]')!;
+    const header = page.querySelector("header")!;
+    expect(header.querySelector("h2")?.textContent).toBe(official.name);
+    expect(document.activeElement.id).toBe("mcp-page-title");
+    expect(header.querySelector("img")?.getAttribute("src")).toStartWith("data:image/svg+xml");
+    expect(page.textContent).toContain("Loading Connector details");
+    expect(page.textContent).not.toContain("Edit permissions");
+    await act(async () => detail.resolve(Response.json(official)));
+    await waitForText(() => page.textContent, "Edit permissions");
+    expect(page.querySelector("header")).toBe(header);
+  });
+});
+
+test("Back restores the filtered list, its scroll position and the selected Connector", async () => {
+  const offline = { ...official, name: "Editorial Inbox" };
+  const requests = await withStore([Response.json([offline, custom]), Response.json(custom)], async browser => {
+    const { document } = browser;
+    await waitForText(() => document.body.textContent, custom.name);
+    const pane = document.querySelector<BrowserElement>('[role="region"]')!;
+    const search = document.getElementById("mcp-app-search")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")!.set!.call(search, "Editorial");
+      search.dispatchEvent(new browser.Event("input", { bubbles: true }));
+    });
+    expect(pane.textContent).toContain(offline.name);
+    await click(browser, "#mcp-connected-only");
+    pane.scrollTop = 170;
+    const target = `button[aria-label="Details for ${custom.name}"]`;
+    await click(browser, target);
+    await waitForText(() => pane.textContent, custom.endpoint);
+    expect(pane.scrollTop).toBe(0);
+    pane.scrollTop = 45;
+    await click(browser, "button", "Back to Connectors");
+    expect(document.querySelector("input#mcp-app-search")?.getAttribute("value")).toBe("Editorial");
+    expect(pane.textContent).not.toContain(offline.name);
+    expect(pane.textContent).toContain(custom.name);
+    expect(document.activeElement.matches(target)).toBe(true);
+    expect(pane.scrollTop).toBe(170);
+  });
+  expect(requests).toHaveLength(2);
+});
+
+test("the plus shortcut authorizes once, refreshes the connected row and keeps Read-only and write tools separate", async () => {
+  const app: McpApp = {
+    ...official, status: "not_connected",
+    official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
+  };
+  const connected: McpApp = {
+    ...app, status: "connected", connectionCount: 1,
+    connections: [{ id: "workspace", status: "connected", account: "My team", identity: null, tools: [
+      { name: "list_tasks", readOnly: true }, { name: "create_task", readOnly: false },
+    ] }],
+  };
+  const authorizationUrl = "https://mcp.example/authorize";
+  const requests = await withStore([
+    Response.json([app]), Response.json(app), Response.json({ id: "attempt", authorizationUrl }),
+    Response.json({ status: "connected" }), Response.json([connected]), Response.json(connected),
+  ], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, app.name);
+    const shortcut = 'li button[aria-label="Connect to Asana"]';
+    await click(browser, shortcut);
+    const page = () => browser.document.querySelector('[aria-labelledby="mcp-page-title"]')!;
+    await waitForText(() => page().textContent, "My team");
+    expect(opened).toEqual([authorizationUrl]);
+    expect(page().textContent).not.toContain("list_tasks");
+    await click(browser, '[data-slot="collapsible-trigger"]', "Read-only1");
+    expect(page().textContent).toContain("list_tasks");
+    expect(page().textContent).not.toContain("create_task");
+    await click(browser, '[data-slot="collapsible-trigger"]', "May write1");
+    expect(page().textContent).toContain("create_task");
+    await click(browser, "button", "Back to Connectors");
+    await waitForText(() => browser.document.body.textContent, "1 connected");
+    expect(browser.document.querySelectorAll(shortcut)).toHaveLength(0);
+  });
+  expect(requests.filter(request => request.method === "POST")).toHaveLength(1);
+});
+
+test("opening the listing shows the provider's website and MCP documentation without starting authorization", async () => {
+  const app: McpApp = { ...official, official: { serviceId: "google-drive", category: "Files and documents",
+    documentationUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers", authorizationMode: "direct" }, name: "Google Drive" };
+  const requests = await withStore([Response.json([app]), Response.json(app)], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, app.name);
+    await click(browser, 'button[aria-label="Details for Google Drive"]');
+    await waitForText(() => browser.document.body.textContent, "drive.google.com");
+    expect(opened).toEqual([]);
+    const info = browser.document.querySelector('[aria-labelledby="mcp-page-title"] section:last-of-type');
+    expect(info?.textContent).toContain("Google");
+    await click(browser, '[aria-labelledby="mcp-page-title"] a', "drive.google.com");
+    await click(browser, '[aria-labelledby="mcp-page-title"] a', "Official MCP documentation");
+    expect(opened).toEqual(["https://drive.google.com/", app.official!.documentationUrl]);
+  });
+  expect(requests.map(request => request.method)).toEqual(["GET", "GET"]);
+});
+
+test("the shortcut respects unavailable OAuth setup and never opens a provider for a Custom Connector", async () => {
+  const bearer: McpApp = { ...custom, name: "Asana", authentication: "bearer", status: "authorization_required", connectionCount: 0 };
+  const requests = await withStore([Response.json([official]), Response.json(official)], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, official.name);
+    await click(browser, 'li button[aria-label="Connect to Asana"]');
+    await waitForText(() => browser.document.body.textContent, "Agent Daemon");
+    expect(opened).toEqual([]);
+  });
+  expect(requests.map(request => request.method)).toEqual(["GET", "GET"]);
+  await withStore([Response.json([bearer]), Response.json(bearer)], async (browser, _, opened) => {
+    await waitForText(() => browser.document.body.textContent, bearer.name);
+    await click(browser, 'li button[aria-label="Connect to Asana"]');
+    await waitForText(() => browser.document.body.textContent, "Enter a Bearer token for this endpoint and account.");
+    expect(browser.document.querySelector('#mcp-credential')).not.toBeNull();
+    expect(browser.document.querySelectorAll('[aria-labelledby="mcp-page-title"] a')).toHaveLength(0);
+    expect(opened).toEqual([]);
   });
 });
 
@@ -247,14 +371,13 @@ test("the Connector settings page renders denied authorization and can start a n
     await waitForText(() => browser.document.body.textContent, app.name);
     await click(browser, `button[aria-label="Details for ${app.name}"]`);
     await waitForText(() => browser.document.body.textContent, "Connect account");
-    await click(browser, '[role="dialog"] button', "Connect account");
+    await click(browser, '[aria-labelledby="mcp-page-title"] button', "Connect account");
     const message = "The MCP service denied access.";
     await waitForText(() => browser.document.body.textContent, message);
     expect(browser.document.body.textContent).not.toContain(diagnostic);
-    await click(browser, '[role="dialog"] button', "Try again");
-    await waitForText(() => browser.document.body.textContent, "1 connected");
-    await waitForText(() => browser.document.querySelector('[role="dialog"] li h4')?.textContent ?? "", account);
-    const controls = browser.document.querySelector(`[role="dialog"] li [role="group"][aria-label="Manage ${account}"]`);
+    await click(browser, '[aria-labelledby="mcp-page-title"] button', "Try again");
+    await waitForText(() => browser.document.querySelector('[aria-labelledby="mcp-page-title"] li h4')?.textContent ?? "", account);
+    const controls = browser.document.querySelector(`[aria-labelledby="mcp-page-title"] li [role="group"][aria-label="Manage ${account}"]`);
     expect(controls?.textContent).toContain("Reconnect");
     expect(controls?.textContent).toContain("Disconnect");
     expect(browser.document.body.textContent).not.toContain(message);
@@ -262,16 +385,16 @@ test("the Connector settings page renders denied authorization and can start a n
   expect(requests.filter(request => request.method === "POST" && request.url === `${daemon}/settings/mcp/${app.id}/authorization`)).toHaveLength(2);
 });
 
-test("Reload closes details for a Custom Connector removed while its dialog is open", async () => {
+test("Reload closes details for a Custom Connector removed while its page is open", async () => {
   const missing = Response.json({ code: "mcp_app_not_found", message: diagnostic }, { status: 404 });
   await withStore([Response.json([custom]), Response.json(custom), missing, Response.json([])], async browser => {
     await waitForText(() => browser.document.body.textContent, custom.name);
     await click(browser, `button[aria-label="Details for ${custom.name}"]`);
     await waitForText(() => browser.document.body.textContent, custom.endpoint);
-    await click(browser, '[role="dialog"] button', "Refresh connection");
+    await click(browser, '[aria-labelledby="mcp-page-title"] button', "Refresh connection");
     await waitForText(() => browser.document.body.textContent, "This Connector is no longer available.");
-    await click(browser, '[role="dialog"] button', "Reload");
+    await click(browser, '[aria-labelledby="mcp-page-title"] button', "Reload");
     await waitForText(() => browser.document.body.textContent, "No Connectors configured for this Agent Daemon.");
-    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(browser.document.querySelector('[aria-labelledby="mcp-page-title"]')).toBeNull();
   });
 });
