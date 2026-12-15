@@ -41,7 +41,7 @@ pub(crate) fn inspect(db: &Connection, key: Option<&str>) -> Result<Value> {
          LEFT JOIN messages AS m ON m.id = um.source_message_id
              AND m.bot_id = um.source_bot_id AND m.role = ?2
          LEFT JOIN bots AS b ON b.id = m.bot_id
-         WHERE ?1 IS NULL OR um.key = ?1
+         WHERE um.value IS NOT NULL AND (?1 IS NULL OR um.key = ?1)
          ORDER BY um.key",
     )?;
     let entries = query

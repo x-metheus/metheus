@@ -84,7 +84,8 @@ impl CurrentMemory {
         if encoded.len() > DATA_LIMIT {
             // Include the pending write in source order, even if its tool completed last.
             let mut query = tx.prepare(
-                "SELECT key FROM user_memory WHERE key GLOB 'facts.*' ORDER BY source_order, key",
+                "SELECT key FROM user_memory WHERE value IS NOT NULL AND key GLOB 'facts.*'
+                 ORDER BY source_order, key",
             )?;
             for key in query.query_map([], |row| row.get::<_, String>(0))? {
                 let key = key?;
@@ -97,7 +98,7 @@ impl CurrentMemory {
             }
         }
         for key in &dropped {
-            tx.execute("DELETE FROM user_memory WHERE key = ?1", [key])?;
+            tx.execute("UPDATE user_memory SET value = NULL WHERE key = ?1", [key])?;
         }
         let next = Snapshot::new(&tx, &values, encoded)?;
         let mut current = self.0.write().expect("UserMemory write lock poisoned");
@@ -112,7 +113,7 @@ impl CurrentMemory {
 }
 
 fn load_values(db: &Connection) -> rusqlite::Result<BTreeMap<String, String>> {
-    db.prepare("SELECT key, value FROM user_memory")?
+    db.prepare("SELECT key, value FROM user_memory WHERE value IS NOT NULL")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
 }
@@ -132,8 +133,8 @@ impl Snapshot {
             encoded.len() <= DATA_LIMIT,
             "UserMemory exceeds the prompt budget"
         );
-        // A restatement hides the marker, but its order still guards against old
-        // saves if that restatement is later evicted. Only clip the prompt copy.
+        // A restatement hides an earlier forget even after eviction.
+        // Only clip the prompt copy of the remaining forgotten keys.
         let mut query = db.prepare(
             "SELECT key, source_order FROM user_memory_forgotten
              WHERE key NOT IN (SELECT key FROM user_memory) ORDER BY source_order DESC, key",

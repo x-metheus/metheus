@@ -288,7 +288,8 @@ CREATE TABLE memory_superseded_reports (
 
 CREATE TABLE user_memory (
     key TEXT PRIMARY KEY NOT NULL,
-    value TEXT NOT NULL,
+    -- Eviction clears the value but keeps its order to reject delayed writes.
+    value TEXT,
     source_bot_id BLOB NOT NULL,
     source_message_id INTEGER NOT NULL,
     source_order INTEGER NOT NULL,
