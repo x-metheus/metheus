@@ -67,11 +67,13 @@ def _read_trial(study, row, out):
     return manifest, trial, assessment, saved, events
 
 
-def reconcile_log(study, log, trials, assessments):
+def reconcile_log(study, log, trials, assessments, *, legacy=None):
     """Keep findings from the trial bundles even when Inspect reports partial work."""
     summary = reconcile(study, trials, assessments)
     planned = [row["trial_id"] for row in study["planned"]]
     judged = {a["trial_id"]: a for a in assessments}
+    # Native scores identify the exact original assessment, even after compatible replay.
+    judged.update(legacy or {})
     gaps = {}
     status = log.get("status")
     if status not in ("success", "started", "cancelled", "error"):
@@ -131,7 +133,7 @@ def read_inputs(out):
             != ["mock-small-text-1", "mock-small-text-2"]):
         raise ValueError("unknown diagnostic")
     trials, assessments, mismatches = [], [], []
-    manifests, records, original = {}, {}, []
+    manifests, records, legacy = {}, {}, {}
     for row in study["planned"]:
         try:
             manifest, trial, assessment, saved, events = _read_trial(study, row, out)
@@ -141,13 +143,14 @@ def read_inputs(out):
         assessments.append(assessment)
         manifests[row["trial_id"]] = manifest
         records[row["trial_id"]] = events
-        original.extend(saved)
-        if saved != [assessment]:
+        if not workload.compatible(saved, assessment):
             mismatches.append(row["trial_id"])
+        elif saved != [assessment]:
+            legacy[row["trial_id"]] = saved[0]
     try:
         native, = (out / "logs").glob("*.json")
         log = json.loads(native.read_bytes())
-        summary = reconcile_log(study, log, trials, assessments)
+        summary = reconcile_log(study, log, trials, assessments, legacy=legacy)
     except (OSError, AttributeError, KeyError, TypeError, ValueError):
         summary = reconcile_log(study, {}, trials, assessments)
     if (out / "interrupted.json").exists():
@@ -155,7 +158,7 @@ def read_inputs(out):
         summary["inspect_gaps"]["cancelled"] = []
     if mismatches:
         summary.update(complete=False, assessment_mismatch=mismatches)
-    return dict(manifest=study, trials=trials, assessments=original, trial_manifests=manifests,
+    return dict(manifest=study, trials=trials, assessments=assessments, trial_manifests=manifests,
                 events=records, summary=summary, synthetic=True)
 
 
