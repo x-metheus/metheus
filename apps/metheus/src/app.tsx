@@ -135,7 +135,7 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
               </p>
             </OnboardingShell>
             : <ConnectionWorkspace key={JSON.stringify([connection.paired ? connection.serviceUrl : null, connection.connectionGeneration])}
-              daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl}
+              daemon={connection.localDaemon} paired={connection.paired} baseUrl={connection.serviceUrl} macos={bootstrap.macos}
               connectionGeneration={connection.connectionGeneration} cacheReset={connection.cacheReset}
               daemonRecoveryStarts={daemonRecoveryStarts} onDaemonReadiness={setDaemonReadiness} onWorkspaceChange={setWorkspaceActive}
               pairingError={connection.problem ?? pairingRequestProblem}

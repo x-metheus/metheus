@@ -42,6 +42,7 @@ import { AgentBotNav, useBotPlacementSupport, visibleBots } from "./AgentBotNav.
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { BotShortcuts } from "./BotShortcuts.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
 import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
 import { NameDialog } from "./NameDialog.tsx";
@@ -62,9 +63,10 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
 
 export type DaemonReadiness = { scope: ConnectionScope; managed: boolean };
 
-export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
+export function AgentDesktop({ daemon, macos = false, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
   pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0, onDaemonReadiness, onWorkspaceChange }: {
   daemon: LocalDaemonInfo;
+  macos?: boolean;
   paired: boolean;
   baseUrl: string;
   connectionGeneration?: ConnectionGeneration;
@@ -180,7 +182,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
 
   if (phase === "pairing") return <AddService local={local} baseUrl={baseUrl === daemon.baseUrl ? "" : baseUrl} connectionGeneration={connectionGeneration}
     pairingError={pairingError} pairingPending={pairingPending} shellProblems={shellProblems} />;
-  if (phase === "workspace") return <AgentWorkspace scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds}
+  if (phase === "workspace") return <AgentWorkspace macos={macos} scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds}
     unconfiguredSettings={settings.data !== undefined && settings.data.active === null ? settings.data : undefined}
     pairingProblem={pairingProblem} shellProblems={shellProblems} />;
 
@@ -220,7 +222,8 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
   </ConfirmDialog>;
 }
 
-function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingProblem, shellProblems }: {
+function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingProblem, shellProblems }: {
+  macos: boolean;
   scope: ConnectionScope;
   cacheAvailable: boolean;
   local: LocalDaemonController;
@@ -448,6 +451,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={() => void bots.refetch()}
         save={patch => saveBot(bot.id, patch)} />}
     </>}>
+    {/* The mobile sheet unmounts its contents between visits. */}
+    <BotShortcuts macos={macos} bots={visible} select={select} credentialRequests={credentialRequests} />
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
       title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}

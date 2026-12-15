@@ -49,7 +49,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: [customize ? "zh-Hant" : "en"], macos: false,
+    preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
     protocol: sidebar ? { version: 17, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
@@ -220,7 +220,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           await snapshot.promise;
         }
         if (bot) return reply({
-          bot, cursor: "0", hasEarlier: false, items: avatars && bot.id === request.bot ? [
+          bot, cursor: "0", hasEarlier: false, items: (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
             { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
           ] : [], unsettled: [], work: [], provisional: [],
           activityStatus: null, nativeDesktopConsentPending: false,
@@ -241,6 +241,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
   }, { shouldMockEvents: true });
 
+  if (scenario === "bot-sidebar-narrow") browser.happyDOM.setViewport({ width: 600, height: 800 });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
 
@@ -341,6 +342,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     return (event: string, data: unknown) => act(async () => sync.onmessage({
       connectionGeneration: "0", sequence: ++sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
     }));
+  }
+
+  const modifier = current.macos ? { metaKey: true } : { ctrlKey: true };
+  async function shortcut(code: string, options: KeyboardEventInit = {}, type = "keydown") {
+    const event = new browser.KeyboardEvent(type, { bubbles: true, cancelable: true, key: code, code, ...modifier, ...options });
+    await act(async () => document.activeElement!.dispatchEvent(event));
+    return event.defaultPrevented;
   }
 
   async function collapseSidebar() {
@@ -488,6 +496,67 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-guards": {
+      await element('h1[title="Other Bot"]');
+      const composer = await element('textarea[aria-label="Message"]') as HTMLTextAreaElement;
+      composer.focus();
+      assert.equal(await shortcut("Digit2", { isComposing: true }), false);
+      composer.dispatchEvent(new browser.Event("compositionstart", { bubbles: true }));
+      assert.equal(await shortcut("Digit2"), false);
+      composer.dispatchEvent(new browser.Event("compositionend", { bubbles: true }));
+      // noVNC owns a focusable canvas inside the controlled Screen's application region.
+      const screen = document.createElement("div");
+      screen.role = "application";
+      const canvas = document.createElement("canvas");
+      canvas.tabIndex = 0;
+      screen.append(canvas);
+      document.body.append(screen);
+      canvas.focus();
+      assert.equal(await shortcut("Digit2"), false);
+      screen.remove();
+      const menu = await addMenu();
+      assert.equal(await shortcut("Digit2"), false);
+      await chooseMenuItem(menu, "New Space…");
+      await element('[role="dialog"] input');
+      assert.equal(await shortcut("Digit2"), false);
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      break;
+    }
+    case "bot-sidebar-narrow": {
+      await element('h1[title="Other Bot"]');
+      const trigger = await element('[data-sidebar="trigger"]') as HTMLButtonElement;
+      assert.equal(await shortcut("Digit2"), true);
+      await element('h1[title="Notification Bot"]');
+      await act(async () => trigger.click());
+      const sheet = await element('[role="dialog"] nav');
+      assert.equal(await shortcut("Digit1"), true);
+      await element('h1[title="Other Bot"]');
+      await until(() => !sheet.isConnected, "closed sidebar sheet");
+      break;
+    }
+    case "bot-sidebar-macos-digits":
+    case "bot-sidebar-ctrl-digits":
+    case "bot-sidebar-old-peer-digits": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      await send("credential_request", request);
+      await element('nav [data-bot-status="credential"]');
+      (await element('textarea[aria-label="Message"]') as HTMLTextAreaElement).focus();
+      assert.equal(await shortcut("Digit2", { ctrlKey: current.macos, metaKey: !current.macos }), false);
+      assert.equal(await shortcut("Digit2", { shiftKey: true }), false);
+      assert.equal(await shortcut("Digit2", { altKey: true }), false);
+      assert.equal(await shortcut("Digit2", { ctrlKey: true, metaKey: true }), false);
+      assert.equal(await shortcut("Numpad2", { key: "2" }), false);
+      assert.equal(await shortcut("Digit0"), false);
+      assert.equal(await shortcut("Digit9"), false);
+      assert.equal(await shortcut("ArrowRight", { altKey: true }), false);
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      assert.equal(await shortcut("Digit2", { key: "é" }), true);
+      await until(() => document.activeElement?.id === "credential-request-capture", "focused credential request");
+      if (protocolVersion === 16) assert.equal(spaceRequests, 0);
       break;
     }
     case "bot-sidebar-no-provider": {
