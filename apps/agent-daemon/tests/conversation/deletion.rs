@@ -115,6 +115,39 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
         assert_eq!(listed, json!(expected_spaces));
     }
     assert_ne!(expected_spaces[0]["id"], expected_spaces[1]["id"]);
+    let work = format!("{spaces}/{}", expected_spaces[0]["id"].as_str().unwrap());
+    for name in ["  ", "  Projects  "] {
+        let response = writer
+            .patch(&work)
+            .bearer_auth(&first)
+            .json(&json!({"name": name}))
+            .send()
+            .await
+            .unwrap();
+        if name.trim().is_empty() {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        expected_spaces[0]["name"] = json!("Projects");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            expected_spaces[0]
+        );
+        for stream in [&mut plain, &mut previews] {
+            assert_eq!(stream.expect("bot_list_changed").await, json!(null));
+        }
+        let listed = reader
+            .get(&spaces)
+            .bearer_auth(&second)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(listed, json!(expected_spaces));
+    }
 
     let pinned = writer
         .patch(format!("{bots}/{}", bot_id(&created)))

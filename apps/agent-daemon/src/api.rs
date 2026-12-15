@@ -30,7 +30,7 @@ use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router};
 use metheus_daemon_core::stream_event::StreamEvent;
 use metheus_protocol::{Problem as DaemonProblem, ProblemBody};
@@ -136,6 +136,7 @@ impl Api {
         use Shared::{Conversation, Settings};
         let mut routes = Routes::new(audience, &self.daemon);
         routes.both(Conversation, "/spaces", get(list_spaces).post(create_space));
+        routes.both(Conversation, "/spaces/{space}", patch(rename_space));
         routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
         routes.both(
             Conversation,
@@ -268,14 +269,11 @@ async fn list_spaces(State(daemon): State<Daemon>) -> Result<Json<Vec<Space>>, A
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CreateSpace {
+struct SpaceName {
     name: String,
 }
 
-async fn create_space(
-    State(daemon): State<Daemon>,
-    RequestJson(input): RequestJson<CreateSpace>,
-) -> Result<(StatusCode, Json<Space>), ApiError> {
+fn space_name(input: SpaceName) -> Result<String, ApiError> {
     let name = input.name.trim();
     if name.is_empty() {
         return Err(ApiError::field(
@@ -285,12 +283,32 @@ async fn create_space(
             "name",
         ));
     }
+    Ok(name.to_owned())
+}
+
+async fn create_space(
+    State(daemon): State<Daemon>,
+    RequestJson(input): RequestJson<SpaceName>,
+) -> Result<(StatusCode, Json<Space>), ApiError> {
     let space = daemon
         .store
-        .create_space(name.to_owned())
+        .create_space(space_name(input)?)
         .await
         .map_err(store_error)?;
     Ok((StatusCode::CREATED, Json(space)))
+}
+
+async fn rename_space(
+    State(daemon): State<Daemon>,
+    RequestPath(space): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<SpaceName>,
+) -> Result<Json<Space>, ApiError> {
+    daemon
+        .store
+        .rename_space(space, space_name(input)?)
+        .await
+        .map(Json)
+        .map_err(store_error)
 }
 
 async fn list_bots(State(daemon): State<Daemon>) -> Result<Json<Vec<Bot>>, ApiError> {

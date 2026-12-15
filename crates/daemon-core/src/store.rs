@@ -618,6 +618,20 @@ impl Store {
         .await
     }
 
+    pub async fn rename_space(&self, id: Uuid, name: String) -> Result<Space> {
+        let store = self.clone();
+        self.run(move |db| {
+            let changed = db.connection.execute(
+                "UPDATE spaces SET name = ?2 WHERE id = ?1",
+                params![id.as_bytes(), name],
+            )?;
+            anyhow::ensure!(changed != 0, UnknownSpace);
+            store.bot_list_changed();
+            Ok(Space { id, name })
+        })
+        .await
+    }
+
     pub async fn create_bot(&self, name: String) -> Result<Bot> {
         self.create_bot_with_avatar(name, None, None).await
     }
