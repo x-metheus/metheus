@@ -471,6 +471,18 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ("Always reply in English only.", "English only", "English"),
         ("Always respond in Spanish only.", "Spanish only", "Spanish"),
         ("Always reply in English only.", "English", "English"),
+        ("Always reply in Old Mon only.", "Old Mon", "Old Mon"),
+        ("Always reply in Old Mon only.", "Old Mon only", "Old Mon"),
+        (
+            "Always respond in European Portuguese only.",
+            "European Portuguese only",
+            "European Portuguese",
+        ),
+        (
+            "From now on, reply in Serbian in Latin script only.",
+            "Serbian in Latin script",
+            "Serbian in Latin script",
+        ),
         (
             "Please reply in German only by default.",
             "German",
@@ -539,6 +551,14 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
         ),
         ("Please reply in English (Dec) by default.", "English (Dec)"),
         ("Always reply in German only for meetings.", "German"),
+        (
+            "Always reply in Old Mon for invoices only.",
+            "Old Mon for invoices",
+        ),
+        (
+            "Always respond in German (for travel) only.",
+            "German (for travel) only",
+        ),
         (
             "Always reply in German for invoices only.",
             "German for invoices only",

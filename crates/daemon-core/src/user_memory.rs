@@ -239,13 +239,13 @@ fn verify_proposal(text: &str, proposal: &mut Proposal) -> Option<(usize, usize)
             let declaration = correction
                 || matches!(
                     prefix,
-                    "my default reply language is " | "my preferred language is "
+                    "always reply in "
+                        | "always respond in "
+                        | "my default reply language is "
+                        | "my preferred language is "
+                        | "from now on, reply in "
                 );
-            let standing = matches!(
-                prefix,
-                "always reply in " | "always respond in " | "from now on, reply in "
-            );
-            if suffix.is_empty() && (declaration || (standing && !exclusive)) {
+            if suffix.is_empty() && declaration {
                 !language.ends_with(char::is_whitespace)
                     && !scoped_language(language)
                     && !(exclusive && limited_purpose(language))
@@ -312,13 +312,16 @@ fn scoped_language(lower: &str) -> bool {
         .is_some_and(|(_, tail)| SCOPE.is_match(tail))
 }
 
-// In “for … only”, exclusivity applies to the purpose. Ignore parenthesized
-// language annotations such as a script alias when looking for that clause.
+// A parenthesized purpose starts with “for”. Script annotations can use
+// the same word inside a description without limiting the preference.
 fn limited_purpose(language: &str) -> bool {
-    language
-        .split(['(', ')'])
-        .step_by(2)
-        .any(|part| part.contains(" for "))
+    language.split(['(', ')']).enumerate().any(|(index, part)| {
+        if index % 2 == 0 {
+            part.contains(" for ")
+        } else {
+            part.trim_start().starts_with("for ")
+        }
+    })
 }
 
 // A tool can absorb a whole clause into its proposal. In a directive accept
