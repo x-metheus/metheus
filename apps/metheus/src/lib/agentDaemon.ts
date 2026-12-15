@@ -474,6 +474,7 @@ export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" }
+  | { event: "bot_list_changed" }
   | { event: "bot_profile_changed"; data: string };
 
 export async function followConversation(
@@ -526,7 +527,7 @@ export async function followConversationSync(
   await followDaemonEvents(scope, { path: "/conversations/events", lastEventId: null }, signal, payload => {
     if (payload.kind !== "event" || payload.id) return;
     const { event, data } = payload;
-    if (event === "caught_up") received({ event });
+    if (event === "caught_up" || event === "bot_list_changed") received({ event });
     else if (event === "conversation_previews") received({ event, data: readEventData<ConversationPreview[]>(data) });
     else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });

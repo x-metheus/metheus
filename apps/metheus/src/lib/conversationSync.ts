@@ -57,7 +57,7 @@ export async function syncConversations(
           }, report);
         } else if (frame.event === "conversation_previews") {
           if (caughtUp) previews?.(frame.data);
-        } else if (frame.event === "bot_profile_changed") {
+        } else if (frame.event === "bot_profile_changed" || frame.event === "bot_list_changed") {
           if (caughtUp) refreshBots?.();
         } else if (frame.event === "device_notification") {
           if (!caughtUp) return;
