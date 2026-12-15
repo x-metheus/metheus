@@ -22,5 +22,5 @@ export { SunIcon } from "./sun";
 export { XIcon } from "./x";
 export {
   CircleAlertIcon, EllipsisIcon, FileIcon, ImageIcon, KeyRoundIcon, MonitorIcon,
-  PanelLeftIcon, PaperclipIcon, PencilIcon, SaveIcon, Trash2Icon,
+  PanelLeftIcon, PaperclipIcon, PencilIcon, SaveIcon, SearchIcon, Trash2Icon,
 } from "./local-animations";
