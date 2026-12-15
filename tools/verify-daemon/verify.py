@@ -13,6 +13,8 @@ import sys
 import tempfile
 from uuid import uuid4
 
+import target_lock
+
 ROOT = Path(__file__).resolve().parents[2]
 RESULT = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
 BUN_RESULT = re.compile(r"^\s*(\d+) (pass|fail|skip)\s*$")
@@ -286,6 +288,11 @@ def main():
     parser.add_argument("plan", choices=("daemon", "pr", "targets"), nargs="?", default="daemon")
     parser.add_argument("--resume", action="store_true", help="Reuse passing PR stages on the same clean commit")
     args = parser.parse_args()
+    with target_lock.hold(f"verify-{args.plan}"):
+        return execute(parser, args)
+
+
+def execute(parser, args):
     revision, dirty = checkout()
     root = ROOT / "target" / f"verify-{args.plan}" / revision
     passed = {}
