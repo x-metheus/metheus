@@ -291,7 +291,7 @@ export const ja = {
   "conversation.nav.delete": "削除",
   "conversation.nav.deleteBot": "Bot を削除",
   "conversation.nav.deletePrompt": "{name} を削除しますか？",
-  "conversation.nav.deleteDescription": "Agent Daemon はこの Bot とその会話を完全に削除します。",
+  "conversation.nav.deleteDescription": "Agent Daemon はこの Bot とその会話を完全に削除します。Bot 間で共有している事実や好みは残ります。",
   "conversation.nav.deletePermanently": "Bot を完全に削除",
   "conversation.nav.chooseBotName": "アシスタントに名前を付けてください。",
   "conversation.nav.botName": "Bot の名前",

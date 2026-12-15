@@ -77,6 +77,8 @@ fn authenticate_saved_values(database: &Path, key: &MasterKey) -> Result<()> {
     // frames through SQLite without opening for writes or running migrations.
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("vault_export_database_unavailable")?;
+    db.pragma_update(None, "secure_delete", true)
+        .context("vault_export_database_unavailable")?;
     let encrypted_fields: bool = db.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('vault_fields') WHERE name = 'secret_ciphertext')",
         [],

@@ -152,6 +152,7 @@ fn initialize(
     path: Option<&Path>,
     migrations: &[Migration],
 ) -> Result<(), OpenError> {
+    db.pragma_update(None, "secure_delete", true)?;
     let current_version =
         i32::try_from(migrations.len()).expect("migration count fits user_version");
     db.busy_timeout(BUSY_TIMEOUT)?;

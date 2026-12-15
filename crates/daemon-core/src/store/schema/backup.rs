@@ -90,6 +90,9 @@ fn write_snapshot(db: &Connection, file: &File, path: &Path) -> anyhow::Result<(
     }
     let mut destination = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context(BackupOperation("open temporary backup"))?;
+    destination
+        .pragma_update(None, "secure_delete", true)
+        .context(BackupOperation("configure temporary backup"))?;
     copy_database(db, &mut destination).context(BackupOperation("copy SQLite database"))?;
     destination
         .close()
