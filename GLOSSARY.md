@@ -211,21 +211,25 @@ A device paired with the **Agent Daemon** that the user names in a **Conversatio
 The machine on which a **Bot** carries out a file or command operation: the **Agent Daemon** host or a **Target Device**.
 _Avoid_: route, destination, location
 
-**MCP App Store**
+**Connector**
 
-The settings area for discovering official MCPs and managing official and **Custom MCPs** shared by **Bots** on an **Agent Daemon**. Official entries are provided or endorsed by their service providers.
+An integration through which **Bots** on the same **Agent Daemon** use an MCP service. An official **Connector** is provided or endorsed by the service provider.
 
-**Custom MCP**
+_Avoid_: MCP App Store, MCP app
 
-An MCP entry created by the user or a **Bot** that appears in the **MCP App Store**.
+**Custom Connector**
+
+A **Connector** created by a user or a **Bot**.
+
+_Avoid_: Custom MCP
 
 **MCP Connection**
 
-A configured way for the **Agent Daemon** to use an entry in the **MCP App Store**, optionally authorized for a specific third-party account or workspace.
+A configured way for the **Agent Daemon** to use a **Connector**, optionally authorized for a specific third-party account or workspace.
 
 **MCP Tool Permission**
 
-The permission mode for all tools in one **MCP App Store** entry, shared across its **MCP Connections**.
+The permission mode for all tools in one **Connector**, shared across its **MCP Connections**.
 
 **Bot Approval Rule**
 

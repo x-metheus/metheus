@@ -24,6 +24,7 @@ test.each([
   ["  ", []],
   ["proVIDers", ["settings-providers"]],
   ["theme", ["appearance-label"]],
+  ["Connector", ["settings-connect-apps"]],
   ["store   MCP", ["settings-connect-apps"]],
   ["rotate login", ["settings-credential-vault"]],
   ["always ask", ["rules-always-ask"]],
@@ -57,7 +58,7 @@ test("Settings search accepts localized titles and keywords alongside English ke
   expect(searchSettingsItems("プロバイダー", "ja").map(({ item }) => item.id)).toEqual(["settings-providers"]);
   expect(searchSettingsItems("API key", "ja").map(({ item }) => item.id)).toEqual(["settings-providers"]);
   expect(searchSettingsItems("MCP 應用程式商店", "zh-Hant")).toMatchObject([
-    { item: { id: "settings-connect-apps" }, itemTitle: "MCP 應用程式商店", sectionTitle: "MCP 應用程式商店" },
+    { item: { id: "settings-connect-apps" }, itemTitle: "連接器", sectionTitle: "連接器" },
   ]);
   for (const query of ["外観", "テーマ", "theme", "theme テーマ"]) {
     expect(searchSettingsItems(query, "ja")).toMatchObject([
