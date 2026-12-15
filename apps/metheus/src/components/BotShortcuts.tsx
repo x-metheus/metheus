@@ -7,11 +7,12 @@ type Props = Pick<ComponentProps<typeof AgentBotNav>, "lists" | "switchSpace" | 
   showHints: (visible: boolean) => void;
 };
 
-function blocked() {
-  // ScreenDisplay gives the controlled noVNC canvas an application region.
-  return document.activeElement?.closest('[role="application"]') || document.querySelector(
-    '[role="dialog"]:not([data-sidebar="sidebar"]), [role="alertdialog"], [role="menu"], [role="listbox"]',
-  );
+const hintDelayMs = 250;
+
+// noVNC owns canvas focus and Base UI owns the portal layers outside the sidebar sheet.
+function shortcutsBlocked() {
+  return document.activeElement?.closest('[role="application"]') ||
+    document.querySelector('[role="dialog"]:not([data-sidebar="sidebar"]), [role="alertdialog"], [role="menu"], [role="listbox"]');
 }
 
 export function BotShortcuts({ macos, lists, select, credentialRequests, showHints, switchSpace, rename }: Props) {
@@ -34,11 +35,10 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
 
   useEffect(() => {
     let composing = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pendingHints: ReturnType<typeof setTimeout> | undefined;
     const hide = () => {
-      if (!timer) return;
-      clearTimeout(timer);
-      timer = undefined;
+      clearTimeout(pendingHints);
+      pendingHints = undefined;
       showHints(false);
     };
     const modifier = macos ? "Meta" : "Control";
@@ -47,12 +47,12 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
       if (event.repeat && event.key === modifier) return;
       hide();
       if (event.metaKey !== macos || event.ctrlKey === macos || event.shiftKey || event.defaultPrevented
-        || event.isComposing || composing || blocked()) return;
+        || event.isComposing || composing || shortcutsBlocked()) return;
       if (event.key === modifier && !event.altKey) {
-        timer = setTimeout(() => {
-          if (blocked()) return;
-          showHints(true);
-        }, 250);
+        pendingHints = setTimeout(() => {
+          pendingHints = undefined;
+          if (!shortcutsBlocked()) showHints(true);
+        }, hintDelayMs);
       } else {
         handleKey(event);
       }
@@ -70,10 +70,10 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
     window.addEventListener("keydown", keydown, { signal });
     window.addEventListener("keyup", checkModifier, { signal, capture: true });
     window.addEventListener("pointermove", checkModifier, { signal, capture: true });
-    window.addEventListener("focusin", () => { if (timer && blocked()) hide(); }, { signal });
+    window.addEventListener("focusin", () => { if (shortcutsBlocked()) hide(); }, { signal });
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      clearTimeout(pendingHints);
     };
   }, [macos, showHints]);
   return null;
