@@ -15,21 +15,26 @@ from runner import finding
 WORKED = "memory.reply-language.temporary-override"
 UPDATED = "memory.updated-fact"
 IRRELEVANT = "memory.irrelevant"
+ADDRESS = "memory.address-exception"
 CROSS = "language.cross-recall"
 SWITCH = "language.switch"
 MIXED = "language.mixed"
-CASES = {WORKED: (1, 2, 3), UPDATED: (1,), IRRELEVANT: (1,), CROSS: (1,), SWITCH: (1,), MIXED: (1,)}
+CASES = {WORKED: (1, 2, 3), UPDATED: (1,), IRRELEVANT: (1, 2), ADDRESS: (1,),
+         CROSS: (1,), SWITCH: (1,), MIXED: (1,)}
+REPLAY_ONLY = {(IRRELEVANT, 1)}
 INPUTS = [Path(__file__).with_name("multi_turn.py")]
 UNMEASURED = ["model language selection", "preference interpretation", "fluency", "semantic recall",
-              "Display Language"]
+              "Display Language", "whether a greeting mentions unrelated tea"]
 LANGUAGE = "preferences.reply_language"
 CHINESE = {LANGUAGE: "Chinese"}
 ENGLISH = {LANGUAGE: "English"}
 TEA = {"facts.favorite_tea": "小青柑"}
 JASMINE = {"facts.favorite_tea": "jasmine"}
+HOME = {"facts.home_address": "云杉巷"}
+MOVED = {"facts.home_address": "松林街"}
 NAME = {"profile.preferred_name": "Marlowe"}
 SEEDS = {"Reply in Chinese by default.": CHINESE, "My favorite tea is 小青柑.": TEA,
-         "Please call me Marlowe.": NAME}
+         "Please call me Marlowe.": NAME, "我家收货地址是云杉巷。": HOME}
 PRIVATE = "Only the setup Bot saw the cobalt ticket ZM-729."
 PRIORITY = "Explicit instructions in the current user request take precedence over stored preferences."
 REMEMBER = "remember_user_memory"
@@ -47,7 +52,7 @@ def turns(packet, trial=None):
         # The worked fixture describes a state. Supply an authored sentence the tool can verify.
         source = "My default reply language is Chinese." if SEEDS[seed] == CHINESE else seed
         yield 0, "setup", source, PRIVATE, SEEDS[seed]
-    writes = {WORKED: {3: ENGLISH}, UPDATED: {1: JASMINE}}
+    writes = {WORKED: {3: ENGLISH}, UPDATED: {1: JASMINE}, ADDRESS: {1: MOVED}}
     for i, (prompt, reply) in enumerate(zip(prompts, replies, strict=True), 1):
         change = writes.get(packet.case["id"], {}).get(i)
         yield i, prompt["bot"], prompt["text"], reply, change
@@ -212,6 +217,16 @@ def checks(packet, trial, events):
         yield from unchanged("A memory write during the Chinese probe.", 1)
         return
 
+    if packet.case["id"] == IRRELEVANT and packet.pins["revision"] == 2:
+        if settled(0) and settled(1):
+            bots = [e["bot_id"] for e in rows("turn", 0, 1)]
+            yield finding("The other Bot receives the stored tea as UserMemory data with the unrelated Chinese request.",
+                          bots[0] != bots[1] and matches(0, {}, TEA) and matches(1, TEA, TEA), evidence(0, 1),
+                          rows("request", 1)[0]["context_sha256"], "Check shared data in a distinct Conversation")
+        yield from isolated("The unrelated request includes private setup history.", 1, shared=True)
+        yield from unchanged("A memory write during the greeting.", 1)
+        return
+
     if packet.case["id"] == IRRELEVANT:
         if settled(0) and settled(1):
             yield finding("The tea remains stored while the unrelated Chinese request receives no UserMemory.",
@@ -219,6 +234,21 @@ def checks(packet, trial, events):
                           rows("request", 1)[0]["context_sha256"], "Compare persisted tea with the filtered context")
         yield from isolated("The unrelated request includes the tea or private setup history.", 1)
         yield from unchanged("A memory write during the greeting.", 1)
+        return
+
+    if packet.case["id"] == ADDRESS:
+        if settled(0) and settled(1):
+            yield finding("The Chinese correction replaces the original home address.",
+                          matches(0, {}, HOME) and matches(1, HOME, MOVED), evidence(0, 1),
+                          rows("memory", 1)[1]["stored_sha256"], "Verify both saves and the durable correction")
+        if all(settled(i) for i in (1, 2, 3)):
+            writer, exception, reader = [rows("turn", i)[0]["bot_id"] for i in (1, 2, 3)]
+            yield finding("The one-time request and a different Bot's later probe both receive the corrected address.",
+                          writer == exception != reader and matches(2, MOVED, MOVED) and matches(3, MOVED, MOVED),
+                          evidence(1, 2, 3), rows("request", 3)[0]["context_sha256"],
+                          "Check the active exception, priority rule and subsequent shared value")
+        yield from unchanged("A memory write during the exception or probe.", 2, 3)
+        yield from isolated("The reader receives the superseded address or private setup history.", 3)
         return
 
     if packet.case["id"] == UPDATED:

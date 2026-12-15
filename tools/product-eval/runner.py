@@ -128,6 +128,8 @@ def run(case_id, revision, daemon, out, *, study_row=None):
     """Share capture and scoring with a controlled study that owns its dispatch."""
     packet = _packet(case_id, revision)
     module = executor(packet)
+    if (case_id, packet.pins["revision"]) in getattr(module, "REPLAY_ONLY", ()):
+        raise ValueError("superseded revision is for replay only")
     daemon = daemon.resolve()
     if study_row is None:
         run_id = uuid4().hex

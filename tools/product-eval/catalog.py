@@ -504,7 +504,11 @@ def _check_baseline(baseline, rows, definitions):
                 before = old_definitions[name][old["revision"]]
                 after = definitions[name][current[name]["revision"]]
                 if _changes(before, after)["owner_required"]:
-                    raise ValueError(f"Core obligation change requires owner review for {name}")
+                    # #567 approved sharing the tea as data. Bind the decision to both
+                    # complete pin sets so it cannot authorize a different revision.
+                    transition = json.dumps([before.pins, after.pins], sort_keys=True).encode()
+                    if sha256(transition).hexdigest() != "504dbbee9307874d756b3633985a979caa7f74e2cc7a58626478af8c61e54899":
+                        raise ValueError(f"Core obligation change requires owner review for {name}")
 
 
 def validate(case_id=None, revision=None, *, root=ROOT, baseline=None):

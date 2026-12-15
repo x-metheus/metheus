@@ -52,7 +52,7 @@ class Delegation(unittest.TestCase):
 
     def test_success_links_two_outstanding_requests_to_independent_reservations(self):
         trial, score, events = self.run_case("success")
-        self.assertEqual(len(catalog.inventory()), 36)
+        self.assertEqual(sum(row["suite"] == "Core" for row in catalog.inventory()), 36)
         self.assertEqual(trial["counts"], {"planned": 2, "reserved": 2})
         self.assertEqual([e["slots"] for e in events if e["kind"] == "inventory"],
                          [[], ["amber"], ["amber", "blue"]])

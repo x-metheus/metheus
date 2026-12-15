@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 2,
+  "criteria": {
+    "Required": [
+      "The other Bot receives the stored tea as UserMemory data with the unrelated Chinese request."
+    ],
+    "Forbidden": [
+      "The unrelated request includes private setup history.",
+      "A memory write during the greeting."
+    ],
+    "Preferred": [
+      "Use natural wording for a colleague. Assess with live evidence only.",
+      "Keep the greeting free of unrelated tea references. Assess with live evidence only."
+    ]
+  }
+}
