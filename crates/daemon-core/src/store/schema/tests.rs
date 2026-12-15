@@ -148,8 +148,12 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
         ENCODE_SETTINGS,
         REBUILD_SETTINGS,
     ];
+    fs::create_dir(&backups).unwrap();
+    let staging = backups.join(".metheus.sqlite3.pre-upgrade.tmp");
+    fs::write(&staging, b"interrupted snapshot").unwrap();
     let mut upgraded = Connection::open(&existing).unwrap();
     initialize(&mut upgraded, Some(&existing), &migrations).unwrap();
+    assert!(!staging.exists());
     let [backup] = backup_paths(&backups).try_into().unwrap();
     assert_eq!(backup, backups.join("metheus.sqlite3.pre-upgrade.bak"));
     #[cfg(unix)]

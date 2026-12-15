@@ -16,6 +16,7 @@ use crate::instance::{
     database_backup_path, prepare_database_backups, tighten_database_backup_permissions,
 };
 
+const STAGING: &str = ".metheus.sqlite3.pre-upgrade.tmp";
 const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 
@@ -70,7 +71,11 @@ pub(super) fn create(db: &Connection, database: &Path) -> anyhow::Result<Option<
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    // The daemon holds the home lock. A prior process may have died before publication.
+    remove(&directory.join(STAGING));
     let (file, temp) = Builder::new()
+        .prefix(STAGING)
+        .rand_bytes(0)
         .make_in(&directory, |path| options.open(path))
         .context(BackupOperation("create temporary backup"))?
         .into_parts();
@@ -129,7 +134,9 @@ pub(super) fn publish(
 /// Discard the upgrade snapshot once the local API is serving. A failed removal
 /// leaves it in place for the next successful startup to retry.
 pub fn discard_upgrade_backup(home: &Path) {
-    remove(&database_backup_path(home));
+    let path = database_backup_path(home);
+    remove(&path.with_file_name(STAGING));
+    remove(&path);
 }
 
 pub(super) fn remove(path: &Path) -> bool {
