@@ -39,7 +39,7 @@ import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { AgentBotNav } from "./AgentBotNav.tsx";
-import { useSidebarRename } from "./BotNavItem.tsx";
+import { RenameDialog, useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
@@ -427,6 +427,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     </>}>
     {/* The mobile sheet unmounts its contents between visits. */}
     <BotShortcuts macos={macos} showHints={showHints} {...navigation} />
+    {rename && <RenameDialog key={rename.bot.id} rename={rename} />}
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action && action.kind !== "rename" && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {

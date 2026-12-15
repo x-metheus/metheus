@@ -4,7 +4,6 @@ import { useMotionLevel } from "../lib/MotionProvider.tsx";
 import { motionTokens } from "../lib/motionTokens.ts";
 
 export type SpaceNavigation = {
-  renaming: boolean;
   spaces: Space[];
   currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
@@ -15,8 +14,7 @@ function spaceOrder(spaces: Space[]) {
   return [undefined, ...spaces.map(space => space.id)];
 }
 
-export function stepSpace({ spaces, currentSpace, switchSpace, renaming }: SpaceNavigation, direction: -1 | 1) {
-  if (renaming) return;
+export function stepSpace({ spaces, currentSpace, switchSpace }: SpaceNavigation, direction: -1 | 1) {
   const order = spaceOrder(spaces);
   const index = order.indexOf(currentSpace);
   const next = index + direction;

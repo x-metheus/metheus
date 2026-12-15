@@ -100,7 +100,7 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
               <PencilIcon />
             </span>
           </Button>
-        </h1> : <BotNameField editor={editor} id="drawer-bot-name"
+        </h1> : <BotNameField editor={editor} id="drawer-bot-name" blur="save"
           draft={nameDraft({ ...renameDraft, latest: bot.name, change: name => { reset(); setDraft({ ...renameDraft, name }); } })}
           className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center text-lg font-semibold md:text-lg" />}
       </header>
@@ -109,7 +109,7 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
           onChange={avatar => { reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
         {notice}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" size="sm" disabled={busy} onClick={closeEditor}>{translate(locale, "conversation.cancel")}</Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => closeEditor()}>{translate(locale, "conversation.cancel")}</Button>
           {avatarSupported && <Button size="sm" disabled={busy} onClick={() => commit({ avatar })}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.saveChanges")}
           </Button>}

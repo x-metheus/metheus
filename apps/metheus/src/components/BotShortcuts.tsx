@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, type ComponentProps } from "react";
 import { useOpenBot, type AgentBotNav } from "./AgentBotNav.tsx";
 import { stepSpace } from "./spaceNavigation.ts";
 
-type Props = Pick<ComponentProps<typeof AgentBotNav>, "lists" | "switchSpace" | "rename" | "select" | "credentialRequests"> & {
+type Props = Pick<ComponentProps<typeof AgentBotNav>, "lists" | "switchSpace" | "select" | "credentialRequests"> & {
   macos: boolean;
   showHints: (visible: boolean) => void;
 };
@@ -15,14 +15,14 @@ function shortcutsBlocked() {
     document.querySelector('[role="dialog"]:not([data-sidebar="sidebar"]), [role="alertdialog"], [role="menu"], [role="listbox"]');
 }
 
-export function BotShortcuts({ macos, lists, select, credentialRequests, showHints, switchSpace, rename }: Props) {
+export function BotShortcuts({ macos, lists, select, credentialRequests, showHints, switchSpace }: Props) {
   const { visible: bots, spaces, currentSpace } = lists;
   const openBot = useOpenBot(select, credentialRequests);
   const handleKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.altKey) {
       if (spaces.length && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
-        stepSpace({ spaces, currentSpace, switchSpace, renaming: !!rename }, event.key === "ArrowLeft" ? -1 : 1);
+        stepSpace({ spaces, currentSpace, switchSpace }, event.key === "ArrowLeft" ? -1 : 1);
       }
       return;
     }

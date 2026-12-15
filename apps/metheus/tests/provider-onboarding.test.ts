@@ -151,11 +151,11 @@ test("the sidebar confirms deletion, returns focus to a neighbor and keeps the c
   await exerciseOnboarding("bot-sidebar-delete");
 });
 
-test("inline sidebar rename cancels, validates, saves on blur and retries with Enter on protocol 16", async () => {
+test("inline sidebar rename cancels on blur, validates and retries with Enter on protocol 16", async () => {
   await exerciseOnboarding("bot-sidebar-old-peer");
 });
 
-test("a sidebar rename follows a remote move and ends on confirmed deletion", async () => {
+test("a remote move cancels inline editing and deletion closes an open rename dialog", async () => {
   await exerciseOnboarding("bot-sidebar-rename-remote");
 });
 

@@ -16,7 +16,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
 import { BotDrag, PinTarget } from "./BotDrag.tsx";
-import { BotNavItem, SidebarRename, type useSidebarRename } from "./BotNavItem.tsx";
+import { BotNavItem, InlineRename, type useSidebarRename } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
@@ -80,9 +80,8 @@ export function AgentBotNav({
   const openBot = useOpenBot(select, credentialRequests);
   const { spaces, currentSpace, supported: placementSupported, placement, pins, rows, visible: bots, createSpace, reload } = lists;
   const spaceList = useSpaceTransition(spaces, currentSpace);
-  const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace, renaming: !!rename });
+  const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
   const menu = useSidebarMenu(bots, settingsButton);
-  const inline = rename && !collapsed && rows.some(row => row.id === rename.bot.id);
   const newBot = translate(locale, "conversation.nav.newBot");
   const settingsLabel = translate(locale, "settings.title");
   function navigate(action: () => void) {
@@ -93,7 +92,7 @@ export function AgentBotNav({
     setAddingSpace({ returnFocus, onCreated });
   }
   function item(bot: AgentBot, index: number) {
-    if (inline && bot.id === rename.bot.id) return <SidebarRename key={bot.id} rename={rename} inline />;
+    if (!collapsed && rename?.inline && bot.id === rename.bot.id) return <InlineRename key={bot.id} rename={rename} />;
     return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
       lists={lists} newSpace={addSpace}
@@ -125,7 +124,6 @@ export function AgentBotNav({
     </DropdownMenuContent>
   </DropdownMenu>;
   return <BotDrag lists={lists}>
-    {rename && !inline && <SidebarRename rename={rename} />}
     {addingSpace && <NameDialog title={createSpaceLabel} submitLabel={createSpaceLabel} label={translate(locale, "conversation.nav.spaceName")} initialName=""
       save={async name => {
         const space = await createSpace(name);

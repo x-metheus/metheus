@@ -571,28 +571,45 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await checkNavigation(browser, shortcut);
       await chooseBotAction(otherBot.name, "Rename Bot");
       await fill("nav input", "Reports");
-      await shortcut("ArrowRight", { altKey: true });
-      const list = await element('[data-sidebar="content"]');
-      await act(async () => list.dispatchEvent(new browser.WheelEvent("wheel", { deltaX: 120, bubbles: true, cancelable: true })));
-      assert.ok(root.querySelector('[aria-label="Home"][aria-pressed="true"]'));
-      assert.equal((await element("nav input") as HTMLInputElement).value, "Reports");
+      if (current.macos) await shortcut("ArrowRight", { altKey: true });
+      else {
+        const list = await element('[data-sidebar="content"]');
+        await act(async () => list.dispatchEvent(new browser.WheelEvent("wheel", { deltaX: 120, bubbles: true, cancelable: true })));
+      }
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      assert.ok(!document.querySelector('nav input, [role="dialog"]'));
+      await click("Home");
+      await element('nav button[aria-label="Other Bot"]');
+      await chooseBotAction(otherBot.name, "Rename Bot");
+      await fill("nav input", "Discard on dot click");
+      await click("Work");
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      assert.ok(!document.querySelector('nav input, [role="dialog"]'));
+      await click("Home");
+      await chooseBotAction(otherBot.name, "Rename Bot");
+      await fill("nav input", "Discard on collapse");
       await collapseSidebar();
-      assert.equal(root.querySelector("nav input"), null);
-      assert.equal((await element('[role="dialog"] input') as HTMLInputElement).value, "Reports");
+      assert.ok(!document.querySelector('nav input, [role="dialog"]'));
+      await element('nav button[aria-label="Other Bot"]');
+      await chooseBotAction(otherBot.name, "Rename Bot");
+      assert.equal((await element('[role="dialog"] input') as HTMLInputElement).value, otherBot.name);
+      await click("Cancel");
       assert.deepEqual(edits, []);
-      await click("Save changes");
-      await element('nav button[aria-label="Reports"]');
-      assert.deepEqual(edits, [{ name: "Reports" }]);
       break;
     }
     case "bot-sidebar-rename-collapse": {
       failNextEdit = true;
       await chooseBotAction(otherBot.name, "Rename Bot");
       await fill("nav input", "Reports");
-      await nameKey("Enter");
+      const field = await element("nav input") as HTMLInputElement;
+      await act(async () => {
+        field.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        field.blur();
+      });
       await until(() => edits.length === 1, "pending sidebar save");
       await collapseSidebar();
       assert.equal(root.querySelector("nav input"), null);
+      assert.ok(!document.querySelector('[role="dialog"]'), "a pending save needs no dialog");
       await act(async () => writeResponse.resolve());
       const dialog = await element('[role="dialog"]');
       await until(() => dialog.textContent.includes("Could not reach the Agent Daemon."), "failed save on collapse");
@@ -608,16 +625,20 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await send("caught_up", null);
       await chooseBotAction(notifiedBot.name, "Rename Bot");
       await fill("nav input", "Reports");
+      const input = await element("nav input");
       bots[1] = { ...notifiedBot, space: "work" };
       await send("bot_list_changed", null);
-      const input = await element('[role="dialog"] input') as HTMLInputElement;
-      assert.equal(input.value, "Reports");
-      bots.pop();
-      await send("bot_list_changed", null);
-      await until(() => !input.isConnected, "remote deletion ends the rename");
-      assert.deepEqual(edits, []);
+      await until(() => !input.isConnected, "remote move ends inline editing");
+      assert.ok(!document.querySelector('[role="dialog"]'));
       await shortcut("ArrowRight", { altKey: true });
       await element('button[aria-label="Work"][aria-pressed="true"]');
+      await collapseSidebar();
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      const dialog = await element('[role="dialog"] input');
+      bots.pop();
+      await send("bot_list_changed", null);
+      await until(() => !dialog.isConnected, "remote deletion ends the rename");
+      assert.deepEqual(edits, []);
       break;
     }
     case "bot-sidebar-rename-resize": {
@@ -1296,8 +1317,16 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const editing = await element('nav input[aria-invalid="true"]') as HTMLInputElement;
       assert.equal(edits.length, 0);
       await fill(name, " Reports ");
-      await act(async () => editing.blur());
-      await until(() => edits.length === 1, "save on blur");
+      const composer = await element('textarea[aria-label="Message"]') as HTMLTextAreaElement;
+      await act(async () => composer.focus());
+      await element('nav button[aria-label="Notification Bot"]');
+      assert.ok(document.activeElement === composer, "cancel keeps focus on the clicked control");
+      assert.ok(!editing.isConnected);
+      assert.deepEqual(edits, []);
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      await fill(name, " Reports ");
+      await nameKey("Enter");
+      await until(() => edits.length === 1, "save on Enter");
       await act(async () => writeResponse.resolve());
       await until(() => document.querySelector("nav")?.textContent.includes("Could not reach the Agent Daemon."), "failed sidebar rename");
       await fill(name, " Revised ");

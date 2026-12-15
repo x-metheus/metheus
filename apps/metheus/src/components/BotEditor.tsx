@@ -10,7 +10,7 @@ import type { NameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: () => void, close: () => void) {
-  const pending = useRef<{ dismiss?: () => void }>(undefined);
+  const pending = useRef<{ dismissDrawer?: () => void; retryInDialog?: () => void }>(undefined);
   const update = useMutation({ networkMode: "always", mutationFn: save });
   const busy = update.isPending;
   const error = update.isError ? problemFromError(update.error) : undefined;
@@ -20,33 +20,37 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
     update.reset();
   }, [update.reset]);
 
-  function closeEditor() {
+  const closeEditor = useCallback((retryInDialog?: () => void) => {
+    if (pending.current) {
+      if (retryInDialog) pending.current.retryInDialog = retryInDialog;
+      return;
+    }
     reset();
     close();
-  }
+  }, [reset, close]);
 
   function commit(patch: BotUpdate) {
     if (pending.current) return;
     pending.current = {};
     update.mutate(patch, {
-      onSuccess: () => {
-        const dismiss = pending.current?.dismiss;
+      onSettled: (_, error) => {
+        const request = pending.current;
+        pending.current = undefined;
+        if (error) return request?.retryInDialog?.();
         closeEditor();
-        dismiss?.();
+        request?.dismissDrawer?.();
       },
-      onError: () => { pending.current = undefined; },
     });
   }
 
   function saveName(draft: NameDraft) {
-    if (pending.current) return;
     if (draft.unchanged) closeEditor();
     else commit({ name: draft.value });
   }
 
   function dismiss(action: () => void) {
     // An outside click can start a blur save before it reaches the drawer.
-    if (pending.current) pending.current.dismiss = action;
+    if (pending.current) pending.current.dismissDrawer = action;
     else action();
   }
 
@@ -54,24 +58,28 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
     retry: () => { if (update.variables) commit(update.variables); },
     reload: () => { closeEditor(); reload(); },
   }} />;
-  return { busy, error, notice, commit, saveName, dismiss, closeEditor, reset };
+  return { busy, error, notice, submittedName: update.variables?.name, commit, saveName, dismiss, closeEditor, reset };
 }
 
-export function BotNameField({ draft, editor, id, className }: {
-  draft: NameDraft; editor: ReturnType<typeof useBotUpdate>; id: string; className?: string;
+export function BotNameField({ draft, editor, id, className, blur }: {
+  draft: NameDraft; editor: ReturnType<typeof useBotUpdate>; id: string; className?: string; blur: "cancel" | "save";
 }) {
   const { locale } = useDisplayLanguage();
   const { busy, error, notice, closeEditor, saveName } = editor;
   const problem = problemField(error, "name", id);
-  return <Field className="items-center" data-invalid={problem.control["aria-invalid"]}>
+  return <Field className="items-center" data-invalid={problem.control["aria-invalid"]} onBlur={event => {
+    if (busy || event.currentTarget.contains(event.relatedTarget)) return;
+    if (blur === "cancel") closeEditor();
+    else if (!error) saveName(draft);
+  }}>
     <Input id={id} aria-label={translate(locale, "conversation.nav.botName")} autoFocus required
       className={className} value={draft.name} readOnly={busy} {...problem.control} onFocus={event => event.currentTarget.select()}
-      onChange={event => draft.change(event.target.value)} onBlur={() => { if (!error) saveName(draft); }}
+      onChange={event => draft.change(event.target.value)}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
-          if (!busy) closeEditor();
+          closeEditor();
         } else if (event.key === "Enter") {
           event.preventDefault();
           saveName(draft);

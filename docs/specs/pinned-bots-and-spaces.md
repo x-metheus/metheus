@@ -128,7 +128,7 @@ Ticket 1 starts by moving the Bot list out of the workspace component, so that l
   - Mark as read clears the unread mark only. Marks for credentials, approvals, answers and failures stay until the user acts on them.
 - A **Pinned Bot**'s menu has no Rename Bot. Its name can still be changed in the drawer.
 - Opening the menu does not select the **Bot**. The menu also opens from the keyboard's standard context-menu gesture on a focused **Bot** or dot. Closing it returns focus to that item, or to a neighbor when the item is gone. Delete uses the existing confirmation. The drawer keeps its own Delete.
-- Rename edits the name in the row with the drawer's rules: Enter or blur saves, Escape cancels, and a failed save stays editable. The collapsed sidebar has no name to edit, so it opens a small name dialog. Creating and renaming **Spaces** use the same dialog, which takes an initial or empty name and shows save errors.
+- In the expanded sidebar, Rename edits the name in the row. Enter saves. Escape, leaving the editor, folding the sidebar or switching **Spaces** cancels an unsubmitted edit without opening a dialog. A save already submitted continues. If it fails, the name stays editable in the row or in a retry dialog if the row is gone. Choosing Rename while the sidebar is already collapsed opens a small name dialog. Creating and renaming **Spaces** use the same dialog. The drawer keeps its existing save-on-blur behavior.
 - Add the menu from the project's component library, next to the existing dropdown menu.
 
 ### Space switcher (ticket 4; dot marks, dot menu and notification navigation in ticket 5)
