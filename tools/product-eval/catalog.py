@@ -377,7 +377,7 @@ def _catalog(root):
         if pins["revision"] != len(versions) + 1:
             raise ValueError("duplicate, missing or out-of-order revision")
         packet = _packet(root, pins)
-        if entries and interactions.setdefault(_interaction(packet), pins["id"]) != pins["id"]:
+        if interactions.setdefault(_interaction(packet), pins["id"]) != pins["id"]:
             raise ValueError("duplicate interaction")
         versions[pins["revision"]] = packet
     for row in rows:
