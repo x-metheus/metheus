@@ -360,7 +360,7 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let key = "preferences.reply_language";
-    for (statement, language) in [
+    let declarations = [
         (
             "From now on, remember to reply in English by default across all my Bots.",
             "English",
@@ -436,7 +436,22 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
             "Change my reply language to Brazilian Portuguese.",
             "Brazilian Portuguese",
         ),
-    ] {
+    ];
+    let exclusive = [
+        ("Always reply in English only.", "English only", "English"),
+        ("Always respond in Spanish only.", "Spanish only", "Spanish"),
+        ("Always reply in English only.", "English", "English"),
+        (
+            "Please reply in German only by default.",
+            "German",
+            "German",
+        ),
+    ];
+    for (statement, language, expected) in declarations
+        .into_iter()
+        .map(|(text, value)| (text, value, value))
+        .chain(exclusive)
+    {
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), statement).await);
         let call = provider.next().await;
         let call = load_native(&mut provider, call, "remember_user_memory").await;
@@ -447,7 +462,19 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
 
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
         let call = provider.next().await;
-        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{language}""#)));
+        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{expected}""#)));
+        let call = if language != expected {
+            let call = load_native(&mut provider, call, "inspect_user_memory").await;
+            tool_call(call, "inspect_user_memory", json!({"key": key})).await;
+            let continued = provider.next().await;
+            let entries = inspection(&continued);
+            assert_eq!(entries[0]["value"], expected);
+            assert_eq!(entries[0]["source"]["evidence"], statement);
+            assert_eq!(entries[0]["source"]["bot_id"], bot_id(&writer));
+            continued
+        } else {
+            call
+        };
         chat_reply(call, &mut stream, "Hello.").await;
     }
     daemon.stop().await;
@@ -481,6 +508,13 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
             "English (Mon-Fri)",
         ),
         ("Please reply in English (Dec) by default.", "English (Dec)"),
+        ("Always reply in German only for meetings.", "German"),
+        (
+            "Always reply in German on Fridays only.",
+            "German on Fridays only",
+        ),
+        ("Always respond in German only today.", "German only"),
+        ("Reply in German only.", "German only"),
         ("Set my reply language to French (24h).", "French (24h)"),
         ("Set my reply language to French(24h).", "French(24h)"),
         (

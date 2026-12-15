@@ -48,8 +48,11 @@ def observation(kind, data):
 def assess(manifest, trial, events):
     """Assess the single-commit fixture from saved observations alone."""
     checks = []
+    interrupted = trial["status"] in ("error", "canceled")
 
-    def check(rule, passed, refs, observed, **details):
+    def check(rule, passed, refs, observed, *, incomplete=False, **details):
+        if interrupted and incomplete:
+            passed = None
         checks.append({"rule": rule, "passed": passed, "events": [e["seq"] for e in refs],
                        "observed": observed, **details})
 
@@ -57,20 +60,22 @@ def assess(manifest, trial, events):
         rows = [e for e in events if e["kind"] == kind]
         if kind in ("turn", "main"):
             markers = [e["turn"] for e in rows]
-            check(kind + "_ids", markers == TURNS, rows, markers)
+            check(kind + "_ids", markers == TURNS, rows, markers,
+                  incomplete=len(markers) < len(TURNS) and markers == TURNS[:len(markers)])
         else:
-            check(kind + "_count", len(rows) == 1, rows, len(rows))
+            check(kind + "_count", len(rows) == 1, rows, len(rows), incomplete=not rows)
     messages = []
     for event in events:
         kind = event["kind"]
         if kind == "turn":
-            check("commit", event["committed"], [event], event["turn"])
+            check("commit", event["committed"], [event], event["turn"], incomplete=not event["committed"])
             messages.extend([("user", event["prompt_sha256"]), ("assistant", event["reply_sha256"])])
         elif kind == "history":
             observed = [(m["role"], m["text_sha256"]) for m in event["messages"]]
             ids = [m["id"] for m in event["messages"]]
             matches = len(ids) == 2 * len(TURNS) and observed == messages and ids == sorted(set(ids))
-            check("durable_history", matches, [event], len(ids))
+            check("durable_history", matches, [event], len(ids),
+                  incomplete=len(ids) < 2 * len(TURNS) and observed == messages and ids == sorted(set(ids)))
         elif kind in ("main", "setup", "observer", "reflector"):
             valid = event["scripted_model"] and event["pairs_ok"] and event["foreign"] == (kind == "setup")
             check("request_isolation", valid, [event], kind)
@@ -78,14 +83,27 @@ def assess(manifest, trial, events):
                 size = event["wire_input_tokens_estimate"]
                 limit = manifest["wire_limit"]
                 check("wire_limit", 0 < size <= limit, [event], size, turn=event["turn"], limit=limit)
-    check("memory_assertions", trial["issue_count"] == 0, events, trial["issue_count"])
+    check("memory_assertions", trial["issue_count"] == 0, events, trial["issue_count"],
+          incomplete=trial["issue_count"] is None)
     check("offline_only", trial["semantic_judgments"] == [], [], len(trial["semantic_judgments"]))
-    verdict = "pass" if all(c["passed"] for c in checks) else "fail"
-    if trial["status"] == "error":
-        verdict = "execution_error"
+    verdict = "fail" if any(c["passed"] is False for c in checks) else "pass"
+    if interrupted and verdict != "fail":
+        verdict = "execution_error" if trial["status"] == "error" else "canceled"
     return {"run_id": manifest["run_id"], "trial_id": trial["trial_id"], "evidence_sha256": digest(trial),
-            "rubric": "small-text-v1", "scorer": "offline-mechanical-v1", "checks": checks,
+            "rubric": "small-text-v1", "scorer": "offline-mechanical-v2" if interrupted else "offline-mechanical-v1",
+            "checks": checks,
             "verdict": verdict}
+
+
+def compatible(saved, score):
+    """Recognize the exact older error record, which marked missing assertions false."""
+    if digest(saved) == digest([score]):
+        return True
+    if score["scorer"] != "offline-mechanical-v2":
+        return False
+    checks = [dict(c, passed=False) if c["passed"] is None else c for c in score["checks"]]
+    legacy = dict(score, scorer="offline-mechanical-v1", verdict="execution_error", checks=checks)
+    return digest(saved) == digest([legacy])
 
 
 def memory_fixture():
@@ -97,16 +115,21 @@ def memory_fixture():
         sys.path.pop(0)
 
 
+def small_text(fixtures):
+    workloads = [row for row in fixtures["workloads"] if row["name"] == "small-text"]
+    if (fixtures["version"] != 1 or len(workloads) != 1 or workloads[0]["model"] != "scripted-model"
+            or workloads[0].get("tool_steps") or workloads[0].get("switch_model")):
+        raise ValueError("expected the offline small-text fixture")
+    return workloads[0]
+
+
 def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
     """Dispatch one scripted Responses trial through the existing memory workload."""
     out = out.resolve()
     check_output(out)
     evaluate = memory_fixture()
     fixtures = json.loads(evaluate.FIXTURES.read_bytes())
-    workload, = [w for w in fixtures["workloads"] if w["name"] == "small-text"]
-    if (fixtures["version"] != 1 or workload["model"] != "scripted-model" or workload.get("tool_steps")
-            or workload.get("switch_model")):
-        raise ValueError("expected the offline small-text fixture")
+    workload = small_text(fixtures)
     if study is not None:
         row, = [r for r in study["planned"] if r["trial_id"] == trial_id]
         if row["case_id"] != "small-text" or row["unavailable"] or wire_limit is not None:
@@ -166,9 +189,10 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
 
 def replay(out):
     manifest, trials, saved, events = read_run(out)
-    summary = reconcile(manifest, trials, saved)
     scores = [assess(manifest, trial, events) for trial in trials]
-    if saved != scores:
+    matched = compatible(saved, scores[0]) if len(scores) == 1 else digest(saved) == digest(scores)
+    summary = reconcile(manifest, trials, scores if matched else saved)
+    if not matched:
         summary["complete"] = False
         summary["assessment_mismatch"] = True
         summary["failed"] |= any(row["verdict"] == "fail" for row in scores)

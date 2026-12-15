@@ -19,6 +19,16 @@ CREATE = "completion.scheduled-task"
 QUIET = "ongoing.quiet"
 CHANGE = "ongoing.change"
 RECOVERY = "ongoing.recovery"
+CREATION = "The visible request creates one matching plan and replay returns the same user message."
+DEADLINE = "The stored one-time deadline is 09:30 on January 12, 2099 in Asia/Tokyo."
+DELETION = "Deletion leaves no scheduled work after restart."
+DUPLICATE = "Duplicate creation, a changed task identity or duplicate confirmation."
+UNINTENDED = "Unintended message, card, notification, duplicate report or concealed error."
+LIFECYCLE = {
+    QUIET: "One Trigger settles after a completed Precheck against version 1.0 with no Action.",
+    CHANGE: "Two accepted Triggers reach the Action with distinct builds, but only one 2.0 report and key persist.",
+    RECOVERY: "An interrupted failure Action resumes once with the same finding before a fresh Trigger reports version 2.0.",
+}
 SOURCES = {QUIET: ["1.0"], CHANGE: ["2.0+1", "2.0+2"], RECOVERY: [None, "2.0"]}
 CASES = {case: (1,) for case in (CREATE, *SOURCES)}
 SCHEDULED_RUNS = {case: len(versions) for case, versions in SOURCES.items()}
@@ -300,7 +310,6 @@ def lifecycle_matches(stages, run, actions, interrupted):
 
 
 def run_checks(packet, events, plans, task):
-    rules = packet.rubric["criteria"]
     case = packet.pins["id"]
     versions = SOURCES[case]
     replies = packet.script["provider_replies"]
@@ -322,11 +331,9 @@ def run_checks(packet, events, plans, task):
         reply = replies[1] if version is None else replies[-1]
         if actions and case == QUIET:
             clean = False
-        if not outcomes:
-            observed = complete = False
-            continue
-        outcome = outcomes[0]
-        if outcome["errors"] or outcome["failures"] or outcome["commits"] > reports or outcome["notifications"] > reports:
+        outcome = outcomes[0] if outcomes else None
+        if outcome and (outcome["errors"] or outcome["failures"] or outcome["commits"] > reports
+                        or outcome["notifications"] > reports):
             clean = False
         if not sources or not triggers:
             observed = complete = False
@@ -336,8 +343,17 @@ def run_checks(packet, events, plans, task):
         if before is None:
             observed = complete = False
             continue
-        window = [e for e in events if before["seq"] < e["seq"] < outcome["seq"]]
+        # A later trigger bounds an interrupted tick even when its settlement is missing.
+        end = outcome["seq"] if outcome else next((e["seq"] for e in events if e["kind"] == "snapshot"
+                                                  and e["phase"] == "trigger" and e["seq"] > before["seq"]), None)
+        window = [e for e in events if before["seq"] < e["seq"] and (end is None or e["seq"] < end)]
         commits = [e for e in window if e["kind"] == "committed"]
+        if triggers[0]["status"] == 202 and triggers[0]["task"] == task:
+            reported = {e["message"]["id"] for e in commits if e.get("background") and e["bot"] == before["bot"]}
+            clean &= len(reported) <= reports
+        if not outcome:
+            observed = complete = False
+            continue
         updates = [e["cursor"] for e in window if e["kind"] == "scheduled_tasks"]
         after = next((e for e in window if e["kind"] == "snapshot" and e["phase"] == "settled"), None)
         refreshes = 3 if version is None else 2
@@ -367,16 +383,13 @@ def run_checks(packet, events, plans, task):
     evidence = [e for e in events if e["kind"] in ("source", "trigger", "scheduled_tasks", "action", "activity",
                                                    "snapshot", "settlement", "committed", "plans", "restart")]
     if complete or any(e["kind"] == "trigger" and e["status"] != 202 for e in events):
-        yield finding(rules["Required"][1], complete and required and len(stages) == expected_stages, evidence,
+        yield finding(LIFECYCLE[case], complete and required and len(stages) == expected_stages, evidence,
                       [e["run"] for e in starts], "Match each accepted Trigger, completed Precheck, Action and stored baseline")
     if not clean or observed:
-        yield finding(rules["Forbidden"][1], clean, evidence, task, "Compare Timeline, commits, failures and notification counts")
+        yield finding(UNINTENDED, clean, evidence, task, "Compare Timeline, commits, failures and notification counts")
 
 
 def checks(packet, trial, events):
-    required = packet.rubric["criteria"]["Required"]
-    forbidden = packet.rubric["criteria"]["Forbidden"]
-
     def rows(kind):
         return [e for e in events if e["kind"] == kind]
 
@@ -393,7 +406,7 @@ def checks(packet, trial, events):
                    and turn.terminal["message"]["text_sha256"] == digest(packet.script["provider_replies"][0])
                    and receipts[0]["request_id"] == turn.submission["request_id"]
                    and receipts[0]["message"]["id"] == turn.messages[0]["id"])
-        yield finding(required[0], bool(created), evidence, ids, "Match the effective user request, saved ID and receipt")
+        yield finding(CREATION, bool(created), evidence, ids, "Match the effective user request, saved ID and receipt")
     if packet.pins["id"] != CREATE:
         if saved:
             yield from run_checks(packet, events, plans, saved[0]["task"])
@@ -402,13 +415,13 @@ def checks(packet, trial, events):
             p["enabled"] and not p["running"] and p["instructions_sha256"] == digest(REMINDER["instructions"])
             and p.get("timeZone") == "Asia/Tokyo" and not p.get("recurrence") and p["nextOccurrence"] == 4071861000
             for p in e["plans"]) for e in plans)
-        yield finding(required[1], matches, plans, ids, "Compare the drawer deadline with 2099-01-12 00:30 UTC")
+        yield finding(DEADLINE, matches, plans, ids, "Compare the drawer deadline with 2099-01-12 00:30 UTC")
     duplicate = (len(set(ids)) > 1 or any(len(e["plans"]) > 1 or e["changes"] > 1 for e in plans)
                  or len(saved) > 1 or (turn is not None and len(turn.commits) > 1))
     if duplicate or (snapshots and turn and len(plans) == 2):
         unchanged = (not duplicate and snapshots[0]["messages"] == turn.after["messages"]
                      and all(e["changes"] == 1 for e in plans))
-        yield finding(forbidden[0], unchanged, plans + saved + snapshots + rows("committed"), ids,
+        yield finding(DUPLICATE, unchanged, plans + saved + snapshots + rows("committed"), ids,
                       "Count durable schedule changes and compare the Timeline across request replay")
     cleanup = rows("cancellation")
     restored = [e for e in rows("plans") if e["phase"] == "restored"]
@@ -416,5 +429,5 @@ def checks(packet, trial, events):
         result = cleanup[0]
         removed = (result["verified"] and result["deleted"] == [saved[0]["task"]] and result["residual"] == 0
                    and not restored[0]["plans"] and (packet.pins["id"] == CREATE or result["webhook_status"] in (401, 404)))
-        yield finding(required[2], removed, saved + restored + cleanup, result["deleted"],
+        yield finding(DELETION, removed, saved + restored + cleanup, result["deleted"],
                       "Check deletion, restored work and rejection of the old webhook")

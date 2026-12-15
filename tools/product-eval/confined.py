@@ -10,8 +10,8 @@ import sys
 import threading
 
 import catalog
-from runner import Unavailable
-from workload import HERE, MEMORY
+from runner import Unavailable, executor_sources
+from workload import HERE
 
 
 SUPPORTED = {"controlled-mcp", "workspace"}
@@ -52,9 +52,7 @@ def dispatch(capabilities, module, packet, daemon, record, trial):
     for path in ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ssl/certs/ca-certificates.crt"):
         if Path(path).exists():
             command.extend(["--ro-bind", path, path])
-    sources = ("confined.py", "runner.py", "offline.py", "recovery.py", "workload.py", "catalog.py", "evidence.py")
-    files = [HERE / name for name in sources]
-    files.extend([MEMORY / "evaluate.py", Path(module.__file__), *getattr(module, "INPUTS", ())])
+    files = [HERE / "confined.py", *executor_sources(module)]
     for path in files:
         command.extend(["--ro-bind", path, Path("/tools") / path.resolve().relative_to(HERE.parent)])
     command.extend(["--ro-bind", daemon, "/daemon", "--ro-bind", "/usr/bin/python3", "/python",

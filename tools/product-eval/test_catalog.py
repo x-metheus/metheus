@@ -65,6 +65,25 @@ class CoreCatalog(unittest.TestCase):
         self.assertNotIn("private synthetic value", rejected.stderr)
         self.assertNotIn("Traceback", rejected.stderr)
 
+    def test_core_only_revision_cannot_reuse_another_cases_interaction(self):
+        folder = self.root / "conversation.expert-advice"
+        path = folder / "revisions.json"
+        history = json.loads(path.read_bytes())
+        revision = dict(history["revisions"][0], revision=2)
+        history["revisions"].append(revision)
+        path.write_text(json.dumps(history))
+        catalog.validate(root=self.root, baseline=catalog.ROOT)
+        other = catalog.load_case("conversation.casual-chat")
+        case = json.loads((folder / "case-v1.json").read_bytes())
+        case["visible_request"] = other.case["visible_request"]
+        for kind, data in [("case", case), ("script", other.script), ("fixture", other.fixture)]:
+            content = json.dumps(dict(data, version=2)).encode()
+            (folder / f"{kind}-v2.json").write_bytes(content)
+            revision[kind] = dict(version=2, sha256=sha256(content).hexdigest())
+        path.write_text(json.dumps(history))
+        with self.assertRaisesRegex(ValueError, "duplicate interaction"):
+            catalog.validate(root=self.root, baseline=catalog.ROOT)
+
     def test_per_case_history_must_belong_to_the_inventory_row_and_match_the_script(self):
         folder = self.root / "conversation.feeling"
         path = folder / "revisions.json"

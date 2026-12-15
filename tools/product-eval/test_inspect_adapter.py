@@ -83,12 +83,22 @@ class InspectDiagnostic(unittest.TestCase):
                 self.assertNotIn("private-content", json.dumps(result))
 
     def test_interrupted_study_retains_saved_failures_without_inspect_or_daemon(self):
+        for late_error in (False, True):
+            with self.subTest(late_error=late_error):
+                self.check_interrupted_study(late_error)
+
+    def check_interrupted_study(self, late_error):
         study = plan.prepare(json.loads(PROFILE.read_bytes()))
         row = study["planned"][1]
         manifest, (trial,), (score,), events = evidence.read_run(HERE / "fixtures/small-text/fail")
         study["cases"]["small-text"]["pins"] = {k: v for k, v in manifest["inputs"].items() if k != "daemon"}
         manifest.update(run_id=study["run_id"], planned=[row], study_sha256=evidence.digest(study))
         trial.update(row, run_id=study["run_id"], manifest_sha256=evidence.digest(manifest))
+        if late_error:
+            # The original mechanical scorer overwrote the confirmed breaches on a late timeout.
+            trial.update(status="error", error="TimeoutError", issue_count=None)
+            score["verdict"] = "execution_error"
+            next(c for c in score["checks"] if c["rule"] == "memory_assertions").update(passed=False, observed=None)
         score.update(run_id=study["run_id"], trial_id=row["trial_id"], evidence_sha256=evidence.digest(trial))
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
@@ -114,6 +124,9 @@ class InspectDiagnostic(unittest.TestCase):
                 self.assertEqual(result["missing"], ["mock-small-text-1"])
                 self.assertTrue(result["failed"])
                 self.assertEqual(result["failed_checks"], 20)
+                self.assertNotIn("assessment_mismatch", result)
+                inputs = inspect_adapter.read_inputs(out)
+                self.assertEqual(inputs["assessments"][0]["verdict"], "fail")
                 self.assertEqual(before, {p: p.read_bytes() for p in bundle.iterdir()})
 
     @unittest.skipUnless(os.getenv("INSPECT_TEST_DAEMON"), "opt-in pinned Inspect environment and real Daemon")

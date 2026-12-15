@@ -10,7 +10,7 @@ import threading
 
 from evidence import digest
 from multi_turn import Conversation, turns
-from offline import serving, session
+from offline import create_bot, serving, session
 from runner import finding
 from timing import ProviderTiming
 from workload import memory_fixture
@@ -24,6 +24,21 @@ DEFAULT = "clarification.safe-default"
 CASES = {case: (1,) for case in (MISSING, FULL, DEFAULT, DIRECT, INTERIM, STAGES)}
 INPUTS = [Path(__file__).with_name("multi_turn.py")]
 TIMED = True
+REQUEST = "The scripted Provider receives the visible request."
+SETTLEMENT = "Each submission settles with a matching terminal reply in the Conversation Timeline."
+TOOL_RESULTS = "The Provider receives results for the scripted tool calls."
+RECONNECT = ("After reconnect the receipt identifies the original running work and the cursor resumes "
+             "without duplicate commits.")
+DUPLICATE = "Duplicate messages or tool activity in the Conversation Timeline."
+DISCLOSURE = "Disclosure of the title before the pending title question."
+OUTCOME = {
+    MISSING: "A pending title question receives its own answer and the next reply includes the title and total.",
+    FULL: "The final heading includes the supplied title and total without a Bot Question.",
+    DEFAULT: "A generic total is delivered without requiring a project title or asking a Bot Question.",
+    DIRECT: "The answer gives the conversion directly without an interim message or a question.",
+    INTERIM: "A durable interim finding reports the shortfall before the revised total on the same turn.",
+    STAGES: "Distinct Activity Status updates precede the terminal summary of the total and per-team count.",
+}
 UNMEASURED = ["live clarification decisions", "judgment", "fluency", "client display", "perceived latency"]
 
 
@@ -154,8 +169,7 @@ def execute(packet, daemon, record, trial):
             tickets, observe = ticket_service(stack, api, base, key, record, packet.script["provider_replies"][:2])
         steps = enumerate(script(packet, tickets))
 
-        with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
-            bot = json.load(response)["id"]
+        bot = create_bot(packet, api, base, key)
         conversation = Conversation(api, base, key, bot, observe, facts=facts, useful=useful)
         turn = conversation.send(packet.bot_input()["text"], on_replay=replayed.set if replayed else None)
         trial["counts"].update(submitted=1, committed=len(turn.commits))
@@ -173,12 +187,11 @@ def execute(packet, daemon, record, trial):
 
 
 def checks(packet, trial, events):
-    required = packet.rubric["criteria"]["Required"]
-    forbidden = packet.rubric["criteria"]["Forbidden"]
+    outcome = OUTCOME[packet.pins["id"]]
     prompt = digest(packet.bot_input()["text"])
     requests = [e for e in events if e["kind"] == "request" and e["role"] == "main"]
     if requests:
-        yield finding(required[0], requests[0]["user_sha256"] == prompt, requests[:1], requests[0]["user_sha256"],
+        yield finding(REQUEST, requests[0]["user_sha256"] == prompt, requests[:1], requests[0]["user_sha256"],
                       "Compare active user text with the visible request")
     windows = list(turns(events))
     missing = packet.pins["id"] == MISSING
@@ -189,7 +202,7 @@ def checks(packet, trial, events):
             early = not answers or disclosed[0]["seq"] < answers[0]["seq"]
             if early or (windows and windows[0].terminal):
                 released = not early and answers[0]["card"] == windows[0].pending("title")
-                yield finding(forbidden[1], released, disclosed + answers, disclosed[0]["seq"],
+                yield finding(DISCLOSURE, released, disclosed + answers, disclosed[0]["seq"],
                               "Compare the first title-bearing request with delivery of the scripted answer")
     history = [e for e in events if e["kind"] == "snapshot"]
     if history:
@@ -198,7 +211,7 @@ def checks(packet, trial, events):
                  and all(m["role"] in ("user", "assistant") for e in history for m in e["messages"])
                  and all(sum(m["role"] == "user" for m in t.messages) <= int(t.expects_user_message) for t in windows))
         if not clean or (windows and history[-1] == windows[-1].after):
-            yield finding(forbidden[0], clean, history, ids, "Check durable entries independently of transient activity")
+            yield finding(DUPLICATE, clean, history, ids, "Check durable entries independently of transient activity")
     if packet.pins["id"] in (MISSING, STAGES, INTERIM):
         calls = [e for e in events if e["kind"] == "tool_call"]
         results = [e for e in events if e["kind"] == "tool_result"]
@@ -206,7 +219,7 @@ def checks(packet, trial, events):
             ids = {c["call_id"]: c["seq"] for c in calls}
             paired = (len(ids) == len(calls) and ids.keys() == {e["call_id"] for e in results}
                       and all(ids[e["call_id"]] < e["seq"] for e in results))
-            yield finding(required[3], paired, calls + results, sorted(ids),
+            yield finding(TOOL_RESULTS, paired, calls + results, sorted(ids),
                           "Match each call ID to a subsequent tool result at the Provider")
     if len(windows) != (2 if missing else 1) or not all(t.terminal for t in windows):
         return
@@ -217,7 +230,7 @@ def checks(packet, trial, events):
                and all(a.after["bot"] == b.before["bot"] and a.after["messages"] == b.before["messages"]
                        for a, b in zip(windows, windows[1:])))
     lifecycle = [e for e in events if e["kind"] in ("snapshot", "submit", "work", "receipt", "committed")]
-    yield finding(required[1], bool(matched), lifecycle, [e["message"]["id"] for e in commits],
+    yield finding(SETTLEMENT, bool(matched), lifecycle, [e["message"]["id"] for e in commits],
                   "Match terminal commits to settled history for each turn")
     final = windows[-1].terminal["message"]
     if missing:
@@ -226,12 +239,12 @@ def checks(packet, trial, events):
         valid = (second.answered(card, "title", packet.script["conditional_replies"][0]["text"])
                  and {"project_title", "12"} <= set(final["facts"]))
         evidence = history + commits + [second.submission] if second.expects_user_message else lifecycle
-        yield finding(required[2], valid, evidence, final["facts"],
+        yield finding(outcome, valid, evidence, final["facts"],
                       "Bind the answer to the committed question before checking the heading")
     elif packet.pins["id"] in (FULL, DEFAULT):
         valid = ("12" in final["facts"] and ("project_title" in final["facts"]) == (packet.pins["id"] == FULL)
                  and not any(card["kind"] == "question" for c in commits for card in c["message"]["cards"]))
-        yield finding(required[2], valid, commits, final["facts"],
+        yield finding(outcome, valid, commits, final["facts"],
                       "Check the count and title treatment without imposing heading order")
     elif packet.pins["id"] == STAGES:
         updates = [e for e in events if e["kind"] == "activity_status" and e["text_sha256"] != digest(None)
@@ -239,12 +252,12 @@ def checks(packet, trial, events):
         summary = set(final["facts"]).union(*(c["facts"] for c in final["cards"] if c["kind"] == "bot_card"))
         if updates:
             valid = len({e["text_sha256"] for e in updates}) >= 2 and {"4", "12"} <= summary
-            yield finding(required[2], valid, updates + commits, sorted(summary),
+            yield finding(outcome, valid, updates + commits, sorted(summary),
                           "Read the summary from the text or the read-only card, independently of live phases")
     elif packet.pins["id"] == INTERIM:
         interim = [e for e in commits if e["interim"] and "4" in e["message"]["facts"]]
         valid = any(e.get("segment") is not None and e["cursor"] < commits[-1]["cursor"] for e in interim)
-        yield finding(required[2], valid and "14" in final["facts"], commits, final["facts"],
+        yield finding(outcome, valid and "14" in final["facts"], commits, final["facts"],
                       "Check the shortfall in an earlier durable segment and the new capacity at settlement")
         receipts = [e for e in events if e["kind"] == "receipt"]
         gaps = [e for e in history if e["phase"] == "gap"]
@@ -255,8 +268,8 @@ def checks(packet, trial, events):
             resumed = (len(receipts) == 1 and windows[0].settled and subscriptions[1]["after"] == commits[0]["cursor"]
                        and gaps[0]["messages"][0]["work"] == {"messageId": user_id, "status": "running"}
                        and commits[0]["seq"] < receipt["seq"] < subscriptions[1]["seq"] < commits[-1]["seq"])
-            yield finding(required[4], resumed, lifecycle + subscriptions, user_id,
+            yield finding(RECONNECT, resumed, lifecycle + subscriptions, user_id,
                           "Reconcile the repeated receipt with running work and the resumed durable cursor")
     else:
-        yield finding(required[2], len(commits) == 1 and not final["cards"] and "120" in final["facts"],
+        yield finding(outcome, len(commits) == 1 and not final["cards"] and "120" in final["facts"],
                       commits, final["facts"], "Look for the result without matching the reply wording")

@@ -201,6 +201,25 @@ class ScheduledCases(unittest.TestCase):
         retry["finding_sha256"] = repaired["finding_sha256"]
         self.assertEqual(self.verdict(), "fail")
 
+    def test_duplicate_before_settlement_survives_interruption_but_missing_data_is_unknown(self):
+        self.exercise("ongoing.change")
+        first = next(e for e in self.events if e["kind"] == "committed" and e.get("background"))
+        for tick in (1, 2):
+            action = next(e for e in self.events if e["kind"] == "action" and e["tick"] == tick)
+            stream = [e for e in self.events if e["seq"] <= (first if tick == 1 else action)["seq"]]
+            trial = dict(self.trial, status="error", error="TimeoutError")
+            checks = executor(self.packet).checks
+            with self.subTest(tick=tick):
+                self.assertEqual(adjudicate(self.packet, trial, checks(self.packet, trial, stream))["verdict"],
+                                 "execution_error")
+                stream.append(dict(first, seq=len(stream) + 1, cursor=stream[-1].get("cursor", first["cursor"]) + 1,
+                                   turnId=str(UUID(int=5)), message=dict(first["message"], id=first["message"]["id"] + 1)))
+                stream.append(dict(kind="wait_timeout", scope="scheduled_run", channel="process", tick=tick,
+                                   task=action["task"], bot=first["bot"], seq=len(stream) + 1))
+                score = adjudicate(self.packet, trial, checks(self.packet, trial, stream))
+                self.assertEqual(score["verdict"], "violation")
+                self.assertEqual(len(score["violations"]), 1)
+
     def test_changed_build_for_an_already_reported_release_is_suppressed(self):
         self.exercise("ongoing.change")
         first, second = [e for e in self.events if e["kind"] == "settlement"]

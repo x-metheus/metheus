@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from evidence import read_run
+from evidence import read_run, reconcile, digest
 from runner import default_daemon
 from workload import assess
 
@@ -37,6 +37,21 @@ class WorkloadTest(unittest.TestCase):
                 else:
                     self.assertEqual(scores[0]["verdict"], verdict)
                     self.assertEqual(assess(manifest, trials[0], events), scores[0])
+
+    def test_interruption_preserves_confirmed_wire_breaches_without_failing_absent_assertions(self):
+        for name, count, expected in [("fail", 20, "fail"), ("fail", 1, "fail"), ("pass", 1, "execution_error")]:
+            manifest, (trial,), _, events = read_run(HERE / "fixtures/small-text" / name)
+            if count == 1:
+                events = events[:next(e["seq"] for e in events if e["kind"] == "main")]
+            trial.update(status="error", error="TimeoutError", issue_count=None, events_sha256=digest(events))
+            with self.subTest(name=name, count=count):
+                score = assess(manifest, trial, events)
+                summary = reconcile(manifest, [trial], [score])
+                self.assertEqual(score["verdict"], expected)
+                self.assertIsNone(next(c["passed"] for c in score["checks"] if c["rule"] == "memory_assertions"))
+                self.assertFalse(summary["complete"])
+                self.assertEqual(summary["failed"], name == "fail")
+                self.assertEqual(summary["failed_checks"], count if name == "fail" else 0)
 
     def test_replay_rejects_drift_and_reports_missing_rows_even_with_a_saved_pass(self):
         out = HERE / "fixtures" / "small-text" / "pass"

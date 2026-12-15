@@ -3,7 +3,6 @@
 from collections import Counter
 from copy import deepcopy
 from functools import partial
-import re
 import time
 from uuid import uuid4
 
@@ -100,21 +99,13 @@ def endpoint(context, metadata, requests, record):
     def observe(wire, request, kind, attempt_id, role):
         messages = request["messages"]
         transcript = [api.text(m.get("content")) for m in messages]
-        system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
-        sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
         index = api.active_user(messages)
         settings, _ = context.ledger.route(meter.trial_id, role)
         record("process", "recipient", attempt_id=attempt_id, role=role, recipient=settings["recipient"],
                model=wire["model"], output_tokens=wire["max_output_tokens"], temperature=wire.get("temperature"))
         call = dict(kind=kind, turn=api.active_marker(messages), model=wire["model"], attempt_id=attempt_id,
                     started=time.monotonic(), finished=None,
-                    observation_ranges=[[int(a or 0), int(b)] for b, a in api.COVERAGE.findall(system)],
-                    raw=dict(api.raw_sources("offline", transcript, messages)),
-                    observations=dict(Counter(api.SOURCE.findall(system))),
-                    raw_history_bytes=sum(len(line.encode()) for line, msg in
-                                          zip(transcript[:index], messages[:index]) if msg["role"] != "system"),
-                    observation_section_bytes=sum(len(section.encode()) for section in sections),
-                    wire_input_tokens_estimate=api.estimated_tokens(wire))
+                    **api.memory_projection("offline", wire, messages, transcript, index))
         requests("request", call)
         return call
 
@@ -132,16 +123,17 @@ def execute(context, module, packet, daemon, record, trial):
     trial["task_state"] = "unresolved"
     extras = list(controls())
     boundaries = list(boundary_configurations())
-    trial["counts"]["planned"] += len(boundaries) + sum(count + 1 for _, _, _, _, count in extras)
+    trial["counts"]["planned"] += len(boundaries) + sum(spec.count + 1 for spec in extras)
     for name, metadata, overrides, _ in boundaries:
         scoped = activation.scoped(record, f"{name}-{metadata['max_input_tokens']}")
         activation.boundary(packet, daemon, scoped, trial, name, metadata, overrides, controlled=controlled)
-    for name, policy, models, probe, count in extras:
+    for spec in extras:
+        count = spec.count
         # Truncate the same nine-turn fixture. Never shift a recent entry forward to fill a short prefix.
-        full = list(notebook.notebook(packet, probe, 9))
+        full = list(notebook.notebook(packet, spec.probe, 9))
         prompts = full[:count - 1] + [full[-1].replace("OMFIX-U-009", f"OMFIX-U-{count:03d}", 1)]
-        notebook.history(packet, daemon, activation.scoped(record, name), trial, name, probe, count,
-                         controlled=controlled, policy=policy, models=models, prompts=prompts)
+        notebook.history(packet, daemon, activation.scoped(record, spec.name), trial, spec,
+                         controlled=controlled, prompts=prompts)
     if trial["counts"]["planned"] == trial["counts"]["committed"]:
         trial["task_state"] = "committed"
 
@@ -150,21 +142,22 @@ def controls():
     large, small = notebook.MODEL, notebook.SMALL
     fixed = (large, large)
     for name, models in (("large", fixed), ("small", (small, small)), ("down", (large, small)), ("up", (small, large))):
-        yield name, notebook.POLICY, models, "corrected", 9
+        yield notebook.History(name, "corrected", 9, notebook.POLICY, models)
     for name, setting in (("raw", dict(message_tokens=1500)), ("batch", dict(batch_tokens=600)),
                           ("tail", dict(retain_tokens=450)), ("reflection", dict(reflection_tokens=12000))):
-        yield name, dict(notebook.POLICY, **setting), fixed, "corrected", 9
+        yield notebook.History(name, "corrected", 9, dict(notebook.POLICY, **setting), fixed)
     # Place the raw threshold between two and three full entries so preparation precedes inclusion.
     for name, count in (("before-preparation", 2), ("prepared", 3), ("included", 4), ("restarted", 5)):
-        yield name, dict(notebook.SWITCH_POLICY, message_tokens=1800), fixed, "known", count
+        yield notebook.History(name, "known", count, dict(notebook.SWITCH_POLICY, message_tokens=1800), fixed)
 
 
 def _policy(runtime):
     return {key: runtime.get(key) for key in notebook.POLICY}
 
 
-def _history(rows, policy, models, probe, count):
+def _history(rows, spec):
     """Join actual requests to earlier staging, committed sources and effective settings."""
+    policy, models, probe, count = spec.policy, spec.models, spec.probe, spec.count
     mains = [e for e in rows if e["kind"] == "memory_request" and e["role"] == "main" and e["turn"] != "900"]
     projections = [e for e in rows if e["kind"] == "projection" and e["turn"] != "900"]
     snapshots = [e for e in rows if e["kind"] == "snapshot"]
@@ -239,8 +232,7 @@ def _history(rows, policy, models, probe, count):
 def observations(row, events, matrix):
     """Report controls separately from the unchanged five-probe Core rubric."""
     scenarios, missing, failed = {}, [], []
-    histories = [(probe, row["memory_policy"], (notebook.MODEL, notebook.SMALL), probe, 9)
-                 for probe in notebook.PROBES]
+    histories = list(notebook.scenarios(switching=True, trial=row))
     if matrix:
         histories.extend(controls())
         for label, metadata, overrides, expected in boundary_configurations():
@@ -255,8 +247,9 @@ def observations(row, events, matrix):
                     or not model_budget(metadata, 4096).items() <= entry.items()):
                 failed.append(name)
             scenarios[name] = dict(policy=policy, derived_input=entry["derived_input"], evidence=entry["seq"])
-    for name, policy, models, probe, count in histories:
-        details = _history([e for e in events if e.get("scenario") == name], policy, models, probe, count)
+    for spec in histories:
+        name = spec.name
+        details = _history([e for e in events if e.get("scenario") == name], spec)
         if details is None:
             missing.append(name)
             continue

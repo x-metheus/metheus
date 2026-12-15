@@ -1,7 +1,6 @@
 """Optional simulated calibration. Human ballots and product assessments stay local."""
 
 import json
-import time
 
 import budget
 import cases_conversation
@@ -146,23 +145,16 @@ def _grade(profile, session, swap, ledger, key, out):
 
 def dispatch(manifest, references, ledger, out, expires_at):
     profile = manifest["profile"]
-    try:
-        if time.time() + profile["limits"]["seconds"] >= expires_at:
-            ledger.cancel("timeout")
+
+    def dispatch_all():
         for row in manifest["planned"]:
             key = row["trial_id"]
             session = references[row["language"]]["session"]
             for swap in range(len(session["candidates"])):
                 if ledger.active(key):
                     _grade(profile, session, swap, ledger, key, out)
-        ledger.cancel("completed")
-    except KeyboardInterrupt:
-        ledger.cancel()
-    except Exception as error:
-        ledger.cancel("evidence")
-        evidence.save(out / "interrupted.json", {"error": type(error).__name__})
-    finally:
-        state = ledger.recover()
+
+    state = ledger.run(dispatch_all, out, profile["limits"]["seconds"], expires_at)
     return report(out, manifest, state)
 
 
@@ -250,21 +242,14 @@ def report(out, manifest, state):
                                                      [c["events"] for c in session["candidates"]]]))
         rows.append(dict(trial_id=key, language=language, objective=objective, records=source["records"],
                          presentations=presentations, pins=pins))
-    received = [a["attempt_id"] for a in state["attempts"] if "received_ns" in a]
-    missing = [a["attempt_id"] for a in state["attempts"]
-               if a.get("evidence") != "saved" or a["attempt_id"] not in recorded]
-    complete = (state["stop"]["reason"] == "completed" and not state["reserved_nanos"] and not missing
-                and all(s["cleanup"] == "reclaimed" for s in state["sessions"])
-                and all(p["judgment"] for row in rows for p in row["presentations"]))
+    settlement = budget.settlement(state, recorded)
+    settlement["complete"] &= all(p["judgment"] for row in rows for p in row["presentations"])
     identity = dict(version=profile["needs"]["grader"], model=profile["arms"][0]["roles"]["grader"],
                     prompt_sha256=profile["controls"]["prompt"], runner_revision=profile["runner_revision"])
     summary = dict(version=1, synthetic=True, scope="component", advisory=True, rows=rows, failed=False,
                    grader=identity, native_calibration=RUBRIC["native_calibration"],
                    by_language={row["language"]: _agreement(row) for row in rows},
                    run_id=manifest["run_id"], study_sha256=state["manifest_sha256"], currency=state["currency"],
-                   complete=complete, received=received, missing_attempt_evidence=missing,
-                   unmeasured=["native calibration", "live model behavior", "live prices"],
-                   **{k: state[k] for k in
-                      ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
+                   unmeasured=["native calibration", "live model behavior", "live prices"], **settlement)
     evidence.publish_summary(out, summary)
     return summary

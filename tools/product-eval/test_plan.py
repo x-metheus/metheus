@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import workload
 
 import catalog
 import evidence
@@ -103,6 +106,18 @@ class StudyPlan(unittest.TestCase):
         self.assertEqual(preview["cases"]["small-text"]["suite"], "component")
         self.assertIn("workloads.json", preview["cases"]["small-text"]["pins"])
         self.assertEqual(len(preview["coverage"]["excluded_cases"]), 36)
+        source = workload.memory_fixture().FIXTURES
+        fixtures = json.loads(source.read_bytes())
+        original = Path.read_bytes
+        for key, value in [("switch_model", "another-model"), ("tool_steps", [{"id": "read"}])]:
+            changed = deepcopy(fixtures)
+            next(w for w in changed["workloads"] if w["name"] == "small-text")[key] = value
+            with self.subTest(key=key), patch.object(
+                    Path, "read_bytes", lambda path: json.dumps(changed).encode() if path == source else original(path)):
+                with self.assertRaisesRegex(ValueError, "offline small-text"):
+                    plan.prepare(p)
+                with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "offline small-text"):
+                    workload.run(Path(tmp) / "unused", Path(tmp) / "run")
         with self.assertRaises(ValueError):
             plan.prepare({**p, "scope": "product"})
 

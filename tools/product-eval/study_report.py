@@ -105,12 +105,15 @@ def unfinished(rows, stop, ledger, events, observed):
 
 
 def build(manifest, trials, assessments, receipts=(), *, events=None, observations=None,
-          current=None, summary=None, interrupted=False, synthetic=False, trial_manifests=None, snapshot_gaps=(), **options):
+          current=None, summary=None, interrupted=False, synthetic=False, trial_manifests=None, snapshot_gaps=(),
+          assessment_gaps=None, saved_assessments=None, **options):
     """Extend accounting.summarize without changing its full and matched populations."""
     observed = {t["trial_id"]: t for t in trials}
     judged = {a["trial_id"]: a for a in assessments}
     events = events or {}
     gaps = _event_gaps(manifest, observed, judged, events)
+    for key, issue in (assessment_gaps or {}).items():
+        gaps.setdefault(key, {})[issue] = True
     # Apply reconciliation gaps to the comparison only. Preserve every original judgment below.
     checked = [dict(score, gaps=["missing event evidence"]) if score["trial_id"] in gaps else score
                for score in assessments]
@@ -130,6 +133,8 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
         key = row["trial_id"]
         samples[key] = {"planned": row, "trial": observed.get(key), "assessment": judged.get(key),
                         "manifest": (trial_manifests or {}).get(key), "events": events.get(key)}
+    for key, original in (saved_assessments or {}).items():
+        samples[key]["saved_assessment"] = original
     report["samples"] = samples
     runs = manifest.get("scheduled_runs")
     measured = {key: timing.verified_trial(trial, events[key], manifest)
@@ -137,14 +142,15 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
                 for key, trial in observed.items()}
     partial = {key: timing.measure(stream, scheduled_runs=runs) for key, stream in events.items()
                if key not in observed}
-    for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
-        for arm in population.values():
-            for group in [arm, *arm["by_language"].values()]:
-                ids = group["trial_ids"]
-                group["timing"] = timing.summarize([measured[k] for k in ids if k in measured],
-                                                   [judged[k] for k in ids if k in judged], planned=len(ids),
-                                                   scheduled_runs=runs, partial=[partial[k] for k in ids if k in partial])
+    for _, groups in accounting.populations(report):
+        for group in groups:
+            ids = group["trial_ids"]
+            group["timing"] = timing.summarize([measured[k] for k in ids if k in measured],
+                                               [judged[k] for k in ids if k in judged], planned=len(ids),
+                                               scheduled_runs=runs, partial=[partial[k] for k in ids if k in partial])
     status = report["reconciliation"]
+    if assessment_gaps:
+        status["complete"] = False
     complete, failed = _summary_flags(manifest, summary)
     profile = manifest.get("profile", manifest)
     if (synthetic or manifest.get("settings", {}).get("model") == "scripted-model"
@@ -180,6 +186,45 @@ def load_inputs(path):
     return inputs
 
 
+def _standalone(run):
+    import runner
+    import workload
+
+    manifest, trials, saved, events, summary = evidence.read_bundle(run)
+    row, = manifest["planned"]
+    key = row["trial_id"]
+    inputs = dict(manifest=manifest, trials=trials, assessments=saved, summary=summary,
+                  events={key: events} if trials or events else {})
+    if (len(trials) != 1 or len(saved) != 1 or saved[0]["trial_id"] != key
+            or saved[0]["run_id"] != manifest["run_id"]):
+        return inputs  # Reconcile missing or ambiguous rows without synthesizing judgments.
+    trial, = trials
+    try:
+        if "pins" in manifest:
+            _, scores = runner.replay_scores(manifest, trials, events)
+            compatible = evidence.digest(scores) == evidence.digest(saved)
+        elif row["case_id"] == "small-text":
+            scores = [workload.assess(manifest, trial, events)]
+            compatible = workload.compatible(saved, scores[0])
+        else:
+            raise ValueError("unknown historical scorer")
+    except (KeyError, TypeError, ValueError, OSError, ImportError):
+        # An absent historical revision cannot prove a pass. Retain its adverse judgment
+        # with its evidence binding and explicitly mark it as unreplayed.
+        scores = saved
+        issue = "assessment_unverified"
+    else:
+        if compatible:
+            if scores != saved:
+                inputs.update(assessments=scores, saved_assessments={key: saved[0]})
+            return inputs
+        issue = "assessment_mismatch"
+    # Show the original separately. Only an adverse finding can survive a replay gap.
+    inputs.update(assessments=[s for s in scores if s["verdict"] in ("fail", "violation")],
+                  saved_assessments={key: saved[0]}, assessment_gaps={key: issue})
+    return inputs
+
+
 def read(run):
     """Read saved evidence. Inspect also replays its mechanical integrity checks offline."""
     gaps = []
@@ -197,11 +242,7 @@ def read(run):
         import inspect_adapter
         inputs = inspect_adapter.read_inputs(run)
     else:
-        manifest, trials, assessments, events, summary = evidence.read_bundle(run)
-        row, = manifest["planned"]
-        inputs = {"manifest": manifest, "trials": trials, "assessments": assessments,
-                  "events": {row["trial_id"]: events} if trials or events else {},
-                  "summary": summary}
+        inputs = _standalone(run)
     if (run / "interrupted.json").exists():
         inputs["interrupted"] = True
     source = run / "summary.json"

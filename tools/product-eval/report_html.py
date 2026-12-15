@@ -143,6 +143,8 @@ def _body(report):
             yield f"<p>Evidence gaps · {text(report['evidence_gaps'][key])}</p>"
         yield _details("Trial and plan", {"planned": row, "trial": sample["trial"], "manifest": sample["manifest"]})
         yield _details("Rubric, rules and judgments", sample["assessment"])
+        if "saved_assessment" in sample:
+            yield _details("Original saved judgment before replay", sample["saved_assessment"])
         yield _details("Evidence by event sequence", sample["events"])
         task = report["tasks"][key]
         yield f"<p>Task · {_spend(task)}</p>"

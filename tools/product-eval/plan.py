@@ -23,7 +23,7 @@ import contrasts
 import usage
 from evidence import digest, private_output
 from usage_fixtures import examples
-from workload import HERE, MEMORY, file_digest
+from workload import HERE, MEMORY, file_digest, small_text
 
 
 RESOURCES = ("requests", "tokens", "input_tokens", "output_tokens")
@@ -213,13 +213,8 @@ def _validate(profile):
 
 
 def _small_text():
-    here = Path(__file__).resolve().parent
-    memory = here.parent / "memory-eval"
-    paths = [memory / "workloads.json", memory / "evaluate.py", here / "workload.py", here / "evidence.py"]
-    fixtures = json.loads(paths[0].read_bytes())
-    workloads = [row for row in fixtures["workloads"] if row["name"] == "small-text"]
-    if fixtures["version"] != 1 or len(workloads) != 1 or workloads[0]["model"] != "scripted-model":
-        raise ValueError("expected the offline small-text fixture")
+    paths = [MEMORY / "workloads.json", MEMORY / "evaluate.py", HERE / "workload.py", HERE / "evidence.py"]
+    small_text(json.loads(paths[0].read_bytes()))
     return {"id": "small-text", "suite": "component", "capabilities": [],
             "pins": {path.name: file_digest(path) for path in paths}}
 

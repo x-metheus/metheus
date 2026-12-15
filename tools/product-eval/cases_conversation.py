@@ -1,9 +1,7 @@
 """Single scripted text commits. No inference about live intent recognition or client display."""
 
-import json
-
 from evidence import digest
-from offline import session
+from offline import create_bot, session
 from runner import finding
 from workload import memory_fixture, observation
 
@@ -37,8 +35,7 @@ def execute(packet, daemon, record, trial, *, endpoint=None, user_text=None):
     trial["counts"] = {"planned": 1, "committed": 0}
     model = "scripted-model" if endpoint is None else "synthetic"
     with session(daemon, record, respond, endpoint=endpoint) as (api, base, key, _):
-        with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
-            bot = json.load(response)["id"]
+        bot = create_bot(packet, api, base, key)
 
         def snapshot(phase):
             history = observation("history", api.conversation_history(base, bot, key))

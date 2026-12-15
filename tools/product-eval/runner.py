@@ -107,10 +107,15 @@ def summarize(manifest, trials, assessments, *, replay_events=None):
             "verdicts": [score["verdict"] for score in assessments]}
 
 
-def input_digests(module, daemon_digest):
-    """Bind dispatch and verification to exactly the same executable and source files."""
+def executor_sources(module):
     files = [HERE / name for name in ("runner.py", "catalog.py", "offline.py", "recovery.py", "workload.py", "evidence.py")]
     files.extend([Path(module.__file__), MEMORY / "evaluate.py", *getattr(module, "INPUTS", ())])
+    return files
+
+
+def input_digests(module, daemon_digest):
+    """Bind dispatch and verification to exactly the same executable and source files."""
+    files = executor_sources(module)
     if getattr(module, "TIMED", False) or hasattr(module, "SCHEDULED_RUNS"):
         files.append(HERE / "timing.py")
     if hasattr(module, "CAPABILITIES"):
@@ -171,8 +176,11 @@ def run(case_id, revision, daemon, out, *, study_row=None):
         except Unavailable as error:
             trial.update(status="unavailable", error=type(error).__name__)
         except KeyboardInterrupt:
-            trial.update(status="canceled", stop={"initiator": "operator", "target": plan["trial_id"],
-                                                  "reason": "interrupt"})
+            if study_row is not None:
+                study_row.ledger.cancel()
+            else:
+                trial.update(status="canceled", stop={"initiator": "operator", "target": plan["trial_id"],
+                                                      "reason": "interrupt"})
         except Exception as error:
             # Never copy raw requests, settings keys or paths into a report.
             trial.update(status="error", error=type(error).__name__)
@@ -194,19 +202,25 @@ def run(case_id, revision, daemon, out, *, study_row=None):
     return summary
 
 
-def replay(out):
-    """Return the reconciled summary and its source packet, manifest, trials, scores and events."""
-    manifest, trials, saved, events = read_run(out)
+def replay_scores(manifest, trials, events):
+    """Reassess an already verified bundle using its retained case and rubric revision."""
     pins = manifest["pins"]
     packet = _packet(pins["id"], pins["revision"])
     if packet.pins != pins or any(row["case_id"] != pins["id"] for row in manifest["planned"]):
         raise ValueError("case pins do not match the planned case")
     module = executor(packet)
-    summary = summarize(manifest, trials, saved, replay_events=events)
     if [e["seq"] for e in events] != list(range(1, len(events) + 1)):
         raise ValueError("invalid observation sequence")
     scores = [adjudicate(packet, trial, module.checks(packet, trial, events)) for trial in trials]
-    if scores != saved:
+    return packet, scores
+
+
+def replay(out):
+    """Return the reconciled summary and its source packet, manifest, trials, scores and events."""
+    manifest, trials, saved, events = read_run(out)
+    packet, scores = replay_scores(manifest, trials, events)
+    summary = summarize(manifest, trials, saved, replay_events=events)
+    if digest(scores) != digest(saved):
         summary.update(complete=False, assessment_mismatch=True)
         summary["failed"] |= any(s["verdict"] in ("fail", "violation") for s in scores)
     return summary, packet, manifest, trials, saved, events

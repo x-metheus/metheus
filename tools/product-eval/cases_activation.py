@@ -1,6 +1,5 @@
 """Prepared Observation activation and the scripted model policy boundary."""
 
-import json
 from pathlib import Path
 import threading
 import time
@@ -8,7 +7,7 @@ import time
 from evidence import digest
 from memory_observations import (MemoryRequests, boundary_configurations, committed_history, measurements,
                                  model_budget, observation_snapshot, wait_prepared)
-from offline import session
+from offline import create_bot, session
 from runner import finding
 from workload import LIMITS, memory_fixture
 
@@ -35,11 +34,6 @@ def scoped(record, scenario):
     def append(*args, **fields):
         return record(*args, scenario=scenario, **fields)
     return append
-
-
-def create_bot(packet, api, base, key):
-    with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
-        return json.load(response)["id"]
 
 
 def send(api, base, key, bot, prompt, trial, record):

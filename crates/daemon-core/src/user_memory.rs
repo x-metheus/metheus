@@ -112,11 +112,14 @@ pub(crate) fn remember(
     db: &mut Connection,
     current: &CurrentMemory,
     source: UserMessageSource,
-    proposal: Proposal,
+    mut proposal: Proposal,
 ) -> Result<MemoryWrite> {
     let tx = db.transaction()?;
     let text = source_text(&tx, source)?;
-    let Some((start, end)) = text.as_deref().and_then(|text| evidence(text, &proposal)) else {
+    let Some((start, end)) = text
+        .as_deref()
+        .and_then(|text| verify_proposal(text, &mut proposal))
+    else {
         return Ok(MemoryWrite::Unverified);
     };
     let changed = tx.execute(
@@ -156,7 +159,7 @@ fn source_text(db: &Connection, source: UserMessageSource) -> rusqlite::Result<O
     .optional()
 }
 
-fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
+fn verify_proposal(text: &str, proposal: &mut Proposal) -> Option<(usize, usize)> {
     let (key, value, claim) = (&*proposal.key, &*proposal.value, &*proposal.evidence);
     if value.is_empty()
         || value.trim() != value
@@ -202,6 +205,7 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
     {
         return None;
     }
+    let mut value_len = value.len();
     let clear = match key {
         PREFERRED_NAME => {
             suffix.is_empty()
@@ -230,10 +234,17 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                             | "my preferred language is "
                             | "from now on, reply in "
                     ));
-            if declaration {
+            // In a standing directive, trailing “only” can emphasize the language.
+            // Keep the whole source quote whether the tool included it in the value or not.
+            if let Some(language) = value_lower.strip_suffix(" only") {
+                value_len -= " only".len();
+                directive_language(language) && reply_language_directive(prefix, suffix)
+            } else if declaration {
                 !scoped_language(&value_lower)
             } else {
-                reply_language_directive(prefix, suffix) && directive_language(&value_lower)
+                let suffix = suffix.to_ascii_lowercase();
+                reply_language_directive(prefix, suffix.strip_prefix(" only").unwrap_or(&suffix))
+                    && directive_language(&value_lower)
             }
         }
         UNITS => {
@@ -261,7 +272,11 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                         .is_some_and(|subject| subject_matches_key(key, subject)))
         }
     };
-    clear.then_some((start, start + proposal.evidence.len()))
+    if !clear {
+        return None;
+    }
+    proposal.value.truncate(value_len);
+    Some((start, start + proposal.evidence.len()))
 }
 
 // Existing declarations allow free-form names. Look for evidence of scope

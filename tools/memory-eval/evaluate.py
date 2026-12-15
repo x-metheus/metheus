@@ -246,6 +246,21 @@ class Provider(ThreadingHTTPServer):
         self.calls = []
 
 
+def memory_projection(mode, wire, messages, transcript, user_index):
+    """Project the same source coverage and byte counts at both Provider boundaries."""
+    system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
+    sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
+    return {
+        "wire_input_tokens_estimate": estimated_tokens(wire),
+        "raw": dict(raw_sources(mode, transcript, messages)),
+        "observations": dict(Counter(SOURCE.findall(system))),
+        "raw_history_bytes": sum(len(line.encode()) for line, msg in zip(transcript[:user_index], messages[:user_index])
+                                 if msg["role"] != "system"),
+        "observation_section_bytes": sum(len(section.encode()) for section in sections),
+        "observation_ranges": [[int(after or 0), int(through)] for through, after in COVERAGE.findall(system)],
+    }
+
+
 class CompletionHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -291,20 +306,10 @@ class CompletionHandler(BaseHTTPRequestHandler):
         tool_step = next((step for step in tool_steps if step["id"] not in tool_results), None)
         recall_ids = {tool["id"] for prior in live_messages for tool in prior.get("tool_calls") or []
                       if tool["function"]["name"] == "recall"}
-        raw = raw_sources(self.server.cfg.mode, transcript, messages)
-        system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
-        observations = Counter(SOURCE.findall(system))
-        sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
-        ranges = [[int(after or 0), int(through)] for through, after in COVERAGE.findall(system)]
-        started = time.monotonic()
+        projection = memory_projection(self.server.cfg.mode, wire, messages, transcript, user_index)
         call = {
             "kind": kind, "model": request["model"], "turn": marker,
-            "started": started, "wire_input_tokens_estimate": estimated_tokens(wire),
-            "raw": dict(raw), "observations": dict(observations),
-            "raw_history_bytes": sum(len(line.encode()) for line, msg in zip(transcript[:user_index], messages[:user_index])
-                                     if msg["role"] != "system"),
-            "observation_section_bytes": sum(len(section.encode()) for section in sections),
-            "observation_ranges": ranges,
+            "started": time.monotonic(), **projection,
             "foreign": any(self.server.foreign_marker in line for line in transcript),
             "pairs_ok": pairs_are_ordered(messages),
             "tool_results": len(tool_results),
