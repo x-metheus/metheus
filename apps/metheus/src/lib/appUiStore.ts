@@ -9,6 +9,7 @@ export type ReturnFocus = () => HTMLElement | null | false;
 type SettingsState = {
   open: boolean;
   section: SettingsSectionId;
+  connectorId?: string | undefined;
   returnFocus?: ReturnFocus | undefined;
 };
 
@@ -214,19 +215,21 @@ function writePreference(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* Keep the preference for this session. */ }
 }
 
-export function openSettings(section: SettingsSectionId = "general", returnFocus?: ReturnFocus | null) {
+export function openSettings(destination: SettingsSectionId | { connectorId: string } = "general", returnFocus?: ReturnFocus | null) {
+  const section = typeof destination === "string" ? destination : "connect-apps";
+  const connectorId = typeof destination === "string" ? undefined : destination.connectorId;
   const active = typeof document !== "undefined" ? document.activeElement : null;
   const restore = returnFocus === undefined && active instanceof HTMLElement && active !== document.body
     ? () => active.isConnected ? active : null
     : returnFocus ?? undefined;
   appUiStore.setState(state => ({
     ...state,
-    settings: { open: true, section, returnFocus: state.settings.open ? state.settings.returnFocus : restore },
+    settings: { open: true, section, connectorId, returnFocus: state.settings.open ? state.settings.returnFocus : restore },
   }));
 }
 
 export function selectSettingsSection(section: SettingsSectionId) {
-  appUiStore.setState(state => ({ ...state, settings: { ...state.settings, section } }));
+  appUiStore.setState(state => ({ ...state, settings: { ...state.settings, section, connectorId: undefined } }));
 }
 
 export function closeSettings() {

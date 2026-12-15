@@ -255,7 +255,8 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
       case "message": {
         const { message } = part;
         const work = session.work.get(message.id);
-        return <TimelineItem key={message.id} messageId={String(message.id)} live={live} className="relative">
+        return <TimelineItem key={message.id} messageId={String(message.id)} live={live} id={String(message.id)} tabIndex={-1}
+          className="relative rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
           <ConversationMessage message={message} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>

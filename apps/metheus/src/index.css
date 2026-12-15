@@ -6,6 +6,8 @@
 
 @custom-variant dark (&:is(.dark *));
 @custom-variant motion-full (&:where([data-motion="full"] *));
+/* macOS draws its window buttons over the top-left 74 × 33 px of the WebView. Set in main.rs. */
+@custom-variant titlebar-overlay (&:where([data-titlebar="overlay"] *));
 @custom-variant motion-limited (&:where([data-motion="reduced"] *, [data-motion="off"] *));
 
 /* Keep horizontal trackpad gestures in the desktop instead of navigating history. */

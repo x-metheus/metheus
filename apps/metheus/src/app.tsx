@@ -9,6 +9,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { ProblemDisplay } from "./components/ProblemDisplay.tsx";
 import { AgentDesktop, type DaemonReadiness } from "./components/AgentDesktop.tsx";
 import { OnboardingShell } from "./components/OnboardingShell.tsx";
+import { TitlebarDragRegion } from "./components/TitlebarDragRegion.tsx";
 import { useDaemonUpdate } from "./hooks/use-daemon-update.ts";
 import {
   getAutomaticUpdateChecks, openSettings, queueNotificationTarget, restoreAutomaticUpdateChecksPreference, restoreDismissedUpdatePreference, restoreMotionPreference,
@@ -122,12 +123,16 @@ function Root({ bootstrap }: { bootstrap: BootstrapState }) {
   return (
     <AboutContext value={{ appVersion: bootstrap.appVersion, daemonUpdate, ownsManagedDaemon }}>
       <div className="flex h-full flex-col">
-        <AppUpdateBanner
-          daemonUpdate={daemonUpdate}
-          protocolBlocked={!showLinkOnboarding && mismatch !== undefined}
-          remoteScope={connection.localDaemon.paired ? undefined : scope}
-          onDaemonStarted={() => setDaemonRecoveryStarts(count => count + 1)} />
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="flex shrink-0 flex-col titlebar-overlay:*:pl-22">
+          <AppUpdateBanner
+            daemonUpdate={daemonUpdate}
+            protocolBlocked={!showLinkOnboarding && mismatch !== undefined}
+            remoteScope={connection.localDaemon.paired ? undefined : scope}
+            onDaemonStarted={() => setDaemonRecoveryStarts(count => count + 1)} />
+        </div>
+        <div className="relative min-h-0 flex-1 overflow-auto">
+          {/* Covers setup screens. The workspace paints above it and has its own regions. */}
+          <TitlebarDragRegion />
           {showLinkOnboarding
             ? <OnboardingShell step={1} title={translate(locale, "connection.title")}>
               <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -169,8 +174,11 @@ export async function startApp(): Promise<void> {
     root.render(
       <DisplayLanguageProvider preferredLanguages={navigator.languages}>
         <MotionProvider>
-          <AppUpdateBanner />
-          <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
+          <TitlebarDragRegion />
+          <div className="titlebar-overlay:pt-10">
+            <AppUpdateBanner />
+            <ProblemDisplay problem={shellNotice(error)} className="m-4 w-auto" />
+          </div>
         </MotionProvider>
       </DisplayLanguageProvider>,
     );
