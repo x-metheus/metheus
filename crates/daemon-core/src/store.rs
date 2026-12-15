@@ -91,6 +91,14 @@ pub struct Bot {
     pub space: Option<Uuid>,
 }
 
+/// A named Space. Home is represented by an absent Space on a Bot.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct Space {
+    pub id: Uuid,
+    pub name: String,
+}
+
 /// Resolved visual choices. Artwork and playback state belong to the client.
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -577,6 +585,37 @@ impl Store {
             ))
         })
         .await?
+    }
+
+    pub async fn list_spaces(&self) -> Result<Vec<Space>> {
+        self.run(|db| {
+            let mut statement = db
+                .connection
+                .prepare_cached("SELECT id, name FROM spaces ORDER BY position")?;
+            Ok(statement
+                .query_map([], |row| {
+                    Ok(Space {
+                        id: Uuid::from_bytes(row.get(0)?),
+                        name: row.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    pub async fn create_space(&self, name: String) -> Result<Space> {
+        let store = self.clone();
+        self.run(move |db| {
+            let id = Uuid::new_v4();
+            db.connection.execute(
+                "INSERT INTO spaces (id, name) VALUES (?1, ?2)",
+                params![id.as_bytes(), name],
+            )?;
+            store.bot_list_changed();
+            Ok(Space { id, name })
+        })
+        .await
     }
 
     pub async fn create_bot(&self, name: String) -> Result<Bot> {

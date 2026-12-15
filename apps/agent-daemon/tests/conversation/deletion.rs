@@ -82,6 +82,40 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
         assert_eq!(stream.expect("bot_profile_changed").await, existing["id"]);
     }
 
+    let spaces = format!("{}/spaces", daemon.url);
+    let mut expected_spaces = Vec::new();
+    for name in ["   ", "  Work ", "Work"] {
+        let response = writer
+            .post(&spaces)
+            .bearer_auth(&first)
+            .json(&json!({"name": name}))
+            .send()
+            .await
+            .unwrap();
+        if name.trim().is_empty() {
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let space = response.json::<serde_json::Value>().await.unwrap();
+        assert_eq!(space["name"], "Work");
+        for stream in [&mut plain, &mut previews] {
+            assert_eq!(stream.expect("bot_list_changed").await, json!(null));
+        }
+        expected_spaces.push(space);
+        let listed = reader
+            .get(&spaces)
+            .bearer_auth(&second)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(listed, json!(expected_spaces));
+    }
+    assert_ne!(expected_spaces[0]["id"], expected_spaces[1]["id"]);
+
     let pinned = writer
         .patch(format!("{bots}/{}", bot_id(&created)))
         .bearer_auth(&first)

@@ -51,7 +51,7 @@ use crate::store::work::Retry;
 use crate::store::work::UserMessageSource;
 use crate::store::{
     Bot, BotAvatar, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
-    ConversationTimelinePage, MessageInput, Receipt, Store,
+    ConversationTimelinePage, MessageInput, Receipt, Space, Store,
 };
 use crate::updates::Updates;
 use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
@@ -66,6 +66,7 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
         .register::<BotCapabilities>()
+        .register::<Space>()
         .register::<computer::BotScreenPreview>()
         .register::<metheus_daemon_core::bot_computer::ScreenControl>()
         .register::<metheus_daemon_core::bot_computer::Action>()
@@ -134,6 +135,7 @@ impl Api {
     pub(crate) fn router(&self, audience: Audience, managed: Option<shutdown::Managed>) -> Router {
         use Shared::{Conversation, Settings};
         let mut routes = Routes::new(audience, &self.daemon);
+        routes.both(Conversation, "/spaces", get(list_spaces).post(create_space));
         routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
         routes.both(
             Conversation,
@@ -257,6 +259,37 @@ fn bot_name(input: String) -> Result<String, ApiError> {
     } else {
         Ok(name.to_owned())
     }
+}
+
+async fn list_spaces(State(daemon): State<Daemon>) -> Result<Json<Vec<Space>>, ApiError> {
+    Ok(Json(daemon.store.list_spaces().await.map_err(store_error)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateSpace {
+    name: String,
+}
+
+async fn create_space(
+    State(daemon): State<Daemon>,
+    RequestJson(input): RequestJson<CreateSpace>,
+) -> Result<(StatusCode, Json<Space>), ApiError> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::RequestInvalid,
+            "Space name must be nonempty",
+            "name",
+        ));
+    }
+    let space = daemon
+        .store
+        .create_space(name.to_owned())
+        .await
+        .map_err(store_error)?;
+    Ok((StatusCode::CREATED, Json(space)))
 }
 
 async fn list_bots(State(daemon): State<Daemon>) -> Result<Json<Vec<Bot>>, ApiError> {
