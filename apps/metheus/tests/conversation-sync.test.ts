@@ -1537,7 +1537,7 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
   expect(feed.activityStatus?.text).toBe("Reading the draft");
   const restoreNative = installNativeFixture({ protocol, baseUrl: "https://daemon.example" });
   const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  const step = { turnId: "current", kind: "reading", text: null };
+  const step = { turnId: "current", kind: "reading", text: null } satisfies ConversationFeed["activityStatus"];
   const next = { ...step, text: "Checking references" };
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     frame("activity_status", null) + frame("caught_up", null) + frame("activity_status", step) +
