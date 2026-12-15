@@ -97,7 +97,7 @@ def _temp_directory():
 
 def _writable_directory(path, *, allow_creation=False):
     try:
-        if allow_creation and not path.exists() and not path.is_symlink():
+        while allow_creation and path != path.parent and not path.exists() and not path.is_symlink():
             path = path.parent
         return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
     except OSError:
@@ -131,9 +131,18 @@ def probe():
     unavailable = {}
     if not info["python_supported"]:
         errors.append(f"Run verification with Python 3.11+ (found {info['python']}).")
+    # The isolated worker mounts this file alone and only runs _worker().
+    import target_lock
     target = Path(__file__).resolve().parents[2] / "target"
     if not _writable_directory(target, allow_creation=True):
         errors.append(f"Make the checkout target directory writable or allow its creation at {target}.")
+    try:
+        cargo = target_lock.cargo_target()
+        info['cargo_target'] = str(cargo)
+        if cargo != target and not _writable_directory(cargo, allow_creation=True):
+            errors.append(f'Choose a writable Cargo target directory (checked {cargo}).')
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+        errors.append('Cannot resolve the Cargo target. Check Cargo metadata and CARGO_TARGET_DIR.')
     temp = _temp_directory()
     info.update(executable=sys.executable, temp=str(temp), target=str(target))
     if not _writable_directory(temp):

@@ -15,7 +15,12 @@ class PrProgress(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.directory = Path(temp.name)
+        root = Path(temp.name).resolve()
+        checkout = patch.object(verify, 'ROOT', root)
+        checkout.start()
+        self.addCleanup(checkout.stop)
+        self.directory = root / 'target/verify-pr/abc/001'
+        self.directory.mkdir(parents=True)
         self.report = self.directory / 'summary.json'
         self.host = dict(errors=[], info={}, unavailable={})
 
@@ -56,7 +61,7 @@ class PrProgress(unittest.TestCase):
     def test_missing_isolation_preserves_portable_work_without_promoting_ci_to_local_proof(self):
         self.host['unavailable']['eval-offline'] = 'requires Linux'
         code, ran = self.run_plan(['build-eval-daemon', 'eval-offline', 'desktop-tests'])
-        self.assertEqual((code, ran), (2, ['desktop-tests']))
+        self.assertEqual((code, ran), (2, ['build-eval-daemon', 'desktop-tests']))
         original = self.report.read_bytes()
         ci = {'headSha': 'abc', 'checkRuns': [{'name': 'eval-offline', 'url': 'https://example.org', 'status': 'success'}]}
         snapshot = status.inspect(self.report, 'abc', False, ci)
@@ -93,6 +98,25 @@ class PrProgress(unittest.TestCase):
         self.report.write_text(json.dumps(summary))
         with self.assertRaisesRegex(ValueError, 'Missing'):
             status.inspect(self.report, 'abc', False)
+
+    def test_loopback_is_not_a_full_pr_pass_and_old_runs_do_not_offer_resume(self):
+        summary = dict(plan='pr', revision='abc', end_revision='abc', dirty=False, end_dirty=False,
+                       status='passed', checks={name: {'status': 'passed'} for name in ('build-eval-daemon', 'eval-offline')})
+        self.report.write_text(json.dumps(summary))
+        result = status.inspect(self.report, 'abc', False)
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertEqual(result['checks']['eval-check']['status'], 'not-run')
+        self.run_plan(['desktop-tests'])
+        newer = self.directory.parent / '002' / 'summary.json'
+        newer.parent.mkdir()
+        newer.write_bytes(self.report.read_bytes())
+        self.assertNotIn('resume_candidate', status.inspect(self.report, 'abc', False)['checks']['desktop-tests'])
+        legacy = json.loads(newer.read_bytes())
+        del legacy['preflight']
+        newer.write_text(json.dumps(legacy))
+        with patch.object(verify, 'resume_checks') as resume:
+            status.inspect(newer, 'abc', False)
+            resume.assert_not_called()
 
     def test_changed_environment_prevents_resume(self):
         self.run_plan(['desktop-tests'])

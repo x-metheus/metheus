@@ -53,9 +53,7 @@ def verify_stages(directory, revision, *, loopback):
             or report['end_dirty'] is not False or report['revision'] != revision or report['end_revision'] != revision):
         raise ValueError(f'Expected a clean passing PR report for {revision}')
     stages = report['checks']
-    required = {'build-eval-daemon', 'eval-offline'} if loopback else {
-        name for name, _ in verify.checks('pr') if not name.endswith('-install')
-    }
+    required = {'build-eval-daemon', 'eval-offline'} if loopback else verify.required_stages('pr')
     if not required <= stages.keys():
         raise ValueError(f'Missing verification stages: {sorted(required - stages.keys())}')
     for name, result in stages.items():
@@ -73,6 +71,8 @@ def verify_stages(directory, revision, *, loopback):
     offline = stages['eval-offline']
     if offline['artifact'] != stages['build-eval-daemon']['artifact']:
         raise ValueError('Offline replay used another build')
+    if not loopback and 'preflight' in report and stages['eval-check'].get('artifact') != offline['artifact']:
+        raise ValueError('Evaluation tools used another build')
     return offline
 
 

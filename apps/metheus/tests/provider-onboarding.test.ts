@@ -1,13 +1,13 @@
 import { test } from "bun:test";
 
-async function exerciseOnboarding(scenario: string, storage?: [string, string][]) {
+async function exerciseOnboarding(scenario: string, storage?: [string, string][], searchOrder?: string[]) {
   // A fresh WebView (and in-memory UI store) for each run.
   const worker = new Worker(new URL("./helpers/provider-onboarding.ts", import.meta.url));
   try {
     return await new Promise<[string, string][] | undefined>((resolve, reject) => {
       worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.storage);
       worker.onerror = event => reject(event.error ?? new Error(event.message));
-      worker.postMessage({ scenario, storage });
+      worker.postMessage({ scenario, storage, searchOrder });
     });
   } finally {
     worker.terminate();
@@ -50,8 +50,11 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
-test.each(["messages", "links"])("global search keeps groups in order with %s first and navigates before Spaces arrive", async first => {
-  await exerciseOnboarding(`bot-sidebar-search-pending-${first}-navigation`);
+test.each([
+  "messages apps links", "messages links apps", "links messages apps",
+  "links apps messages", "apps messages links", "apps links messages",
+])("global search keeps groups in order for %s and navigates before Spaces arrive", async order => {
+  await exerciseOnboarding("bot-sidebar-search-pending-navigation", undefined, order.split(" "));
 });
 
 test("global search cancels both old queries and ignores late results", async () => {

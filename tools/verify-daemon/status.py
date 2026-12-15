@@ -29,10 +29,17 @@ def inspect(report, revision, dirty, ci=None):
             summary['checks'].get(name, {}).get('status') not in ('passed', 'skipped')
             for name in summary.get('stages', summary['checks']))):
         raise ValueError('Missing or contradictory verification stages')
+    stages = list(summary.get('stages', summary['checks']))
+    if summary['plan'] == 'pr' and state == 'passed':
+        missing = verify.required_stages('pr') - summary['checks'].keys()
+        if missing or any(row['status'] != 'passed' for row in summary['checks'].values()):
+            state = 'incomplete'
+            stages.extend(sorted(missing - set(stages)))
     clean = (not dirty and summary['revision'] == revision == summary.get('end_revision')
              and summary['dirty'] is False and summary.get('end_dirty') is False)
     reusable = set()
-    if clean and summary['plan'] == 'pr' and summary['status'] in ('failed', 'passed', 'incomplete'):
+    if (clean and summary['plan'] == 'pr' and state in ('failed', 'passed', 'incomplete')
+            and summary.get('preflight') and verify.latest_report('pr', revision) == report.resolve()):
         reusable = set(verify.resume_checks(report, revision, dirty))
     # CI observations never change a local verdict or become reusable evidence.
     remote = {}
@@ -42,7 +49,7 @@ def inspect(report, revision, dirty, ci=None):
         for check in ci['checkRuns']:
             remote.setdefault(check['name'], []).append({key: check.get(key) for key in ('status', 'url')})
     rows = {}
-    for name in summary.get('stages', summary['checks']):
+    for name in stages:
         result = summary['checks'].get(name, {})
         fallback = state if name == summary.get('current') else ('pending' if state == 'running' else 'not-run')
         row = {'status': result.get('status', fallback)}
@@ -93,7 +100,7 @@ def main():
     args = parser.parse_args()
     revision, dirty = verify.checkout()
     root = verify.ROOT / 'target' / f'verify-{args.plan}'
-    report = args.report or max((root / revision).glob('*/summary.json'), default=None)
+    report = args.report or verify.latest_report(args.plan, revision)
     if report is None:
         report = max(root.glob('*/*/summary.json'), key=lambda path: path.parent.name, default=None)
     if report is None:

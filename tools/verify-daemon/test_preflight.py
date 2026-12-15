@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
 import preflight
+import target_lock
 
 
 RUNTIME = {"python": "3.11.0", "python_supported": True, "sqlite": "3.45.0", "sqlite_grammar": True}
@@ -29,6 +30,7 @@ class PreflightTest(unittest.TestCase):
         self.mock(preflight, "__file__", new=str(self.root / "tools/verify-daemon/preflight.py"))
         self.mock(sys, "platform", new="linux")
         self.mock(preflight, "_runtime", return_value=RUNTIME)
+        self.cargo = self.mock(target_lock, 'cargo_target', return_value=self.root / 'target')
         self.network = self.mock(preflight, "_network", return_value="net:[1]")
         self.access = self.mock(os, "access", return_value=True)
         self.ca = self.mock(Path, "is_file", return_value=True)
@@ -82,6 +84,14 @@ class PreflightTest(unittest.TestCase):
         target.mkdir()
         self.access.side_effect = lambda path, mode: path != target
         self.assertIn("target", self.report(1)["errors"][0])
+
+    def test_cargo_override_must_support_directory_creation(self):
+        self.cargo.return_value = self.root / 'lane' / 'target'
+        self.report(0)
+        (self.root / 'lane').touch()
+        self.assertIn('Cargo target', self.report(1)['errors'][0])
+        self.cargo.side_effect = FileNotFoundError()
+        self.assertIn('metadata', self.report(1)['errors'][0])
 
     def test_inaccessible_directory_metadata_is_a_common_failure(self):
         with patch.object(Path, "is_dir", side_effect=PermissionError()):

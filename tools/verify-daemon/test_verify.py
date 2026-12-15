@@ -10,6 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import eval_check
 import target_lock
 import verify
 
@@ -124,6 +125,27 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         with patch.object(verify, "offline_result") as proof:
             self.assertFalse(verify.resume_checks(path, "abc123", False))
             proof.assert_not_called()
+
+    def test_tool_tests_receive_the_pinned_artifact_and_reject_a_replacement(self):
+        binary, build = self.build_fixture()
+        plan = list(dict(verify.checks('pr')))
+        self.assertLess(plan.index('build-eval-daemon'), plan.index('eval-check'))
+        artifact = verify.run_check(*build, self.directory)['artifact']
+        probe = [sys.executable, '-c', 'import os,sys; assert os.environ["METHEUS_EVAL_DAEMON"] == sys.argv[1]; '
+                 'print("Ran 1 test in 0.1s\\n\\nOK")', str(binary)]
+        with patch.dict(os.environ, METHEUS_EVAL_DAEMON='stale'):
+            self.assertEqual(verify.run_check('eval-check', probe, self.directory, artifact=artifact)['status'], 'passed')
+            binary.write_bytes(b'changed')
+            self.assertEqual(verify.run_check('eval-check', probe, self.directory, artifact=artifact)['status'], 'failed')
+
+    def test_linux_tool_coverage_rejects_required_skips(self):
+        result = unittest.TestResult()
+        result.testsRun = 3
+        result.skipped.append(('inspect', 'opt-in pinned Inspect environment'))
+        self.assertTrue(eval_check.complete(result))
+        result.skipped.append(('metering', 'requires the Linux fixture Daemon'))
+        with redirect_stderr(io.StringIO()):
+            self.assertFalse(eval_check.complete(result))
 
     def test_pr_builds_before_offline_replay_and_rejects_success_without_evidence(self):
         plan = dict(verify.checks("pr"))

@@ -51,9 +51,10 @@ def checks(plan):
             "git", "diff", "--exit-code", "HEAD", "--", "apps/metheus/src/lib/generated",
             "apps/metheus/tests/helpers/conversation-snapshot-wire.ts",
         ]
-        yield from tasks("test-daemon-recovery", "eval-check")
+        yield from tasks("test-daemon-recovery")
         yield "build-eval-daemon", ["cargo", "build", "--locked", "-p", "metheus-agent-daemon",
                                     "--message-format=json-render-diagnostics"]
+        yield from tasks('eval-check')
         yield "eval-offline", [sys.executable, "-B", "tools/product-eval/suite.py", "--require-clean"]
         for name, path in packages.items():
             yield f"{name}-typecheck", ["bun", f"--cwd={path}", "run", "typecheck"]
@@ -168,6 +169,8 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
     env = dict(os.environ, CARGO_TERM_COLOR="never", NO_COLOR="1")
     if name in ("eval-check", "eval-offline", "build-eval-daemon"):
         env.pop("METHEUS_EVAL_DAEMON", None)
+    if name == 'eval-check' and artifact:
+        env['METHEUS_EVAL_DAEMON'] = artifact['path']
     if name == "eval-offline":
         if not artifact:
             log.write_text("Missing Cargo Daemon artifact\n")
@@ -188,6 +191,14 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
             print(error, file=output)
             code = 1
     result = {"status": "failed" if code else "passed", "exit_code": code, "log": log.name}
+    if name == 'eval-check' and artifact:
+        result['artifact'] = artifact
+        try:
+            with Path(artifact['path']).open('rb') as binary:
+                if hashlib.file_digest(binary, 'sha256').hexdigest() != artifact['sha256']:
+                    result.update(status='failed', reason='Daemon changed during evaluation')
+        except OSError:
+            result.update(status='failed', reason='Missing evaluation Daemon')
     if name == "build-eval-daemon" and not code:
         try:
             result.update(artifact=daemon_artifact(log), log_sha256=hashlib.sha256(log.read_bytes()).hexdigest())
@@ -214,6 +225,14 @@ def checkout():
     return revision, dirty
 
 
+def required_stages(plan):
+    return {name for name, _ in checks(plan) if not name.endswith('-install')}
+
+
+def latest_report(plan, revision):
+    return max((ROOT / 'target' / f'verify-{plan}' / revision).glob('*/summary.json'), default=None)
+
+
 def resume_checks(report, revision, dirty):
     previous = json.loads(report.read_text(encoding="utf-8"))
     if (dirty or previous.get("plan") != "pr" or previous.get("status") not in {"passed", "failed", "incomplete"}
@@ -227,6 +246,8 @@ def resume_checks(report, revision, dirty):
             if not log.is_file():
                 continue
             if name == "eval-check":
+                if result.get('artifact') != passed.get('build-eval-daemon', {}).get('artifact'):
+                    continue
                 counts = log_counts(log, name)
                 if (result.get("exit_code") != 0 or counts.get("reason") or not counts["passed"] or counts["failed"]
                         or any(result.get(key) != value for key, value in counts.items())):
@@ -247,8 +268,10 @@ def resume_checks(report, revision, dirty):
                         or any(result.get(k) != v for k, v in proof.items())):
                     continue
             passed[name] = dict(result, log=str(log), reused=True)
-    if "eval-offline" not in passed:
-        passed.pop("build-eval-daemon", None)
+    if 'eval-offline' not in passed and not previous.get('preflight', {}).get('unavailable', {}).get('eval-offline'):
+        passed.pop('build-eval-daemon', None)
+        if 'build-eval-daemon' in previous['checks']:
+            passed.pop('eval-check', None)
     return passed
 
 
@@ -260,7 +283,7 @@ def save_report(report, summary):
 
 
 PR_DEPENDENCIES = {
-    "generated-diff": "test-workspace", "eval-offline": "build-eval-daemon",
+    "generated-diff": "test-workspace", "eval-offline": "build-eval-daemon", "eval-check": "build-eval-daemon",
     **{f"{package}-{step}": f"{package}-install" for package in ("desktop", "release")
        for step in ("typecheck", "tests")},
 }
@@ -283,8 +306,8 @@ def run_plan(directory, revision, dirty, plan, passed, evidence_dir, host):
     if host is not None:
         summary["preflight"] = host
         unavailable = dict(host["unavailable"])
-        if "eval-offline" in unavailable:
-            unavailable["build-eval-daemon"] = unavailable["eval-offline"]
+        if 'eval-check' in unavailable and 'eval-offline' in unavailable:
+            unavailable['build-eval-daemon'] = unavailable['eval-check']
     if plan == 'pr' and os.name != 'posix':
         unavailable['test-daemon-recovery'] = 'Unix-only backup fixture'
     report = directory / "summary.json"
@@ -302,8 +325,10 @@ def run_plan(directory, revision, dirty, plan, passed, evidence_dir, host):
             result = passed[name]
         else:
             print(f"Running {name}", flush=True)
-            if name == "eval-offline":
-                artifact = results.get("build-eval-daemon", {}).get("artifact")
+            if name in ('eval-offline', 'eval-check'):
+                artifact = results.get('build-eval-daemon', {}).get('artifact')
+                if name == 'eval-check' and host is not None and 'eval-offline' not in unavailable:
+                    command = [sys.executable, '-B', 'tools/verify-daemon/eval_check.py']
                 result = run_check(name, command, directory, artifact=artifact, evidence_dir=evidence_dir)
             else:
                 result = run_check(name, command, directory)
@@ -358,7 +383,7 @@ def execute(parser, args):
     root = ROOT / "target" / f"verify-{args.plan}" / revision
     passed = {}
     if args.resume:
-        report = max(root.glob("*/summary.json"), default=None)
+        report = latest_report(args.plan, revision)
         if args.plan != "pr" or report is None:
             parser.error("No PR verification to resume for this commit")
         try:

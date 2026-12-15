@@ -74,4 +74,4 @@ jobs:
       - name: Exercise the evaluation tools with the built Linux Daemon
         run: |
           test -x target/debug/metheus-agent-daemon
-          mise run eval-check
+          METHEUS_EVAL_DAEMON="$PWD/target/debug/metheus-agent-daemon" python3 -B tools/verify-daemon/eval_check.py

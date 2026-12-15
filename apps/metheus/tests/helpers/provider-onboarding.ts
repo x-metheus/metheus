@@ -23,7 +23,9 @@ const localUrl = "http://127.0.0.1:8765";
 const otherBot = { id: "other", name: "Other Bot", duties: null, allowAutonomousTaskCreation: false } satisfies AgentBot;
 const notifiedBot = { ...otherBot, id: "notified", name: "Notification Bot" } satisfies AgentBot;
 
-async function run({ scenario, storage = [] }: { scenario: string; storage?: [string, string][] }) {
+async function run({ scenario, storage = [], searchOrder = [] }: {
+  scenario: string; storage?: [string, string][]; searchOrder?: ("apps" | "links" | "messages")[];
+}) {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   // Use Motion's JS fallback. Happy DOM rejects animations cancelled on dialog dismissal.
   Reflect.deleteProperty(browser.Element.prototype, "animate");
@@ -623,29 +625,25 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(dialog.textContent.includes("May budget"));
       break;
     }
-    case "bot-sidebar-search-pending-messages-navigation":
-    case "bot-sidebar-search-pending-links-navigation": {
+    case "bot-sidebar-search-pending-navigation": {
       await click("Global search");
       await fill('[role="dialog"] input[type="search"]', "budget");
       const dialog = await element('[role="dialog"]');
       const headings = () => [...dialog.querySelectorAll("h3")].map(heading => heading.textContent);
       await act(async () => { await Promise.all([searchSpaces.started, searchApps.started, searchMessages.started, searchLinks.started]); });
-      const messagesFirst = scenario === "bot-sidebar-search-pending-messages-navigation";
-      if (messagesFirst) {
-        await finishSearch(searchMessages);
-        assert.deepEqual(headings(), []);
-        await finishSearch(searchApps);
-        await until(() => dialog.textContent.includes("Team Docs"), "connector results");
-        assert.deepEqual(headings(), ["Connectors"]);
-        assert.ok(!dialog.textContent.includes("May budget"), "history must wait for links above it");
-        await finishSearch(searchLinks);
-      } else {
-        await finishSearch(searchLinks);
-        assert.deepEqual(headings(), []);
-        await finishSearch(searchMessages);
-        assert.deepEqual(headings(), [], "links and history must wait for connectors");
-        await finishSearch(searchApps);
+      const responses = { apps: searchApps, links: searchLinks, messages: searchMessages };
+      const completed = new Set<string>();
+      for (const name of searchOrder) {
+        await finishSearch(responses[name]);
+        completed.add(name);
+        const visible = !completed.has("apps") ? 0 : !completed.has("links") ? 1 : completed.size;
+        if (visible >= 1) await resultFor("Team Docs");
+        if (visible >= 2) await resultFor("https://example.org/budget");
+        if (visible === 3) await resultFor("May budget");
+        assert.deepEqual(headings(), ["Connectors", "Links", "Message history"].slice(0, visible));
+        assert.equal(dialog.textContent.includes("May budget"), visible === 3);
       }
+      const messagesFirst = searchOrder[0] === "messages";
       await until(() => dialog.textContent.includes("May budget"), "ordered results");
       assert.deepEqual(headings(), ["Connectors", "Links", "Message history"]);
       if (messagesFirst) {
