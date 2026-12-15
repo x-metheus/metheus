@@ -365,7 +365,11 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
             "From now on, remember to reply in English by default across all my Bots.",
             "English",
         ),
+        ("Always reply in English only.", "English only"),
+        ("Always reply in English only.", "English"),
         ("Please respond in Spanish by default.", "Spanish"),
+        ("Always respond in Spanish only.", "Spanish only"),
+        ("Please reply in German only by default.", "German"),
         (
             "Always reply in New Zealand English.",
             "New Zealand English",
@@ -447,7 +451,8 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
 
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
         let call = provider.next().await;
-        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{language}""#)));
+        let expected = language.strip_suffix(" only").unwrap_or(language);
+        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{expected}""#)));
         chat_reply(call, &mut stream, "Hello.").await;
     }
     daemon.stop().await;
@@ -481,6 +486,13 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
             "English (Mon-Fri)",
         ),
         ("Please reply in English (Dec) by default.", "English (Dec)"),
+        ("Always reply in German only for meetings.", "German"),
+        (
+            "Always reply in German on Fridays only.",
+            "German on Fridays only",
+        ),
+        ("Always respond in German only today.", "German only"),
+        ("Reply in German only.", "German only"),
         ("Set my reply language to French (24h).", "French (24h)"),
         ("Set my reply language to French(24h).", "French(24h)"),
         (
