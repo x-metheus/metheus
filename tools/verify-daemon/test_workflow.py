@@ -85,7 +85,9 @@ class WorkflowTest(unittest.TestCase):
         # The event base may be many commits behind the checked-out revision.
         checkout = daemon.split("uses: actions/checkout@", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("fetch-depth: 0", checkout)
-        setup, replay = daemon.split("- run: mise run eval-offline -- --require-clean\n")
+        setup, replay = daemon.split("- run: mise run test-verifier-loopback\n")
         self.assertIn("install -y bubblewrap", setup)
-        self.assertIn("cargo build --locked -p metheus-agent-daemon", setup)
+        self.assertNotIn("cargo build", daemon)  # The verifier owns the single build.
+        self.assertIn("tools/verify-daemon/loopback.py", tasks["test-verifier-loopback"]["run"])
+        self.assertIn("--require-clean", (self.root / "tools/verify-daemon/verify.py").read_text())
         self.assertIn("METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}", replay)

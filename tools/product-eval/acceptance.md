@@ -7,13 +7,27 @@ mise run eval-check
 mise run eval-offline -- --require-clean
 ```
 
-For a PR, `mise run verify-pr` already includes both stages. Its `summary.json` links the private offline report, stage logs and digests. Keep these together until review ends. A different revision or missing proof requires fresh verification. Run `python3 -B -m unittest discover -s tools/verify-daemon` after a local Cargo build to exercise clean replay and retry rejection. PR verification ignores standalone Daemon overrides. It rechecks the Cargo build log, executable path, binary digest and retained evidence before reuse. The [workflow tests](../verify-daemon/test_workflow.py) cover case-only drafts, Daemon and crate changes, and edits to the relevant CI workflows. Each triggers [lightweight validation and isolated Daemon replay](../../.github/workflows/ci-product-eval.yml) independently of the Rust and docs workflows. Follow existing platform checks and release procedures. None of these steps needs a study, credentials or Inspect AI.
+For a PR, `mise run verify-pr` already includes both stages. Its `summary.json` links the private offline report, stage logs and digests. Keep these together until review ends. A different revision or missing proof requires fresh verification. Run `mise run test-verifier-loopback` for the same clean replay and retry rejection required in the `eval-offline` CI job. It builds the Daemon once and treats a skipped test as a failure. Lightweight discovery in the docs job can skip this case when there is no build. PR verification ignores standalone Daemon overrides. It rechecks the Cargo build log, executable path, binary digest and retained evidence before reuse. The [workflow tests](../verify-daemon/test_workflow.py) cover case-only drafts, Daemon and crate changes, and edits to the relevant CI workflows. Each triggers [lightweight validation and isolated Daemon replay](../../.github/workflows/ci-product-eval.yml) independently of the Rust and docs workflows. Follow existing platform checks and release procedures. None of these steps needs a study, credentials or Inspect AI.
 
 The shared fixture explicitly disables self-updates in each evaluation Home. Ordinary Core and small-text runs use a supervisor that owns one directory and its child handles across restarts. Losing the runner closes the supervisor's input pipe. It stops and reaps the child before checking the directory identity and ownership marker for removal. Confined workers also have an isolated namespace. Metered studies retain their own ledger and recovery path.
 
 If the offline supervisor cannot verify ownership or remove a Home safely, it preserves the uncertain resource and writes a private `study-*.recovery.json` beside it in the system temporary directory. This record survives runner termination. Inspect its reason and compare the recorded path, device, inode and ownership marker with the directory. Confirm that the lease is free and every occupant belongs to this trial before removing anything. Keep the record and directory private if there is any doubt.
 
 Ctrl-C during a trial saves the canceled trial and stops further dispatch even if the Daemon stop or Home supervisor also fails. Cleanup remains unverified when the supervisor cannot confirm it. `undispatched` lists each remaining selected case, historical contrast and Delegation control with its revision and reason. The interrupted suite exits 2. Earlier evidence and confirmed violations remain available for replay.
+
+## Retain and recheck a private archive
+
+Use this form for a fresh full PR run when the reviewer needs independent replay. Choose a new directory under a private parent outside the checkout. Add `--with-studies` only for the explicit synthetic acceptance described below. This option uses the same local binary and controlled peers. The ordinary PR plan never launches a study.
+
+```sh
+mise run verify-pr -- --evidence-dir "$private/run-1" --with-studies
+# Record the printed SHA-256 separately from the private files.
+mise run verify-evidence -- "$private/run-1" --sha256 "$recorded_digest"
+```
+
+The command preserves stage logs and the primary offline run. It executes an independent loopback test and copies its original evidence before the test damages disposable copies. Only a complete run produces `evidence.json`. Failed directories remain available for diagnosis. Use a new destination for each attempt. `--resume` and archive creation are mutually exclusive.
+
+Recheck from a clean checkout of the recorded commit with the baseline commit available. The original executable and target directory are unnecessary. The audit reads the archive locally, checks every file digest and stage result, replays both populations against the catalog and historical pins, rejects duplicate run and trial IDs and reconciles optional study ledgers with peer arrivals. Without a separately trusted index digest the check establishes internal consistency only. Keep all logs, databases and receipts private.
 
 ## Read the report
 
