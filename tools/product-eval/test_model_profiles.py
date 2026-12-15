@@ -200,6 +200,8 @@ class History(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 profiles.observe(saved, "A", grounded | dict(role=identity["role"], actual=identity))
         # Deployment was never observed. An independent supplement can identify it.
+        saved["observations"] = {"A": {"main": dict(provider="openai", snapshot="a17", deployment=None)}}
+        grounded["report_sha256"] = evidence.digest(saved)
         entry = profiles.observe(saved, "A", grounded | dict(actual=IDENTITY))
         self.assertEqual(entry["observation"]["identity"], IDENTITY)
         worker = saved["requests"][saved["full"]["A"]["cost"]["request_ids"][0]]

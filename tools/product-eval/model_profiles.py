@@ -187,7 +187,7 @@ def observe(report, arm, metadata):
         actual = metadata.pop("actual")
         if (metadata.pop("report_sha256", None) != report_digest or metadata.pop("arm", None) != arm
                 or set(actual) != set(IDENTITY) or actual["role"] != role
-                or any(k in measured and measured[k] != actual[k] for k in IDENTITY)):
+                or any(measured.get(k) is not None and measured[k] != actual[k] for k in IDENTITY)):
             raise ValueError("external identity must match the saved report, arm and role")
         measured = measured | actual
     if "profile" in report["manifest"]:
