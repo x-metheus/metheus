@@ -116,9 +116,7 @@ def _from_plan(report, arm, metadata):
 def _rule(value):
     if isinstance(value, str):
         return _label(value)
-    if isinstance(value, dict) and type(value.get("version")) is int:
-        return f"v{value['version']}@{evidence.digest(value)}"
-    return evidence.digest(value)
+    return f"v{value['version']}@{evidence.digest(value)}"
 
 
 def _cells(report, arm, metadata):
@@ -137,16 +135,17 @@ def _cells(report, arm, metadata):
         samples = [report["samples"][i] for i in row["trial_ids"]]
         scores = [s["assessment"] for s in samples if s["assessment"]]
         cell.update(state=state, weight=weight,
-                    goal=sorted({evidence.digest(s["planned"]["goal"]) for s in samples}),
-                    rubric=sorted({_rule(s["rubric"]) for s in scores if s.get("rubric")}),
-                    scorer=sorted({_rule(s["scorer"]) for s in scores if s.get("scorer")}))
+                    goal=sorted({evidence.digest(s["planned"]["goal"]) for s in samples}))
+        versioned = True
+        for field in ("rubric", "scorer"):
+            labels = [_rule(s[field]) for s in scores if evidence.valid_assessment_version(field, s.get(field))]
+            cell[field] = sorted(set(labels))
+            versioned &= len(labels) == len(scores) and len(cell[field]) == 1
         case = report["manifest"].get("cases", {}).get(key[0], {})
         pins = case.get("pins") or {}
         cell["rubric_pin"] = evidence.digest(pins.get("rubric"))
         unpinned = "profile" in report["manifest"] and not pins
-        complete = (row["planned"] and row["decisive"] == row["planned"] == len(scores)
-                    and all(s.get("rubric") and s.get("scorer") for s in scores)
-                    and len(cell["rubric"]) == len(cell["scorer"]) == 1)
+        complete = row["planned"] and row["decisive"] == row["planned"] == len(scores) and versioned
         cell["missing"] = state == "active" and (unpinned or not complete)
         cells[key] = cell
     if summaries:

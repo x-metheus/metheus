@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from uuid import uuid4
@@ -179,6 +180,15 @@ def classify_unavailable(summary, unavailable):
     summary["unavailable"] = unavailable
     for key in ("missing", "missing_assessments"):
         summary[key] = [trial_id for trial_id in summary[key] if trial_id not in unavailable]
+
+
+def valid_assessment_version(field, value):
+    """Core rubrics use revision and SHA-256 pins. Other versions are named."""
+    if field == "rubric" and isinstance(value, dict):
+        version, checksum = value.get("version"), value.get("sha256")
+        return (type(version) is int and version > 0 and isinstance(checksum, str)
+                and re.fullmatch(r"[0-9a-f]{64}", checksum) is not None)
+    return isinstance(value, str) and bool(value.strip())
 
 
 def reconcile(manifest, trials, assessments):

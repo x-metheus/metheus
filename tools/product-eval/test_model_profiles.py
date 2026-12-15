@@ -211,6 +211,17 @@ class History(unittest.TestCase):
             meta = metadata(role=identity["role"], actual=identity, arm="A", report_sha256=evidence.digest(saved))
             self.assertEqual(profiles.observe(saved, "A", meta)["observation"]["identity"], identity)
 
+    def test_malformed_rubric_pins_cannot_establish_reusable_history(self):
+        manifest, trials, scores = report_fixtures.population(gap=False)
+        for score in scores:
+            score["rubric"] = {"version": 1, "sha256": "x"}
+        saved = study_report.build(manifest, trials, scores, observations={"A": {"main": IDENTITY}})
+        entry = profiles.observe(saved, "A", metadata())
+        self.assertEqual(entry["observation"]["full"]["passes"], 9)
+        self.assertTrue(all(cell["missing"] for cell in entry["observation"]["cells"]))
+        result = profiles.reuse(entry, profiles.signature(entry), as_of="2026-01-01")
+        self.assertEqual(result["status"], "incompatible")
+
     def test_plan_backed_report_survives_catalog_drift_and_uses_only_measured_identity(self):
         plan = test_comparison.study()
         trials, scores = test_comparison.observations(plan)

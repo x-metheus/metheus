@@ -234,7 +234,8 @@ class Comparison(unittest.TestCase):
 
     def test_both_missing_or_blank_versions_do_not_establish_compatibility(self):
         for field in ("rubric", "scorer"):
-            for value in (None, "  ", {}, {"version": "", "sha256": "x"}, False):
+            for value in (None, "  ", {}, {"version": "", "sha256": "x"}, False,
+                          {"version": 1, "sha256": "x"}, {"version": 1, "sha256": "g" * 64}):
                 with self.subTest(field=field, value=value):
                     manifest, trials, scores = report_fixtures.population(gap=False)
                     for score in scores:
