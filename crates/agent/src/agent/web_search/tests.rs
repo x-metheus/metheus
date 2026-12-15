@@ -111,7 +111,12 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
         .run
         .unwrap();
     let scope = run.task.execution(run.id);
-    assert_eq!(scope.request, Some(message_id));
+    assert_eq!(
+        scope.request,
+        Some(metheus_daemon_core::execution_scope::TaskRequest::Message(
+            message_id
+        ))
+    );
     let source = scope.approval_source(bot);
     let client = search_client().expect("test HTTP client");
     save_tavily(&store, TAVILY_KEY).await;

@@ -39,7 +39,7 @@ use super::{
     autonomous_tasks::{self, DutyRevisionId},
     events as conversation_events, notifications, restore_conversation, settle_reply,
 };
-use crate::execution_scope::{ExecutionScope, PermissionMode, ReportingMode};
+use crate::execution_scope::{ExecutionScope, PermissionMode, ReportingMode, TaskRequest};
 use crate::logging::{ActivityKind, TerminalStatus};
 use crate::mcp::resources::Authorization as ResourceAuthorization;
 use crate::precheck::{Definition, Finding};
@@ -115,9 +115,7 @@ pub struct Plan {
     pub(crate) reporting_mode: ReportingMode,
     pub(crate) permission_mode: PermissionMode,
     #[serde(skip)]
-    request: Option<i64>,
-    #[serde(skip)]
-    duty_revision: Option<DutyRevisionId>,
+    request: Option<TaskRequest>,
     #[serde(serialize_with = "serialize_occurrence")]
     #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub next_occurrence: Option<DateTime<Utc>>,
@@ -191,9 +189,7 @@ pub struct Task {
     #[serde(default)]
     pub(crate) permission_mode: PermissionMode,
     #[serde(default)]
-    request: Option<i64>,
-    #[serde(default)]
-    duty_revision: Option<DutyRevisionId>,
+    request: Option<TaskRequest>,
 }
 
 impl Task {
@@ -204,7 +200,6 @@ impl Task {
             run,
             mode: self.permission_mode,
             request: self.request,
-            duty_revision: self.duty_revision,
             reporting_mode: self.reporting_mode,
             precheck_failure: false,
             after_handback: self.after_handback,
@@ -240,8 +235,11 @@ const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as E
 fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
     let deadline = row.get(5)?;
     let enabled: bool = row.get(9)?;
-    let duty_revision = row.get::<_, Option<i64>>(17)?.map(DutyRevisionId);
-    let autonomous = duty_revision.is_some();
+    let request = match row.get::<_, Option<i64>>(17)? {
+        Some(id) => Some(TaskRequest::Duties(DutyRevisionId(id))),
+        None => row.get::<_, Option<i64>>(14)?.map(TaskRequest::Message),
+    };
+    let autonomous = matches!(request, Some(TaskRequest::Duties(_)));
     let next_occurrence = DateTime::from_timestamp_millis(deadline)
         .ok_or(rusqlite::Error::IntegralValueOutOfRange(5, deadline))?;
     let recurrence = row
@@ -294,8 +292,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
         } else {
             PermissionMode::Normal
         },
-        request: row.get(14)?,
-        duty_revision,
+        request,
     })
 }
 
@@ -371,7 +368,6 @@ impl Plan {
             reporting_mode: self.reporting_mode,
             permission_mode: self.permission_mode,
             request: self.request,
-            duty_revision: self.duty_revision,
         }
     }
 
@@ -439,7 +435,6 @@ pub(crate) fn execution_authorized(
     Ok(plan.enabled
         && plan.active_run == Some(*scope.run.as_bytes())
         && plan.request == scope.request
-        && plan.duty_revision == scope.duty_revision
         && plan.permission_mode == scope.mode
         && plan.trigger_authorized(db)?)
 }
@@ -823,8 +818,9 @@ impl Store {
             {
                 return error("Autonomous task creation is unavailable for this duty.");
             }
-            let duty_revision = autonomous_revision.or_else(|| previous.as_ref().and_then(|plan| plan.duty_revision));
-            let autonomous = duty_revision.is_some();
+            let request = autonomous_revision.map(TaskRequest::Duties)
+                .or_else(|| previous.as_ref().and_then(|plan| plan.request));
+            let autonomous = matches!(request, Some(TaskRequest::Duties(_)));
             let Timing { time_zone, next_occurrence, recurrence, anchor, event } =
                 match Timing::resolve(&args, previous.as_ref(), default_zone.as_deref(), now) {
                     Ok(timing) => timing,
@@ -862,16 +858,22 @@ impl Store {
                     .unwrap_or_default()
             };
             // A schedule, name, or reporting edit does not replace the request that authorized the work.
-            let request = match &previous {
-                _ if autonomous => None,
-                Some(plan) if plan.instructions == instructions
-                    && plan.permission_mode == permission_mode && !update_precheck => plan.request,
-                _ => source.filter(|source| source.bot == bot).map(|source| source.message_id),
+            let request = if autonomous || previous.as_ref().is_some_and(|plan| {
+                plan.instructions == instructions && plan.permission_mode == permission_mode && !update_precheck
+            }) {
+                request
+            } else {
+                source.filter(|source| source.bot == bot).map(|source| TaskRequest::Message(source.message_id))
+            };
+            let (message_id, duty_revision) = match request {
+                Some(TaskRequest::Message(id)) => (Some(id), None),
+                Some(TaskRequest::Duties(revision)) => (None, Some(revision.0)),
+                None => (None, None),
             };
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
                 name, instructions, precheck, time_zone, next_occurrence,
-                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event, duty_revision,
+                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.as_ref().and_then(|plan| plan.active_run),
             };
@@ -891,9 +893,9 @@ impl Store {
                      event_trigger = excluded.event_trigger, event_revision = excluded.event_revision",
                 params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions,
                     plan.time_zone.as_deref().unwrap_or_default(), next_occurrence.map(|next| next.timestamp_millis()), rule, anchor,
-                    plan.permission_mode == PermissionMode::ReadOnly, plan.request,
+                    plan.permission_mode == PermissionMode::ReadOnly, message_id,
                     event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes()),
-                    plan.duty_revision.map(|revision| revision.0)],
+                    duty_revision],
             )?;
             webhooks::configure(&tx, &plan)?;
             if let Some(revision) = autonomous_revision {
@@ -1398,9 +1400,7 @@ fn publish(
     report: Report,
 ) -> Result<(Option<Published>, Option<ProblemBody>)> {
     let report = match report {
-        Report::Completed(reply)
-            if scope.duty_revision.is_some() && scope.reports_new_findings() =>
-        {
+        Report::Completed(reply) if scope.is_autonomous() && scope.reports_new_findings() => {
             Report::findings(reply).unwrap_or(Report::InvalidFindings)
         }
         report => report,
@@ -1408,7 +1408,7 @@ fn publish(
     let reply = match report {
         Report::Completed(reply) => reply,
         Report::Findings(findings, reply) => {
-            let scope = if task.duty_revision.is_some() {
+            let scope = if scope.is_autonomous() {
                 FindingScope::Autonomous { bot, task: task.id }
             } else {
                 FindingScope::Plan(task_id)

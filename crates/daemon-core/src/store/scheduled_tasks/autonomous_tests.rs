@@ -486,8 +486,7 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
     let run = start(&store, bot, task).await;
     let scope = run.task.execution(run.id);
     assert_eq!(scope.mode, PermissionMode::ReadOnly);
-    assert_eq!(scope.duty_revision, Some(revision));
-    assert_eq!(scope.request, None);
+    assert_eq!(scope.request, Some(TaskRequest::Duties(revision)));
     let Some(source @ Source::Duties { .. }) = scope.approval_source(bot) else {
         panic!("the duty is the approval source")
     };
