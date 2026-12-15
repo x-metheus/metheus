@@ -181,7 +181,22 @@ A system alert on a paired device for a new event that may need the user's atten
 
 **UserMemory**
 
-The user's explicitly stated facts and standing preferences, shared by all **Bots** on the same **Agent Daemon**.
+The user's explicitly stated facts and standing preferences, shared by all **Bots** on the same **Agent Daemon**. Each fact has one current value. Stating a new value replaces the old one, and the user changes **UserMemory** only in chat.
+
+**Bot Duties**
+
+The standing rules for one **Bot**'s job, such as never deploying on Fridays. The user changes them in chat, one rule at a time.
+_Avoid_: Bot memory
+
+**Forgetting**
+
+Ending the use of a fact in **UserMemory** at the user's request. The original messages stay in the **Conversation**, but they cannot bring the fact back. Only the user stating it again can.
+_Avoid_: deletion
+
+**Permanent Deletion**
+
+Destroying a **Bot**, its **Conversation** and the memory derived from it. Facts in the shared **UserMemory** remain. Only the user can do this, in the app and after confirming. A **Bot** cannot.
+_Avoid_: forgetting
 
 **Observational Memory**
 
