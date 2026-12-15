@@ -588,31 +588,33 @@ impl Store {
         name: String,
         avatar: Option<BotAvatar>,
     ) -> Result<Bot> {
-        let live = self.live.clone();
-        let bot = self
-            .run(move |db| {
-                let id = Uuid::new_v4();
-                db.connection.execute(
-                    "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
-                    params![
-                        id.as_bytes().as_slice(),
-                        name,
-                        avatar.as_ref().map(serde_json::to_string).transpose()?
-                    ],
-                )?;
-                live.register_bot(id);
-                Ok(Bot {
-                    id,
+        let store = self.clone();
+        self.run(move |db| {
+            let id = Uuid::new_v4();
+            db.connection.execute(
+                "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
+                params![
+                    id.as_bytes().as_slice(),
                     name,
-                    duties: None,
-                    avatar: avatar.map(Box::new),
-                    allow_autonomous_task_creation: true,
-                })
+                    avatar.as_ref().map(serde_json::to_string).transpose()?
+                ],
+            )?;
+            store.live.register_bot(id);
+            store.bot_list_changed();
+            Ok(Bot {
+                id,
+                name,
+                duties: None,
+                avatar: avatar.map(Box::new),
+                allow_autonomous_task_creation: true,
             })
-            .await?;
-        // A new Bot has an empty preview even before its first timeline event.
-        self.events_changed();
-        Ok(bot)
+        })
+        .await
+    }
+
+    fn bot_list_changed(&self) {
+        self.changes
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 
     pub async fn list_bots(&self) -> Result<Vec<Bot>> {
@@ -679,25 +681,22 @@ impl Store {
     }
 
     pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool> {
-        let live = self.live.clone();
-        let deleted = self
-            .run(move |db| {
-                let tx = db.connection.transaction()?;
-                let key = bot.as_bytes();
-                // Existing databases require an explicit message delete before removing the Bot.
-                tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
-                let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
-                tx.commit()?;
-                live.discard_bot(bot);
-                Ok(deleted)
-            })
-            .await?;
-        if deleted {
-            self.activities.discard_bot(bot);
-            self.changes
-                .send_modify(|deletions| *deletions = deletions.wrapping_add(1));
-        }
-        Ok(deleted)
+        let store = self.clone();
+        self.run(move |db| {
+            let tx = db.connection.transaction()?;
+            let key = bot.as_bytes();
+            // Existing databases require an explicit message delete before removing the Bot.
+            tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
+            let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
+            tx.commit()?;
+            store.live.discard_bot(bot);
+            if deleted {
+                store.activities.discard_bot(bot);
+                store.bot_list_changed();
+            }
+            Ok(deleted)
+        })
+        .await
     }
 
     #[cfg(any(test, feature = "test-util"))]
