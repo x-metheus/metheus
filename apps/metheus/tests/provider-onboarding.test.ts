@@ -50,6 +50,10 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("bot_list_changed refreshes a pending first list even when the stale reads finish last", async () => {
+  await exerciseOnboarding("bot-sidebar-pending");
+});
+
 test("right-click and keyboard menus preserve the open Conversation and drawer and return focus", async () => {
   await exerciseOnboarding("bot-sidebar-menu");
 });

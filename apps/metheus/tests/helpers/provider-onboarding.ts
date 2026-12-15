@@ -80,7 +80,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   let holdSnapshot = scenario === "bot-avatar-races";
   let readingSnapshot = false;
   const initialList = Promise.withResolvers<void>();
-  let holdList = scenario === "bot-avatar-sync" ? initialList.promise : undefined;
+  let holdList = scenario === "bot-avatar-sync" || scenario === "bot-sidebar-pending" ? initialList.promise : undefined;
   let pollSettings: (() => void) | undefined;
   if (scenario === "provider-removal-poll") {
     const { timeoutManager } = await import("@tanstack/react-query");
@@ -447,6 +447,20 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-pending": {
+      await until(() => !holdList, "initial list read");
+      const send = await workspaceEvents();
+      // The catch-up refresh also started before the new Bot existed.
+      holdList = initialList.promise;
+      await send("caught_up", null);
+      await until(() => !holdList, "catch-up list read");
+      bots.push({ ...otherBot, id: "new", name: "New Bot from another desktop" });
+      await send("bot_list_changed", null);
+      const fresh = await element('nav button[aria-label="New Bot from another desktop"]');
+      await act(async () => initialList.resolve());
+      assert.ok(fresh.isConnected);
       break;
     }
     case "bot-sidebar-menu": {
