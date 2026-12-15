@@ -113,6 +113,7 @@ fn wait_for_exit(profile: &cap_std::fs::Dir) -> io::Result<()> {
     use rustix::{
         io::Errno,
         process::{Pid, test_kill_process},
+        system::uname,
     };
     use std::time::{Duration, Instant};
 
@@ -120,12 +121,16 @@ fn wait_for_exit(profile: &cap_std::fs::Dir) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         other => other?,
     };
-    let pid = lock
+    let (host, pid) = lock
         .to_str()
         .and_then(|s| s.rsplit_once('-'))
-        .and_then(|(_, pid)| pid.parse::<i32>().ok())
-        .and_then(Pid::from_raw)
+        .and_then(|(host, pid)| Some((host, Pid::from_raw(pid.parse().ok()?)?)))
         .ok_or(io::ErrorKind::InvalidData)?;
+    // This daemon holds the home's lock, so a lock from another host (such as a
+    // replaced container) is stale. Its PID could belong to any process here.
+    if uname().nodename().to_bytes() != host.as_bytes() {
+        return Ok(());
+    }
     let deadline = Instant::now() + Duration::from_secs(1);
     while test_kill_process(pid) != Err(Errno::SRCH) {
         if Instant::now() >= deadline {

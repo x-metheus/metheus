@@ -149,8 +149,29 @@ async fn deletion_defers_a_still_locked_profile_after_executor_loss() {
     let bot = daemon.create(&http_client()).await;
     let profile = daemon_home(&db).join("chromium").join(bot_id(&bot));
     fs::create_dir_all(&profile).unwrap();
+    // A live PID only protects the profile if the lock was made on this host.
+    let uname = std::process::Command::new("uname")
+        .arg("-n")
+        .output()
+        .unwrap();
+    let host = String::from_utf8(uname.stdout).unwrap();
+    let live = format!("{}-{}", host.trim(), std::process::id());
+    let replaced = daemon.create(&http_client()).await;
+    let stale = daemon_home(&db).join("chromium").join(bot_id(&replaced));
+    fs::create_dir_all(&stale).unwrap();
+    std::os::unix::fs::symlink(
+        format!("replaced-container-{}", std::process::id()),
+        stale.join("SingletonLock"),
+    )
+    .unwrap();
+    assert_eq!(
+        delete(&daemon, bot_id(&replaced)).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    assert!(!stale.exists());
+
     let lock = profile.join("SingletonLock");
-    std::os::unix::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
+    std::os::unix::fs::symlink(live, &lock).unwrap();
     assert_eq!(
         delete(&daemon, bot_id(&bot)).await,
         reqwest::StatusCode::NO_CONTENT

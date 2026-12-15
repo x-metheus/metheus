@@ -57,7 +57,7 @@ zeroize.workspace = true
 libc = { version = "0.2", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.9"

@@ -424,7 +424,8 @@ CREATE TABLE scheduled_tasks (
     active_run_input TEXT,
     read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     request_message_id INTEGER,
-    duty_revision_id INTEGER REFERENCES bot_duty_revisions(id) CHECK (duty_revision_id IS NULL OR request_message_id IS NULL),
+    duty_revision_id INTEGER REFERENCES bot_duty_revisions(id) ON DELETE CASCADE
+        CHECK (duty_revision_id IS NULL OR request_message_id IS NULL),
     event_trigger TEXT,
     event_revision BLOB
 );

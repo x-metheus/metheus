@@ -138,8 +138,8 @@ INSERT INTO memory_observations VALUES (zeroblob(16), 0, 1, 'private-observation
 INSERT INTO memory_staged_reflections VALUES (zeroblob(16), 1, '[1]', 'private-reflection');
 INSERT INTO memory_reports VALUES (2, 'worker', 'private-report');
 INSERT INTO bot_duty_revisions (message_id, bot_id, evidence) VALUES (1, zeroblob(16), 'private-evidence');
-INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline)
-    VALUES (zeroblob(16), zeroblob(16), 'private-task', 'private-instructions', 'UTC', 1000);
+INSERT INTO scheduled_tasks (id, bot_id, name, instructions, time_zone, deadline, duty_revision_id)
+    VALUES (zeroblob(16), zeroblob(16), 'private-task', 'private-instructions', 'UTC', 1000, 1);
 INSERT INTO scheduled_task_reported_findings VALUES (zeroblob(16), 'private-finding');
 INSERT INTO scheduled_autonomous_reported_findings VALUES (zeroblob(16), zeroblob(16), 'private-autonomous');
 INSERT INTO scheduled_pending_triggers (task_id, input) VALUES (zeroblob(16), 'private-trigger');
