@@ -638,7 +638,7 @@ export const zhHant = {
   "mcpStore.confirmRemoveApp": "要移除 {name} 嗎？",
   "mcpStore.removeConnectionDescription": "這會移除此 Agent Daemon 上所有 Bot 共用的連線與已存憑證。",
   "mcpStore.cancel": "取消",
-  "mcpStore.close": "關閉",
+  "mcpStore.backToConnectors": "返回連接器清單",
   "mcpStore.editNamedApp": "編輯 {name}",
   "mcpStore.editApp": "編輯連接器",
   "mcpStore.appDetails": "連接器詳細資料",

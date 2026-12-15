@@ -636,7 +636,7 @@ export const en = {
   "mcpStore.confirmRemoveApp": "Remove {name}?",
   "mcpStore.removeConnectionDescription": "This removes the connection and its saved credential for all Bots on this Agent Daemon.",
   "mcpStore.cancel": "Cancel",
-  "mcpStore.close": "Close",
+  "mcpStore.backToConnectors": "Back to Connectors",
   "mcpStore.editNamedApp": "Edit {name}",
   "mcpStore.editApp": "Edit Connector",
   "mcpStore.appDetails": "Connector details",
