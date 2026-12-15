@@ -1,0 +1,10 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Parcel desk",
+  "conditional_replies": [],
+  "provider_replies": [
+    "The label has been updated. I will check the tool definition.",
+    "I saved Ready to label.txt once."
+  ]
+}

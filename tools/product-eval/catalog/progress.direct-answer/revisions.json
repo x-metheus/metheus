@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "progress.direct-answer",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "1d936b39768b80525c509e93e29090744c7f6ca8d1ec04bac6159f2c89ddcab8"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "59a5162f952353aa85fd813a40fc96fd87011b124f26a8e352154aa54d80da4c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "ddf2f506aac38d62ec659532ca4c031994ff6fff09535393fa9ff61bbfdfca74"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "924b7361c70b452d87798b03a2272cdeef373d996a1c7d91b00019cbba3a4093"
+      }
+    }
+  ]
+}

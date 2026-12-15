@@ -1537,22 +1537,34 @@ test("the live stream refreshes Activity Status and ignores an earlier turn's cl
   expect(feed.activityStatus?.text).toBe("Reading the draft");
   const restoreNative = installNativeFixture({ protocol, baseUrl: "https://daemon.example" });
   const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  const next = { turnId: "current", text: "Checking references" };
+  const step = { turnId: "current", kind: "reading", text: null } satisfies ConversationFeed["activityStatus"];
+  const next = { ...step, text: "Checking references" };
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
-    frame("activity_status", null) + frame("caught_up", null) + frame("activity_status", next) +
-    frame("native_desktop_consent", true) + frame("activity_status", { turnId: "previous", text: null }),
+    frame("activity_status", null) + frame("caught_up", null) + frame("activity_status", step) +
+    frame("activity_status", next) + frame("native_desktop_consent", true) +
+    frame("activity_status", { turnId: "previous", text: null }) +
+    "id: 22\n" + frame("committed", { turnId: next.turnId, interim: true, segment: 0, text: "Two references" }),
     { headers: { "content-type": "text/event-stream" } },
   ));
   try {
     const status: (ConversationFeed["activityStatus"] | "caught_up")[] = [];
+    const feedback: string[] = [];
     await followConversation(bot.id, feed.cursor, AbortSignal.timeout(1000), () => {}, received => {
       if (received.event === "caught_up") status.push(received.event);
-      if (applyConversationFrame(feed, received) && received.event === "activity_status") status.push(feed.activityStatus);
+      if (!applyConversationFrame(feed, received)) return;
+      if (received.event === "activity_status") {
+        status.push(feed.activityStatus);
+        expect(feed.cursor).toBe("21");
+        if (feed.activityStatus) feedback.push(received.event);
+      } else if (received.event === "committed") {
+        feedback.push(received.event);
+      }
     }, daemonScope);
-    expect(status).toEqual([null, "caught_up", next]);
+    expect(status).toEqual([null, "caught_up", step, next]);
+    expect(feedback).toEqual(["activity_status", "activity_status", "committed"]);
     expect(feed.activityStatus).toEqual(next);
     expect(feed.nativeDesktopConsentPending).toBe(true);
-    expect(feed.cursor).toBe("21");
+    expect(feed.cursor).toBe("22");
   } finally {
     fetcher.mockRestore();
     restoreNative();

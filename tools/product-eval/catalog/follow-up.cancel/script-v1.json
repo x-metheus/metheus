@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Parcels",
+  "conditional_replies": [
+    {
+      "when": "Both parcel checks are active with a nested north lookup in flight and the first reply committed.",
+      "bot": "Parcels",
+      "text": "Cancel the Alder lookup and keep the Birch count going."
+    }
+  ],
+  "provider_replies": [
+    "Both checks are underway.",
+    "I stopped Alder. Birch is still running.",
+    "Birch count is 12."
+  ]
+}

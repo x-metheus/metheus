@@ -84,6 +84,151 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertIn("apps/metheus/src/lib/generated", plan["generated-diff"])
         self.assertIn("apps/metheus/tests/helpers/conversation-snapshot-wire.ts", plan["generated-diff"])
 
+    def build_fixture(self):
+        binary = self.directory / "metheus-agent-daemon"
+        binary.write_bytes(b"synthetic build")
+        binary.chmod(0o700)
+        artifact = dict(reason="compiler-artifact", target=dict(name="metheus-agent-daemon", kind=["bin"]),
+                        executable=str(binary))
+        return binary, ("build-eval-daemon", command(json.dumps(artifact)))
+
+    def test_pr_ignores_an_inherited_daemon_and_rechecks_cargo_artifact_on_retry(self):
+        binary, build = self.build_fixture()
+        probe = [sys.executable, "-c", "import os,sys; print(sys.argv[sys.argv.index('--daemon')+1]); "
+                 "assert 'METHEUS_EVAL_DAEMON' not in os.environ"]
+        with patch.dict(os.environ, METHEUS_EVAL_DAEMON="stale"):
+            _, report, _ = self.run_checks(build, ("eval-offline", probe))
+        checks = report["checks"]
+        self.assertEqual((self.directory / checks["eval-offline"]["log"]).read_text().strip(), str(binary))
+        self.assertEqual(checks["build-eval-daemon"]["artifact"]["path"], str(binary))
+        report.update(plan="pr", dirty=False, end_dirty=False)
+        artifact = checks["build-eval-daemon"]["artifact"]
+        checks["eval-offline"].update(status="passed", report="synthetic", reason=None, artifact=artifact, revision="abc123")
+        path = self.directory / "summary.json"
+        path.write_text(json.dumps(report))
+        with patch.object(verify, "offline_result", return_value=dict(revision="abc123", artifact=artifact)):
+            reused = verify.resume_checks(path, "abc123", False)
+            self.assertEqual(set(reused), set(checks))
+            self.assertEqual(reused["eval-offline"]["artifact"]["path"], str(binary))
+            checks["eval-offline"]["artifact"] = dict(artifact, sha256="stale")
+            path.write_text(json.dumps(report))
+            self.assertFalse(verify.resume_checks(path, "abc123", False))
+            checks["eval-offline"]["artifact"] = artifact
+            path.write_text(json.dumps(report))
+        binary.write_bytes(b"stale build")
+        with patch.object(verify, "offline_result") as proof:
+            self.assertFalse(verify.resume_checks(path, "abc123", False))
+            proof.assert_not_called()
+
+    def test_pr_builds_before_offline_replay_and_rejects_success_without_evidence(self):
+        plan = dict(verify.checks("pr"))
+        self.assertLess(list(plan).index("build-eval-daemon"), list(plan).index("eval-offline"))
+        self.assertIn("eval-check", plan)
+        self.assertFalse(any("eval-study" in args for args in plan.values()))
+        _, build = self.build_fixture()
+        code, report, _ = self.run_checks(build, ("eval-offline", command('{"complete": true, "planned": 0}')))
+        self.assertEqual(code, 1)
+        check = report["checks"]["eval-offline"]
+        self.assertEqual(check["exit_code"], 0)
+        self.assertIn("evidence", check["reason"])
+
+    def test_tooling_requires_runnable_tests_even_if_discovery_exits_zero(self):
+        for count, skipped in ((0, 0), (2, 2), (3, 1)):
+            with self.subTest(count=count, skipped=skipped):
+                output = f"Ran {count} tests in 0.121s\n\nOK (skipped={skipped})"
+                code, report, _ = self.run_checks(("eval-check", command(output)))
+                self.assertEqual(code, int(count == skipped))
+                self.assertEqual(report["checks"]["eval-check"]["passed"], count - skipped)
+
+    def test_lightweight_zero_exit_still_requires_a_successful_result(self):
+        for tail in ("", "FAILED (failures=1)", "FAILED (errors=1)"):
+            with self.subTest(tail=tail):
+                code, _, _ = self.run_checks(("eval-check", command("Ran 3 tests in 1s\n" + tail)))
+                self.assertEqual(code, 1)
+
+    def test_lightweight_retry_rejects_a_changed_log_or_invented_test_counts(self):
+        stage = verify.run_check("eval-check", command("Ran 3 tests in 1s\n\nOK (skipped=1)"), self.directory)
+        report = self.directory / "summary.json"
+        data = {"plan": "pr", "status": "passed", "revision": "abc", "end_revision": "abc",
+                "dirty": False, "end_dirty": False, "checks": {"eval-check": stage}}
+        report.write_text(json.dumps(data))
+        self.assertEqual(verify.resume_checks(report, "abc", False)["eval-check"]["passed"], 2)
+        stage["passed"] = 3
+        report.write_text(json.dumps(data))
+        self.assertFalse(verify.resume_checks(report, "abc", False))
+        stage["passed"] = 2
+        report.write_text(json.dumps(data))
+        (self.directory / stage["log"]).write_text("Ran 2 tests in 1s\n\nOK")
+        self.assertFalse(verify.resume_checks(report, "abc", False))
+
+    def test_offline_retry_requires_a_retained_report_even_with_an_existing_log(self):
+        log = self.directory / "eval-offline.log"
+        log.write_text("old output")
+        report = self.directory / "summary.json"
+        report.write_text(json.dumps({
+            "plan": "pr", "status": "passed", "revision": "abc", "end_revision": "abc",
+            "dirty": False, "end_dirty": False, "checks": {
+                "eval-offline": {"status": "passed", "log": log.name, "report": str(self.directory / "absent")},
+            },
+        }))
+        self.assertFalse(verify.resume_checks(report, "abc", False))
+
+    def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
+        if not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
+            self.skipTest("requires a local Cargo Daemon build")
+        revision, dirty = verify.checkout()
+        if dirty:
+            self.skipTest("PR evidence requires a clean checkout")
+        stages = [(name, args) for name, args in verify.checks("pr") if name in ("build-eval-daemon", "eval-offline")]
+        stages[0][1].append("--offline")
+        with patch.object(verify, "checks", return_value=stages), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                patch.object(tempfile, "gettempdir", return_value=str(self.directory)), \
+                patch.dict(os.environ, METHEUS_EVAL_DAEMON="stale"):
+            code = verify.verify(self.directory, revision, False, "pr")
+        report = self.directory / "summary.json"
+        checks = json.loads(report.read_bytes())["checks"]
+        result = checks["eval-offline"]
+        self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["merge_blocked"])
+        self.assertIsNone(result["owner_disposition"])
+        self.assertEqual(len(result["historical"]), 2)
+        for row in result["historical"].values():
+            self.assertTrue(row["complete"])
+            self.assertEqual(row["verdicts"], ["pass"])
+        self.assertTrue(verify.resume_checks(report, revision, False)["eval-offline"]["reused"])
+        self.assertEqual(result["checks"], 243)
+        self.assertEqual((result["planned"], result["observed"]), (36, 36))
+        path = Path(result["report"])
+        log = self.directory / result["log"]
+        proof = json.loads(path.read_bytes())
+        self.assertEqual(proof["covered"], 36)
+        self.assertEqual({key: row["failed_checks"] for key, row in proof["delegation"].items()},
+                         {"success": 0, "partial": 1, "misleading": 2, "interrupted": 0})
+        self.assertTrue(all(row["matched"] for row in proof["delegation"].values()))
+        # Recompute verification from each modified report, independently of the outer digest.
+        path.chmod(0o600)
+        original = path.read_bytes()
+        for key, replacement in [("delegation", {}), ("cases", {}), ("historical", {}), ("checks", 0),
+                                 ("end_revision", "stale"),
+                                 ("covered", 35), ("expected_checks", 242), ("end_dirty", True)]:
+            with self.subTest(key=key):
+                path.write_text(json.dumps({**proof, key: replacement}))
+                self.assertEqual(verify.offline_result(path, log, result["artifact"]).get("status"), "failed")
+        path.write_bytes(original)
+        saved_log = log.read_bytes()
+        log.write_text("truncated")
+        self.assertFalse(verify.resume_checks(report, revision, False))
+        log.write_bytes(saved_log)
+        with patch.dict(os.environ, METHEUS_EVAL_DAEMON=str(log)):
+            self.assertTrue(verify.resume_checks(report, revision, False))
+        with patch.dict(os.environ, METHEUS_EVAL_ISSUE="1234567"):
+            self.assertFalse(verify.resume_checks(report, revision, False))
+        evidence = Path(result["report"]).parent / "conversation.feeling/events.jsonl"
+        evidence.chmod(0o600)
+        evidence.unlink()
+        self.assertFalse(verify.resume_checks(report, revision, False))
+
     def test_workspace_generates_snapshots_only_during_workspace_tests(self):
         probe = [sys.executable, "-c", (
             "import os\n"

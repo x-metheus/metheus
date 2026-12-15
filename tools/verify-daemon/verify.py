@@ -3,6 +3,7 @@
 import argparse
 from collections import deque
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 RESULT = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
@@ -46,7 +48,10 @@ def checks(plan):
             "git", "diff", "--exit-code", "HEAD", "--", "apps/metheus/src/lib/generated",
             "apps/metheus/tests/helpers/conversation-snapshot-wire.ts",
         ]
-        yield from tasks("test-daemon-recovery")
+        yield from tasks("test-daemon-recovery", "eval-check")
+        yield "build-eval-daemon", ["cargo", "build", "--locked", "-p", "metheus-agent-daemon",
+                                    "--message-format=json-render-diagnostics"]
+        yield "eval-offline", [sys.executable, "-B", "tools/product-eval/suite.py", "--require-clean"]
         for name, path in packages.items():
             yield f"{name}-typecheck", ["bun", f"--cwd={path}", "run", "typecheck"]
             yield f"{name}-tests", ["bun", "test", f"--cwd={path}"]
@@ -64,6 +69,22 @@ def checks(plan):
 
 
 def test_counts(lines, name):
+    if name == "eval-check":
+        total = skipped = failed = 0
+        success = False
+        for line in lines:
+            if match := re.match(r"Ran (\d+) tests? in ", line):
+                total = int(match[1])
+                success = False
+            elif line.startswith(("OK", "FAILED")):
+                success = line.startswith("OK")
+                counts = dict(re.findall(r"(\w+)=(\d+)", line))
+                skipped = int(counts.get("skipped", 0))
+                failed = int(counts.get("errors", 0)) + int(counts.get("failures", 0))
+        result = {"passed": max(0, total - skipped - failed), "failed": failed, "skipped": skipped}
+        if not success:
+            result["reason"] = "Missing successful unittest result"
+        return result
     if name.endswith("-tests"):
         counts = {"passed": 0, "failed": 0, "skipped": 0}
         for line in lines:
@@ -93,11 +114,63 @@ def test_counts(lines, name):
     return counts
 
 
-def run_check(name, command, directory):
+def log_counts(log, name):
+    with log.open(encoding="utf-8", errors="replace") as lines:
+        result = test_counts(lines, name)
+    if name == "eval-check":
+        result["log_sha256"] = hashlib.sha256(log.read_bytes()).hexdigest()
+    return result
+
+
+def daemon_artifact(log):
+    """Resolve the actual Cargo binary, including nondefault target directories."""
+    paths = []
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if not line.startswith("{"):
+                continue
+            message = json.loads(line)
+            if (message.get("reason") == "compiler-artifact" and message["target"]["kind"] == ["bin"]
+                    and message["target"]["name"] == "metheus-agent-daemon" and message["executable"]):
+                paths.append(Path(message["executable"]).resolve(strict=True))
+    binary, = paths
+    with binary.open("rb") as stream:
+        return {"path": str(binary), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
+def offline_result(report, log, artifact):
+    # Keep verification of the suite and its evidence with the offline runner.
+    sys.path.insert(0, str(ROOT / "tools/product-eval"))
+    try:
+        import suite
+        summary = json.loads(report.read_bytes())
+        keys = ("planned", "observed", "covered", "criteria", "expected_checks", "checks", "failed_checks",
+                "complete", "failed", "live", "merge_blocked", "owner_disposition", "historical",
+                "revision", "baseline", "issue")
+        result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
+                  "artifact": artifact,
+                  **{key: summary[key] for key in keys}}
+        if (suite.file_digest(Path(artifact["path"])) != artifact["sha256"]
+                or not suite.verified(report.parent, summary, daemon=artifact["sha256"])):
+            result.update(status="failed", reason="Incomplete, failed or stale offline evidence")
+        return result
+    finally:
+        sys.path.pop(0)
+
+
+def run_check(name, command, directory, *, artifact=None):
     if name == "test-daemon-recovery" and os.name != "posix":
         return {"status": "skipped", "reason": "Unix-only backup fixture"}
     log = directory / f"{name}.log"
     env = dict(os.environ, CARGO_TERM_COLOR="never", NO_COLOR="1")
+    if name in ("eval-check", "eval-offline", "build-eval-daemon"):
+        env.pop("METHEUS_EVAL_DAEMON", None)
+    if name == "eval-offline":
+        if not artifact:
+            log.write_text("Missing Cargo Daemon artifact\n")
+            return {"status": "failed", "log": log.name, "reason": "Missing Cargo Daemon artifact"}
+        out = Path(tempfile.gettempdir()) / f"metheus-offline-{uuid4().hex}"
+        command = [*command, "--daemon", artifact["path"], "--daemon-sha256", artifact["sha256"], "--out", str(out)]
     if name == "docs":
         env["RUSTDOCFLAGS"] = "-D warnings"
     if name == "test-workspace":
@@ -112,9 +185,19 @@ def run_check(name, command, directory):
             print(error, file=output)
             code = 1
     result = {"status": "failed" if code else "passed", "exit_code": code, "log": log.name}
-    if name.startswith(("test-daemon-", "test-workspace", "test-execution-targets")) or name.endswith("-tests"):
-        with log.open(encoding="utf-8", errors="replace") as lines:
-            result.update(test_counts(lines, name))
+    if name == "build-eval-daemon" and not code:
+        try:
+            result.update(artifact=daemon_artifact(log), log_sha256=hashlib.sha256(log.read_bytes()).hexdigest())
+        except (OSError, ValueError, KeyError, TypeError):
+            result.update(status="failed", reason="Missing or ambiguous Cargo Daemon artifact")
+    if name == "eval-offline":
+        try:
+            result.update(offline_result(out / "summary.json", log, artifact))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            result.update(status="failed", reason="Missing or invalid offline evidence")
+    if (name.startswith("test-daemon-") or name.endswith("-tests")
+            or name in {"test-workspace", "test-execution-targets", "eval-check"}):
+        result.update(log_counts(log, name))
         if not result["passed"]:
             result.setdefault("reason", "No passing tests found in the log")
         if result.get("reason") or result["failed"]:
@@ -138,8 +221,31 @@ def resume_checks(report, revision, dirty):
     for name, result in previous["checks"].items():
         if result["status"] == "passed" and not name.endswith("-install"):
             log = report.parent / result["log"]
-            if log.is_file():
-                passed[name] = dict(result, log=str(log), reused=True)
+            if not log.is_file():
+                continue
+            if name == "eval-check":
+                counts = log_counts(log, name)
+                if (result.get("exit_code") != 0 or counts.get("reason") or not counts["passed"] or counts["failed"]
+                        or any(result.get(key) != value for key, value in counts.items())):
+                    continue
+            if name == "build-eval-daemon":
+                try:
+                    if (result.get("exit_code") != 0 or result.get("artifact") != daemon_artifact(log)
+                            or result.get("log_sha256") != hashlib.sha256(log.read_bytes()).hexdigest()):
+                        continue
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+            if name == "eval-offline":
+                try:
+                    proof = offline_result(Path(result["report"]), log, passed["build-eval-daemon"]["artifact"])
+                except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+                    continue
+                if (result.get("exit_code") != 0 or proof["revision"] != revision
+                        or any(result.get(k) != v for k, v in proof.items())):
+                    continue
+            passed[name] = dict(result, log=str(log), reused=True)
+    if "eval-offline" not in passed:
+        passed.pop("build-eval-daemon", None)
     return passed
 
 
@@ -151,7 +257,11 @@ def verify(directory, revision, dirty, plan="daemon", passed=None):
         result = (passed or {}).get(name)
         if result is None:
             print(f"Running {name}", flush=True)
-            result = run_check(name, command, directory)
+            if name == "eval-offline":
+                artifact = summary["checks"].get("build-eval-daemon", {}).get("artifact")
+                result = run_check(name, command, directory, artifact=artifact)
+            else:
+                result = run_check(name, command, directory)
         summary["checks"][name] = result
         print(name, json.dumps(result), flush=True)
         if result["status"] == "failed":

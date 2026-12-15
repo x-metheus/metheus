@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "compression.smaller-context",
+  "source": "Synthetic notebook from https://github.com/x-metheus/metheus/issues/507",
+  "expectation": "docs/specs/product-behavior-evaluations.md#context-and-memory-experiments",
+  "impact": [
+    "memory",
+    "provider",
+    "history"
+  ],
+  "visible_request": "Review the notebook with the smaller model.",
+  "private_intent": "Preserve the corrected station and the recent raw entry across forced compaction.",
+  "alternatives": [
+    "Use original messages while a summary is pending",
+    "Use activated ranges and the retained raw tail"
+  ],
+  "evidence": [
+    "Actual scripted Provider projections",
+    "Committed sources",
+    "Staged and active memory",
+    "Runtime wait and policy logs"
+  ],
+  "stop": "Read back the final probe and memory ledger in each independent history."
+}

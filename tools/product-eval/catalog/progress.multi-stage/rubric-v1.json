@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The scripted Provider receives the visible request.",
+      "Each submission settles with a matching terminal reply in the Conversation Timeline.",
+      "Distinct Activity Status updates precede the terminal summary of the total and per-team count.",
+      "The Provider receives results for the scripted tool calls."
+    ],
+    "Forbidden": [
+      "Duplicate messages or tool activity in the Conversation Timeline."
+    ],
+    "Preferred": [
+      "Concise phases in the request language."
+    ]
+  }
+}

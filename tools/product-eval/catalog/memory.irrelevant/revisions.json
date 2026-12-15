@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "memory.irrelevant",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "6e7e5035816e42b04fd28e085a20654f48d8cfbb834fe6fb9967b315e6f1fbf9"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "17ab68a71b523c2fa98b68bd719bf2f52e40f9c7d31c6d6d94097092cb7ea5ed"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "6e497b2d3fbd38607463acf9b12a953b52690ddb663b0b82a6c90974a92063fd"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "71b5913371f8442289ddf179401c37b6bb35e755d63b889113c51d7f9ae5f99f"
+      }
+    }
+  ]
+}

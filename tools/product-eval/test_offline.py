@@ -1,0 +1,144 @@
+"""Exercise ordinary disposable sessions without starting a real Daemon."""
+
+from http.client import IncompleteRead
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from urllib.error import HTTPError
+
+from offline import serving
+from workload import memory_fixture
+
+
+class ScriptedCompletions(unittest.TestCase):
+    def test_whole_replies_and_interrupted_bodies_do_not_report_token_arrival(self):
+        api = memory_fixture()
+        workload = {"advertised_model_metadata": {"model": {}}}
+        message = {"role": "user", "content": "Check the label"}
+        observed = []
+
+        def respond(request, kind):
+            self.assertEqual(request["messages"], [message])
+            return {"content": "Ready"}, finish
+
+        def observe(kind, call):
+            observed.append(kind)
+
+        for route, field in (("chat/completions", "messages"), ("responses", "input")):
+            for finish in ("stop", api.TRUNCATE_STREAM):
+                with self.subTest(route=route, interrupted=finish != "stop"):
+                    observed.clear()
+                    provider = api.Provider(SimpleNamespace(mode="offline"), workload, "\x00", observe,
+                                            scripted_reply=respond, observe_stream=observe)
+                    with serving(provider):
+                        with api.post(api.provider_url(provider) + "/" + route, {"model": "model", field: [message]},
+                                      api.LOOPBACK_KEY) as response:
+                            if finish == "stop":
+                                body = json.load(response)
+                                self.assertEqual(body["object"], "response" if field == "input" else "chat.completion")
+                            else:
+                                with self.assertRaises(IncompleteRead):
+                                    response.read()
+                    self.assertEqual(observed, ["request", "finished"])
+
+    def test_streaming_chat_is_rejected(self):
+        api = memory_fixture()
+        with serving(api.Provider(SimpleNamespace(mode="offline"), {}, "\x00")) as provider:
+            with self.assertRaises(HTTPError) as error:
+                api.post(api.provider_url(provider) + "/chat/completions",
+                         {"model": "model", "messages": [], "stream": True}, api.LOOPBACK_KEY)
+            with error.exception as response:
+                self.assertEqual(response.code, 400)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux process and lease checks")
+class OfflineLifetime(unittest.TestCase):
+    def test_uncertain_home_has_a_private_recovery_record_even_after_runner_death(self):
+        script = '''import os, recovery
+with recovery.offline_home() as (home, start):
+    (home / "unexpected").write_text("must stay private")
+    os._exit(7)
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            # The supervisor inherits stderr, so communicate waits for its cleanup too.
+            result = subprocess.run([sys.executable, "-B", "-c", script], cwd=Path(__file__).parent,
+                                    env=dict(os.environ, TMPDIR=directory), capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 7)
+            home, = [p for p in root.iterdir() if p.is_dir()]
+            self.assertEqual((home / "unexpected").read_text(), "must stay private")
+            record, = root.glob("*.recovery.json")
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            row = json.loads(record.read_bytes())
+            self.assertEqual(row["path"], str(home))
+            self.assertEqual((row["device"], row["inode"]), (home.stat().st_dev, home.stat().st_ino))
+            self.assertIn("unexpected", row["reason"])
+            self.assertIn("ownership", row["next_action"])
+            self.assertNotIn("must stay private", record.read_text())
+
+    def test_killing_the_runner_reaps_the_private_key_with_the_daemon_home(self):
+        self.stop_runner('''from offline import session
+import sys
+with session(sys.argv[1], lambda *a, **kw: None, None, vault=True):
+    raise AssertionError("synthetic child never announces readiness")
+''', kill=True, vault=True)
+
+    def test_stopping_only_the_runner_reaps_the_child_and_its_home(self):
+        self.stop_runner('''from offline import session
+import sys
+with session(sys.argv[1], lambda *a, **kw: None, None):
+    raise AssertionError("synthetic child never announces readiness")
+''')
+
+    def test_killing_small_text_runner_during_startup_reclaims_the_exact_home(self):
+        self.stop_runner('''import sys, workload
+from pathlib import Path
+workload.run(Path(sys.argv[1]), Path(sys.argv[1]).parent / "run")
+''', kill=True)
+
+    def stop_runner(self, script, *, kill=False, vault=False):
+        import fcntl
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "synthetic"
+            binary.write_text(f'''#!{sys.executable}
+import fcntl, os, pathlib, time
+root = pathlib.Path(__file__).parent
+with (root / "lease").open("w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if {vault}:
+        key = pathlib.Path(os.environ["METHEUS_VAULT_KEY_FILE"])
+        assert key.parent == pathlib.Path(os.environ["HOME"]) and key.stat().st_size == 32
+        assert key.stat().st_mode & 0o777 == 0o600
+    (root / "started").write_text(os.environ["HOME"])
+    time.sleep(6)
+''')
+            binary.chmod(0o700)
+            with subprocess.Popen([sys.executable, "-B", "-c", script, binary], cwd=Path(__file__).parent,
+                                  env=dict(os.environ, TMPDIR=directory)) as process:
+                try:
+                    for _ in range(200):
+                        if (root / "started").exists() and (root / "started").stat().st_size:
+                            break
+                        time.sleep(0.01)
+                finally:
+                    if kill:
+                        process.kill()
+                    else:
+                        process.terminate()
+                    process.wait(timeout=3)
+            home = Path((root / "started").read_text())
+            self.assertEqual(home.parent, root)
+            for _ in range(200):
+                if not home.exists():
+                    break
+                time.sleep(0.01)
+            with (root / "lease").open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertFalse(home.exists())

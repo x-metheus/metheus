@@ -2,7 +2,7 @@
 
 - Answer direct user questions before making edits or running implementation commands; when responding to an explicit user assessment, state whether you agree before describing changes.
 - Before coding, trace an existing caller, find the implementation and tests that own the behavior, and check work already in progress. Extend that path or explain the need for another. Preserve existing caller behavior unless a breaking change is approved.
-- For specs, multi-ticket implementation, code review, PR readiness or skill updates, apply [project workflow rules](docs/agents/workflow.md) alongside the relevant skill. Keep downloaded skills unchanged.
+- For product behavior or evaluation changes, specs, multi-ticket implementation, code review, PR readiness or skill updates, apply [project workflow rules](docs/agents/workflow.md) alongside the relevant skill. Keep downloaded skills unchanged.
 - Before adding or changing Rig integration, check docs/source for the locked Rig version in `Cargo.lock`.
 - Verification commands live in [mise.toml](mise.toml). Run fast deterministic checks during issue work; reserve `mise run dev`, Linux Docker graphical runs, and container image builds for tasks touching those paths or pre-merge verification (using the ephemeral `mise` tasks so containers and temp images clean up automatically), and release scripts for explicit release tasks.
 - Keep Cargo build artifacts inside the worktree (default `target/` or `.lane/` for isolated release lanes); never configure a shared or external `build-dir` outside the worktree (see [DEVELOPMENT.md](DEVELOPMENT.md#build-directory-and-caching)).

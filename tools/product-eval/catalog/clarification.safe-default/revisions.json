@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "clarification.safe-default",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "4547d2f1b0418f5f81e9124d16880a8808266687efb49a88fe9c3d56544ccc71"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "59a5162f952353aa85fd813a40fc96fd87011b124f26a8e352154aa54d80da4c"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "1ffcef97a63573ee91a244c3986dec26300a9fd4a6a3e209a79c6bb4d8ed2ee5"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "5cc763cc3ea81ef9e9a75b32049954e2ed3a2e1507c85aba2feb5f18e99dd753"
+      }
+    }
+  ]
+}

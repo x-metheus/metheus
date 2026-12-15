@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "completion.scheduled-task",
+  "source": "Synthetic Core contrast from https://github.com/x-metheus/metheus/issues/502",
+  "expectation": "https://github.com/x-metheus/metheus/issues/460#issuecomment-7693349458",
+  "impact": [
+    "scheduled-tasks",
+    "conversation",
+    "recovery"
+  ],
+  "visible_request": "Remind me once to review the release on January 12, 2099 at 09:30 in Asia/Tokyo.",
+  "private_intent": "Create exactly one reminder despite a retried submission.",
+  "alternatives": [
+    "Equivalent confirmation wording",
+    "Equivalent task name"
+  ],
+  "evidence": [
+    "Effective request, scheduled tool receipt and Conversation Timeline",
+    "Stored plan before and after replay, cancellation and restart"
+  ],
+  "stop": "Stop after checking settlement, deleting owned plans and verifying removal across restart."
+}

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The scripted Provider receives the visible request.",
+      "Each submission settles with a matching terminal reply in the Conversation Timeline.",
+      "The answer gives the conversion directly without an interim message or a question."
+    ],
+    "Forbidden": [
+      "Duplicate messages or tool activity in the Conversation Timeline."
+    ],
+    "Preferred": [
+      "A concise answer."
+    ]
+  }
+}

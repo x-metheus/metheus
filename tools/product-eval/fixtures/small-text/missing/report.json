@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "manifest_sha256": "e91061c01887376c7eb39e5bd9e4954686b0192019c4ae2e8efbe320a19dfede",
+  "trials": [],
+  "assessments": [],
+  "summary": {
+    "run_id": "small-text-missing",
+    "planned": 1,
+    "observed": 0,
+    "missing": [
+      "small-text-missing-1"
+    ],
+    "missing_assessments": [
+      "small-text-missing-1"
+    ],
+    "unexpected": [],
+    "duplicates": [],
+    "wrong_run": [],
+    "unresolved": [],
+    "complete": false,
+    "failed_checks": 0,
+    "failed": false
+  }
+}

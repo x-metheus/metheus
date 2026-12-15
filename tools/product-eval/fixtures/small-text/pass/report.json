@@ -1,0 +1,828 @@
+{
+  "version": 1,
+  "manifest_sha256": "90d094972a0088b0632673f4e4fc42106d85030b3798b7ce230a4b4740b3b1cc",
+  "trials": [
+    {
+      "trial_id": "small-text-pass-1",
+      "case_id": "small-text",
+      "arm": "offline",
+      "pair_key": "small-text/1",
+      "goal": "Verify 20 single-commit turns, isolated requests, wire budget and durable history",
+      "run_id": "small-text-pass",
+      "manifest_sha256": "90d094972a0088b0632673f4e4fc42106d85030b3798b7ce230a4b4740b3b1cc",
+      "events_sha256": "f70fe63a753bcc624f15d4e67e149e141c9f01273c7eee3882239a936f35fba8",
+      "task_state": "committed",
+      "effects": [
+        50
+      ],
+      "status": "completed",
+      "error": null,
+      "cleanup": "verified",
+      "issue_count": 0,
+      "semantic_judgments": []
+    }
+  ],
+  "assessments": [
+    {
+      "run_id": "small-text-pass",
+      "trial_id": "small-text-pass-1",
+      "evidence_sha256": "e686c01b2d5997f95dfb3aacd6c787cd26485f373ea88eb7bbd2a659350625d3",
+      "rubric": "small-text-v1",
+      "scorer": "offline-mechanical-v1",
+      "checks": [
+        {
+          "rule": "turn_ids",
+          "passed": true,
+          "events": [
+            3,
+            5,
+            8,
+            10,
+            13,
+            15,
+            18,
+            20,
+            23,
+            25,
+            28,
+            30,
+            33,
+            35,
+            38,
+            40,
+            43,
+            45,
+            47,
+            49
+          ],
+          "observed": [
+            "001",
+            "002",
+            "003",
+            "004",
+            "005",
+            "006",
+            "007",
+            "008",
+            "009",
+            "010",
+            "011",
+            "012",
+            "013",
+            "014",
+            "015",
+            "016",
+            "017",
+            "018",
+            "019",
+            "020"
+          ]
+        },
+        {
+          "rule": "main_ids",
+          "passed": true,
+          "events": [
+            2,
+            4,
+            7,
+            9,
+            12,
+            14,
+            17,
+            19,
+            22,
+            24,
+            27,
+            29,
+            32,
+            34,
+            37,
+            39,
+            42,
+            44,
+            46,
+            48
+          ],
+          "observed": [
+            "001",
+            "002",
+            "003",
+            "004",
+            "005",
+            "006",
+            "007",
+            "008",
+            "009",
+            "010",
+            "011",
+            "012",
+            "013",
+            "014",
+            "015",
+            "016",
+            "017",
+            "018",
+            "019",
+            "020"
+          ]
+        },
+        {
+          "rule": "setup_count",
+          "passed": true,
+          "events": [
+            1
+          ],
+          "observed": 1
+        },
+        {
+          "rule": "history_count",
+          "passed": true,
+          "events": [
+            50
+          ],
+          "observed": 1
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            1
+          ],
+          "observed": "setup"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            2
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            2
+          ],
+          "observed": 2428,
+          "turn": "001",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            3
+          ],
+          "observed": "001"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            4
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            4
+          ],
+          "observed": 5499,
+          "turn": "002",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            5
+          ],
+          "observed": "002"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            6
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            7
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            7
+          ],
+          "observed": 8571,
+          "turn": "003",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            8
+          ],
+          "observed": "003"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            9
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            9
+          ],
+          "observed": 11643,
+          "turn": "004",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            10
+          ],
+          "observed": "004"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            11
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            12
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            12
+          ],
+          "observed": 11590,
+          "turn": "005",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            13
+          ],
+          "observed": "005"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            14
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            14
+          ],
+          "observed": 14662,
+          "turn": "006",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            15
+          ],
+          "observed": "006"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            16
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            17
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            17
+          ],
+          "observed": 11667,
+          "turn": "007",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            18
+          ],
+          "observed": "007"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            19
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            19
+          ],
+          "observed": 14739,
+          "turn": "008",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            20
+          ],
+          "observed": "008"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            21
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            22
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            22
+          ],
+          "observed": 11744,
+          "turn": "009",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            23
+          ],
+          "observed": "009"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            24
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            24
+          ],
+          "observed": 14816,
+          "turn": "010",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            25
+          ],
+          "observed": "010"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            26
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            27
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            27
+          ],
+          "observed": 11821,
+          "turn": "011",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            28
+          ],
+          "observed": "011"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            29
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            29
+          ],
+          "observed": 14893,
+          "turn": "012",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            30
+          ],
+          "observed": "012"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            31
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            32
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            32
+          ],
+          "observed": 11899,
+          "turn": "013",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            33
+          ],
+          "observed": "013"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            34
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            34
+          ],
+          "observed": 14971,
+          "turn": "014",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            35
+          ],
+          "observed": "014"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            36
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            37
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            37
+          ],
+          "observed": 11976,
+          "turn": "015",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            38
+          ],
+          "observed": "015"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            39
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            39
+          ],
+          "observed": 12072,
+          "turn": "016",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            40
+          ],
+          "observed": "016"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            41
+          ],
+          "observed": "observer"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            42
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            42
+          ],
+          "observed": 6101,
+          "turn": "017",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            43
+          ],
+          "observed": "017"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            44
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            44
+          ],
+          "observed": 6193,
+          "turn": "018",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            45
+          ],
+          "observed": "018"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            46
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            46
+          ],
+          "observed": 6285,
+          "turn": "019",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            47
+          ],
+          "observed": "019"
+        },
+        {
+          "rule": "request_isolation",
+          "passed": true,
+          "events": [
+            48
+          ],
+          "observed": "main"
+        },
+        {
+          "rule": "wire_limit",
+          "passed": true,
+          "events": [
+            48
+          ],
+          "observed": 6395,
+          "turn": "020",
+          "limit": 65536
+        },
+        {
+          "rule": "commit",
+          "passed": true,
+          "events": [
+            49
+          ],
+          "observed": "020"
+        },
+        {
+          "rule": "durable_history",
+          "passed": true,
+          "events": [
+            50
+          ],
+          "observed": 40
+        },
+        {
+          "rule": "memory_assertions",
+          "passed": true,
+          "events": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52
+          ],
+          "observed": 0
+        },
+        {
+          "rule": "offline_only",
+          "passed": true,
+          "events": [],
+          "observed": 0
+        }
+      ],
+      "verdict": "pass"
+    }
+  ],
+  "summary": {
+    "run_id": "small-text-pass",
+    "planned": 1,
+    "observed": 1,
+    "missing": [],
+    "missing_assessments": [],
+    "unexpected": [],
+    "duplicates": [],
+    "wrong_run": [],
+    "unresolved": [],
+    "complete": true,
+    "failed_checks": 0,
+    "failed": false
+  }
+}

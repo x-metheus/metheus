@@ -1,0 +1,55 @@
+{
+  "synthetic": true,
+  "gemini": {
+    "request_id": "generation", "provider": "gemini", "model": "synthetic-2.5",
+    "usage": {
+      "promptTokenCount": 6000, "cachedContentTokenCount": 4000,
+      "candidatesTokenCount": 100, "thoughtsTokenCount": 50
+    },
+    "storage": {"tokens": 8000, "seconds": 900},
+    "tariff": {
+      "provider": "gemini", "model": "synthetic-2.5", "version": "example-v1", "date": "2026-01-01",
+      "currency": "USD",
+      "per_million": {"input": "1", "read": "0.1", "output": "4", "storage_token_hours": "2"}
+    }
+  },
+  "anthropic": {
+    "request_id": "mixed", "provider": "anthropic", "model": "synthetic",
+    "usage": {
+      "input_tokens": 2000, "cache_read_input_tokens": 4000, "cache_creation_input_tokens": 1600,
+      "cache_creation": {"ephemeral_5m_input_tokens": 800, "ephemeral_1h_input_tokens": 800},
+      "output_tokens": 100
+    },
+    "tariff": {
+      "provider": "anthropic", "model": "synthetic", "version": "example-v1", "date": "2026-01-01",
+      "currency": "USD", "write_pricing": "ttl",
+      "per_million": {"input": "1", "read": "0.1", "write_5m": "1.25", "write_1h": "2", "output": "4"}
+    }
+  },
+  "two_calls": [
+    {
+      "request_id": "first", "provider": "openai", "model": "synthetic",
+      "usage": {
+        "input_tokens": 6000, "output_tokens": 100,
+        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 4000}
+      },
+      "tariff": {
+        "provider": "openai", "model": "synthetic", "version": "example-v1", "date": "2026-01-01",
+        "currency": "USD", "write_pricing": "replacement",
+        "per_million": {"input": "1", "read": "0.1", "write": "1.25", "output": "4"}
+      }
+    },
+    {
+      "request_id": "second", "provider": "openai", "model": "synthetic",
+      "usage": {
+        "input_tokens": 10000, "output_tokens": 200,
+        "input_tokens_details": {"cached_tokens": 4000, "cache_write_tokens": 0}
+      },
+      "tariff": {
+        "provider": "openai", "model": "synthetic", "version": "example-v1", "date": "2026-01-01",
+        "currency": "USD", "write_pricing": "replacement",
+        "per_million": {"input": "1", "read": "0.1", "write": "1.25", "output": "4"}
+      }
+    }
+  ]
+}
