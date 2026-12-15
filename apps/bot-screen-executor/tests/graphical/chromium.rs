@@ -113,7 +113,10 @@ fn fixture(held: Option<std::sync::mpsc::Sender<std::net::TcpStream>>) -> String
                 } else if request.starts_with("GET /tabs ") {
                     (
                         "text/html",
-                        "<title>Tabs ready</title><a style='display:block;height:100vh' href='/popup' target='_blank'>New tab</a>",
+                        // The controller sends a single real click. Signal readiness only
+                        // after the link has had a frame to paint.
+                        r#"<a style='display:block;height:100vh' href='/popup' target='_blank'>New tab</a>
+                        <script>requestAnimationFrame(() => requestAnimationFrame(() => document.title = 'Tabs ready'))</script>"#,
                     )
                 } else if request.starts_with("GET /login ") || authenticated {
                     (
