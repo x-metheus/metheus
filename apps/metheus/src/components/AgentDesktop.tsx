@@ -39,6 +39,7 @@ import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { AgentBotNav } from "./AgentBotNav.tsx";
+import { useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
@@ -244,7 +245,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       });
     }
   });
-  const { bots, spaceQuery: spaces, supported: placementSupported, refresh, visible } = lists;
+  const { bots, spaceQuery: spaces, supported: placementSupported, refresh, visible, forgetBot } = lists;
   const selected = useAppUi(state => state.selectedBots[baseUrl]);
   useLayoutEffect(() => restoreSelectedBot(baseUrl), [baseUrl]);
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
@@ -376,14 +377,14 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         console.warn("Could not remove the Bot's cached Conversation.", error);
       });
     }
-    queryClient.setQueryData(daemonQueries.bots(scope).queryKey, current => current?.filter(bot => bot.id !== id));
-    void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
-  }, [baseUrl, cacheAvailable, feeds, queryClient, scope]);
+    forgetBot(id);
+  }, [baseUrl, cacheAvailable, feeds, forgetBot, scope]);
 
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
+  const rename = useSidebarRename(action?.kind === "rename" ? action : undefined, lists);
   const navigation = {
-    lists, select, credentialRequests, rename: action?.kind === "rename" ? action : undefined,
+    lists, select, credentialRequests, rename,
     switchSpace: (id: string | undefined) => {
       cancelNotification();
       switchSpace(baseUrl, id);

@@ -71,25 +71,30 @@ export function BotDrag({ lists, children }: { lists: BotLists; children: ReactN
   const { visible: bots, currentSpace: space, spaces, placement } = lists;
   const [drag, setDrag] = useState<Drag>();
   const bot = drag && bots.find(bot => bot.id === drag.id);
-  const manager = drag?.manager;
-  const hit = drag && hitTest(drag.point, space);
+  const [hit, setHit] = useState<Hit>();
   const dot = hit?.target.kind === "dot" ? hit.target.space ?? "" : undefined;
   const label = dot === "" ? translate(locale, "conversation.nav.home") : spaces.find(item => item.id === dot)?.name;
-  const move = (point: Point) => setDrag(current => current && { ...current, point });
   useLayoutEffect(() => {
-    if (!manager) return;
-    if (!bot) { manager.actions.stop({ canceled: true }); return; }
-    const refresh = () => move(manager.dragOperation.position.current);
-    document.addEventListener("scroll", refresh, true);
-    return () => document.removeEventListener("scroll", refresh, true);
-  }, [bot, manager]);
+    if (!drag) return;
+    if (!bot) { drag.manager.actions.stop({ canceled: true }); return; }
+    // A list update can replace the row under a stationary pointer.
+    const measure = () => setHit(hitTest(drag.point, space));
+    measure();
+    document.addEventListener("scroll", measure, true);
+    window.addEventListener("resize", measure);
+    return () => {
+      document.removeEventListener("scroll", measure, true);
+      window.removeEventListener("resize", measure);
+    };
+  }, [drag, bot, bots, space]);
   return <DragDropProvider sensors={sensors} plugins={plugins}
     onDragStart={({ operation }, manager) => {
       if (operation.source) setDrag({ id: String(operation.source.id), point: operation.position.current, manager });
     }}
-    onDragMove={({ to }) => { if (to) move(to); }}
+    onDragMove={({ to }) => { if (to) setDrag(current => current && { ...current, point: to }); }}
     onDragEnd={({ operation, nativeEvent, canceled }) => {
       setDrag(undefined);
+      setHit(undefined);
       if (canceled || !operation.source) return;
       const id = String(operation.source.id);
       const hit = hitTest(nativeEvent instanceof window.PointerEvent

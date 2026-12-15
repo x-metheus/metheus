@@ -17,11 +17,11 @@ export function ConversationTopChrome({ bot, avatarFrame, sidebarButton }: {
   const { isMobile } = useSidebar();
   const open = useAppUi(state => state.botDrawerTab !== undefined);
   const trigger = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(open);
+  const drawerBot = useRef<string>(undefined);
   useLayoutEffect(() => {
-    if (wasOpen.current && !open && document.activeElement === document.body) trigger.current?.focus();
-    wasOpen.current = open;
-  }, [open]);
+    if (!open && bot && drawerBot.current === bot.id && document.activeElement === document.body) trigger.current?.focus();
+    drawerBot.current = open ? bot?.id : undefined;
+  }, [open, bot?.id]);
 
   return <>
     {isMobile && <SidebarTrigger ref={sidebarButton} label={translate(locale, "conversation.nav.toggleSidebar")}

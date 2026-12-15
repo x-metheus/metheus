@@ -1,34 +1,52 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useCallback, useRef } from "react";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
+import type { BotUpdate } from "../lib/agentDaemon.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField, problemFromError } from "../lib/problems.ts";
-import { useNameDraft } from "./NameDialog.tsx";
+import type { NameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: () => void, close: () => void) {
-  const pending = useRef<Promise<boolean>>(undefined);
+  const pending = useRef<{ dismiss?: () => void }>(undefined);
   const update = useMutation({ networkMode: "always", mutationFn: save });
   const busy = update.isPending;
   const error = update.isError ? problemFromError(update.error) : undefined;
 
-  function closeEditor() {
+  const reset = useCallback(() => {
+    pending.current = undefined;
     update.reset();
+  }, [update.reset]);
+
+  function closeEditor() {
+    reset();
     close();
   }
 
   function commit(patch: BotUpdate) {
     if (pending.current) return;
-    pending.current = update.mutateAsync(patch, { onSuccess: closeEditor })
-      .then(() => true, () => false).finally(() => { pending.current = undefined; });
+    pending.current = {};
+    update.mutate(patch, {
+      onSuccess: () => {
+        const dismiss = pending.current?.dismiss;
+        closeEditor();
+        dismiss?.();
+      },
+      onError: () => { pending.current = undefined; },
+    });
+  }
+
+  function saveName(draft: NameDraft) {
+    if (pending.current) return;
+    if (draft.unchanged) closeEditor();
+    else commit({ name: draft.value });
   }
 
   function dismiss(action: () => void) {
     // An outside click can start a blur save before it reaches the drawer.
-    if (pending.current) void pending.current.then(saved => { if (saved) action(); });
+    if (pending.current) pending.current.dismiss = action;
     else action();
   }
 
@@ -36,21 +54,19 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
     retry: () => { if (update.variables) commit(update.variables); },
     reload: () => { closeEditor(); reload(); },
   }} />;
-  return { busy, error, failedName: error && update.variables?.name, notice, commit, dismiss, closeEditor, reset: update.reset };
+  return { busy, error, notice, commit, saveName, dismiss, closeEditor, reset };
 }
 
-export function useBotName(draft: ReturnType<typeof useNameDraft> | undefined, editor: ReturnType<typeof useBotUpdate>, id: string, className?: string) {
+export function BotNameField({ draft, editor, id, className }: {
+  draft: NameDraft; editor: ReturnType<typeof useBotUpdate>; id: string; className?: string;
+}) {
   const { locale } = useDisplayLanguage();
-  if (!draft) return;
-  const { busy, closeEditor, commit } = editor;
-  const failed = editor.failedName === draft.value;
-  const nameProblem = problemField(failed ? editor.error : undefined, "name", id);
-  const save = () => draft.unchanged ? closeEditor() : commit({ name: draft.value });
-  const leave = () => { if (!failed && !busy) save(); };
-  const field = <Field className="items-center" data-invalid={nameProblem.control["aria-invalid"]}>
+  const { busy, error, notice, closeEditor, saveName } = editor;
+  const problem = problemField(error, "name", id);
+  return <Field className="items-center" data-invalid={problem.control["aria-invalid"]}>
     <Input id={id} aria-label={translate(locale, "conversation.nav.botName")} autoFocus required
-      className={className} value={draft.name} readOnly={busy} {...nameProblem.control} onFocus={event => event.currentTarget.select()}
-      onChange={event => draft.change(event.target.value)} onBlur={leave}
+      className={className} value={draft.name} readOnly={busy} {...problem.control} onFocus={event => event.currentTarget.select()}
+      onChange={event => draft.change(event.target.value)} onBlur={() => { if (!error) saveName(draft); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
@@ -58,17 +74,9 @@ export function useBotName(draft: ReturnType<typeof useNameDraft> | undefined, e
           if (!busy) closeEditor();
         } else if (event.key === "Enter") {
           event.preventDefault();
-          save();
+          saveName(draft);
         }
       }} />
-    {nameProblem.error ? <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} /> : failed && editor.notice}
+    {problem.error ? <ProblemDisplay problem={problem.error} variant="field" id={problem.id} /> : notice}
   </Field>;
-  return { field, draft, save, leave };
-}
-
-export function InlineBotName({ bot, editor, id, className }: {
-  bot: AgentBot; editor: ReturnType<typeof useBotUpdate>; id: string; className?: string;
-}) {
-  const draft = useNameDraft(bot.name, editor.reset);
-  return useBotName(draft, editor, id, className)?.field;
 }

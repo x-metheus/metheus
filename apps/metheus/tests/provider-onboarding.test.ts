@@ -94,6 +94,10 @@ test("a notification refetches a pending first Bot list that predates the target
   await exerciseOnboarding("bot-sidebar-space-notification-pending");
 });
 
+test("a notification follows a replacement list request started by catch-up", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification-replaced");
+});
+
 test("a notification waiting for a Bot expires on browsing or a completed refetch without it", async () => {
   await exerciseOnboarding("bot-sidebar-space-notification-cancel");
 });
@@ -151,7 +155,15 @@ test("inline sidebar rename cancels, validates, saves on blur and retries with E
   await exerciseOnboarding("bot-sidebar-old-peer");
 });
 
-test("a failed save on sidebar collapse keeps the typed name in the dialog for retry", async () => {
+test("a sidebar rename follows a remote move and ends on confirmed deletion", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-remote");
+});
+
+test("the workspace finishes a pending rename while the mobile sidebar is closed", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-resize");
+});
+
+test("a failed save across sidebar collapse keeps the typed name in the dialog for retry", async () => {
   await exerciseOnboarding("bot-sidebar-rename-collapse");
 });
 

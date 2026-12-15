@@ -22,7 +22,7 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
     if (event.altKey) {
       if (spaces.length && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
-        stepSpace({ spaces, currentSpace, switchSpace, rename }, event.key === "ArrowLeft" ? -1 : 1);
+        stepSpace({ spaces, currentSpace, switchSpace, renaming: !!rename }, event.key === "ArrowLeft" ? -1 : 1);
       }
       return;
     }

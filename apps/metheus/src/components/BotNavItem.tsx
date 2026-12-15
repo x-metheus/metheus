@@ -2,7 +2,7 @@ import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useEffectEvent, useLayoutEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
@@ -14,7 +14,7 @@ import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
-import { useBotName, useBotUpdate } from "./BotEditor.tsx";
+import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
 import { nameDraft, NameDialogForm } from "./NameDialog.tsx";
 import type { BotLists } from "./useBotLists.ts";
 import type { SidebarMenuTarget } from "./useSidebarMenu.ts";
@@ -65,32 +65,42 @@ function BotStatusMark({ status, overlay }: { status: keyof typeof indicators; o
   </span>;
 }
 
-export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> | undefined, lists: BotLists, collapsed: boolean) {
-  const { locale } = useDisplayLanguage();
-  const bot = action && lists.rows.find(row => row.id === action.bot.id);
-  const editor = useBotUpdate(async patch => {
-    if (action) await lists.saveBot(action.bot.id, patch);
-  }, lists.reload, () => {
+/** The workspace stays mounted while the mobile sidebar and the edited row come and go. */
+export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> | undefined, lists: BotLists) {
+  const confirmed = lists.bots.data;
+  const bot = action && confirmed?.find(item => item.id === action.bot.id);
+  const close = useCallback(() => {
     if (!action) return;
     setBotAction(undefined, action);
     action.returnFocus();
-  });
-  const draft = action && nameDraft(action.bot.name, action.name, name => {
-    editor.reset();
+  }, [action]);
+  const editor = useBotUpdate(async patch => {
+    if (bot) await lists.saveBot(bot.id, patch);
+  }, lists.reload, close);
+  const { reset } = editor;
+  useLayoutEffect(() => reset, [action?.bot, reset]);
+  useEffect(() => {
+    if (action && confirmed && !bot) close();
+  }, [action, confirmed, bot, close]);
+  if (!action || !bot) return;
+  const draft = nameDraft({ original: action.bot.name, latest: bot.name, name: action.name, change: name => {
+    reset();
     setBotAction({ ...action, name }, action);
-  }, bot?.name);
-  const name = useBotName(draft, editor, `sidebar-name-${action?.bot.id}`);
-  const leaveRow = useEffectEvent(() => { if (name && !name.draft.unchanged) name.leave(); });
-  useLayoutEffect(() => { if (collapsed) leaveRow(); }, [collapsed]);
-  if (!action || !name) return;
-  if (collapsed || !bot) return { dialog: <NameDialogForm title={translate(locale, "conversation.nav.rename")}
-    label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
-    draft={name.draft} submit={name.save} busy={editor.busy} error={editor.error} returnFocus={action.returnFocus}
-    close={() => { if (!editor.busy) editor.closeEditor(); }} /> };
-  return { bot, row: <SidebarMenuItem key={bot.id} className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
+  } });
+  return { bot, draft, editor, returnFocus: action.returnFocus };
+}
+
+export function SidebarRename({ rename, inline }: { rename: NonNullable<ReturnType<typeof useSidebarRename>>; inline?: boolean }) {
+  const { locale } = useDisplayLanguage();
+  const { bot, draft, editor, returnFocus } = rename;
+  if (inline) return <SidebarMenuItem className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
     <span className="flex shrink-0"><BotAvatar botId={bot.id} avatar={bot.avatar} size={52} /></span>
-    {name.field}
-  </SidebarMenuItem> };
+    <BotNameField draft={draft} editor={editor} id={`sidebar-name-${bot.id}`} />
+  </SidebarMenuItem>;
+  return <NameDialogForm title={translate(locale, "conversation.nav.rename")}
+    label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
+    draft={draft} submit={() => editor.saveName(draft)} busy={editor.busy} error={editor.error}
+    returnFocus={returnFocus} close={() => { if (!editor.busy) editor.closeEditor(); }} />;
 }
 
 export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {

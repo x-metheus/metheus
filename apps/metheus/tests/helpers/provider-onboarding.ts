@@ -97,7 +97,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   let holdSnapshot = scenario === "bot-avatar-races";
   let readingSnapshot = false;
   const initialList = Promise.withResolvers<void>();
-  let holdList = ["bot-avatar-sync", "bot-sidebar-pending", "bot-sidebar-space-notification-pending"].includes(scenario) ? initialList.promise : undefined;
+  let holdList = ["bot-avatar-sync", "bot-sidebar-pending", "bot-sidebar-space-notification-pending", "bot-sidebar-space-notification-replaced"].includes(scenario) ? initialList.promise : undefined;
   let pollSettings: (() => void) | undefined;
   if (scenario === "provider-removal-poll") {
     const { timeoutManager } = await import("@tanstack/react-query");
@@ -578,6 +578,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal((await element("nav input") as HTMLInputElement).value, "Reports");
       await collapseSidebar();
       assert.equal(root.querySelector("nav input"), null);
+      assert.equal((await element('[role="dialog"] input') as HTMLInputElement).value, "Reports");
+      assert.deepEqual(edits, []);
+      await click("Save changes");
       await element('nav button[aria-label="Reports"]');
       assert.deepEqual(edits, [{ name: "Reports" }]);
       break;
@@ -586,6 +589,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       failNextEdit = true;
       await chooseBotAction(otherBot.name, "Rename Bot");
       await fill("nav input", "Reports");
+      await nameKey("Enter");
+      await until(() => edits.length === 1, "pending sidebar save");
       await collapseSidebar();
       assert.equal(root.querySelector("nav input"), null);
       await act(async () => writeResponse.resolve());
@@ -595,6 +600,39 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Save changes");
       await element('nav button[aria-label="Reports"]');
       assert.deepEqual(edits, [{ name: "Reports" }, { name: "Reports" }]);
+      break;
+    }
+    case "bot-sidebar-rename-remote": {
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      await send("caught_up", null);
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      await fill("nav input", "Reports");
+      bots[1] = { ...notifiedBot, space: "work" };
+      await send("bot_list_changed", null);
+      const input = await element('[role="dialog"] input') as HTMLInputElement;
+      assert.equal(input.value, "Reports");
+      bots.pop();
+      await send("bot_list_changed", null);
+      await until(() => !input.isConnected, "remote deletion ends the rename");
+      assert.deepEqual(edits, []);
+      await shortcut("ArrowRight", { altKey: true });
+      await element('button[aria-label="Work"][aria-pressed="true"]');
+      break;
+    }
+    case "bot-sidebar-rename-resize": {
+      holdEdit = writeResponse.promise;
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      await fill("nav input", "Reports");
+      await nameKey("Enter");
+      await until(() => edits.length === 1, "pending sidebar save");
+      await act(async () => browser.happyDOM.setViewport({ width: 600, height: 800 }));
+      await until(() => !root.querySelector("nav"), "closed mobile sidebar");
+      await act(async () => writeResponse.resolve());
+      await element('h1[title="Other Bot"]');
+      await act(async () => browser.happyDOM.setViewport({ width: 1200, height: 800 }));
+      await element('nav button[aria-label="Reports"]');
+      assert.deepEqual(edits, [{ name: "Reports" }]);
       break;
     }
     case "bot-sidebar-guards": {
@@ -736,11 +774,19 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await element('nav [aria-label="Notification Bot"][aria-current="page"]');
       break;
     }
-    case "bot-sidebar-space-notification-pending": {
+    case "bot-sidebar-space-notification-pending":
+    case "bot-sidebar-space-notification-replaced": {
       await until(() => !holdList, "initial list read");
       spaces.push({ id: "work", name: "Work" });
       bots.push({ ...otherBot, id: "new", name: "Writer", space: "work" });
+      const replaced = scenario.endsWith("-replaced");
+      if (replaced) holdList = initialList.promise;
       await notifyBot("new");
+      if (replaced) {
+        await until(() => !holdList, "notification list read");
+        const send = await workspaceEvents();
+        await send("caught_up", null);
+      }
       const row = await element('nav [aria-label="Writer"][aria-current="page"]');
       await act(async () => initialList.resolve());
       assert.ok(row.isConnected);
@@ -1008,19 +1054,28 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
     case "bot-sidebar-drop": {
       failNextEdit = true;
+      bots.unshift({ ...otherBot, id: "inserted", name: "Inserted" });
       const send = await workspaceEvents();
       await send("caught_up", null);
       const order = () => [...root.querySelectorAll("nav [data-bot-id]")].map(item => item.getAttribute("data-bot-id"));
       const row = await element('nav button[aria-label="Notification Bot"]');
       const first = await element('nav button[aria-label="Other Bot"]');
-      // Happy DOM has no layout. Point at the upper half of the first row.
-      browser.document.elementFromPoint = () => first;
-      first.getBoundingClientRect = () => new browser.DOMRect(0, 0, 200, 64);
+      // Keep the pointer over the first visible row as the list changes.
+      browser.document.elementFromPoint = () => root.querySelector("nav [data-bot-id]");
+      const inserted = await element('nav button[aria-label="Inserted"]');
+      first.getBoundingClientRect = inserted.getBoundingClientRect = () => new browser.DOMRect(0, 0, 200, 64);
       await pointer(row, "pointerdown", 100);
       await pointer(row, "pointermove", 10);
       await until(() => root.textContent.includes("Drop to pin"), "pin target");
       assert.ok(row.isConnected, "the drag preview leaves the source in its list");
+      assert.ok(row.closest(".opacity-50"), "the drag source is dimmed");
       assert.ok(browser.document.body.hasPointerCapture(1));
+      const marker = ":scope > .bg-sidebar-primary";
+      assert.ok(inserted.parentElement?.querySelector(marker));
+      bots.shift();
+      await send("bot_list_changed", null);
+      await until(() => !inserted.isConnected, "removed row under stationary pointer");
+      assert.ok(first.parentElement?.querySelector(marker), "the marker follows the current first row");
       await pointer(row, "pointerup", 10);
       await until(() => order()[0] === "notified", "pending placement");
       assert.deepEqual(edits, [{ space: { kind: "home", before: "other" } }]);
@@ -1196,6 +1251,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(drawer.isConnected);
       assert.equal(active.getAttribute("aria-current"), "page");
       assert.equal(streams.has("/bots/notified/events"), false);
+
+      await chooseBotAction(otherBot.name, "Delete");
+      const send = await workspaceEvents();
+      bots.push({ ...otherBot, id: "new", name: "New neighbor" });
+      await send("caught_up", null);
+      const neighbor = await element('nav button[aria-label="New neighbor"]');
+      await click("Delete Bot permanently");
+      await until(() => document.activeElement === neighbor, "focus on the neighbor added during confirmation");
       break;
     }
     case "bot-sidebar-old-peer": {
@@ -1242,6 +1305,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await element('nav button[aria-label="Revised"]');
       assert.deepEqual(edits, [{ name: "Reports" }, { name: "Revised" }]);
       assert.equal(streams.has("/bots/notified/events"), false);
+      await chooseBotAction("Revised", "Rename Bot");
+      await fill(name, "  ");
+      await nameKey("Enter");
+      await element('nav input[aria-invalid="true"]');
+      await chooseBotAction(otherBot.name, "Rename Bot");
+      assert.equal((await element(name) as HTMLInputElement).value, otherBot.name);
+      assert.ok(!root.querySelector('nav input[aria-invalid="true"]'), "each rename owns its errors");
+      await nameKey("Escape");
       assert.ok(document.querySelector('nav [aria-current="page"][aria-label="Other Bot"]'));
       const add = await addMenu();
       const space = add.querySelectorAll('[role="menuitem"]')[1]!;

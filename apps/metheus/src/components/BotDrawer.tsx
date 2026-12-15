@@ -13,11 +13,12 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
-import { InlineBotName, useBotUpdate } from "./BotEditor.tsx";
+import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
 import { BotScreen } from "./BotScreen.tsx";
+import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
 
-type Draft = "name" | { avatar: AvatarIdentity };
+type Draft = { name: string; original: string } | { avatar: AvatarIdentity };
 
 function useDrawerDismiss(onDismiss: () => void) {
   const drawer = useRef<HTMLElement>(null);
@@ -55,8 +56,8 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
   const avatarButton = useRef<HTMLButtonElement>(null);
   const avatarSupported = useBotAvatarSupport(scope);
   const [draft, setDraft] = useState<Draft>();
-  const avatar = draft && draft !== "name" ? draft.avatar : undefined;
-  const renameDraft = draft === "name";
+  const avatar = draft && "avatar" in draft ? draft.avatar : undefined;
+  const renameDraft = draft && "name" in draft ? draft : undefined;
   const editor = useBotUpdate(save, reload, () => {
     setDraft(undefined);
     if (avatar) avatarButton.current?.focus();
@@ -64,12 +65,12 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
   const { busy, notice, commit, closeEditor, reset } = editor;
 
   function dismiss() {
-    editor.dismiss(() => { if (drawer.current) setBotDrawerTab(undefined); });
+    editor.dismiss(() => setBotDrawerTab(undefined));
   }
 
   function rename() {
     reset();
-    setDraft("name");
+    setDraft({ name: bot.name, original: bot.name });
   }
 
   return <aside ref={drawer} tabIndex={-1} id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
@@ -99,7 +100,8 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
               <PencilIcon />
             </span>
           </Button>
-        </h1> : <InlineBotName bot={bot} editor={editor} id="drawer-bot-name"
+        </h1> : <BotNameField editor={editor} id="drawer-bot-name"
+          draft={nameDraft({ ...renameDraft, latest: bot.name, change: name => { reset(); setDraft({ ...renameDraft, name }); } })}
           className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center text-lg font-semibold md:text-lg" />}
       </header>
       {avatar && <div id="avatar-editor" className="@container/field-group flex shrink-0 flex-col gap-3 border-b border-sidebar-border pb-5">

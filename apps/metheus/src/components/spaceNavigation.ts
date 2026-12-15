@@ -1,11 +1,10 @@
 import { useLayoutEffect, useRef } from "react";
 import type { Space } from "../lib/agentDaemon.ts";
-import type { BotAction } from "../lib/appUiStore.ts";
 import { useMotionLevel } from "../lib/MotionProvider.tsx";
 import { motionTokens } from "../lib/motionTokens.ts";
 
 export type SpaceNavigation = {
-  rename: Extract<BotAction, { kind: "rename" }> | undefined;
+  renaming: boolean;
   spaces: Space[];
   currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
@@ -16,8 +15,8 @@ function spaceOrder(spaces: Space[]) {
   return [undefined, ...spaces.map(space => space.id)];
 }
 
-export function stepSpace({ spaces, currentSpace, switchSpace, rename }: SpaceNavigation, direction: -1 | 1) {
-  if (rename) return;
+export function stepSpace({ spaces, currentSpace, switchSpace, renaming }: SpaceNavigation, direction: -1 | 1) {
+  if (renaming) return;
   const order = spaceOrder(spaces);
   const index = order.indexOf(currentSpace);
   const next = index + direction;

@@ -26,27 +26,25 @@ export function useBotLists(scope: ConnectionScope, onLoaded: (bots: AgentBot[])
     if (supported && saved && !currentSpace && isCurrentConnection(scope)) switchSpace(origin, undefined);
   }, [origin, scope, supported, saved, currentSpace]);
 
-  const refresh = useCallback((event?: "caught_up" | "bot_list_changed" | "bot_profile_changed") => {
-    function reload(queryKey: readonly string[]) {
-      // Invalidation alone reuses a pending first load that may predate the event.
-      if (!client.getQueryData(queryKey)) void client.cancelQueries({ queryKey });
-      return client.invalidateQueries({ queryKey });
-    }
-    return Promise.all([reload(daemonQueries.bots(scope).queryKey),
-      supported && event !== "bot_profile_changed" && reload(daemonQueries.spaces(scope).queryKey)]);
-  }, [client, scope, supported]);
+  const refreshList = useCallback(<T>(queryKey: readonly string[], apply?: ListChange<T>) => {
+    // Restart even a pending first load. Silent cancellation lets callers awaiting
+    // that load (including notification navigation) follow its replacement.
+    void client.cancelQueries({ queryKey }, { silent: true });
+    if (apply) client.setQueryData<T[]>(queryKey, apply);
+    return client.invalidateQueries({ queryKey });
+  }, [client]);
+  const refresh = useCallback((event?: "caught_up" | "bot_list_changed" | "bot_profile_changed") => Promise.all([
+    refreshList(daemonQueries.bots(scope).queryKey),
+    supported && event !== "bot_profile_changed" && refreshList(daemonQueries.spaces(scope).queryKey),
+  ]), [refreshList, scope, supported]);
 
-  function commit(changes: { bots?: ListChange<AgentBot>; spaces?: ListChange<Space> }) {
+  const commit = useCallback((changes: { bots?: ListChange<AgentBot>; spaces?: ListChange<Space> }) => {
     if (!isCurrentConnection(scope)) return;
-    function write<T>(queryKey: readonly string[], apply: ListChange<T>) {
-      void client.cancelQueries({ queryKey });
-      client.setQueryData<T[]>(queryKey, apply);
-      void client.invalidateQueries({ queryKey });
-    }
-    if (changes.bots) write(daemonQueries.bots(scope).queryKey, changes.bots);
-    if (changes.spaces) write(daemonQueries.spaces(scope).queryKey, changes.spaces);
+    if (changes.bots) void refreshList(daemonQueries.bots(scope).queryKey, changes.bots);
+    if (changes.spaces) void refreshList(daemonQueries.spaces(scope).queryKey, changes.spaces);
     return true;
-  }
+  }, [refreshList, scope]);
+  const forgetBot = useCallback((id: string) => commit({ bots: list => list?.filter(bot => bot.id !== id) }), [commit]);
 
   async function createSpace(name: string) {
     const space = await agentDaemon.createSpace(name, scope);
@@ -88,7 +86,7 @@ export function useBotLists(scope: ConnectionScope, onLoaded: (bots: AgentBot[])
   const pins = supported ? placed.filter(bot => bot.pinned) : [];
   const rows = supported ? placed.filter(bot => !bot.pinned && bot.space === currentSpace) : placed;
   return { bots, spaceQuery, spaces, currentSpace, supported, refresh, reload, placement, placed, pins, rows, visible: pins.concat(rows),
-    createSpace, renameSpace, deleteSpace, createBot, saveBot };
+    createSpace, renameSpace, deleteSpace, createBot, saveBot, forgetBot };
 }
 
 function appendNew<T extends { id: string }>(list: T[] = [], item: T) {

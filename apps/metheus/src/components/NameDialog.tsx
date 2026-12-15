@@ -14,13 +14,11 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 type DialogProps = { title: string; label: string; submitLabel: string; close: () => void; returnFocus: ReturnFocus };
 
-export function useNameDraft(initialName: string, reset: () => void) {
-  const [original] = useState(initialName);
-  const [name, setName] = useState(original);
-  return nameDraft(original, name, next => { reset(); setName(next); }, initialName);
-}
+export type NameDraft = ReturnType<typeof nameDraft>;
 
-export function nameDraft(original: string, name: string, change: (next: string) => void, latest?: string) {
+export function nameDraft({ original, latest, name, change }: {
+  original: string; latest: string; name: string; change: (name: string) => void;
+}) {
   const value = name.trim();
   // An untouched draft must not undo another desktop's rename.
   return { name, value, change, unchanged: !!value && (value === original || value === latest) };
@@ -32,7 +30,9 @@ export function NameDialog({ initialName, save, close, ...props }: DialogProps &
 }) {
   const write = useMutationGuard();
   const update = useMutation({ networkMode: "always", mutationFn: save });
-  const draft = useNameDraft(initialName, update.reset);
+  const [original] = useState(initialName);
+  const [name, setName] = useState(original);
+  const draft = nameDraft({ original, latest: initialName, name, change: next => { update.reset(); setName(next); } });
   const cancel = () => { if (!write.isRunning()) close(); };
   return <NameDialogForm {...props} draft={draft} close={cancel} busy={update.isPending}
     error={update.isError ? problemFromError(update.error) : undefined}
@@ -40,7 +40,7 @@ export function NameDialog({ initialName, save, close, ...props }: DialogProps &
 }
 
 export function NameDialogForm({ title, label, submitLabel, draft, submit, busy, error, close, returnFocus }: DialogProps & {
-  draft: ReturnType<typeof useNameDraft>; submit: () => void; busy: boolean; error: ReturnType<typeof problemFromError> | undefined;
+  draft: NameDraft; submit: () => void; busy: boolean; error: ReturnType<typeof problemFromError> | undefined;
 }) {
   const { locale } = useDisplayLanguage();
   const id = useId();
