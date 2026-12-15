@@ -46,6 +46,24 @@ def measurements(root, count, timeout=2):
         time.sleep(0.01)
 
 
+def wait_for_backstop(root, role, record, timeout=5):
+    """Hold the scripted worker until this disposable Daemon waits on it.
+
+    Each delayed history has its own Home and one pressure turn. A timeout
+    releases the worker so the independent runtime and projection checks can
+    still report what happened, including a failure to wait.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        for log in (root / "logs").glob("agent-daemon.log*"):
+            if any("memory_wait " in line and f"{role}=true" in line for line in log.read_text().splitlines()):
+                return
+        if time.monotonic() >= deadline:
+            record("process", "wait_timeout", scope=f"{role}_backstop")
+            return
+        time.sleep(0.01)
+
+
 def committed_history(history):
     """Synthetic source IDs and the pinned plain-text raw history estimator, before projection."""
     api = memory_fixture()

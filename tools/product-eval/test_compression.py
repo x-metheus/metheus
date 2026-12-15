@@ -3,15 +3,50 @@
 from copy import deepcopy
 from pathlib import Path
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 import catalog
+import cases_activation
+import cases_compression
+import runner
 from evidence import read_run
 from runner import adjudicate, executor
 from test_case import DAEMON, cli
 
 REPEATED = "compression.repeated"
 SMALLER = "compression.smaller-context"
+
+
+@unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
+class BackstopTest(unittest.TestCase):
+    def test_slow_submission_keeps_the_worker_in_flight_until_the_daemon_waits(self):
+        # Preempt the client between recording submission and posting the pressure turn.
+        for module, case, marker in ((cases_activation, "compression.activation", "OMFIX-U-003"),
+                                     (cases_compression, REPEATED, "OMFIX-U-007")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                send = module.send
+                probe = catalog.load_case(case).bot_input()["text"]
+                pauses = 0
+
+                def delayed(api, base, key, bot, prompt, trial, record):
+                    nonlocal pauses
+                    if prompt.startswith(marker) and probe in prompt:
+                        pauses += 1
+                        time.sleep(0.45)
+                    send(api, base, key, bot, prompt, trial, record)
+
+                out = Path(tmp) / "run"
+                with patch.object(module, "send", delayed):
+                    runner.run(case, 1, DAEMON, out)
+                self.assertEqual(pauses, 2)
+                _, _, (score,), events = read_run(out)
+                self.assertEqual(score["verdict"], "pass", score["failures"])
+                self.assertFalse([e for e in events if e["kind"] == "wait_timeout"])
+                for scenario in ("slow", "failed"):
+                    ledger, = [e for e in events if e["kind"] == "ledger" and e["scenario"] == scenario]
+                    self.assertTrue(ledger["runtime"][-1]["waited"])
 
 
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")

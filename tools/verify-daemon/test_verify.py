@@ -137,6 +137,40 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertEqual(check["exit_code"], 0)
         self.assertIn("evidence", check["reason"])
 
+    def test_offline_failure_identifies_rules_even_when_the_suite_prints_a_large_report(self):
+        _, build = self.build_fixture()
+        failed = dict(complete=True, failed=True, failures=["required outcome"], violations=["forbidden effect"],
+                      statuses=["completed"], inputs={"private": "x" * 6000})
+        summary = dict(planned=36, observed=36, covered=36, criteria=170, expected_checks=243, checks=243,
+                       failed_checks=2, complete=True, failed=True, merge_blocked=True, live={}, owner_disposition=None,
+                       revision="abc", baseline="base", issue=491, cases={"early.case": failed}, historical={},
+                       delegation={"partial": dict(failed, matched=True)}, padding="private data" * 500)
+        probe = [sys.executable, "-c", (
+            "import pathlib, sys\n"
+            "out = pathlib.Path(sys.argv[sys.argv.index('--out') + 1])\n"
+            "out.mkdir()\n"
+            "(out / 'summary.json').write_text(sys.argv[1])\n"
+            "print(sys.argv[1])\n"
+            "sys.exit(1)"
+        ), json.dumps(summary)]
+        with patch.object(tempfile, "gettempdir", return_value=str(self.directory)):
+            code, report, errors = self.run_checks(build, ("eval-offline", probe))
+        self.assertEqual(code, 1)
+        self.assertEqual(report["checks"]["eval-offline"]["failed_checks"], 2)
+        for detail in ("early.case", "required outcome", "forbidden effect"):
+            self.assertIn(detail, errors[-4000:])
+        for detail in ("private", "partial"):
+            self.assertNotIn(detail, errors)
+
+    def test_offline_diagnostic_includes_missing_history_and_unmatched_controls(self):
+        missing = {"missing_checks": {"original rule": 1}, "unavailable": ["workspace"]}
+        unexpected = {"verdicts": ["pass"]}
+        summary = {"cases": {"ok": {"complete": True, "failed": False}},
+                   "historical": {"case.v1": dict(missing, complete=False)},
+                   "delegation": {"misleading": dict(unexpected, matched=False)}}
+        self.assertEqual(verify.offline_problems(summary),
+                         {"case.v1": missing, "cross.delegation.misleading": unexpected})
+
     def test_tooling_requires_runnable_tests_even_if_discovery_exits_zero(self):
         for count, skipped in ((0, 0), (2, 2), (3, 1)):
             with self.subTest(count=count, skipped=skipped):
@@ -198,8 +232,9 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         if self.retain:
             # Snapshot the original logs and bundles before any destructive negative control.
             shutil.copytree(self.directory, self.retain)
-        self.assertEqual(code, 0, output.getvalue()[-4000:])
-        result = checks["eval-offline"]
+        result = checks.get("eval-offline", {})
+        diagnostic = verify.offline_diagnostic(result) if "problems" in result else output.getvalue()[-4000:]
+        self.assertEqual(code, 0, diagnostic)
         self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
         self.assertFalse(result["merge_blocked"])
         self.assertIsNone(result["owner_disposition"])

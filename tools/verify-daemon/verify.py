@@ -140,6 +140,33 @@ def daemon_artifact(log):
         return {"path": str(binary), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
+def offline_problems(summary):
+    """Report failed rules without dumping requests, observations or full trial bundles into CI."""
+    problems = {}
+    keys = ("statuses", "verdicts", "failures", "violations", "missing_checks", "extra_checks", "unavailable")
+    for group in ("cases", "historical", "delegation"):
+        rows = summary.get(group, {})
+        if not isinstance(rows, dict):
+            raise ValueError("invalid offline group")
+        for name, row in rows.items():
+            if not isinstance(row, dict):
+                raise ValueError("invalid offline case")
+            if group == "delegation":
+                if row.get("matched"):
+                    continue  # Matched negative controls intentionally contain failed checks.
+                name = f"cross.delegation.{name}"
+            elif row.get("complete") and not row.get("failed"):
+                continue
+            problems[name] = {key: row[key] for key in keys if row.get(key)}
+    return problems
+
+
+def offline_diagnostic(result):
+    # The raw log ends in the entire suite JSON, which can bury the first failure.
+    keys = ("status", "reason", "exit_code", "covered", "checks", "failed_checks", "problems")
+    return json.dumps({k: result[k] for k in keys if k in result})
+
+
 def offline_result(report, log, artifact):
     # Keep verification of the suite and its evidence with the offline runner.
     sys.path.insert(0, str(ROOT / "tools/product-eval"))
@@ -154,7 +181,8 @@ def offline_result(report, log, artifact):
                   **{key: summary[key] for key in keys}}
         if (suite.file_digest(Path(artifact["path"])) != artifact["sha256"]
                 or not suite.verified(report.parent, summary, daemon=artifact["sha256"])):
-            result.update(status="failed", reason="Incomplete, failed or stale offline evidence")
+            result.update(status="failed", reason="Incomplete, failed or stale offline evidence",
+                          problems=offline_problems(summary))
         return result
     finally:
         sys.path.pop(0)
@@ -265,11 +293,15 @@ def verify(directory, revision, dirty, plan="daemon", passed=None, *, evidence_d
             else:
                 result = run_check(name, command, directory)
         summary["checks"][name] = result
-        print(name, json.dumps(result), flush=True)
+        if name == "eval-offline" and "problems" in result:
+            print(name, offline_diagnostic(result), file=sys.stderr, flush=True)
+        else:
+            print(name, json.dumps(result), flush=True)
         if result["status"] == "failed":
             summary["status"] = "failed"
-            with (directory / result["log"]).open(encoding="utf-8", errors="replace") as log:
-                sys.stderr.writelines(deque(log, maxlen=25))
+            if "problems" not in result:
+                with (directory / result["log"]).open(encoding="utf-8", errors="replace") as log:
+                    sys.stderr.writelines(deque(log, maxlen=25))
             break
         report.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     else:

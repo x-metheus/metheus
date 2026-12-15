@@ -366,6 +366,8 @@ impl Memory {
                 reflection: (reflect_now && reflection_active).then_some(reflection_urgency),
             };
             if waiting.any() {
+                tracing::debug!(target: "metheus_agent_daemon::memory_eval",
+                    observer = waiting.observation, reflector = waiting.reflection.is_some(), "memory_wait");
                 return Preparation::Waiting(waiting);
             }
         }

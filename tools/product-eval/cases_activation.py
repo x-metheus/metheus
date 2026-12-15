@@ -6,7 +6,7 @@ import time
 
 from evidence import digest
 from memory_observations import (MemoryRequests, boundary_configurations, committed_history, measurements,
-                                 model_budget, observation_snapshot, wait_prepared)
+                                 model_budget, observation_snapshot, wait_for_backstop, wait_prepared)
 from offline import create_bot, session
 from runner import finding
 from workload import LIMITS, memory_fixture
@@ -77,7 +77,7 @@ def ledger(packet, daemon, record, trial, scenario, policy):
         probe += " ledger" * 160
     delayed = scenario in ("slow", "failed")
     started = threading.Event()
-    release = threading.Event()
+    submitted = threading.Event()
     budgets = []
     if delayed:
         prompts = [oldest, recent + "detail " * 150, probe]
@@ -89,10 +89,9 @@ def ledger(packet, daemon, record, trial, scenario, policy):
             budgets.append(model_budget(metadata, request.get("max_completion_tokens")))
         if delayed and kind == "observer":
             started.set()
-            if not release.wait(timeout=5):
+            if not submitted.wait(timeout=5):
                 raise ValueError("pressure turn missing")
-            # Hold the Observer across submission. Verify actual ordering and waited evidence separately.
-            time.sleep(0.25)
+            wait_for_backstop(root, kind, record)
             if scenario == "failed":
                 raise ValueError("scripted Observer failure")
         messages = request["messages"]
@@ -106,7 +105,7 @@ def ledger(packet, daemon, record, trial, scenario, policy):
         for index, text in enumerate(prompts, 1):
             record("process", "submit", turn=f"{index:03d}", started_s=time.monotonic() - requests.origin)
             if index == 3:
-                release.set()
+                submitted.set()
             send(api, base, key, bot, f"OMFIX-U-{index:03d} {text}", trial, record)
             if index == 2:
                 if delayed:
