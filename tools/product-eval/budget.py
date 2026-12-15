@@ -20,10 +20,21 @@ from pathlib import Path
 import sqlite3
 import time
 
-from evidence import digest
+from evidence import digest, save
 import plan
 import recovery
 import usage
+
+
+def settlement(state, recorded):
+    """Reconcile saved attempt evidence and owned resources independently of product judgments."""
+    received = [a["attempt_id"] for a in state["attempts"] if "received_ns" in a]
+    missing = [a["attempt_id"] for a in state["attempts"]
+               if a.get("evidence") != "saved" or a["attempt_id"] not in recorded]
+    complete = (state["stop"]["reason"] == "completed" and not state["reserved_nanos"] and not missing
+                and all(s["cleanup"] == "reclaimed" for s in state["sessions"]))
+    return dict(complete=complete, received=received, missing_attempt_evidence=missing,
+                **{k: state[k] for k in ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
 
 
 _HELD = ("reserved", "unresolved")
@@ -234,12 +245,32 @@ class Ledger:
                 db.execute("UPDATE attempts SET record = ? WHERE id = ?", (json.dumps(attempt), attempt_id))
             yield
 
-    def route(self, trial_id, role):
-        """Return a detached copy of the planned route. This does not admit a request."""
+    def run(self, dispatch, out, seconds, expires_at):
+        """Close admission on the first stop and recover even after a failed evidence write."""
+        try:
+            if time.time() + seconds >= expires_at:
+                self.cancel("timeout")
+            else:
+                dispatch()
+                self.cancel("completed")
+        except KeyboardInterrupt:
+            self.cancel()
+        except Exception as error:
+            self.cancel("evidence")
+            save(out / "interrupted.json", {"error": type(error).__name__})
+        finally:
+            state = self.recover()
+        return state
+
+    def _priced_role(self, trial_id, role):
         arm = self._trials.get(trial_id)
         if (arm, role) not in self._priced:
             raise Refused("unavailable trial, unplanned role or unknown price")
-        settings = self._arms[arm][role]
+        return self._arms[arm][role]
+
+    def route(self, trial_id, role):
+        """Return a detached copy of the planned route. This does not admit a request."""
+        settings = self._priced_role(trial_id, role)
         return deepcopy(settings), deepcopy(self._recipients[settings["recipient"]])
 
     def reserve(self, attempt_id, trial_id, role, *, spend_nanos, input_tokens, output_tokens,
@@ -252,10 +283,7 @@ class Ledger:
         for key, value in bounds.items():
             if type(value) is not int or value < 0:
                 raise Refused(f"unknown or invalid {key} bound")
-        arm = self._trials.get(trial_id)
-        if (arm, role) not in self._priced:
-            raise Refused("unavailable trial, unplanned role or unknown price")
-        if output_tokens > self._arms[arm][role]["output_tokens"]:
+        if output_tokens > self._priced_role(trial_id, role)["output_tokens"]:
             raise Refused("role output_tokens limit")
         with self._transaction(metered_admission=request_sha256 is not None) as db:
             state = self._snapshot(db)

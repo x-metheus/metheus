@@ -55,6 +55,26 @@ class Study(unittest.TestCase):
         return study.run(manifest, **{**options, **changes})
 
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_interrupt_before_session_entry_preserves_operator_stop_across_recovery(self):
+        session = study.cases_conversation.session
+        for completed in (0, 1):
+            self.profile["repeats"] = completed + 2
+            self.out = self.out.with_name(f"interrupt-{completed}")
+            calls = iter(range(completed))
+
+            def enter(*args, **kwargs):
+                if next(calls, None) is None:
+                    raise KeyboardInterrupt
+                return session(*args, **kwargs)
+
+            with self.subTest(completed=completed), patch.object(study.cases_conversation, "session", enter):
+                result = self.run_study()
+                self.assertEqual(result["stop"]["reason"], "operator")
+                self.assertEqual(result["rows"][completed]["verdict"], "canceled")
+                self.assertEqual(len(result["received"]), completed)
+                self.assertEqual(study.recover(self.out)["stop"], result["stop"])
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_preview_to_private_verdict_and_verified_cleanup(self):
         preview = plan.prepare(self.profile)
         summary = self.run_study()

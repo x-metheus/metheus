@@ -238,19 +238,14 @@ def _finalize(out, manifest, activation, state):
             if partial["started"]:
                 result["status"] = "incomplete"
             result.update(partial)
-    received = [a["attempt_id"] for a in state["attempts"] if "received_ns" in a]
     recorded = {e["attempt_id"] for stream in events.values() for e in stream if e["kind"] == "attempt"}
-    missing = [a["attempt_id"] for a in state["attempts"]
-               if a.get("evidence") != "saved" or a["attempt_id"] not in recorded]
+    settlement = budget.settlement(state, recorded)
+    summary["complete"] &= settlement.pop("complete")
     summary.update(version=1, synthetic=True, scope=manifest["profile"]["scope"], rows=rows,
-                   received=received, missing_attempt_evidence=missing,
-                   unmeasured=["live model behavior", "live prices"], **{k: state[k] for k in
-                   ("stop", "settled_nanos", "reserved_nanos", "unresolved_nanos", "resources")})
+                   unmeasured=["live model behavior", "live prices"], **settlement)
     memory = [row["memory"] for row in rows if "memory" in row]
     summary["failed"] |= any(m["failed"] for m in memory)
     summary["complete"] &= not any(m["missing"] for m in memory)
-    summary["complete"] &= (state["stop"]["reason"] == "completed" and not state["reserved_nanos"] and not missing
-                            and all(s["cleanup"] == "reclaimed" for s in state["sessions"]))
     receipts = [event["receipt"] for stream in events.values() for event in stream
                 if event["kind"] == "attempt" and event["status"] == "settled"]
     snapshot = out / "study.json"
@@ -359,22 +354,16 @@ def run(manifest, *, approved, request_sha256, expires_at, out, daemon=None, dae
             return None
         return _result(out, row, activation, manifest)[1]
 
-    try:
-        if time.time() + profile["limits"]["seconds"] >= expires_at:
-            ledger.cancel("timeout")
-        elif use_inspect:
+    def dispatch_all():
+        if use_inspect:
             _inspect(deepcopy(manifest), out, dispatch, assess)
         else:
             for row in manifest["planned"]:
                 dispatch(row)
-        ledger.cancel("completed" if next(ordered, None) is None else "evidence")
-    except KeyboardInterrupt:
-        ledger.cancel()
-    except Exception as error:
-        ledger.cancel("evidence")
-        evidence.save(out / "interrupted.json", {"error": type(error).__name__})
-    finally:
-        state = ledger.recover()
+        if next(ordered, None) is not None:
+            ledger.cancel("evidence")
+
+    state = ledger.run(dispatch_all, out, profile["limits"]["seconds"], expires_at)
     return _finalize(out, manifest, activation, state)
 
 

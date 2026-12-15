@@ -171,8 +171,11 @@ def run(case_id, revision, daemon, out, *, study_row=None):
         except Unavailable as error:
             trial.update(status="unavailable", error=type(error).__name__)
         except KeyboardInterrupt:
-            trial.update(status="canceled", stop={"initiator": "operator", "target": plan["trial_id"],
-                                                  "reason": "interrupt"})
+            if study_row is not None:
+                study_row.ledger.cancel()
+            else:
+                trial.update(status="canceled", stop={"initiator": "operator", "target": plan["trial_id"],
+                                                      "reason": "interrupt"})
         except Exception as error:
             # Never copy raw requests, settings keys or paths into a report.
             trial.update(status="error", error=type(error).__name__)
