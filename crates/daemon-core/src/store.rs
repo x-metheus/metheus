@@ -24,6 +24,8 @@ pub mod web_search;
 pub mod work;
 
 #[cfg(test)]
+mod deletion_tests;
+#[cfg(test)]
 mod startup_tests;
 
 pub use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
