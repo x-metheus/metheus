@@ -97,12 +97,13 @@ def assess(manifest, trial, events):
 
 def compatible(saved, score):
     """Recognize the exact older error record, which marked missing assertions false."""
-    if saved == [score]:
+    if digest(saved) == digest([score]):
         return True
     if score["scorer"] != "offline-mechanical-v2":
         return False
     checks = [dict(c, passed=False) if c["passed"] is None else c for c in score["checks"]]
-    return saved == [dict(score, scorer="offline-mechanical-v1", verdict="execution_error", checks=checks)]
+    legacy = dict(score, scorer="offline-mechanical-v1", verdict="execution_error", checks=checks)
+    return digest(saved) == digest([legacy])
 
 
 def memory_fixture():
@@ -189,7 +190,7 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
 def replay(out):
     manifest, trials, saved, events = read_run(out)
     scores = [assess(manifest, trial, events) for trial in trials]
-    matched = saved == scores or (len(scores) == 1 and compatible(saved, scores[0]))
+    matched = compatible(saved, scores[0]) if len(scores) == 1 else digest(saved) == digest(scores)
     summary = reconcile(manifest, trials, scores if matched else saved)
     if not matched:
         summary["complete"] = False
