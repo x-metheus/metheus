@@ -1,10 +1,101 @@
+use metheus_protocol::{Health, PROTOCOL_VERSION_HEADER};
 use reqwest::StatusCode;
 use tokio::time::timeout;
 
+use super::host_tools::pair;
 use super::{
     BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, Provider, ReplyStream, bot_id, chat_reply, http_client,
-    json, recall_status,
+    json, recall_status, unauthenticated_client,
 };
+
+#[tokio::test]
+async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let writer = unauthenticated_client();
+    let reader = unauthenticated_client();
+    let health: Health = reader
+        .get(format!("{}/health", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        health.protocol_version >= 17,
+        "Bot list sync requires protocol 17"
+    );
+    let first = pair(&daemon, &writer, "Writer").await;
+    let second = pair(&daemon, &reader, "Reader").await;
+    let existing = daemon.create(&writer).await;
+    let mut conversation = daemon.events(&reader, bot_id(&existing), 0).await;
+    let mut plain = daemon.notifications(&reader, &second).await;
+    let mut previews = ReplyStream::new(
+        reader
+            .get(format!("{}/conversations/events", daemon.url))
+            .bearer_auth(&second)
+            .header(metheus_protocol::conversation::PREVIEWS_HEADER, "1")
+            .send()
+            .await
+            .unwrap(),
+    );
+    previews.expect("caught_up").await;
+    assert_eq!(
+        previews.expect("conversation_previews").await[0]["bot"],
+        existing["id"]
+    );
+
+    let bots = format!("{}/bots", daemon.url);
+    let created = writer
+        .post(&bots)
+        .header(PROTOCOL_VERSION_HEADER, 16)
+        .bearer_auth(&first)
+        .json(&json!({"name": "New"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: serde_json::Value = created.json().await.unwrap();
+    for stream in [&mut previews, &mut plain] {
+        assert_eq!(stream.expect("bot_list_changed").await, json!(null));
+        assert_eq!(stream.cursor, None);
+    }
+    assert_eq!(
+        previews.expect("conversation_previews").await[0]["bot"],
+        created["id"]
+    );
+
+    let edited = writer
+        .patch(format!("{bots}/{}", bot_id(&existing)))
+        .header(PROTOCOL_VERSION_HEADER, 16)
+        .bearer_auth(&first)
+        .json(&json!({"name": "Still open"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(edited.status(), StatusCode::OK);
+    assert_eq!(conversation.expect("bot").await["name"], "Still open");
+    for stream in [&mut plain, &mut previews] {
+        assert_eq!(stream.expect("bot_profile_changed").await, existing["id"]);
+    }
+
+    let deleted = writer
+        .delete(format!("{bots}/{}", bot_id(&existing)))
+        .bearer_auth(&first)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    for stream in [&mut plain, &mut previews] {
+        assert_eq!(stream.expect("bot_list_changed").await, json!(null));
+        assert_eq!(stream.cursor, None);
+    }
+    assert!(conversation.next().await.is_none());
+    daemon.stop().await;
+}
 
 #[tokio::test]
 async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {

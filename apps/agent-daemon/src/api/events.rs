@@ -37,17 +37,17 @@ pub(super) async fn read(
     let store = daemon.store;
     // Subscribe before reading SQLite so a commit at the end of replay wakes the stream.
     let changes = store.watch_events();
-    // The watch value advances on deletion. Ordinary event commits only wake the stream.
-    let deletions = *changes.borrow();
+    // A list change may have removed this Bot. Ordinary events only wake the stream.
+    let list_version = *changes.borrow();
     let subscription = store.subscribe_replies(bot).ok_or(BOT_NOT_FOUND)?;
     let page = Vec::<ConversationEvent>::new().into_iter();
     let durable = stream::try_unfold(
-        (store, changes, deletions, after, page, catch_up),
-        move |(store, mut changes, mut deletions, mut after, mut page, catch_up)| async move {
+        (store, changes, list_version, after, page, catch_up),
+        move |(store, mut changes, mut list_version, mut after, mut page, catch_up)| async move {
             loop {
-                let current_deletions = *changes.borrow();
-                if current_deletions != deletions {
-                    deletions = current_deletions;
+                let current = *changes.borrow();
+                if current != list_version {
+                    list_version = current;
                     if !store.bot_exists(bot).await.map_err(store_error)? {
                         return Ok::<_, ApiError>(None);
                     }
@@ -56,7 +56,7 @@ pub(super) async fn read(
                     after = event.id;
                     return Ok(Some((
                         sse_frame(event.into()),
-                        (store, changes, deletions, after, page, catch_up),
+                        (store, changes, list_version, after, page, catch_up),
                     )));
                 }
                 let events = store.events_after(bot, after).await.map_err(store_error)?;
@@ -66,7 +66,7 @@ pub(super) async fn read(
                     // Only an empty durable read proves that every replay page has drained.
                     return Ok(Some((
                         event("caught_up", ()),
-                        (store, changes, deletions, after, page, false),
+                        (store, changes, list_version, after, page, false),
                     )));
                 } else if changes.changed().await.is_err() {
                     return Ok(None);
@@ -140,7 +140,7 @@ async fn conversation_sync(
         .get(metheus_protocol::conversation::PREVIEWS_HEADER)
         .is_some_and(|value| value == "1");
     let changes = store.watch_events();
-    let deletions = *changes.borrow();
+    let list_version = *changes.borrow();
     // Subscribe before capturing the boundary so commits after it wake the stream.
     let after = if paired {
         Some(store.live_event_boundary().await?)
@@ -150,7 +150,7 @@ async fn conversation_sync(
     let live = LiveEvents {
         store,
         changes,
-        deletions,
+        list_version,
         after,
         previews: (paired && previews).then(HashMap::new),
         refresh_previews: true,
@@ -171,7 +171,7 @@ async fn conversation_sync(
 struct LiveEvents {
     store: Store,
     changes: watch::Receiver<u64>,
-    deletions: u64,
+    list_version: u64,
     after: Option<i64>,
     previews: Option<HashMap<Uuid, ConversationPreview>>,
     refresh_previews: bool,
@@ -182,10 +182,15 @@ struct LiveEvents {
 impl LiveEvents {
     async fn next(&mut self) -> Option<Result<Event, ApiError>> {
         loop {
-            let deletions = *self.changes.borrow();
-            if deletions != self.deletions {
-                self.deletions = deletions;
+            let current = *self.changes.borrow();
+            if current != self.list_version {
+                self.list_version = current;
+                // Reread from the last delivered event in case a Bot was deleted.
                 self.page = IntoIter::default();
+                if self.after.is_some() {
+                    self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
+                    return Some(Ok(event("bot_list_changed", ())));
+                }
             }
             if let Some(entry) = self.page.next() {
                 self.after = Some(entry.sequence());
@@ -439,6 +444,11 @@ mod tests {
                 .all(|row| row["position"] == "0" && row["status"].is_null())
         );
         let new_bot = store.create_bot("New".into()).await.unwrap().id;
+        assert!(
+            next_frame(&mut stream)
+                .await
+                .starts_with("event: bot_list_changed")
+        );
         let created = previews(next_frame(&mut stream).await);
         assert_eq!(created.len(), 1);
         assert_eq!(created[0]["bot"], json!(new_bot));
