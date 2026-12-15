@@ -689,6 +689,27 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-sidebar-dot": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      bots[1] = { ...notifiedBot, pinned: true };
+      await send("caught_up", null);
+      const dot = await element('button[aria-label="Work"]');
+      const tile = await element('nav [aria-label="Pinned Bots"] button');
+      browser.document.elementFromPoint = () => dot;
+      await pointer(tile, "pointerdown", 10);
+      await pointer(tile, "pointermove", 100);
+      await until(() => browser.document.body.textContent.includes("Work"), "Space name while hovering");
+      const home = 'button[aria-label="Home"][aria-pressed="true"]';
+      assert.ok(root.querySelector(home));
+      await pointer(tile, "pointerup", 100);
+      await until(() => !tile.isConnected && edits.length > 0, "pin moved to Work");
+      assert.deepEqual(edits, [{ pin: { kind: "unpin" }, space: { kind: "space", id: "work" } }]);
+      assert.ok(root.querySelector(home));
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
     case "bot-sidebar-cancel": {
       const send = await workspaceEvents();
       await send("caught_up", null);

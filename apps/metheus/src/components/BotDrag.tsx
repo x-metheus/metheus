@@ -41,7 +41,7 @@ function hitTest({ x, y }: Point, space: string | undefined): Hit | undefined {
   const kind = area.dataset.botDrop;
   if (kind === "dot") {
     const dot = area.dataset.space ?? "";
-    return { target: dot ? { kind, space: dot } : { kind }, dot, name: area.ariaLabel ?? "" };
+    return { target: dot ? { kind, space: dot } : { kind }, dot, name: area.getAttribute("aria-label") ?? "" };
   }
   const grid = kind === "grid";
   const target: BotTarget = kind === "rows" ? { kind: "space", ...(space && { space }) } : { kind: "pins" };
