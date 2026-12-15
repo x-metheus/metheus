@@ -75,7 +75,7 @@ def checks(paths):
     if any(path.startswith("tools/product-eval/") for path in paths):
         yield ["mise", "run", "eval-check"]
     ci = "mise.toml" in paths or any(path.startswith(".github/workflows/") for path in paths)
-    for tool in ("memory-eval", "reply-baseline", "verify-daemon"):
+    for tool in ("memory-eval", "reply-baseline", "verify-daemon", "agent-workflow"):
         if (tool == "verify-daemon" and ci) or any(path.startswith(f"tools/{tool}/") for path in paths):
             yield [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tools/" + tool]
     rust = list(rust_checks(paths))

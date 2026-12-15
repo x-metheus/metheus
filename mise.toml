@@ -113,6 +113,26 @@ run_windows = "python -B tools/product-eval/plan.py"
 description = "Run an explicitly authorized synthetic study against a pinned Linux Daemon"
 run = "python3 -B tools/product-eval/study.py"
 
+[tasks.test-stress]
+description = "Repeat an exact test and preserve every outcome"
+run = "python3 -B tools/verify-daemon/target_lock.py test-stress tools/verify-daemon/stress.py"
+run_windows = "python -B tools/verify-daemon/target_lock.py test-stress tools/verify-daemon/stress.py"
+
+[tasks.check-changed]
+description = "Select focused checks from committed and local changes"
+run = "python3 -B tools/verify-daemon/target_lock.py check-changed tools/verify-daemon/changed.py"
+run_windows = "python -B tools/verify-daemon/target_lock.py check-changed tools/verify-daemon/changed.py"
+
+[tasks.verify-evidence]
+description = "Audit retained PR evidence on the verified revision without dispatch"
+run = "python3 -B tools/verify-daemon/proof.py"
+run_windows = "python -B tools/verify-daemon/proof.py"
+
+[tasks.agent-workflow]
+description = "Record private handoffs and reconcile incremental reviews"
+run = "python3 -B tools/agent-workflow/workflow.py"
+run_windows = "python -B tools/agent-workflow/workflow.py"
+
 [tasks.verify-pr]
 description = "Verify contracts, Rust and Bun packages with per-stage logs under target/verify-pr"
 run = "python3 -B tools/verify-daemon/verify.py pr"

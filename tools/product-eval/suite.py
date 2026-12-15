@@ -130,13 +130,15 @@ def historical_cases(selected):
     return {f"{cases_memory.WORKED}.v{version}": (cases_memory.WORKED, version) for version in (1, 2)}
 
 
-def verified(out, summary, *, daemon):
+def verified(out, summary, *, daemon, baseline=None, issue=None):
     """Reconcile a PR report against retained evidence and the current full matrix."""
     revision, dirty = checkout()
+    baseline = resolve_base(default_base() if baseline is None else baseline)
+    issue = default_issue() if issue is None else issue
     if (dirty or summary["dirty"] is not False or summary["end_dirty"] is not False
             or summary["version"] != 1 or summary["revision"] != revision or summary["end_revision"] != revision
             or summary["complete"] is not True or summary["failed"] is not False
-            or summary["issue"] != default_issue() or summary["baseline"] != resolve_base(default_base())):
+            or summary["issue"] != issue or summary["baseline"] != baseline):
         return False
     selected, excluded, impact = selection()
     if (excluded or not isinstance(summary["cases"], dict) or summary["cases"].keys() != selected.keys()
