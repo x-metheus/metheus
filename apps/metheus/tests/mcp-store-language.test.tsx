@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLElement as BrowserElement } from "happy-dom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import mcpCatalog from "../../../crates/daemon-core/src/mcp/mcpCatalog.json";
+import { mcpLogoSvg } from "../build/mcpLogos.ts";
 import { ConnectApps } from "../src/components/settings/ConnectApps.tsx";
 import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
 import type { McpApp } from "../src/lib/agentDaemon.ts";
@@ -86,7 +88,58 @@ async function click(browser: Window, selector: string, label?: string) {
   await act(async () => button!.click());
 }
 
-test("changing the Display Language translates official MCP listings and setup notices while preserving Custom MCP content", async () => {
+test.each([
+  ["en", "Connector", "Add Custom Connector", "Add Connector"],
+  ["zh-Hans", "连接器", "添加自定义连接器", "添加连接器"],
+  ["zh-Hant", "連接器", "新增自訂連接器", "新增連接器"],
+  ["ja", "コネクタ", "カスタムコネクタを追加", "コネクタを追加"],
+] as const)("Connector settings and creation use the same terminology in %s", async (language, title, add, submit) => {
+  await withStore([Response.json([custom])], async browser => {
+    await waitForText(() => browser.document.body.textContent, custom.name);
+    expect(browser.document.getElementById("settings-connect-apps")?.textContent).toBe(title);
+    await click(browser, 'section[aria-labelledby="settings-connect-apps"] button', add);
+    expect(browser.document.querySelector('[role="dialog"] h2')?.textContent).toBe(add);
+    expect(browser.document.querySelector('[role="dialog"] button[type="submit"]')?.textContent.trim()).toBe(submit);
+  }, language);
+});
+
+test("the logo resolver selects standalone marks, including services outside the current catalog", () => {
+  expect(mcpLogoSvg("slack")).toContain("#e01e5a");
+  expect(mcpLogoSvg("google-docs")).toContain('fill="#4285F4"');
+  expect(mcpLogoSvg("hubspot")).toContain('fill="#FF7A59"');
+  expect(mcpLogoSvg("intercom-eu")).toBe(mcpLogoSvg("intercom"));
+  expect(mcpLogoSvg("workiq")).toBe(mcpLogoSvg("microsoft"));
+  expect(mcpLogoSvg("metheus-unknown")).toBeUndefined();
+});
+
+test("the Connector settings page shows local logos for the official catalog and initials for other entries", async () => {
+  const services = Object.values(mcpCatalog).flatMap(provider => Object.values(provider.services));
+  const apps = services.map(({ id, name, category }) => ({
+    ...official, id, name, official: { ...official.official, serviceId: id, category },
+  }));
+  const unknown = { ...official, id: "future", name: "Future", official: { ...official.official, serviceId: "future" } };
+  const customAsana = { ...custom, name: "Asana" };
+  await withStore([Response.json([...apps, unknown, customAsana])], async browser => {
+    const store = browser.document.querySelector('section[aria-labelledby="settings-connect-apps"]')!;
+    await waitForText(() => store.textContent, custom.description);
+    expect(store.textContent).not.toContain("Official Connector");
+    expect(store.querySelector("h3")?.textContent).toBe("Custom Connector");
+    const listings = [...store.querySelectorAll("li")];
+    for (const { id, name } of services) {
+      const logo = listings.find(row => row.textContent.includes(name))?.querySelector("img");
+      expect(logo?.getAttribute("src"), id).toMatch(/^data:image\/svg\+xml;base64,/);
+      expect(logo?.getAttribute("alt")).toBe("");
+    }
+    const initials = [...store.querySelectorAll('[data-slot="item-media"]')].map(media => media.textContent).filter(Boolean);
+    expect(initials).toEqual(["F", "A"]);
+    await click(browser, "#mcp-connected-only");
+    expect(store.querySelectorAll("li")).toHaveLength(1);
+    expect(store.querySelector("h3")?.textContent).toBe("Custom Connector");
+    expect(store.querySelector("li img")).toBeNull();
+  });
+});
+
+test("changing the Display Language translates official Connector listings and setup notices while preserving Custom Connector content", async () => {
   await withStore([Response.json([official, custom]), Response.json(official)], async browser => {
     await waitForText(() => browser.document.body.textContent, "Tasks and projects in the workspace selected during authorization.");
     const listing = (app: McpApp) => [...browser.document.querySelectorAll("section li")]
@@ -102,10 +155,10 @@ test("changing the Display Language translates official MCP listings and setup n
     expect(listing(official)).toContain("認可時に選択したワークスペースのタスクとプロジェクトにアクセスできます。");
     expect(listing(custom)).toContain(custom.description);
     expect(browser.document.querySelector('[role="combobox"]')?.textContent).toContain("すべてのカテゴリ");
-    expect(browser.document.querySelector('input[type="search"]')?.getAttribute("placeholder")).toBe("アプリを検索");
+    expect(browser.document.querySelector('input[type="search"]')?.getAttribute("placeholder")).toBe("コネクタを検索");
     const details = browser.document.querySelector<BrowserElement>('button[aria-label="Asana の詳細"]');
     await act(async () => details!.click());
-    await waitForText(() => browser.document.body.textContent, "このアプリに接続するには、Agent Daemon で OAuth を設定してください。");
+    await waitForText(() => browser.document.body.textContent, "このコネクタに接続するには、Agent Daemon で OAuth を設定してください。");
     expect(browser.document.body.textContent).not.toContain("Operator diagnostic for missing OAuth registration");
   });
 });
@@ -161,7 +214,7 @@ test("a missing Bearer token is explained beside the credential field", async ()
   });
 });
 
-test("the MCP App Store renders unreadable list responses as coded problems", async () => {
+test("the Connector settings page renders unreadable list responses as coded problems", async () => {
   await withStore([new Response("Proxy error", { status: 502 })], async browser => {
     await waitForText(() => browser.document.body.textContent, "The address did not return a valid Agent Daemon response.");
     expect(browser.document.querySelector('[role="alert"] button')?.textContent).toBe("Try again");
@@ -169,7 +222,7 @@ test("the MCP App Store renders unreadable list responses as coded problems", as
   });
 });
 
-test("the MCP App Store renders denied authorization and can start a new attempt", async () => {
+test("the Connector settings page renders denied authorization and can start a new attempt", async () => {
   const app: McpApp = {
     ...official, status: "not_connected",
     official: { serviceId: "asana", category: "Project management", documentationUrl: "https://example.test/docs", authorizationMode: "direct" },
@@ -209,16 +262,16 @@ test("the MCP App Store renders denied authorization and can start a new attempt
   expect(requests.filter(request => request.method === "POST" && request.url === `${daemon}/settings/mcp/${app.id}/authorization`)).toHaveLength(2);
 });
 
-test("Reload closes details for a Custom MCP removed while its dialog is open", async () => {
+test("Reload closes details for a Custom Connector removed while its dialog is open", async () => {
   const missing = Response.json({ code: "mcp_app_not_found", message: diagnostic }, { status: 404 });
   await withStore([Response.json([custom]), Response.json(custom), missing, Response.json([])], async browser => {
     await waitForText(() => browser.document.body.textContent, custom.name);
     await click(browser, `button[aria-label="Details for ${custom.name}"]`);
     await waitForText(() => browser.document.body.textContent, custom.endpoint);
     await click(browser, '[role="dialog"] button', "Refresh connection");
-    await waitForText(() => browser.document.body.textContent, "This MCP app is no longer available.");
+    await waitForText(() => browser.document.body.textContent, "This Connector is no longer available.");
     await click(browser, '[role="dialog"] button', "Reload");
-    await waitForText(() => browser.document.body.textContent, "No apps configured for this Agent Daemon.");
+    await waitForText(() => browser.document.body.textContent, "No Connectors configured for this Agent Daemon.");
     expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

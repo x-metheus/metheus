@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { CircleCheckIcon, SearchIcon } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -8,6 +9,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -16,6 +19,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, type McpApp, type McpAppUpdate, type McpPermission } from "../../lib/agentDaemon.ts";
 import { translate } from "../../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
+import type { Locale } from "../../lib/i18n/locale.ts";
 import type { DisplayProblem } from "../../lib/i18n/problems/types.ts";
 import {
   authorizeMcpApp, changeMcpConnection, filterMcpApps, mcpAppDescription, mcpAppKindKey, mcpAppUpdate, mcpCategory,
@@ -26,6 +30,7 @@ import { daemonQueries } from "../../lib/daemonQueries.ts";
 import { resultOf } from "../../lib/daemonIpc.ts";
 import { commands, type ConnectionScope } from "../../lib/generated/bindings.ts";
 import { useMutationGuard } from "../../lib/useMutationGuard.ts";
+import { McpAppLogo } from "./McpAppLogo.tsx";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
@@ -46,28 +51,40 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
   categories.sort((a, b) => collator.compare(a.label, b.label));
   const categoryOptions = [{ value: "", label: translate(locale, "mcpStore.allCategories") }, ...categories];
   const filtered = filterMcpApps(apps, search, connectedOnly, category, locale);
-  const connected = apps.filter(app => app.status === "connected").length;
+  const connected = apps.filter(app => app.status === "connected");
   const numbers = new Intl.NumberFormat(locale);
   const plurals = new Intl.PluralRules(locale);
 
-  return <section aria-labelledby="settings-connect-apps" className="flex flex-col gap-4">
+  return <section aria-labelledby="settings-connect-apps" className="@container flex flex-col gap-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id="settings-connect-apps" tabIndex={-1} className="text-lg font-semibold tracking-tight">MCP App Store</h2>
-      <Button variant="outline" size="sm" disabled={!appsQuery.data} onClick={() => setSelection({})}>
-        <PlusIcon data-icon="inline-start" /> {translate(locale, "mcpStore.addCustomMcp")}
-      </Button>
+      <h2 id="settings-connect-apps" tabIndex={-1} className="text-lg font-semibold tracking-tight">{translate(locale, "settings.mcpStore.title")}</h2>
+      {appsQuery.data && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        {connected.length > 0 && <span className="flex [&>:not(:first-child)]:-ms-1">
+          {connected.slice(0, 4).map(app => <McpAppLogo key={app.id} app={app} small />)}
+        </span>}
+        {translate(locale, plurals.select(apps.length) === "one" ? "mcpStore.listSummaryOne" : "mcpStore.listSummaryOther", {
+          connected: numbers.format(connected.length), visible: numbers.format(filtered.length), total: numbers.format(apps.length),
+        })}
+      </p>}
     </div>
     {appsQuery.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner aria-hidden /> {translate(locale, "mcpStore.loadingApps")}
     </p>}
     {appsQuery.isError && <ProblemDisplay problem={problemFromError(appsQuery.error)}
       actions={{ retry: () => void appsQuery.refetch() }} busy={appsQuery.isFetching} />}
+    <div className="flex flex-wrap items-center gap-2">
+      <InputGroup className="flex-[1_1_12rem]">
+        <InputGroupInput id="mcp-app-search" type="search" aria-label={translate(locale, "mcpStore.searchApps")}
+          placeholder={translate(locale, "mcpStore.searchApps")} value={search} disabled={!appsQuery.data}
+          onChange={event => setSearch(event.target.value)} />
+        <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
+      </InputGroup>
+      <Button variant="outline" disabled={!appsQuery.data} onClick={() => setSelection({})}>
+        <PlusIcon data-icon="inline-start" /> {translate(locale, "mcpStore.addCustomMcp")}
+      </Button>
+    </div>
     {appsQuery.data && <>
-      <FieldGroup className="flex-row flex-wrap items-end justify-between gap-4">
-        <Field className="flex-[1_1_13rem]">
-          <FieldLabel htmlFor="mcp-app-search" className="sr-only">{translate(locale, "mcpStore.searchApps")}</FieldLabel>
-          <Input id="mcp-app-search" type="search" placeholder={translate(locale, "mcpStore.searchApps")} value={search} onChange={event => setSearch(event.target.value)} />
-        </Field>
+      <FieldGroup className="flex-row flex-wrap items-center gap-x-4 gap-y-2">
         <Field className="w-auto">
           <FieldLabel htmlFor="mcp-category" className="sr-only">{translate(locale, "mcpStore.category")}</FieldLabel>
           <Select items={categoryOptions} value={category} onValueChange={value => setCategory(value ?? "")}>
@@ -86,43 +103,55 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
           <FieldLabel htmlFor="mcp-connected-only">{translate(locale, "mcpStore.connectedOnly")}</FieldLabel>
         </Field>
       </FieldGroup>
-      <p role="status" className="text-sm text-muted-foreground">
-        {translate(locale, plurals.select(apps.length) === "one" ? "mcpStore.listSummaryOne" : "mcpStore.listSummaryOther", {
-          connected: numbers.format(connected), visible: numbers.format(filtered.length), total: numbers.format(apps.length),
-        })}
-      </p>
-      {filtered.length > 0 ? <ul role="list" className="divide-y divide-border rounded-xl border">
-        {filtered.map(app => {
-          const description = mcpAppDescription(locale, app);
-          const detailsLabel = app.account
-            ? translate(locale, "mcpStore.detailsForAccount", { name: app.name, account: app.account })
-            : translate(locale, "mcpStore.detailsFor", { name: app.name });
-          return <li key={app.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5 sm:px-4">
-            <div className="min-w-0 flex-[1_1_14rem]">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="min-w-0 text-sm font-medium wrap-anywhere">{app.name}</span>
-                <Badge variant="outline">{translate(locale, mcpAppKindKey(app))}</Badge>
-                <McpStatus app={app} />
-                {app.official && <span className="text-sm text-muted-foreground">{mcpCategoryLabel(locale, app.official.category)}</span>}
-                {app.official && !!app.connectionCount && <span className="text-sm text-muted-foreground">
-                  {translate(locale, plurals.select(app.connectionCount) === "one" ? "mcpStore.connectionCountOne" : "mcpStore.connectionCountOther", {
-                    count: numbers.format(app.connectionCount),
-                  })}
-                </span>}
-              </div>
-              {app.account && <p className="text-sm text-muted-foreground wrap-anywhere">{app.account}</p>}
-              {description && <p className="line-clamp-2 text-sm text-muted-foreground wrap-anywhere">{description}</p>}
-            </div>
-            <Button variant="ghost" size="sm" aria-label={detailsLabel}
-              onClick={() => setSelection({ id: app.id })}>{translate(locale, "mcpStore.details")}</Button>
-          </li>;
-        })}
-      </ul> : <Empty className="rounded-xl border p-4">
+      {filtered.length > 0 ? (["mcpStore.officialMcp", "mcpStore.customMcp"] as const).map(kind => {
+        const entries = filtered.filter(app => mcpAppKindKey(app) === kind);
+        if (!entries.length) return null;
+        return <div key={kind} className="flex flex-col gap-4 py-1">
+          {kind === "mcpStore.customMcp" && <h3 className="font-medium">{translate(locale, kind)}</h3>}
+          <ul role="list" className="grid grid-cols-1 gap-x-8 gap-y-5 @xl:grid-cols-2">
+            {entries.map(app => <McpListing key={app.id} app={app} onDetails={() => setSelection({ id: app.id })} />)}
+          </ul>
+        </div>;
+      }) : <Empty className="rounded-xl border p-4">
         <EmptyHeader><EmptyDescription>{translate(locale, apps.length ? "mcpStore.noMatchingApps" : "mcpStore.noApps")}</EmptyDescription></EmptyHeader>
       </Empty>}
     </>}
     {selection && <McpAppDialog scope={scope} initialId={selection.id} close={() => setSelection(undefined)} />}
   </section>;
+}
+
+function McpListing({ app, onDetails }: { app: McpApp; onDetails: () => void }) {
+  const { locale } = useDisplayLanguage();
+  const description = mcpAppDescription(locale, app);
+  const detailsLabel = app.account
+    ? translate(locale, "mcpStore.detailsForAccount", { name: app.name, account: app.account })
+    : translate(locale, "mcpStore.detailsFor", { name: app.name });
+  const status = mcpStatusLabel(locale, app);
+  const StatusIcon = app.status === "connected" ? CircleCheckIcon
+    : app.status === "not_connected" && !app.official?.setupProblem ? undefined : CircleAlertIcon;
+  const metadata = [mcpCategoryLabel(locale, mcpCategory(app)), status];
+  if (app.official && app.connectionCount) {
+    const singular = new Intl.PluralRules(locale).select(app.connectionCount) === "one";
+    metadata.push(translate(locale, singular ? "mcpStore.connectionCountOne" : "mcpStore.connectionCountOther", {
+      count: new Intl.NumberFormat(locale).format(app.connectionCount),
+    }));
+  }
+  const summary = metadata.join(" · ");
+
+  return <Item render={<li />} className="min-w-0 flex-nowrap gap-2.5 p-0">
+    <ItemMedia><McpAppLogo app={app} /></ItemMedia>
+    <ItemContent className="min-w-0 gap-0.5">
+      <ItemTitle className="max-w-full gap-1.5" title={summary}>
+        <span className="truncate">{app.name}{app.account && ` · ${app.account}`}</span>
+        {StatusIcon && <StatusIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+        <span className="sr-only">{summary}</span>
+      </ItemTitle>
+      {description && <ItemDescription className="line-clamp-1" title={description}>{description}</ItemDescription>}
+    </ItemContent>
+    <ItemActions>
+      <Button variant="secondary" aria-label={detailsLabel} onClick={onDetails}>{translate(locale, "mcpStore.details")}</Button>
+    </ItemActions>
+  </Item>;
 }
 
 function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; initialId: string | undefined; close: () => void }) {
@@ -352,11 +381,14 @@ function McpAppDialog({ scope, initialId, close }: { scope: ConnectionScope; ini
   </Dialog>;
 }
 
+function mcpStatusLabel(locale: Locale, app: Pick<McpApp, "status" | "official">) {
+  return app.official?.setupProblem && app.status === "not_connected"
+    ? translate(locale, "mcpStore.authorizationUnavailable") : translate(locale, `mcpStore.status.${app.status}`);
+}
+
 function McpStatus({ app }: { app: Pick<McpApp, "status" | "official"> }) {
   const { locale } = useDisplayLanguage();
-  const label = app.official?.setupProblem && app.status === "not_connected"
-    ? translate(locale, "mcpStore.authorizationUnavailable") : translate(locale, `mcpStore.status.${app.status}`);
-  return <Badge variant={app.status === "connected" ? "secondary" : "outline"}>{label}</Badge>;
+  return <Badge variant={app.status === "connected" ? "secondary" : "outline"}>{mcpStatusLabel(locale, app)}</Badge>;
 }
 
 function McpAppDetails({ app, openSource }: { app: McpApp; openSource: () => Promise<void> }) {
