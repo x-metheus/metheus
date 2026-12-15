@@ -67,6 +67,7 @@ async fn set_allowed(store: &Store, bot: Uuid, allowed: bool) {
                 avatar: None,
                 allow_autonomous_task_creation: Some(allowed),
                 pin: None,
+                space: None,
             },
         )
         .await

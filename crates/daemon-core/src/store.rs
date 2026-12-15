@@ -619,7 +619,7 @@ impl Store {
     }
 
     pub async fn create_bot(&self, name: String) -> Result<Bot> {
-        self.create_bot_with_avatar(name, None).await
+        self.create_bot_with_avatar(name, None, None).await
     }
 
     /// Stores a new Bot and its optional avatar selection in a single write.
@@ -631,19 +631,24 @@ impl Store {
         &self,
         name: String,
         avatar: Option<BotAvatar>,
+        space: Option<Uuid>,
     ) -> Result<Bot> {
         let store = self.clone();
         self.run(move |db| {
             let id = Uuid::new_v4();
-            db.connection.execute(
-                "INSERT INTO bots (id, name, avatar, position)
-                 SELECT ?1, ?2, ?3, coalesce(max(position), 0) + 1 FROM bots",
+            let tx = db.connection.transaction()?;
+            check_space(&tx, space)?;
+            tx.execute(
+                "INSERT INTO bots (id, name, avatar, space, position)
+                 SELECT ?1, ?2, ?3, ?4, coalesce(max(position), 0) + 1 FROM bots WHERE space IS ?4",
                 params![
                     id.as_bytes().as_slice(),
                     name,
-                    avatar.as_ref().map(serde_json::to_string).transpose()?
+                    avatar.as_ref().map(serde_json::to_string).transpose()?,
+                    space.as_ref().map(Uuid::as_bytes),
                 ],
             )?;
+            tx.commit()?;
             store.live.register_bot(id);
             store.bot_list_changed();
             Ok(Bot {
@@ -653,7 +658,7 @@ impl Store {
                 avatar: avatar.map(Box::new),
                 allow_autonomous_task_creation: true,
                 pinned: false,
-                space: None,
+                space,
             })
         })
         .await
@@ -667,7 +672,8 @@ impl Store {
     pub async fn list_bots(&self) -> Result<Vec<Bot>> {
         self.run(|db| {
             let mut statement = db.connection.prepare_cached(&format!(
-                "SELECT {BOT_COLUMNS} FROM bots ORDER BY pin_position NULLS LAST, position"
+                "SELECT {BOT_COLUMNS} FROM bots ORDER BY pin_position NULLS LAST,
+                 (SELECT position FROM spaces WHERE id = bots.space), position"
             ))?;
             Ok(statement
                 .query_map([], read_bot)?
@@ -722,6 +728,9 @@ impl Store {
             if let Some(placement) = update.pin {
                 place_pin(&tx, id, placement)?;
                 bot.pinned = matches!(placement, PinPlacement::Pin { .. });
+            }
+            if let Some(placement) = update.space {
+                bot.space = place_in_space(&tx, id, placement)?;
             }
             events::append(&tx, id, "bot", serde_json::to_string(&bot)?)?;
             tx.commit()?;
@@ -1178,6 +1187,70 @@ pub enum PinPlacement {
     Unpin {},
 }
 
+#[derive(Debug)]
+pub struct UnknownSpace;
+
+impl std::fmt::Display for UnknownSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unknown Space")
+    }
+}
+
+impl std::error::Error for UnknownSpace {}
+
+fn check_space(tx: &Transaction<'_>, space: Option<Uuid>) -> Result<()> {
+    if let Some(id) = space {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM spaces WHERE id = ?1)",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(exists, UnknownSpace);
+    }
+    Ok(())
+}
+
+/// Place a Bot in the full order of a Space, including its Pinned Bots.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpacePlacement {
+    Home { before: Option<Uuid> },
+    Space { id: Uuid, before: Option<Uuid> },
+}
+
+fn insert_before(order: &mut Vec<Uuid>, bot: Uuid, before: Option<Uuid>) {
+    let index = before
+        .and_then(|neighbor| order.iter().position(|id| *id == neighbor))
+        .unwrap_or(order.len());
+    order.insert(index, bot);
+}
+
+fn place_in_space(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    placement: SpacePlacement,
+) -> Result<Option<Uuid>> {
+    let (space, before) = match placement {
+        SpacePlacement::Home { before } => (None, before),
+        SpacePlacement::Space { id, before } => (Some(id), before),
+    };
+    check_space(tx, space)?;
+    let key = space.as_ref().map(Uuid::as_bytes);
+    let mut order = tx
+        .prepare_cached("SELECT id FROM bots WHERE space IS ?1 AND id != ?2 ORDER BY position")?
+        .query_map(params![key, bot.as_bytes()], |row| {
+            Ok(Uuid::from_bytes(row.get(0)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    insert_before(&mut order, bot, before);
+    let mut update =
+        tx.prepare_cached("UPDATE bots SET position = ?2, space = ?3 WHERE id = ?1")?;
+    for (index, id) in order.iter().enumerate() {
+        update.execute(params![id.as_bytes(), index + 1, key])?;
+    }
+    Ok(space)
+}
+
 fn place_pin(tx: &Transaction<'_>, bot: Uuid, placement: PinPlacement) -> Result<()> {
     let mut pins = tx
         .prepare_cached(
@@ -1186,12 +1259,7 @@ fn place_pin(tx: &Transaction<'_>, bot: Uuid, placement: PinPlacement) -> Result
         .query_map([bot.as_bytes()], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     match placement {
-        PinPlacement::Pin { before } => {
-            let index = before
-                .and_then(|neighbor| pins.iter().position(|id| *id == neighbor))
-                .unwrap_or(pins.len());
-            pins.insert(index, bot);
-        }
+        PinPlacement::Pin { before } => insert_before(&mut pins, bot, before),
         PinPlacement::Unpin {} => {
             tx.execute(
                 "UPDATE bots SET pin_position = NULL WHERE id = ?1",
@@ -1208,6 +1276,7 @@ fn place_pin(tx: &Transaction<'_>, bot: Uuid, placement: PinPlacement) -> Result
 
 pub struct BotUpdate {
     pub pin: Option<PinPlacement>,
+    pub space: Option<SpacePlacement>,
     pub name: Option<String>,
     pub avatar: Option<BotAvatar>,
     pub allow_autonomous_task_creation: Option<bool>,

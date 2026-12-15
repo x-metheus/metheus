@@ -28,6 +28,124 @@ async fn list(client: &Client, daemon: &Daemon) -> Value {
 }
 
 #[tokio::test]
+async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let spaces = format!("{}/spaces", daemon.url);
+    let mut created = Vec::new();
+    for name in ["Work", "Art"] {
+        created.push(
+            client
+                .post(&spaces)
+                .json(&json!({"name": name}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap(),
+        );
+    }
+    let work = &created[0]["id"];
+    let art = daemon
+        .create_with(&client, json!({"name":"Art", "space":created[1]["id"]}))
+        .await;
+    let a = daemon
+        .create_with(&client, json!({"name":"A", "space":work}))
+        .await;
+    let b = daemon
+        .create_with(&client, json!({"name":"B", "space":work}))
+        .await;
+    let c = daemon
+        .create_with(&client, json!({"name":"C", "space":work}))
+        .await;
+    let d = daemon.create_with(&client, json!({"name":"D"})).await;
+    let home = daemon.create_with(&client, json!({"name":"Home"})).await;
+    assert_eq!(a["space"], *work);
+    assert_eq!(list(&client, &daemon).await, json!([d, home, a, b, c, art]));
+    let pin = json!({"pin":{"kind":"pin"}});
+    let pinned = edit(&client, &daemon, &b, pin.clone()).await;
+    let moved = edit(
+        &client,
+        &daemon,
+        &d,
+        json!({"space":{"kind":"space", "id":work, "before":bot_id(&c)}}),
+    )
+    .await;
+    assert_eq!(moved["space"], *work);
+    assert_eq!(
+        list(&client, &daemon).await,
+        json!([pinned, home, a, moved, c, art])
+    );
+    edit(&client, &daemon, &b, json!({"pin":{"kind":"unpin"}})).await;
+    assert_eq!(
+        list(&client, &daemon).await,
+        json!([home, a, b, moved, c, art])
+    );
+    edit(
+        &client,
+        &daemon,
+        &a,
+        json!({"space":{"kind":"space", "id":work, "before":bot_id(&home)}}),
+    )
+    .await;
+    edit(&client, &daemon, &d, pin).await;
+    let returned = edit(
+        &client,
+        &daemon,
+        &d,
+        json!({"pin":{"kind":"unpin"}, "space":{"kind":"home", "before":bot_id(&home)}}),
+    )
+    .await;
+    assert_eq!(returned, d);
+    daemon.stop().await;
+
+    let daemon = Daemon::start(&db, &provider).await;
+    let listed = client
+        .get(format!("{}/spaces", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(listed, json!(created));
+    assert_eq!(list(&client, &daemon).await, json!([d, home, b, c, a, art]));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn unknown_space_rejects_creation_and_rolls_back_the_entire_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let a = daemon.create_with(&client, json!({"name":"A"})).await;
+    let pinned = edit(&client, &daemon, &a, json!({"pin":{"kind":"pin"}})).await;
+    let missing = bot_id(&a);
+    let bots = format!("{}/bots", daemon.url);
+    let patch =
+        json!({"name":"Renamed", "pin":{"kind":"unpin"}, "space":{"kind":"space", "id": missing}});
+    for request in [
+        client.patch(format!("{bots}/{missing}")).json(&patch),
+        client
+            .post(&bots)
+            .json(&json!({"name":"B", "space":missing})),
+    ] {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(list(&client, &daemon).await, json!([pinned]));
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn pins_reorder_independently_and_unpin_to_the_saved_list_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join(".metheus/metheus.sqlite3");

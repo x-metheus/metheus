@@ -241,6 +241,7 @@ async fn write_settings(
 #[derive(Deserialize)]
 struct CreateBot {
     name: String,
+    space: Option<Uuid>,
     avatar: Option<BotAvatar>,
 }
 
@@ -302,7 +303,7 @@ async fn create_bot(
 ) -> Result<(StatusCode, Json<Bot>), ApiError> {
     let bot = daemon
         .store
-        .create_bot_with_avatar(bot_name(input.name)?, input.avatar)
+        .create_bot_with_avatar(bot_name(input.name)?, input.avatar, input.space)
         .await
         .map_err(store_error)?;
     Ok((StatusCode::CREATED, Json(bot)))
@@ -312,6 +313,7 @@ async fn create_bot(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EditBot {
     pin: Option<crate::store::PinPlacement>,
+    space: Option<crate::store::SpacePlacement>,
     name: Option<String>,
     avatar: Option<BotAvatar>,
     allow_autonomous_task_creation: Option<bool>,
@@ -329,6 +331,7 @@ async fn update_bot(
             bot,
             BotUpdate {
                 pin: input.pin,
+                space: input.space,
                 name,
                 avatar: input.avatar,
                 allow_autonomous_task_creation: input.allow_autonomous_task_creation,
@@ -729,6 +732,14 @@ const STORAGE_FAILED: ApiError = ApiError::coded(
 );
 
 fn store_error(error: anyhow::Error) -> ApiError {
+    if error.is::<crate::store::UnknownSpace>() {
+        return ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::RequestInvalid,
+            "Unknown Space",
+            "space",
+        );
+    }
     crate::logging::failure("storage_failed", "Storage operation failed", &error);
     STORAGE_FAILED
 }
