@@ -118,6 +118,27 @@ async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
         .unwrap();
     assert_eq!(listed, json!(created));
     assert_eq!(list(&client, &daemon).await, json!([home, d, b, c, a, art]));
+
+    edit(&client, &daemon, &c, json!({"pin":{"kind":"pin"}})).await;
+    let deleted = client
+        .delete(format!("{}/spaces/{}", daemon.url, work.as_str().unwrap()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), reqwest::StatusCode::NO_CONTENT);
+    let mut moved = [b, c, a];
+    for bot in &mut moved {
+        bot.as_object_mut().unwrap().remove("space");
+    }
+    let [b, c, a] = moved;
+    let mut pinned = c.clone();
+    pinned["pinned"] = json!(true);
+    assert_eq!(
+        list(&client, &daemon).await,
+        json!([pinned, home, d, b, a, art])
+    );
+    edit(&client, &daemon, &c, json!({"pin":{"kind":"unpin"}})).await;
+    assert_eq!(list(&client, &daemon).await, json!([home, d, b, c, a, art]));
     daemon.stop().await;
 }
 

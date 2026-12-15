@@ -83,6 +83,17 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     }
 
     let spaces = format!("{}/spaces", daemon.url);
+    let read_list = async |url: &str| {
+        reader
+            .get(url)
+            .bearer_auth(&second)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
     let mut expected_spaces = Vec::new();
     for name in ["   ", "  Work ", "Work"] {
         let response = writer
@@ -103,16 +114,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
             assert_eq!(stream.expect("bot_list_changed").await, json!(null));
         }
         expected_spaces.push(space);
-        let listed = reader
-            .get(&spaces)
-            .bearer_auth(&second)
-            .send()
-            .await
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap();
-        assert_eq!(listed, json!(expected_spaces));
+        assert_eq!(read_list(&spaces).await, json!(expected_spaces));
     }
     assert_ne!(expected_spaces[0]["id"], expected_spaces[1]["id"]);
     let work = format!("{spaces}/{}", expected_spaces[0]["id"].as_str().unwrap());
@@ -137,16 +139,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
         for stream in [&mut plain, &mut previews] {
             assert_eq!(stream.expect("bot_list_changed").await, json!(null));
         }
-        let listed = reader
-            .get(&spaces)
-            .bearer_auth(&second)
-            .send()
-            .await
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap();
-        assert_eq!(listed, json!(expected_spaces));
+        assert_eq!(read_list(&spaces).await, json!(expected_spaces));
     }
 
     let pinned = writer
@@ -167,17 +160,23 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     for stream in [&mut plain, &mut previews] {
         assert_eq!(stream.expect("bot_profile_changed").await, created["id"]);
     }
-    let list = reader
-        .get(&bots)
-        .bearer_auth(&second)
-        .send()
-        .await
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
-        .unwrap();
+    let list = read_list(&bots).await;
     assert_eq!(list[0], expected);
     assert_eq!(list[1]["name"], "Still open");
+
+    let deleted = writer
+        .delete(&work)
+        .bearer_auth(&first)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    for stream in [&mut plain, &mut previews] {
+        assert_eq!(stream.expect("bot_list_changed").await, json!(null));
+    }
+    assert_eq!(read_list(&spaces).await, json!([expected_spaces[1]]));
+    expected.as_object_mut().unwrap().remove("space");
+    assert_eq!(read_list(&bots).await[0], expected);
 
     let deleted = writer
         .delete(format!("{bots}/{}", bot_id(&existing)))

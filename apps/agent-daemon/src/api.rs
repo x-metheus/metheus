@@ -136,7 +136,11 @@ impl Api {
         use Shared::{Conversation, Settings};
         let mut routes = Routes::new(audience, &self.daemon);
         routes.both(Conversation, "/spaces", get(list_spaces).post(create_space));
-        routes.both(Conversation, "/spaces/{space}", patch(rename_space));
+        routes.both(
+            Conversation,
+            "/spaces/{space}",
+            patch(rename_space).delete(delete_space),
+        );
         routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
         routes.both(
             Conversation,
@@ -309,6 +313,18 @@ async fn rename_space(
         .await
         .map(Json)
         .map_err(store_error)
+}
+
+async fn delete_space(
+    State(daemon): State<Daemon>,
+    RequestPath(space): RequestPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .store
+        .delete_space(space)
+        .await
+        .map_err(store_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_bots(State(daemon): State<Daemon>) -> Result<Json<Vec<Bot>>, ApiError> {

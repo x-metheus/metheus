@@ -632,6 +632,29 @@ impl Store {
         .await
     }
 
+    pub async fn delete_space(&self, id: Uuid) -> Result<()> {
+        let store = self.clone();
+        self.run(move |db| {
+            let tx = db.connection.transaction()?;
+            check_space(&tx, Some(id))?;
+            // Positions start at one and include hidden Pinned Bots in both lists.
+            let end: i64 = tx.query_row(
+                "SELECT coalesce(max(position), 0) FROM bots WHERE space IS NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE bots SET space = NULL, position = position + ?2 WHERE space = ?1",
+                params![id.as_bytes(), end],
+            )?;
+            tx.execute("DELETE FROM spaces WHERE id = ?1", [id.as_bytes()])?;
+            tx.commit()?;
+            store.bot_list_changed();
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn create_bot(&self, name: String) -> Result<Bot> {
         self.create_bot_with_avatar(name, None, None).await
     }
