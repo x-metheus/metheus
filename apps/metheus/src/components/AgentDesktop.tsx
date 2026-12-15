@@ -386,7 +386,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
+  return <ConversationLayout sidebar={<AgentBotNav scope={scope} bots={bots.data ?? []} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>

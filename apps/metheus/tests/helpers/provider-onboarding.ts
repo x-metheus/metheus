@@ -185,7 +185,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
             return { connectionGeneration, status: 503,
               outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
           }
-          const changed = { ...bot, ...patch };
+          const { pin, ...profile } = patch;
+          const changed = { ...bot, ...profile };
+          if (pin?.kind === "pin") changed.pinned = true;
+          if (pin?.kind === "unpin") delete changed.pinned;
           bots[bots.indexOf(bot)] = changed;
           return reply(changed);
         }
@@ -463,6 +466,51 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(fresh.isConnected);
       break;
     }
+    case "bot-sidebar-pins": {
+      const drawer = await openDrawer();
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      await send("conversation_previews", [{
+        bot: notifiedBot.id, role: "assistant", position: "1", status: "approval", text: "Daily report",
+      }]);
+      const area = 'nav [aria-label="Pinned Bots"]';
+      const target = 'button[aria-label="Notification Bot"]';
+      const row = await element(`nav ${target}`);
+      const colors = avatarColors(row, 52);
+      assert.equal(root.querySelector(area), null);
+      await chooseBotAction(notifiedBot.name, "Pin");
+      const pinned = await element(`${area} ${target}`);
+      await until(() => document.activeElement === pinned, "focus on the new pin");
+      assert.equal(root.querySelectorAll(`nav ${target}`).length, 1);
+      assert.equal(pinned.textContent, notifiedBot.name);
+      assert.ok(pinned.querySelector('[data-bot-status="approval"]'));
+      assert.deepEqual(avatarColors(pinned, 60), colors);
+      const menu = await botMenu(notifiedBot.name, "ContextMenu");
+      const items = [...menu.querySelectorAll('[role="menuitem"]')];
+      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Mark as unread", "Delete"]);
+      assert.ok(items.every(item => item.querySelector("svg")));
+      await dismissBotMenu(menu);
+      await collapseSidebar();
+      const collapsed = await element(`${area} ${target}`);
+      assert.deepEqual(avatarColors(collapsed, 48), colors);
+      assert.ok(collapsed.querySelector('[data-bot-status="approval"]'));
+      assert.ok(root.querySelector('nav [data-sidebar="separator"]'));
+      await chooseBotAction(notifiedBot.name, "Unpin");
+      await until(() => !root.querySelector(area), "no pins left");
+      await until(() => document.activeElement === root.querySelector(`nav ${target}`), "focus on the restored row");
+      assert.equal(root.querySelector('nav [data-sidebar="separator"]'), null);
+      assert.deepEqual([...root.querySelectorAll("nav [data-bot-id]")].map(item => item.getAttribute("data-bot-id")), [otherBot.id, notifiedBot.id]);
+      assert.deepEqual(edits, [{ pin: { kind: "pin" } }, { pin: { kind: "unpin" } }]);
+      // Another desktop pinned both Bots in a different order.
+      bots.splice(0, 2, { ...notifiedBot, pinned: true }, { ...otherBot, pinned: true });
+      await send("bot_profile_changed", notifiedBot.id);
+      await until(() => root.querySelectorAll(`${area} button`).length === 2, "pins from the other desktop");
+      assert.deepEqual([...root.querySelectorAll("nav [data-bot-id]")].map(item => item.getAttribute("data-bot-id")), [notifiedBot.id, otherBot.id]);
+      assert.ok(drawer.isConnected);
+      assert.ok(root.querySelector('nav [aria-current="page"][aria-label="Other Bot"]'));
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
     case "bot-sidebar-menu": {
       const drawer = await openDrawer();
       const button = await element('nav button[aria-label="Notification Bot"]');
@@ -509,6 +557,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
     case "bot-sidebar-old-peer": {
       const drawer = await openDrawer();
+      const menu = await botMenu(notifiedBot.name);
+      const pin = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+      assert.equal(pin.textContent.trim(), "Pin");
+      assert.equal(pin.getAttribute("aria-disabled"), "true");
+      assert.ok(menu.textContent.includes("Update the Agent Daemon"));
+      await act(async () => pin.click());
+      assert.deepEqual(edits, []);
+      await dismissBotMenu(menu);
       await chooseBotAction(notifiedBot.name, "Rename Bot");
       const name = "nav input";
       const input = await element(name) as HTMLInputElement;
@@ -573,9 +629,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           if (state === "user") await preview("user", "9007199254740992");
           const menu = await botMenu(notifiedBot.name);
           const items = [...menu.querySelectorAll('[role="menuitem"]')];
-          assert.deepEqual(items.map(item => item.textContent.trim()), ["Mark as unread", "Rename Bot", "Delete"]);
+          assert.deepEqual(items.map(item => item.textContent.trim()), ["Pin", "Mark as unread", "Rename Bot", "Delete"]);
           assert.ok(items.every(item => item.querySelector("svg")));
-          assert.equal(items[0]!.getAttribute("aria-disabled"), "true");
+          assert.equal(items[1]!.getAttribute("aria-disabled"), "true");
           await dismissBotMenu(menu);
         }
         await preview("assistant", "9007199254740993");

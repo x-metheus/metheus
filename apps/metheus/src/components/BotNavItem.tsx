@@ -1,12 +1,12 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
-import { MailIcon, MailOpenIcon, ShieldEllipsisIcon } from "lucide-react";
+import { ArrowUpCircleIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
-import { setBotAction } from "../lib/appUiStore.ts";
+import { setAboutOpen, setBotAction } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -49,6 +49,17 @@ const indicators = {
   unread: null,
 };
 
+function BotStatusMark({ status, overlay }: { status: keyof typeof indicators; overlay: boolean }) {
+  const Icon = indicators[status];
+  return <span aria-hidden="true" data-bot-status={status} className={cn(
+    "flex size-4 shrink-0 items-center justify-center rounded-full",
+    overlay && "absolute right-0 bottom-0 bg-sidebar ring-2 ring-sidebar group-data-active/menu-button:bg-secondary group-data-active/menu-button:ring-secondary",
+    status === "failed" ? "text-destructive" : status === "working" ? "text-muted-foreground" : "text-attention",
+  )}>
+    {Icon ? <Icon /> : <span className="size-2 rounded-full bg-unread" />}
+  </span>;
+}
+
 function RenameRow({ bot, save, reload, close }: {
   bot: AgentBot; save: (patch: BotUpdate) => Promise<void>; reload: () => void; close: () => void;
 }) {
@@ -59,10 +70,13 @@ function RenameRow({ bot, save, reload, close }: {
   </SidebarMenuItem>;
 }
 
-export function BotNavItem({ bot, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
+export function BotNavItem({ bot, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
   bot: AgentBot;
+  placementSupported: boolean;
+  placing: boolean;
+  togglePin: () => void;
   selected: boolean;
   collapsed: boolean;
   frame: AvatarFrame | undefined;
@@ -84,12 +98,13 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, setUnread
     }
   }, [renaming]);
   const returnFocus = () => button.current ?? neighbor();
-  const fallback = useLastMessage(preview ? undefined : feed);
+  const pinned = placementSupported && bot.pinned;
+  const tile = pinned && !collapsed;
+  const fallback = useLastMessage(preview || pinned ? undefined : feed);
   const text = (preview?.text ?? fallback)?.replace(/\s+/gu, " ").trim();
   const summary = text || (preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment"));
   const status = credentialRequested ? "credential"
     : preview?.unread && (!preview.status || preview.status === "working") ? "unread" : preview?.status;
-  const Icon = status && indicators[status];
   const label = credentialRequested ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
   const description = status === "working" ? translate(locale, "conversation.activityStatus.working")
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
@@ -98,7 +113,10 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, setUnread
   if (renaming) return <RenameRow bot={bot} save={save} reload={reload} close={() => setRenaming(false)} />;
 
   return <SidebarMenuItem><ContextMenu>
-    <SidebarMenuButton ref={button} data-bot-id={bot.id} className="relative h-16 gap-2 pl-1.5 data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl"
+    <SidebarMenuButton ref={button} data-bot-id={bot.id} className={cn(
+      "relative data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl",
+      tile ? "h-full flex-col gap-1 p-0.5" : "h-16 gap-2 pl-1.5",
+    )}
       render={<ContextMenuTrigger render={<button type="button" />} />} isActive={selected} aria-current={selected ? "page" : undefined}
       aria-label={label} aria-description={description} title={status ? tooltip : undefined} tooltip={tooltip} onClick={onClick}
       onKeyDown={event => {
@@ -107,36 +125,44 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, setUnread
         const { left, bottom } = event.currentTarget.getBoundingClientRect();
         event.currentTarget.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: left, clientY: bottom }));
       }}>
-      <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : 52} interactive frame={frame} />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5 group-data-[collapsible=icon]:hidden">
-        <span className="truncate text-[15px] leading-5 font-medium">{bot.name}</span>
-        {summary && <span className="truncate text-[13px] leading-[18px] font-normal text-muted-foreground" dir="auto">{summary}</span>}
+      <span className="relative flex shrink-0">
+        <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : tile ? 60 : 52} interactive frame={frame} />
+        {status && (collapsed || tile) && <BotStatusMark status={status} overlay />}
       </span>
-      {status && <span aria-hidden="true" data-bot-status={status} className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-full",
-        collapsed && "absolute right-1 bottom-1 bg-sidebar ring-2 ring-sidebar group-data-active/menu-button:bg-secondary group-data-active/menu-button:ring-secondary",
-        status === "failed" ? "text-destructive" : status === "working" ? "text-muted-foreground" : "text-attention",
-      )}>
-        {Icon ? <Icon /> : <span className="size-2 rounded-full bg-unread" />}
-      </span>}
+      {tile ? <span className="w-full truncate text-center text-sm leading-5 font-medium">{bot.name}</span> : <>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 group-data-[collapsible=icon]:hidden">
+          <span className="truncate text-[15px] leading-5 font-medium">{bot.name}</span>
+          {summary && <span className="truncate text-[13px] leading-[18px] font-normal text-muted-foreground" dir="auto">{summary}</span>}
+        </span>
+        {status && !collapsed && <BotStatusMark status={status} overlay={false} />}
+      </>}
     </SidebarMenuButton>
     <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>
       <ContextMenuGroup>
+        <ContextMenuItem disabled={!placementSupported || placing} onClick={togglePin}>
+          {pinned ? <PinOffIcon /> : <PinIcon />}
+          {translate(locale, pinned ? "conversation.nav.unpin" : "conversation.nav.pin")}
+        </ContextMenuItem>
+        {!placementSupported && <ContextMenuItem onClick={() => setAboutOpen(true)}>
+          <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
+        </ContextMenuItem>}
         <ContextMenuItem disabled={preview?.role !== "assistant"} onClick={() => preview && setUnread(preview, !preview.unread)}>
           {preview?.unread ? <MailOpenIcon /> : <MailIcon />}
           {translate(locale, preview?.unread ? "conversation.nav.markRead" : "conversation.nav.markUnread")}
         </ContextMenuItem>
       </ContextMenuGroup>
-      <ContextMenuSeparator />
-      <ContextMenuGroup>
-        <ContextMenuItem onClick={() => {
-          if (collapsed) return setBotAction({ kind: "rename", bot, returnFocus });
-          editing.current = true;
-          setRenaming(true);
-        }}>
-          <PencilIcon />{translate(locale, "conversation.nav.rename")}
-        </ContextMenuItem>
-      </ContextMenuGroup>
+      {!pinned && <>
+        <ContextMenuSeparator />
+        <ContextMenuGroup>
+          <ContextMenuItem onClick={() => {
+            if (collapsed) return setBotAction({ kind: "rename", bot, returnFocus });
+            editing.current = true;
+            setRenaming(true);
+          }}>
+            <PencilIcon />{translate(locale, "conversation.nav.rename")}
+          </ContextMenuItem>
+        </ContextMenuGroup>
+      </>}
       <ContextMenuSeparator />
       <ContextMenuGroup>
         <ContextMenuItem variant="destructive" onClick={() => setBotAction({ kind: "delete", bot, returnFocus })}>

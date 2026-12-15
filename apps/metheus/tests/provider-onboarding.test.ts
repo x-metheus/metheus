@@ -54,6 +54,10 @@ test("bot_list_changed refreshes a pending first list even when the stale reads 
   await exerciseOnboarding("bot-sidebar-pending");
 });
 
+test("pin and unpin keep the open Conversation and show one avatar with status in both sidebar widths", async () => {
+  await exerciseOnboarding("bot-sidebar-pins");
+});
+
 test("right-click and keyboard menus preserve the open Conversation and drawer and return focus", async () => {
   await exerciseOnboarding("bot-sidebar-menu");
 });
