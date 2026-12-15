@@ -110,10 +110,7 @@ impl Store {
                     .into_iter()
                     .filter_map(|candidate| {
                         let snippet = match kind {
-                            SearchKind::Links => matching_link(&candidate.text, &pattern)?
-                                .chars()
-                                .take(240)
-                                .collect(),
+                            SearchKind::Links => matching_links(&candidate.text, &pattern)?,
                             SearchKind::Messages => {
                                 let found = pattern.find(&candidate.text)?;
                                 let start = candidate.text[..found.start()]
@@ -157,8 +154,8 @@ impl Store {
     }
 }
 
-/// One result per source message. Prefer the matching link over surrounding prose.
-fn matching_link(text: &str, pattern: &Regex) -> Option<String> {
+/// Keep all matching links together so pagination never splits a source message.
+fn matching_links(text: &str, pattern: &Regex) -> Option<String> {
     static WEB: LazyLock<Regex> =
         LazyLock::new(|| Regex::new("(?i)https?://").expect("web scheme"));
     if !WEB.is_match(text) {
@@ -178,6 +175,7 @@ fn matching_link(text: &str, pattern: &Regex) -> Option<String> {
                     && url.password().is_none()
             })
     };
+    let mut links = Vec::new();
     let mut events = Parser::new(text);
     while let Some(event) = events.next() {
         match event {
@@ -191,7 +189,7 @@ fn matching_link(text: &str, pattern: &Regex) -> Option<String> {
                     }
                 }
                 if matches(&dest_url, &label) {
-                    return Some(if label.is_empty() || label == dest_url.as_ref() {
+                    links.push(if label.is_empty() || label == dest_url.as_ref() {
                         dest_url.into_string()
                     } else {
                         format!("{label} · {dest_url}")
@@ -204,14 +202,14 @@ fn matching_link(text: &str, pattern: &Regex) -> Option<String> {
                         .as_str()
                         .trim_end_matches(['.', ',', '!', '?', ';', ')', ']']);
                     if matches(address, "") {
-                        return Some(address.to_owned());
+                        links.push(address.to_owned());
                     }
                 }
             }
             _ => {}
         }
     }
-    None
+    (!links.is_empty()).then(|| links.join("\n"))
 }
 
 #[cfg(test)]
@@ -222,7 +220,7 @@ mod tests {
     #[test]
     fn links_match_the_address_or_label_and_ignore_unrelated_prose() {
         let matching_link = |text: &str, query: &str| {
-            super::matching_link(text, &Regex::new(&format!("(?i){query}")).unwrap())
+            super::matching_links(text, &Regex::new(&format!("(?i){query}")).unwrap())
         };
         let text = "See https://one.example/notes, then [周报](https://two.example/report).";
         assert_eq!(
@@ -234,6 +232,10 @@ mod tests {
             Some("周报 · https://two.example/report")
         );
         assert_eq!(matching_link(text, "then"), None);
+        assert_eq!(
+            matching_link(text, "example").as_deref(),
+            Some("https://one.example/notes\n周报 · https://two.example/report")
+        );
         assert_eq!(
             matching_link("请看https://example.org/报告。", "报告").as_deref(),
             Some("https://example.org/报告")

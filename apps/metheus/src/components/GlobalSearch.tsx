@@ -92,7 +92,7 @@ function SearchResults({ scope, bots, onSelect, onConnector }: SearchProps) {
           <Icon data-icon="inline-start" />
           <span className="flex min-w-0 flex-col">
             <span className="truncate text-xs text-muted-foreground">{bot.name}</span>
-            <span className="line-clamp-3 wrap-anywhere whitespace-normal">{snippet}</span>
+            <span className={kind === "links" ? "wrap-anywhere whitespace-pre-line" : "line-clamp-3 wrap-anywhere whitespace-normal"}>{snippet}</span>
           </span>
         </Button>;
       })}
