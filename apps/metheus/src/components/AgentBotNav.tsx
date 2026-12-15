@@ -124,7 +124,7 @@ export function AgentBotNav({
       </DropdownMenuGroup>
     </DropdownMenuContent>
   </DropdownMenu>;
-  return <BotDrag bots={bots} space={currentSpace} place={placement.mutate}>
+  return <BotDrag lists={lists}>
     {editor?.dialog}
     {addingSpace && <NameDialog title={createSpaceLabel} submitLabel={createSpaceLabel} label={translate(locale, "conversation.nav.spaceName")} initialName=""
       save={async name => {

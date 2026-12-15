@@ -1,9 +1,9 @@
 import { AutoScroller, Cursor, PointerActivationConstraints, PreventSelection } from "@dnd-kit/dom";
-import { DragDropProvider, PointerSensor, useDragDropManager, useDragDropMonitor } from "@dnd-kit/react";
+import { DragDropProvider, PointerSensor, type DragDropManager } from "@dnd-kit/react";
 import { cn } from "cn";
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
+import type { BotLists } from "./useBotLists.ts";
 import { botDrop, type BotTarget } from "../lib/botDrop.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -12,8 +12,7 @@ const sensors = [PointerSensor.configure({
   activationConstraints: [new PointerActivationConstraints.Distance({ value: 6 })],
   preventActivation: event => event.ctrlKey || event.pointerType === "touch",
 })];
-// Keep the source in its list. The preview follows the pointer independently,
-// without the default clone, drop animation or keyboard instructions.
+// The source stays in its list while the preview follows the pointer.
 const plugins = [AutoScroller, Cursor, PreventSelection];
 const Dragging = createContext(false);
 const OverDot = createContext<string | undefined>(undefined);
@@ -31,17 +30,17 @@ export function PinTarget() {
 }
 
 type Point = { x: number; y: number };
-type Hit = { target: BotTarget; anchor?: HTMLElement; edge?: string; dot?: string; name?: string };
+type Hit = { target: BotTarget; anchor?: HTMLElement; edge?: string };
+type Drag = { id: string; point: Point; manager: DragDropManager };
 
-// Hit-test the pointer, not the preview. Rows, a wrapping grid and empty lists
-// share one insertion rule, even while their scroll offsets are changing.
+// Browser hit testing respects scroll clipping. The visible list determines insertion gaps, including grid wraps.
 function hitTest({ x, y }: Point, space: string | undefined): Hit | undefined {
   const area = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-bot-drop]");
   if (!area) return;
   const kind = area.dataset.botDrop;
   if (kind === "dot") {
     const dot = area.dataset.space ?? "";
-    return { target: dot ? { kind, space: dot } : { kind }, dot, name: area.getAttribute("aria-label") ?? "" };
+    return { target: dot ? { kind, space: dot } : { kind } };
   }
   const grid = kind === "grid";
   const target: BotTarget = kind === "rows" ? { kind: "space", ...(space && { space }) } : { kind: "pins" };
@@ -58,47 +57,47 @@ function hitTest({ x, y }: Point, space: string | undefined): Hit | undefined {
   return { target, anchor, edge };
 }
 
-function Preview({ bot, space, setDot }: {
-  bot: AgentBot | undefined; space: string | undefined; setDot: (id: string | undefined) => void;
-}) {
-  const manager = useDragDropManager()!;
-  const [point, setPoint] = useState<Point>(manager.dragOperation.position.current);
-  useDragDropMonitor({ onDragMove: ({ to }) => { if (to) setPoint(to); } });
-  useLayoutEffect(() => {
-    if (!bot) { manager.actions.stop({ canceled: true }); return; }
-    const refresh = () => setPoint({ ...manager.dragOperation.position.current });
-    document.addEventListener("scroll", refresh, true);
-    return () => document.removeEventListener("scroll", refresh, true);
-  }, [bot, manager]);
-  const hit = hitTest(point, space);
-  useLayoutEffect(() => setDot(hit?.dot), [hit?.dot, setDot]);
-  if (!bot) return null;
+function Preview({ name, point, hit }: { name: string; point: Point; hit: Hit | undefined }) {
   return <>
     {hit?.anchor && createPortal(<span className={cn("pointer-events-none absolute rounded-full bg-sidebar-primary", hit.edge)} />, hit.anchor)}
     {createPortal(<div aria-hidden="true"
       className="pointer-events-none fixed z-50 max-w-48 truncate rounded-lg bg-popover px-3 py-1.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10"
-      style={{ left: point.x + 12, top: Math.max(4, point.y - 36) }}>{hit?.name ?? bot.name}</div>, document.body)}
+      style={{ left: point.x + 12, top: Math.max(4, point.y - 36) }}>{name}</div>, document.body)}
   </>;
 }
 
-export function BotDrag({ bots, space, place, children }: {
-  bots: AgentBot[]; space: string | undefined; place: (move: { id: string; patch: BotUpdate }) => void; children: ReactNode;
-}) {
-  const [dragging, setDragging] = useState<string>();
-  const [dot, setDot] = useState<string>();
+export function BotDrag({ lists, children }: { lists: BotLists; children: ReactNode }) {
+  const { locale } = useDisplayLanguage();
+  const { visible: bots, currentSpace: space, spaces, placement } = lists;
+  const [drag, setDrag] = useState<Drag>();
+  const bot = drag && bots.find(bot => bot.id === drag.id);
+  const manager = drag?.manager;
+  const hit = drag && hitTest(drag.point, space);
+  const dot = hit?.target.kind === "dot" ? hit.target.space ?? "" : undefined;
+  const label = dot === "" ? translate(locale, "conversation.nav.home") : spaces.find(item => item.id === dot)?.name;
+  const move = (point: Point) => setDrag(current => current && { ...current, point });
+  useLayoutEffect(() => {
+    if (!manager) return;
+    if (!bot) { manager.actions.stop({ canceled: true }); return; }
+    const refresh = () => move(manager.dragOperation.position.current);
+    document.addEventListener("scroll", refresh, true);
+    return () => document.removeEventListener("scroll", refresh, true);
+  }, [bot, manager]);
   return <DragDropProvider sensors={sensors} plugins={plugins}
-    onDragStart={({ operation }) => { if (operation.source) setDragging(String(operation.source.id)); }}
+    onDragStart={({ operation }, manager) => {
+      if (operation.source) setDrag({ id: String(operation.source.id), point: operation.position.current, manager });
+    }}
+    onDragMove={({ to }) => { if (to) move(to); }}
     onDragEnd={({ operation, nativeEvent, canceled }) => {
-      setDragging(undefined);
-      setDot(undefined);
+      setDrag(undefined);
       if (canceled || !operation.source) return;
       const id = String(operation.source.id);
       const hit = hitTest(nativeEvent instanceof window.PointerEvent
         ? { x: nativeEvent.clientX, y: nativeEvent.clientY } : operation.position.current, space);
       const patch = hit && botDrop(bots, id, hit.target);
-      if (patch) place({ id, patch });
+      if (patch) placement.mutate({ id, patch });
     }}>
-    <Dragging.Provider value={!!dragging}><OverDot.Provider value={dot}>{children}</OverDot.Provider></Dragging.Provider>
-    {dragging && <Preview bot={bots.find(bot => bot.id === dragging)} space={space} setDot={setDot} />}
+    <Dragging.Provider value={!!drag}><OverDot.Provider value={dot}>{children}</OverDot.Provider></Dragging.Provider>
+    {drag && bot && <Preview name={label ?? bot.name} point={drag.point} hit={hit} />}
   </DragDropProvider>;
 }
