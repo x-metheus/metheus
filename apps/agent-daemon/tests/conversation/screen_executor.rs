@@ -46,6 +46,184 @@ async fn capabilities(daemon: &Daemon, bot: &str) -> Value {
         .unwrap()
 }
 
+async fn delete(daemon: &Daemon, bot: &str) -> reqwest::StatusCode {
+    http_client()
+        .delete(format!("{}/bots/{bot}", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn deletion_without_executor_removes_only_the_deleted_bots_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&http_client()).await;
+    let other = daemon.create(&http_client()).await;
+    let root = daemon_home(&db).join("chromium");
+    let unknown = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        delete(&daemon, &unknown).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    assert!(!root.exists());
+    for id in [bot_id(&bot), bot_id(&other), &unknown] {
+        fs::create_dir_all(root.join(id)).unwrap();
+        fs::write(root.join(id).join("Cookies"), b"private").unwrap();
+    }
+    assert_eq!(
+        delete(&daemon, bot_id(&bot)).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    assert!(!root.join(bot_id(&bot)).exists());
+    assert_eq!(
+        delete(&daemon, &unknown).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    daemon.stop().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    for id in [bot_id(&other), &unknown] {
+        assert_eq!(fs::read(root.join(id).join("Cookies")).unwrap(), b"private");
+    }
+    daemon.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deletion_retries_only_marked_profiles_and_never_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let first = daemon.create(&http_client()).await;
+    let second = daemon.create(&http_client()).await;
+    let root = daemon_home(&db).join("chromium");
+    let outside = dir.path().join("outside");
+    let private = outside.join(bot_id(&first));
+    fs::create_dir_all(&private).unwrap();
+    fs::write(private.join("Cookies"), b"keep").unwrap();
+    symlink(&outside, &root).unwrap();
+    assert_eq!(
+        delete(&daemon, bot_id(&first)).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    assert!(root.is_symlink());
+    fs::remove_file(&root).unwrap();
+    fs::create_dir(&root).unwrap();
+    let linked = root.join(bot_id(&second));
+    symlink(&private, &linked).unwrap();
+    assert_eq!(
+        delete(&daemon, bot_id(&second)).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    assert!(linked.is_symlink());
+    daemon.stop().await;
+
+    fs::remove_file(&linked).unwrap();
+    for id in [bot_id(&first), bot_id(&second)] {
+        let profile = root.join(id);
+        fs::create_dir(&profile).unwrap();
+        symlink(&private, profile.join("Default")).unwrap();
+    }
+    let unknown = root.join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&unknown).unwrap();
+    let daemon = Daemon::start(&db, &provider).await;
+    assert!(!root.join(bot_id(&first)).exists());
+    assert!(!linked.exists());
+    assert!(unknown.exists());
+    assert_eq!(fs::read(private.join("Cookies")).unwrap(), b"keep");
+    daemon.stop().await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn deletion_defers_a_still_locked_profile_after_executor_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let bot = daemon.create(&http_client()).await;
+    let profile = daemon_home(&db).join("chromium").join(bot_id(&bot));
+    fs::create_dir_all(&profile).unwrap();
+    let lock = profile.join("SingletonLock");
+    std::os::unix::fs::symlink(format!("host-{}", std::process::id()), &lock).unwrap();
+    assert_eq!(
+        delete(&daemon, bot_id(&bot)).await,
+        reqwest::StatusCode::NO_CONTENT
+    );
+    assert!(profile.is_dir());
+    daemon.stop().await;
+    fs::remove_file(lock).unwrap();
+    let daemon = Daemon::start(&db, &provider).await;
+    assert!(!profile.exists());
+    daemon.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deletion_waits_for_screen_teardown_before_unlinking_the_profile() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let binary = dir.path().join("mock.cmd");
+    let listener = scripted(&binary);
+    let provider = Provider::start().await;
+    let mut command = Daemon::command(&db, &provider);
+    command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
+    let daemon = Daemon::launch(command).await;
+    let bot = daemon.create(&http_client()).await;
+    let id = bot_id(&bot);
+    let profile = daemon_home(&db).join("chromium").join(id);
+    fs::create_dir_all(&profile).unwrap();
+    let mut deleting = std::pin::pin!(delete(&daemon, id));
+    let mut stream = tokio::select! {
+        result = &mut deleting => panic!("deletion returned {result} before closing the screen"),
+        accepted = listener.accept() => BufReader::new(accepted.unwrap().0),
+    };
+    let mut line = String::new();
+    stream.read_line(&mut line).await.unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["bot"], id);
+    assert_eq!(request["op"], "delete");
+    assert!(profile.is_dir());
+    stream
+        .write_all(b"{\"status\":\"deleted\"}\n")
+        .await
+        .unwrap();
+    assert_eq!(deleting.await, reqwest::StatusCode::NO_CONTENT);
+    assert!(!profile.exists());
+}
+
+#[tokio::test]
+async fn deletion_survives_a_crashed_or_silent_executor() {
+    for script in ["raise SystemExit(1)", "import sys\nsys.stdin.buffer.read()"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+        let binary = dir.path().join("mock.cmd");
+        mock(&binary, script);
+        let provider = Provider::start().await;
+        let mut command = Daemon::command(&db, &provider);
+        command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
+        let daemon = Daemon::launch(command).await;
+        let bot = daemon.create(&http_client()).await;
+        let profile = daemon_home(&db).join("chromium").join(bot_id(&bot));
+        fs::create_dir_all(&profile).unwrap();
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            delete(&daemon, bot_id(&bot)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+        assert!(!profile.exists());
+        daemon.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn probe_uses_an_inherited_channel_and_shutdown_waits_for_executor_cleanup() {
     let dir = tempfile::tempdir().unwrap();

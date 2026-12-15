@@ -329,6 +329,32 @@ fn a_full_queue_does_not_block_other_screens() {
 }
 
 #[test]
+fn deletion_drains_the_worker_before_acknowledging_and_invalidates_queued_opens() {
+    let mut executor = Executor::start();
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let (conn, _) = client(&executor, &[]);
+    conn.grab_server().unwrap().check().unwrap();
+    let capture = executor.send(bot, Operation::Screenshot { revision });
+    assert_eq!(executor.probe(bot, ScreenState::Active), revision);
+    let open = executor.send(bot, Operation::Open { revision });
+    let delete = executor.send(bot, Operation::Delete {});
+    // A probe crosses the same socket while the worker still owns the display.
+    assert_eq!(executor.probe(bot, ScreenState::Active), revision);
+    drop(conn);
+    assert!(matches!(
+        executor.receive(&capture),
+        State::Interrupted { .. }
+    ));
+    assert!(matches!(executor.receive(&delete), State::Deleted {}));
+    assert!(matches!(
+        executor.receive(&open),
+        State::TemporarilyUnavailable { .. }
+    ));
+    assert_ne!(executor.probe(bot, ScreenState::Idle), revision);
+}
+
+#[test]
 fn a_pending_stop_fences_later_requests_while_an_active_observation_drains() {
     let mut executor = Executor::start();
     let bot = Uuid::new_v4();

@@ -104,6 +104,21 @@ impl Screens {
             return writer
                 .write_all(&request.reply(State::TemporarilyUnavailable { screen: None })?);
         }
+        if matches!(request.operation, Operation::Delete {}) {
+            if let Some(work) = self.busy.get_mut(&bot) {
+                // The worker owns the desktop. Reclaim it before acknowledging
+                // deletion, ahead of every queued (revision-bound) operation.
+                work.cancel();
+                work.waiting.push_front(request);
+                return Ok(());
+            }
+            if let Some(mut session) = self.sessions.remove(&bot) {
+                session.release_all(writer)?;
+                // Dropping Display terminates and waits for its process group.
+                drop(session);
+            }
+            return writer.write_all(&request.reply(State::Deleted {})?);
+        }
         if let Some(work) = self.busy.get_mut(&bot) {
             return work.enqueue(request, writer);
         }
@@ -215,7 +230,9 @@ impl InFlight {
                     r.id != target
                         || matches!(
                             r.operation,
-                            Operation::Stop { .. } | Operation::Resume { .. }
+                            Operation::Stop { .. }
+                                | Operation::Resume { .. }
+                                | Operation::Delete {}
                         )
                 });
                 return Ok(());

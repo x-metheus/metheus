@@ -790,6 +790,9 @@ impl Store {
             // Existing databases require an explicit message delete before removing the Bot.
             tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
             let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
+            if deleted {
+                tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
+            }
             tx.commit()?;
             store.live.discard_bot(bot);
             if deleted {

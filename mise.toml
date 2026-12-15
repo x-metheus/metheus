@@ -164,8 +164,11 @@ docker run --rm --init --name "$name" --label metheus.ephemeral=true --shm-size=
     runuser -u runner -- cargo test --locked -p metheus-bot-screen-executor -- --test-threads=1
     export TEST_BOT_SCREEN_EXECUTOR="$CARGO_TARGET_DIR/debug/metheus-bot-screen-executor"
     test -x "$TEST_BOT_SCREEN_EXECUTOR"
-    runuser -u runner -- bash tools/verify-daemon/test-ignored.sh \
-      -p metheus-daemon-core --features test-util --test takeover
+    for test in disconnect_and_executor_restart_preserve_pause_without_restoring_a_grant \
+                deleting_a_controlled_screen_reaps_chromium_and_preserves_other_profiles_and_downloads; do
+      runuser -u runner -- bash tools/verify-daemon/test-ignored.sh \
+        -p metheus-daemon-core --features test-util --test takeover "$test"
+    done
   '
 '''
 

@@ -5,6 +5,8 @@ pub mod approval;
 pub mod browser;
 mod control;
 mod executor;
+mod profiles;
+pub use profiles::Profiles;
 #[cfg(unix)]
 mod rfb;
 mod viewer;

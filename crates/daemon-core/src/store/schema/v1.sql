@@ -15,6 +15,11 @@ CREATE TABLE bots (
     space BLOB REFERENCES spaces(id)
 );
 
+-- The deletion intent must survive the Bot and a crash before Chromium exits.
+CREATE TABLE pending_profile_deletions (
+    bot_id BLOB PRIMARY KEY NOT NULL CHECK (length(bot_id) = 16)
+);
+
 CREATE TABLE messages (
     id INTEGER PRIMARY KEY,
     bot_id BLOB NOT NULL REFERENCES bots(id),
