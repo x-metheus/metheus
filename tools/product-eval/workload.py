@@ -97,16 +97,21 @@ def memory_fixture():
         sys.path.pop(0)
 
 
+def small_text(fixtures):
+    workloads = [row for row in fixtures["workloads"] if row["name"] == "small-text"]
+    if (fixtures["version"] != 1 or len(workloads) != 1 or workloads[0]["model"] != "scripted-model"
+            or workloads[0].get("tool_steps") or workloads[0].get("switch_model")):
+        raise ValueError("expected the offline small-text fixture")
+    return workloads[0]
+
+
 def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
     """Dispatch one scripted Responses trial through the existing memory workload."""
     out = out.resolve()
     check_output(out)
     evaluate = memory_fixture()
     fixtures = json.loads(evaluate.FIXTURES.read_bytes())
-    workload, = [w for w in fixtures["workloads"] if w["name"] == "small-text"]
-    if (fixtures["version"] != 1 or workload["model"] != "scripted-model" or workload.get("tool_steps")
-            or workload.get("switch_model")):
-        raise ValueError("expected the offline small-text fixture")
+    workload = small_text(fixtures)
     if study is not None:
         row, = [r for r in study["planned"] if r["trial_id"] == trial_id]
         if row["case_id"] != "small-text" or row["unavailable"] or wire_limit is not None:
