@@ -266,6 +266,7 @@ export const zhHant = {
   "conversation.nav.sidebar": "側邊欄",
   "conversation.nav.sidebarDescription": "顯示行動版側邊欄。",
   "conversation.nav.toggleSidebar": "切換側邊欄",
+  "conversation.nav.moveTo": "移至",
   "conversation.nav.add": "新增",
   "conversation.nav.newSpace": "新增空間…",
   "conversation.nav.spaceName": "空間名稱",

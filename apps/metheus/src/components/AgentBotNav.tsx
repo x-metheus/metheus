@@ -56,7 +56,7 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
   spaces: Space[];
   currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
-  createSpace: (name: string) => Promise<void>;
+  createSpace: (name: string) => Promise<Space | undefined>;
   placementSupported: boolean;
   saveBot: (id: string, patch: BotUpdate) => Promise<void>;
   reload: () => void;
@@ -70,7 +70,10 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
 }) {
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
-  const [addingSpace, setAddingSpace] = useState(false);
+  const [addingSpace, setAddingSpace] = useState<{
+    returnFocus: () => HTMLElement | null;
+    onCreated: (id: string) => void;
+  }>();
   const addButton = useRef<HTMLButtonElement>(null);
   const collapsed = !isMobile && state === "collapsed";
   const pinCount = placementSupported ? bots.filter(bot => bot.pinned).length : 0;
@@ -78,18 +81,19 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
   const rows = bots.slice(pinCount);
   const placement = useMutation({
     networkMode: "always",
-    mutationFn: (bot: AgentBot) => saveBot(bot.id, { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } }),
+    mutationFn: ({ bot, patch }: { bot: AgentBot; index: number; patch: BotUpdate }) => saveBot(bot.id, patch),
   });
   const list = useRef<HTMLElement>(null);
   const { isSuccess, variables: previous, reset } = placement;
   useLayoutEffect(() => {
     // Moving between the two lists replaces the menu's original focus target.
     if (!isSuccess) return;
-    const current = bots.find(bot => bot.id === previous.id);
-    if (current && current.pinned === previous.pinned) return;
+    const { bot, index } = previous;
+    const current = bots.find(candidate => candidate.id === bot.id);
+    if (current && current.pinned === bot.pinned && current.space === bot.space) return;
     reset();
     if (document.activeElement === document.body) {
-      botButtons().find(button => button.dataset.botId === previous.id)?.focus();
+      (botButtons().find(button => button.dataset.botId === bot.id) ?? neighbor(bot.id, index))?.focus();
     }
   }, [bots, isSuccess, previous, reset]);
   function botButtons() {
@@ -110,8 +114,13 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
     navigate(() => select(id, request && `credential-request-${request.id}`));
   }
   function item(bot: AgentBot, index: number) {
+    const moveTo = (id: string | undefined) => placement.mutate({ bot, index, patch: {
+      space: id ? { kind: "space", id } : { kind: "home" },
+    } });
     return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
-      placementSupported={placementSupported} placing={placement.isPending} togglePin={() => placement.mutate(bot)}
+      spaces={spaces} moveTo={moveTo} newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: moveTo })}
+      placementSupported={placementSupported} placing={placement.isPending}
+      togglePin={() => placement.mutate({ bot, index, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}
       save={patch => saveBot(bot.id, patch)} reload={reload}
       frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
       credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
@@ -129,7 +138,7 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
     <DropdownMenuContent side={collapsed ? "right" : "bottom"} align="end">
       <DropdownMenuGroup>
         <DropdownMenuItem disabled={createDisabled} onClick={() => navigate(create)}><BotIcon />{newBot}</DropdownMenuItem>
-        <DropdownMenuItem disabled={!placementSupported} onClick={() => setAddingSpace(true)}><CirclePlusIcon />{newSpace}</DropdownMenuItem>
+        <DropdownMenuItem disabled={!placementSupported} onClick={() => setAddingSpace({ returnFocus: () => addButton.current, onCreated: switchSpace })}><CirclePlusIcon />{newSpace}</DropdownMenuItem>
         {!placementSupported && <DropdownMenuItem onClick={() => setAboutOpen(true)}>
           <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
         </DropdownMenuItem>}
@@ -138,7 +147,10 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
   </DropdownMenu>;
   return <>
     {addingSpace && <NameDialog title={newSpace} label={translate(locale, "conversation.nav.spaceName")} initialName=""
-      save={createSpace} close={() => setAddingSpace(false)} returnFocus={() => addButton.current} />}
+      save={async name => {
+        const space = await createSpace(name);
+        if (space) addingSpace.onCreated(space.id);
+      }} close={() => setAddingSpace(undefined)} returnFocus={addingSpace.returnFocus} />}
     <SidebarHeader className="@container group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-4 group-data-[collapsible=icon]:pb-2">
       <div className="flex min-w-0 items-center gap-1 p-1 @min-[12rem]:gap-2 @min-[12rem]:px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0">
         <div className="flex shrink-0 items-center justify-center group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl group-data-[collapsible=icon]:bg-muted">

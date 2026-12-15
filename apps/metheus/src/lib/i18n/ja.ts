@@ -266,6 +266,7 @@ export const ja = {
   "conversation.nav.sidebar": "サイドバー",
   "conversation.nav.sidebarDescription": "モバイル用のサイドバーを表示します。",
   "conversation.nav.toggleSidebar": "サイドバーの表示を切り替える",
+  "conversation.nav.moveTo": "移動先",
   "conversation.nav.add": "追加",
   "conversation.nav.newSpace": "新しいスペース…",
   "conversation.nav.spaceName": "スペース名",

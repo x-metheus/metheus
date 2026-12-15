@@ -400,7 +400,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     if (!isCurrentConnection(scope)) return;
     queryClient.setQueryData(queryKey, current => current?.some(item => item.id === space.id) ? current : [...(current ?? []), space]);
     void queryClient.invalidateQueries({ queryKey });
-    switchSpace(baseUrl, space.id);
+    return space;
   }
 
   async function saveBot(id: string, patch: BotUpdate) {

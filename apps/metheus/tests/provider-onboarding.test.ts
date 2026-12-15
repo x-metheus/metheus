@@ -58,6 +58,10 @@ test("bot_list_changed refreshes a pending first list even when the stale reads 
   await exerciseOnboarding("bot-sidebar-pending");
 });
 
+test("Move to creates and checks Spaces without switching the Conversation, current Space or pin", async () => {
+  await exerciseOnboarding("bot-sidebar-move");
+});
+
 test("pin and unpin keep the open Conversation and show one avatar with status in both sidebar widths", async () => {
   await exerciseOnboarding("bot-sidebar-pins");
 });

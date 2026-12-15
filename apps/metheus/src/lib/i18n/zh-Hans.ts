@@ -266,6 +266,7 @@ export const zhHans = {
   "conversation.nav.sidebar": "侧栏",
   "conversation.nav.sidebarDescription": "显示移动版侧栏。",
   "conversation.nav.toggleSidebar": "切换侧栏",
+  "conversation.nav.moveTo": "移至",
   "conversation.nav.add": "添加",
   "conversation.nav.newSpace": "新建空间…",
   "conversation.nav.spaceName": "空间名称",

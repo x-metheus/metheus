@@ -1,11 +1,12 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
-import { ArrowUpCircleIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
+import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
+import type { AgentBot, BotUpdate, Space } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setBotAction } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
@@ -70,10 +71,13 @@ function RenameRow({ bot, save, reload, close }: {
   </SidebarMenuItem>;
 }
 
-export function BotNavItem({ bot, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
+export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
   bot: AgentBot;
+  spaces: Space[];
+  moveTo: (id: string | undefined) => void;
+  newSpace: (returnFocus: () => HTMLElement | null) => void;
   placementSupported: boolean;
   placing: boolean;
   togglePin: () => void;
@@ -143,6 +147,21 @@ export function BotNavItem({ bot, placementSupported, placing, togglePin, select
           {pinned ? <PinOffIcon /> : <PinIcon />}
           {translate(locale, pinned ? "conversation.nav.unpin" : "conversation.nav.pin")}
         </ContextMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger disabled={!placementSupported || placing}>
+            <ForwardIcon />{translate(locale, "conversation.nav.moveTo")}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent>
+            <DropdownMenuRadioGroup value={bot.space ?? ""} onValueChange={id => moveTo(id || undefined)}>
+              <DropdownMenuRadioItem value="">{translate(locale, "conversation.nav.home")}</DropdownMenuRadioItem>
+              {spaces.map(space => <DropdownMenuRadioItem key={space.id} value={space.id}>{space.name}</DropdownMenuRadioItem>)}
+            </DropdownMenuRadioGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+              <ContextMenuItem onClick={() => newSpace(returnFocus)}><CirclePlusIcon />{translate(locale, "conversation.nav.newSpace")}</ContextMenuItem>
+            </ContextMenuGroup>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
         {!placementSupported && <ContextMenuItem onClick={() => setAboutOpen(true)}>
           <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
         </ContextMenuItem>}

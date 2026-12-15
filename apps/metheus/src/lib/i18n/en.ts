@@ -264,6 +264,7 @@ export const en = {
   "conversation.nav.sidebar": "Sidebar",
   "conversation.nav.sidebarDescription": "Displays the mobile sidebar.",
   "conversation.nav.toggleSidebar": "Toggle Sidebar",
+  "conversation.nav.moveTo": "Move to",
   "conversation.nav.add": "Add",
   "conversation.nav.newSpace": "New Space…",
   "conversation.nav.spaceName": "Space name",

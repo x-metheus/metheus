@@ -37,6 +37,7 @@ export type WireConversationSnapshot = Omit<ConversationSnapshot, "items" | "uns
 
 export type BotUpdate = Partial<Pick<AgentBot, "name" | "avatar" | "allowAutonomousTaskCreation">> & {
   pin?: { kind: "pin"; before?: string } | { kind: "unpin" };
+  space?: { kind: "home"; before?: string } | { kind: "space"; id: string; before?: string };
 };
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
 export type BotCardPart = Extract<ReplyCard, { kind: "bot_card" }>;
@@ -341,7 +342,7 @@ export const agentDaemon = {
     json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
   async updateBot(id: string, update: BotUpdate, scope: ConnectionScope) {
     requireAvatarSupport(scope, update.avatar);
-    if (update.pin && !supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    if ((update.pin || update.space) && !supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
     return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
   },
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },

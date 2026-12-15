@@ -196,8 +196,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
             return { connectionGeneration, status: 503,
               outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
           }
-          const { pin, ...profile } = patch;
+          const { pin, space, ...profile } = patch;
           const changed = { ...bot, ...profile };
+          if (space?.kind === "space") changed.space = space.id;
+          if (space?.kind === "home") delete changed.space;
           if (pin?.kind === "pin") changed.pinned = true;
           if (pin?.kind === "unpin") delete changed.pinned;
           bots[bots.indexOf(bot)] = changed;
@@ -512,6 +514,46 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(fresh.isConnected);
       break;
     }
+    case "bot-sidebar-move": {
+      async function moveMenu(checked: string) {
+        const menu = await botMenu(notifiedBot.name);
+        const move = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent.trim() === "Move to");
+        assert.ok(move);
+        await act(async () => move.click());
+        const active = await element('[role="menuitemradio"][aria-checked="true"]');
+        assert.equal(active.textContent.trim(), checked);
+        const sub = active.closest('[role="menu"]')!;
+        assert.deepEqual([...sub.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent.trim()), ["Home", ...spaces.map(space => space.name)]);
+        return sub;
+      }
+      const drawer = await openDrawer();
+      await chooseBotAction(notifiedBot.name, "Pin");
+      const pinned = await element('nav [aria-label="Pinned Bots"] button');
+      await chooseMenuItem(await moveMenu("Home"), "New Space…");
+      await fill('[role="dialog"] input', "Work");
+      await click("Save changes");
+      await element('button[aria-label="Home"][aria-pressed="true"]');
+      await until(() => bots[1]?.space === "space-0", "moved pin");
+      assert.ok(pinned.isConnected);
+      const menu = await moveMenu("Work");
+      await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!.click());
+      await until(() => !bots[1]?.space, "moved home");
+      assert.ok(pinned.isConnected);
+      await chooseBotAction(notifiedBot.name, "Unpin");
+      await until(() => !pinned.isConnected, "unpin");
+      const again = await moveMenu("Home");
+      await act(async () => again.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')[1]!.click());
+      await until(() => !root.querySelector('nav button[aria-label="Notification Bot"]'), "row removed from Home");
+      assert.ok(drawer.isConnected);
+      assert.ok(root.querySelector('button[aria-label="Home"][aria-pressed="true"]'));
+      await click("Work");
+      await element('nav button[aria-label="Notification Bot"]');
+      assert.deepEqual(edits, [{ pin: { kind: "pin" } }, { space: { kind: "space", id: "space-0" } },
+        { space: { kind: "home" } }, { pin: { kind: "unpin" } }, { space: { kind: "space", id: "space-0" } }]);
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
     case "bot-sidebar-pins": {
       const drawer = await openDrawer();
       const send = await workspaceEvents();
@@ -533,7 +575,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.deepEqual(avatarColors(pinned, 60), colors);
       const menu = await botMenu(notifiedBot.name, "ContextMenu");
       const items = [...menu.querySelectorAll('[role="menuitem"]')];
-      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Mark as unread", "Delete"]);
+      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Move to", "Mark as unread", "Delete"]);
       assert.ok(items.every(item => item.querySelector("svg")));
       await dismissBotMenu(menu);
       await collapseSidebar();
@@ -607,6 +649,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const pin = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
       assert.equal(pin.textContent.trim(), "Pin");
       assert.equal(pin.getAttribute("aria-disabled"), "true");
+      const move = menu.querySelectorAll('[role="menuitem"]')[1]!;
+      assert.equal(move.textContent.trim(), "Move to");
+      assert.equal(move.getAttribute("aria-disabled"), "true");
       assert.ok(menu.textContent.includes("Update the Agent Daemon"));
       await act(async () => pin.click());
       assert.deepEqual(edits, []);
@@ -637,6 +682,17 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.deepEqual(edits, [{ name: "Reports" }, { name: "Revised" }]);
       assert.equal(streams.has("/bots/notified/events"), false);
       assert.ok(document.querySelector('nav [aria-current="page"][aria-label="Other Bot"]'));
+      const add = await addMenu();
+      const space = add.querySelectorAll('[role="menuitem"]')[1]!;
+      assert.equal(space.textContent.trim(), "New Space…");
+      assert.equal(space.getAttribute("aria-disabled"), "true");
+      assert.ok(add.textContent.includes("Update the Agent Daemon"));
+      await chooseMenuItem(add, "New Bot");
+      await fill("#bot-name", "First Bot");
+      await click("Create Bot");
+      await checkCreatedBot();
+      assert.ok(!Object.hasOwn(creations[0]!, "space"));
+      assert.equal(spaceRequests, 0);
       break;
     }
     case "bot-sidebar-dialog": {
