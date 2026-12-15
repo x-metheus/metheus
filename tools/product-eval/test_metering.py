@@ -165,6 +165,16 @@ class Metering(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "Linux fixture process")
     def test_early_daemon_exit_revokes_dispatch_and_is_reaped(self):
+        self.assert_startup_exit()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux fixture process")
+    def test_readiness_eof_can_precede_a_pollable_daemon_exit(self):
+        # Simulate EOF arriving before a nonblocking poll can observe the exit.
+        # Keep the actual child, blocking wait, cleanup and ledger in the path.
+        with patch.object(subprocess.Popen, "poll", lambda child: child.returncode):
+            self.assert_startup_exit()
+
+    def assert_startup_exit(self):
         meter = self.start()
         with self.assertRaisesRegex(RuntimeError, "loopback"):
             with offline.session(Path("/bin/false"), self.record, self.respond, endpoint=meter):

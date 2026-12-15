@@ -3,7 +3,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -418,6 +418,11 @@ def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspa
         reader = threading.Thread(target=lambda: ready.append(process.stdout.readline()), daemon=True)
         reader.start()
         reader.join(30)
+        if ready == [""]:
+            # A pipe can reach EOF before poll() sees its writer exit. Let the
+            # process owner distinguish that exit from teardown on startup failure.
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
         if not ready or not re.fullmatch(r"LISTENING http://127\.0\.0\.1:\d+", ready[0].strip()):
             raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
         key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
