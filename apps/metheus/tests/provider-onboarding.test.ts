@@ -58,6 +58,19 @@ test("bot_list_changed refreshes a pending first list even when the stale reads 
   await exerciseOnboarding("bot-sidebar-pending");
 });
 
+test("deleting the open Bot falls back to pins, the current Space, the full list, then the first Bot prompt", async () => {
+  await exerciseOnboarding("bot-sidebar-space-delete");
+});
+
+test("workspace refreshes reveal Bots when their Spaces arrive last and when Bots arrive last", async () => {
+  await exerciseOnboarding("bot-sidebar-space-sync");
+});
+
+test("the collapsed menu creates in the active Space and restores that Space after restart", async () => {
+  const storage = await exerciseOnboarding("bot-sidebar-spaces");
+  await exerciseOnboarding("bot-sidebar-spaces-restart", storage);
+});
+
 test("Move to creates and checks Spaces without switching the Conversation, current Space or pin", async () => {
   await exerciseOnboarding("bot-sidebar-move");
 });

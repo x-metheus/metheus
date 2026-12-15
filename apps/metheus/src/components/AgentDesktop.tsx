@@ -318,13 +318,15 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       {
         notify: notification => showNotification(notification),
         previews: receivePreviews,
-        refreshBots: () => {
+        refreshBots: event => {
           if (!isCurrentConnection(scope)) return;
-          for (const queryKey of [daemonQueries.bots(scope).queryKey, daemonQueries.spaces(scope).queryKey]) {
+          function refresh(queryKey: readonly string[]) {
             // Invalidation alone reuses a pending first load, which may predate caught_up.
             if (!queryClient.getQueryData(queryKey)) void queryClient.cancelQueries({ queryKey });
             void queryClient.invalidateQueries({ queryKey });
           }
+          refresh(daemonQueries.bots(scope).queryKey);
+          if (event !== "bot_profile_changed") refresh(daemonQueries.spaces(scope).queryKey);
         },
         onProblem: setSyncProblem,
         credentials: {

@@ -232,6 +232,10 @@ export function supportsBotPlacement(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 17);
 }
 
+function requireBotPlacement(scope: ConnectionScope) {
+  if (!supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+}
+
 export function supportsBotCapabilities(scope: ConnectionScope) {
   return daemonSupportsProtocol(scope, 11);
 }
@@ -324,9 +328,12 @@ export const agentDaemon = {
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
-  spaces: (signal: AbortSignal, scope: ConnectionScope) => json<Space[]>("/spaces", { signal }, scope),
+  async spaces(signal: AbortSignal, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    return json<Space[]>("/spaces", { signal }, scope);
+  },
   async createSpace(name: string, scope: ConnectionScope) {
-    if (!supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    requireBotPlacement(scope);
     return json<Space>("/spaces", { method: "POST", body: JSON.stringify({ name }) }, scope);
   },
   async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) {
@@ -342,7 +349,7 @@ export const agentDaemon = {
     json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
   async updateBot(id: string, update: BotUpdate, scope: ConnectionScope) {
     requireAvatarSupport(scope, update.avatar);
-    if ((update.pin || update.space) && !supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    if (update.pin || update.space) requireBotPlacement(scope);
     return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
   },
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },

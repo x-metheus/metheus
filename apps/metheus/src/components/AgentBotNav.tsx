@@ -33,6 +33,15 @@ export function visibleBots(bots: AgentBot[], currentSpace: string | undefined, 
   return [...bots.filter(bot => bot.pinned), ...bots.filter(bot => !bot.pinned && bot.space === currentSpace)];
 }
 
+export function useOpenBot(select: (id: string, messageId?: string) => void, requests: ReadonlyMap<string, CredentialRequest>) {
+  const { setOpenMobile } = useSidebar();
+  return function openBot(id: string) {
+    const request = requests.get(id);
+    setOpenMobile(false);
+    select(id, request && `credential-request-${request.id}`);
+  };
+}
+
 function PinnedBots({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   const { locale } = useDisplayLanguage();
   // Two 22-unit rows, one gap and two padding edges fit the 47-unit cap.
@@ -52,7 +61,10 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
   </SidebarMenu>;
 }
 
-export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, placementSupported, bots, saveBot, reload, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds }: {
+export function AgentBotNav({
+  spaces, currentSpace, switchSpace, createSpace, placementSupported, bots, saveBot, reload, selected, select, avatarFrame,
+  create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
+}: {
   spaces: Space[];
   currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
@@ -76,7 +88,9 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
   }>();
   const addButton = useRef<HTMLButtonElement>(null);
   const collapsed = !isMobile && state === "collapsed";
-  const pinCount = placementSupported ? bots.filter(bot => bot.pinned).length : 0;
+  const openBot = useOpenBot(select, credentialRequests);
+  const firstRow = placementSupported ? bots.findIndex(bot => !bot.pinned) : 0;
+  const pinCount = firstRow === -1 ? bots.length : firstRow;
   const pins = bots.slice(0, pinCount);
   const rows = bots.slice(pinCount);
   const placement = useMutation({
@@ -109,10 +123,6 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
     setOpenMobile(false);
     action();
   }
-  function openBot(id: string) {
-    const request = credentialRequests.get(id);
-    navigate(() => select(id, request && `credential-request-${request.id}`));
-  }
   function item(bot: AgentBot, index: number) {
     const moveTo = (id: string | undefined) => placement.mutate({ bot, index, patch: {
       space: id ? { kind: "space", id } : { kind: "home" },
@@ -138,7 +148,10 @@ export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, pl
     <DropdownMenuContent side={collapsed ? "right" : "bottom"} align="end">
       <DropdownMenuGroup>
         <DropdownMenuItem disabled={createDisabled} onClick={() => navigate(create)}><BotIcon />{newBot}</DropdownMenuItem>
-        <DropdownMenuItem disabled={!placementSupported} onClick={() => setAddingSpace({ returnFocus: () => addButton.current, onCreated: switchSpace })}><CirclePlusIcon />{newSpace}</DropdownMenuItem>
+        <DropdownMenuItem disabled={!placementSupported}
+          onClick={() => setAddingSpace({ returnFocus: () => addButton.current, onCreated: switchSpace })}>
+          <CirclePlusIcon />{newSpace}
+        </DropdownMenuItem>
         {!placementSupported && <DropdownMenuItem onClick={() => setAboutOpen(true)}>
           <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
         </DropdownMenuItem>}

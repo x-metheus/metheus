@@ -15,7 +15,7 @@ export async function syncConversations(
   signal: AbortSignal,
   { notify, refreshBots, previews, credentials, onProblem, reconnectDelayMs = 1000 }: {
     previews?: (changes: ConversationPreview[]) => void;
-    refreshBots?: () => void;
+    refreshBots?: (event: "caught_up" | "bot_list_changed" | "bot_profile_changed") => void;
     notify?: (notification: DeviceNotification) => void;
     onProblem?: (problem: DisplayProblem | undefined) => void;
     credentials?: {
@@ -43,7 +43,7 @@ export async function syncConversations(
           caughtUp = true;
           onProblem?.(undefined);
           lastNotification = 0n;
-          refreshBots?.();
+          refreshBots?.(frame.event);
           if (credentials) void credentials.loadPending(catchUpSignal).then(snapshot => {
             if (catchUpSignal.aborted) return;
             // Live events can arrive after the snapshot was read and before it was delivered.
@@ -58,7 +58,7 @@ export async function syncConversations(
         } else if (frame.event === "conversation_previews") {
           if (caughtUp) previews?.(frame.data);
         } else if (frame.event === "bot_profile_changed" || frame.event === "bot_list_changed") {
-          if (caughtUp) refreshBots?.();
+          if (caughtUp) refreshBots?.(frame.event);
         } else if (frame.event === "device_notification") {
           if (!caughtUp) return;
           const { sequence } = frame.data;

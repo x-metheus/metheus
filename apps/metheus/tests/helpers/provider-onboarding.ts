@@ -61,18 +61,23 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   if (scenario === "bot-sidebar-no-provider") settings = emptySettings;
   const spaces: { id: string; name: string }[] = [];
   let spaceRequests = 0;
+  let holdSpaces: Promise<void> | undefined;
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
   const saved: unknown[] = [];
   const writeResponse = Promise.withResolvers<void>();
-  const creations: Pick<AgentBot, "name" | "avatar">[] = [];
+  const creations: Pick<AgentBot, "name" | "avatar" | "space">[] = [];
   const discoveries: unknown[] = [];
   const edits: BotUpdate[] = [];
   const drawerScenario = ["bot-avatar-edit", "bot-avatar-drawer", "bot-settings", "bot-delete-notification"].includes(scenario);
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
     : scenario === "skip" || avatars || drawerScenario || sidebar ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
+  if (scenario === "bot-sidebar-spaces-restart") {
+    spaces.push({ id: "space-0", name: "Work" });
+    bots.push({ ...otherBot, id: "created", name: "First Bot", space: "space-0" });
+  }
   const request = {
     id: "capture", bot: notifiedBot.id, status: "pending", kind: "custom", persistence: "vault",
     label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
@@ -153,7 +158,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           outcome: { kind: "problem", problem: { code: "provider_unconfigured", message: "Provider removed" } } };
         if (path === "/spaces") {
           spaceRequests++;
-          if (method === "GET") return reply([...spaces]);
+          if (method === "GET") {
+            const list = [...spaces];
+            if (holdSpaces) await holdSpaces;
+            return reply(list);
+          }
           assert.equal(method, "POST");
           const space = { id: `space-${spaces.length}`, name: JSON.parse(body!).name };
           spaces.push(space);
@@ -512,6 +521,96 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const fresh = await element('nav button[aria-label="New Bot from another desktop"]');
       await act(async () => initialList.resolve());
       assert.ok(fresh.isConnected);
+      break;
+    }
+    case "bot-sidebar-space-delete": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      bots.unshift({ ...otherBot, name: "Pinned", id: "pin", pinned: true });
+      bots.push({ ...otherBot, name: "Writer", id: "writer", space: "work" });
+      await send("caught_up", null);
+      await click("Work");
+      await element('nav button[aria-label="Writer"]');
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      const drawer = await openDrawer();
+      await click("Settings", drawer as typeof document.body);
+      await click("Delete Bot");
+      await click("Delete Bot permanently");
+      for (const name of ["Pinned", "Writer"]) {
+        await element(`nav [aria-current="page"][aria-label="${name}"]`);
+        await chooseBotAction(name, "Delete");
+        await click("Delete Bot permanently");
+      }
+      await element('h1[title="Notification Bot"]');
+      assert.ok(!root.querySelector('nav [data-bot-id]'));
+      await click("Home");
+      await chooseBotAction(notifiedBot.name, "Delete");
+      await click("Delete Bot permanently");
+      await element('main [data-slot="empty-title"]');
+      assert.equal(bots.length, 0);
+      break;
+    }
+    case "bot-sidebar-space-sync": {
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      const row = await element('nav button[aria-label="Notification Bot"]');
+      const pending = Promise.withResolvers<void>();
+      holdSpaces = pending.promise;
+      spaces.push({ id: "work", name: "Work" });
+      bots[1] = { ...notifiedBot, space: "work" };
+      await send("bot_list_changed", null);
+      await until(() => !row.isConnected, "Bot leaves Home before the Space list arrives");
+      const reads = spaceRequests;
+      bots[0] = { ...otherBot, name: "Edited" };
+      await send("bot_profile_changed", otherBot.id);
+      await element('nav button[aria-label="Edited"]');
+      assert.equal(spaceRequests, reads, "a profile edit must not restart a pending Space list");
+      holdSpaces = undefined;
+      await act(async () => pending.resolve());
+      await click("Work");
+      await element('nav button[aria-label="Notification Bot"]');
+      holdList = initialList.promise;
+      spaces.push({ id: "art", name: "Art" });
+      bots[1] = { ...notifiedBot, space: "art" };
+      await send("bot_list_changed", null);
+      await click("Art");
+      assert.ok(!root.querySelector('nav button[aria-label="Notification Bot"]'));
+      await act(async () => initialList.resolve());
+      await element('nav button[aria-label="Notification Bot"]');
+      break;
+    }
+    case "bot-sidebar-spaces": {
+      await element('h1[title="Other Bot"]');
+      await collapseSidebar();
+      await chooseMenuItem(await addMenu(), "New Space…");
+      await fill('[role="dialog"] input', "Work");
+      await click("Save changes");
+      await element('[data-sidebar="footer"] [aria-label="Work"][aria-pressed="true"]');
+      assert.ok(root.querySelector('[data-sidebar="footer"] button[aria-label="Settings"]'));
+      assert.ok(!root.querySelector("nav [data-bot-id]"));
+      await chooseMenuItem(await addMenu(), "New Bot");
+      await fill("#bot-name", "First Bot");
+      await click("Create Bot");
+      await element('nav button[aria-current="page"][aria-label="First Bot"]');
+      assert.equal(creations[0]?.space, "space-0");
+      await click("Home");
+      await element('nav button[aria-label="Other Bot"]');
+      assert.ok(root.querySelector('h1[title="First Bot"]'));
+      await click("Work");
+      return savedStorage();
+    }
+    case "bot-sidebar-spaces-restart": {
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      await element('nav [aria-current="page"][aria-label="First Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      spaces.splice(0, 1, { id: "other-space", name: "Archive" });
+      delete bots[2]!.space;
+      await send("bot_list_changed", null);
+      await element('[aria-label="Home"][aria-pressed="true"]');
+      await element('nav [aria-current="page"][aria-label="First Bot"]');
+      assert.ok(root.querySelector('button[aria-label="Archive"]'));
       break;
     }
     case "bot-sidebar-move": {
