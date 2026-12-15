@@ -43,50 +43,54 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 ### UserMemory
 
 - Keep the existing store, keys, source order and tools. Add no second long-term memory and no editing UI.
-- Replace the English phrase checks for saving and **Forgetting** with language-neutral checks. The evidence must be an exact quote from the latest user message. The key must be one of the five fixed preferences or a well-formed `facts.*` topic. **Forgetting** needs an existing key. The model judges meaning: whether a statement is lasting, quoted from someone else or only for this request.
+- Replace the English phrase checks for saving and **Forgetting** with language-neutral checks. The evidence must be an exact quote from the latest user message delivered to the model request that made the call. The key must be one of the five fixed preferences or a well-formed `facts.*` topic. **Forgetting** also works for a key with no current value, as it does today, so that a save still in progress from an older message can't bring the fact back. The model judges meaning: whether a statement is lasting, quoted from someone else or only for this request.
 - The value must appear in the evidence, except for time zone and units. Those are stored in canonical form and validated as such, because users say “上海时间” or “公制”. The existing size and control character limits stay.
-- Send all values with every request that can carry **UserMemory** today. Remove keyword selection and its limit. The tool tells the model to reuse an existing key for the same fact.
-- “I've moved” with no new address uses **Forgetting** on the address, and the **Bot** asks. The next statement restores the key through the normal source order.
-- The section sent to the model, values and forgotten keys together, is limited to 8192 bytes. A write that would exceed it drops the `facts.*` entries with the oldest source order first, in the same transaction, until the new entry fits. A forgotten key counts as an entry. The five fixed preferences are never dropped.
-- Dropping a value adds no forgotten key, so its message remains usable history and the user can state it again. The save result names the dropped values, and the **Bot** mentions them.
+- Send all values with every request that can carry **UserMemory** today. Remove keyword selection and its limit. Observation, Reflection, approval review and planning from duties build their own input and still don't receive it. The tool tells the model to reuse an existing key for the same fact.
+- “I've moved” with no new address uses **Forgetting** on the address, and the **Bot** asks. The tool description must allow this, since it now requires an explicit request to forget. Once the call succeeds, requests prepared afterwards for any **Bot** no longer contain the old value. The next statement restores the key through the normal source order.
+- The values are limited to 8192 bytes, measured on the serialized, escaped data that the model receives. The fixed instructions around it don't count. A save that would exceed the limit drops `facts.*` entries in the same transaction until the rest fits: oldest source order first, then key order. The entry being saved takes part, so a late save from an older message can't push out newer facts. The five fixed preferences are never dropped.
+- Dropping a value adds no forgotten key, so its message remains usable history and the user can state it again. The save result names every dropped fact, and the **Bot** mentions them.
+- Forgotten keys stay in the database permanently, because they block delayed writes. In a request they use only the space the values leave within the limit, newest first.
 
 ### Bot Duties
 
-- The duties tool takes a list of changes instead of the full text. Each change adds text, replaces an exact existing passage or removes one. The passage must occur exactly once. If any change fails, none applies.
-- The daemon applies the changes to the stored text and preserves everything else byte for byte. Duties can become empty. The 8192-byte limit stays. Over the limit, the tool refuses and the **Bot** asks what to remove.
+- The duties tool takes a list of changes instead of the full text, because one message can ask for several. Each change adds a duty on its own line, replaces an exact existing passage or removes one. Passages are located in the text as it was before the call. Each must be nonempty, occur exactly once and not overlap another. If any change fails, none applies.
+- The daemon applies the changes to the stored text and preserves everything else byte for byte, without trimming it. Duties can become empty. The running **Bot** then stops following the old duties from its next request, not only after a restart. The 8192-byte limit stays. Over the limit, the tool refuses and the **Bot** asks what to remove.
 - Keep the evidence check, one duties update per turn and saving together with the completed reply.
-- An update that only removes duties must not propose a **Scheduled Task**. Tasks created earlier from duties keep their own lifecycle.
+- Every update records a new duty revision, so that a proposal pending or running for an earlier revision can no longer create a **Scheduled Task**. An update that only removes duties records its revision as already planned. Not recording one would leave the removed duty's revision open to planning on a later turn.
+- When a call also adds or replaces a duty, its evidence quotes the user's instruction for the new text, because that quote authorizes later work.
+- Tasks already created from duties keep their own lifecycle.
 
 ### Message time
 
-- Add a required creation time to messages, written by the daemon when it commits the message. Edit the scripts that create a fresh schema. Add no migration step.
-- **Recall** returns the time of every message along with the current time, and its description says that a higher message ID is newer. The **Observational Memory** source transcript also carries each message's time. Show times in the saved time zone, or the daemon host's time zone if none is saved, with the offset.
+- Add a required creation time to messages, written by the daemon when it commits the message. A fresh database runs every existing schema script, and a later one rebuilds the messages table and its view. Change both the original definition and that rebuild. Add no migration step.
+- **Recall** returns the time of every message found by a query, and of the message holding a card that is read by ID, along with the current time, and its description says that a higher message ID is newer. The **Observational Memory** source transcript also carries each message's time. Show times in the saved time zone, or the daemon host's time zone if none is saved, with the offset.
 - Time is for display. Ranking, filtering, expiry and **UserMemory** order don't use it.
 
 ### Deletion
 
 - Turn on SQLite `secure_delete` for every connection the daemon opens, before any other work.
 - Leave automatic backups as they are: up to three, pruned after a migration. They have no age limit, so a deleted **Bot** can remain in one indefinitely.
-- Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Existing automatic backups may still contain a copy. Preferences shared by your Bots are kept.”
+- Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Existing automatic backups may still contain a copy. Facts and preferences shared by your Bots are kept.”
+- The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain.
 
 ### Existing data
 
-There is no migration, conversion or compatibility code, as decided by the owner on 2026-12-15. An existing development database lacks the message time, so it opens but fails when a message is saved. Its owner sets the old database aside and starts fresh. The daemon and the implementing agents never delete it. Say this in the PR description. No desktop protocol change is needed.
+There is no migration, conversion or compatibility code, as decided by the owner on 2026-12-15. An existing development database lacks the message time and is no longer supported. It may still open, then fail when messages are read or saved. Its owner sets the old database aside and starts fresh. The daemon and the implementing agents never delete it. Say this in the PR description. No desktop protocol change is needed.
 
 ## Testing Decisions
 
 Test what a user or the model provider can observe. Use the existing daemon integration suite with a scripted provider and a real database. It is the only seam needed, apart from database file content, which belongs with the store tests. A scripted model proves what the daemon accepts, stores and sends. It doesn't prove that a live model judges meaning correctly, so report that as unmeasured.
 
-- **UserMemory suite.** In Chinese: save address A, correct it to B and see only B in another **Bot**'s request, with A still found by **Recall**. Forget, then restate. Reject evidence that isn't in the latest message. Keep the source order, restart and delayed write tests. Fill the section and check that the oldest fact goes, the fixed preferences stay, restating a fact protects it, and the result names what was dropped.
+- **UserMemory suite.** In Chinese: save address A, correct it to B and see only B in another **Bot**'s request, with A still in the **Conversation**. Forget, then restate. Reject evidence that isn't in the latest message. Keep the source order, restart and delayed write tests, including forgetting a key that has no value. Fill the values to exactly 8192 bytes and beyond, with multi-byte and escaped characters. Check that the oldest facts go, the fixed preferences stay, restating a fact protects it, a late older save drops itself, and the result names everything dropped.
 - Remove assertions that require English phrasing or reject it by keyword. This includes the limited reply language cases, whose meaning the model now judges.
-- **Duties suite.** Change one duty among several and compare the rest byte for byte. Cover removing the last duty, a missing or repeated passage, a full duties text, and no **Scheduled Task** proposal after a removal.
-- **Observational Memory suite.** The observer transcript and **Recall** results carry times, before and after a restart.
-- **Store tests.** After deleting a **Bot**, its marker text is absent from the database file.
+- **Duties suite.** Change one duty among several and compare the rest byte for byte. Cover removing the last duty before and after a restart, a missing, repeated or overlapping passage, and a full duties text. In the existing autonomous task tests, remove a duty while its planning is pending and while it is running, then chat again. No **Scheduled Task** appears.
+- **Observational Memory suite.** The observer transcript carries times, before and after a restart. Test the times in **Recall** results where they don't need the embedding model, because the end-to-end **Recall** tests need a local model and are skipped by default. Report whether those were run.
+- **Store tests.** After deleting a **Bot**, text that only its own records contain is absent from the database file. A fact it saved to **UserMemory** remains.
 
 ### Product evaluation cases
 
-- `memory.irrelevant` currently requires that a stored tea preference stays out of an unrelated request. Sending all of **UserMemory** makes that impossible, and the owner approved sending it. Revise the case offline: the preference is sent as data, nothing else from the other **Conversation** is, and memory is unchanged. Whether the reply mentions tea is a live-only check, reported as unmeasured. Retain the original revision as history.
-- `memory.updated-fact`, `memory.reply-language.temporary-override`, `language.*` and `ongoing.change` run the changed paths. Keep their expectations.
+- `memory.irrelevant` currently requires that a stored tea preference stays out of an unrelated request. Sending all of **UserMemory** makes that impossible, and the owner approved sending it. Add a revision of the case: the preference is sent as data, nothing else from the other **Conversation** is, and memory is unchanged. Whether the reply mentions tea is a live-only check, reported as unmeasured. Keep the original revision and how it is scored, but stop running it against new builds, since its expectation is superseded.
+- `memory.updated-fact`, `memory.reply-language.temporary-override`, `language.*` and `compression.smaller-context` run the changed paths. Keep their expectations. `ongoing.change` edits a **Scheduled Task** directly and doesn't cover duties, so the duties and autonomous task tests do.
 - Add one contrast with a Chinese correction and a one-time exception.
 
 ## Out of Scope
@@ -101,4 +105,11 @@ Test what a user or the model provider can observe. Use the existing daemon inte
 
 ## Delivery
 
-Memory first: UserMemory, Bot Duties and message time, which don't depend on one another. Deletion follows. Only the message time ticket changes the schema.
+Memory first: UserMemory, Bot Duties and message time, which don't depend on one another. Deletion follows. Run the affected offline cases on the integrated branch before the PR.
+
+| Ticket | Sole owner of |
+| --- | --- |
+| UserMemory | Evidence checks, source order, the size limit, the UserMemory prompt section, and the evaluation cases and their scoring |
+| Bot Duties | Duty changes, duty revisions and their effect on planning |
+| Message time | The schema, every test fixture that inserts messages directly, and times in **Recall** and the observer transcript |
+| Deletion | `secure_delete` and the confirmation text |

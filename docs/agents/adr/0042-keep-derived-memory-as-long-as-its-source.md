@@ -6,13 +6,13 @@ Accepted for design.
 
 ## Decision
 
-**Recall** vectors and **Observational Memory** are derived from original messages. They live as long as those messages do and are removed only when their source is deleted. Age, idleness, similarity and row counts never remove them, and no background job tidies them.
+**Recall** vectors and **Observational Memory** are derived from original messages. They cover those messages for as long as the messages exist. Age, idleness, similarity and row counts never remove that coverage. Replacing derived data is still fine: Reflection merges observations, a corrected report discards the observations that covered it, and a new index version rebuilds vectors.
 
 Wrong answers from old facts are handled where the facts live. **UserMemory** keeps one current value per fact, and recalled messages show when they were written. Message times are for display only. They don't affect ranking or expiry.
 
-**UserMemory** and **Bot Duties** are sent with every request, so their size is limited. When **UserMemory** is full, the fact the user has gone longest without restating is dropped, except for the fixed preferences such as name and reply language. The **Bot** says what was dropped. **Bot Duties** are never dropped automatically, because silently losing a rule makes the **Bot** act wrongly. The **Bot** asks which one to remove.
+**UserMemory** and **Bot Duties** are sent with every **Bot** request, so their size is limited. When **UserMemory** is full, the fact the user has gone longest without restating is dropped, except for the fixed preferences such as name and reply language. The **Bot** says what was dropped. **Bot Duties** are never dropped automatically, because silently losing a rule makes the **Bot** act wrongly. The **Bot** asks which one to remove.
 
-**Permanent Deletion** overwrites the deleted content in the database. It doesn't reach automatic backups, and the confirmation says so.
+**Permanent Deletion** overwrites the **Bot**'s own records and what is derived from them. Shared facts in **UserMemory** stay. It doesn't reach automatic backups. The confirmation says both.
 
 ## Considered Options
 
