@@ -160,6 +160,16 @@ pub fn discard_upgrade_backup(home: &Dir, path: &Path) {
             _ => {}
         }
     }
+    // A deleted snapshot must not reappear after a power loss.
+    #[cfg(unix)]
+    log_cleanup_failure(
+        directory,
+        "sync backup removal",
+        // Linux opens `backups` with O_PATH, which can't be synced.
+        backups
+            .open(".")
+            .and_then(|directory| sync_opened(&directory.into_std())),
+    );
 }
 
 pub(super) fn remove(path: &Path) -> bool {
@@ -276,15 +286,25 @@ fn retry_copy(source: &Connection, destination: &mut Connection) -> anyhow::Resu
 
 fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    match fs::File::open(path)?.sync_all() {
+    return sync_opened(&File::open(path)?);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn sync_opened(directory: &File) -> io::Result<()> {
+    match directory.sync_all() {
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-            ) => {}
-        result => return result,
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
     }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }

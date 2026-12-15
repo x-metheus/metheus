@@ -714,7 +714,8 @@ fn discarding_a_backup_stays_in_the_locked_home_after_another_takes_its_path() {
     let home = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority()).unwrap();
     fs::rename(&path, &moved).unwrap();
     fill();
-    backup::discard_upgrade_backup(&home, &path);
+    let logs = capture_logs(|| backup::discard_upgrade_backup(&home, &path));
+    assert_eq!(logs, "");
     for name in names {
         assert!(!moved.join(name).exists());
         assert!(path.join(name).exists());

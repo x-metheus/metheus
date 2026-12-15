@@ -102,8 +102,9 @@ impl InFlight {
     }
 
     /// Cancel and end the desktop's processes. A worker blocked on a frozen X
-    /// server ignores cancellation until that connection closes. It still owns
-    /// the Display, which reaps the group, so the ID can't have been reused.
+    /// server ignores cancellation until that connection closes. The ID
+    /// is still this desktop's, because the worker owns the Display that reaps it.
+    /// A desktop that is still starting isn't covered: it only polls for `cancel`.
     pub fn abandon(&self) {
         self.cancel();
         if let Some(group) = self.group {
