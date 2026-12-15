@@ -14,7 +14,7 @@ type SettingsState = {
 
 export type ColorMode = "system" | "light" | "dark";
 type OnboardingConnectionTab = "local" | "remote";
-export type BotAction = { kind: "create" } | { kind: "delete"; bot: AgentBot };
+export type BotAction = { kind: "create" } | { kind: "delete"; bot: AgentBot; returnFocus?: ReturnFocus };
 type BotDrawerTab = "overview" | "settings";
 
 type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };

@@ -41,13 +41,15 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const paired = scenario !== "save";
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
-  const protocolVersion = scenario === "bot-old-peer" ? 13 : 14;
+  const sidebar = scenario.startsWith("bot-sidebar-");
+  const protocolVersion = sidebar ? (scenario === "bot-sidebar-old-peer" ? 16 : 17) : scenario === "bot-old-peer" ? 13 : 14;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: [customize ? "zh-Hant" : "en"], macos: false, protocol: { version: 14, minDaemonVersion: 13 },
+    preferredLanguages: [customize ? "zh-Hant" : "en"], macos: false,
+    protocol: sidebar ? { version: 17, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -65,7 +67,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const edits: BotUpdate[] = [];
   const drawerScenario = ["bot-avatar-edit", "bot-avatar-drawer", "bot-settings", "bot-delete-notification"].includes(scenario);
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
-    : scenario === "skip" || avatars || drawerScenario ? [otherBot, notifiedBot]
+    : scenario === "skip" || avatars || drawerScenario || sidebar ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
   const request = {
     id: "capture", bot: notifiedBot.id, status: "pending", kind: "custom", persistence: "vault",
@@ -259,6 +261,26 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     return element("#scheduled-tasks");
   }
 
+  async function botMenu(name: string, gesture: "mouse" | "ContextMenu" | "F10" = "mouse") {
+    const button = await element(`nav button[aria-label="${name}"]`) as HTMLButtonElement;
+    await act(async () => {
+      if (gesture === "mouse") button.dispatchEvent(new browser.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+      else {
+        button.focus();
+        button.dispatchEvent(new browser.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: gesture, shiftKey: gesture === "F10" }));
+      }
+    });
+    return element('[role="menu"]');
+  }
+
+  async function chooseBotAction(name: string, label: string) {
+    const menu = await botMenu(name);
+    const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent.trim() === label);
+    assert.ok(item, `Missing ${label} in ${menu.textContent}`);
+    await act(async () => item.click());
+    await until(() => !menu.isConnected, "closed menu");
+  }
+
   async function editAvatar() {
     await openDrawer();
     await click(customize ? "編輯頭像" : "Edit avatar");
@@ -397,6 +419,49 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => next.onmessage(caughtUp));
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-menu": {
+      const drawer = await openDrawer();
+      const button = await element('nav button[aria-label="Notification Bot"]');
+      for (const gesture of ["mouse", "ContextMenu", "F10"] as const) {
+        const menu = await botMenu(notifiedBot.name, gesture);
+        const last = [...menu.querySelectorAll('[role="menuitem"]')].at(-1)!;
+        assert.equal(last.textContent.trim(), "Delete");
+        assert.equal(last.getAttribute("data-variant"), "destructive");
+        assert.ok(last.querySelector("svg"));
+        await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+        await until(() => !menu.isConnected && document.activeElement === button, "focus back on the Bot");
+        assert.ok(drawer.isConnected);
+        assert.equal(button.hasAttribute("aria-current"), false);
+        assert.equal(streams.has("/bots/notified/events"), false);
+      }
+      const menu = await botMenu(notifiedBot.name);
+      const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
+      bots.pop();
+      await act(async () => sync.onmessage({ connectionGeneration: "0", sequence: 1,
+        payload: { kind: "event", id: null, event: "caught_up", data: "null" } }));
+      await until(() => !menu.isConnected, "closed menu after removal");
+      assert.equal(document.activeElement?.getAttribute("aria-label"), otherBot.name);
+      break;
+    }
+    case "bot-sidebar-delete": {
+      const drawer = await openDrawer();
+      const button = await element('nav button[aria-label="Notification Bot"]');
+      const active = await element('nav [aria-current="page"]');
+      await chooseBotAction(notifiedBot.name, "Delete");
+      const dialog = await element('[role="alertdialog"]');
+      assert.ok(dialog.textContent.includes(notifiedBot.name));
+      await click("Cancel");
+      await until(() => document.activeElement === button, "focus after cancel");
+      assert.equal(bots.length, 2);
+      await chooseBotAction(notifiedBot.name, "Delete");
+      await click("Delete Bot permanently");
+      await until(() => !button.isConnected && document.activeElement === active, "focus on the remaining Bot");
+      assert.deepEqual(bots, [otherBot]);
+      assert.ok(drawer.isConnected);
+      assert.equal(active.getAttribute("aria-current"), "page");
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }

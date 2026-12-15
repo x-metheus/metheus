@@ -1,10 +1,12 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useSyncExternalStore } from "react";
-import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon } from "@/components/icons";
+import { useCallback, useRef, useSyncExternalStore } from "react";
+import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, Trash2Icon } from "@/components/icons";
+import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import type { AgentBot } from "../lib/agentDaemon.ts";
+import { setBotAction } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -46,7 +48,7 @@ const indicators = {
   unread: null,
 };
 
-export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, credentialRequested, onClick }: {
+export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, credentialRequested, neighbor, onClick }: {
   bot: AgentBot;
   selected: boolean;
   collapsed: boolean;
@@ -54,9 +56,12 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
   preview: BotPreview | undefined;
   feed: ConversationFeed | undefined;
   credentialRequested: boolean;
+  neighbor: () => HTMLElement | null;
   onClick: () => void;
 }) {
   const { locale } = useDisplayLanguage();
+  const button = useRef<HTMLButtonElement>(null);
+  const returnFocus = () => button.current ?? neighbor();
   const fallback = useLastMessage(preview ? undefined : feed);
   const text = (preview?.text ?? fallback)?.replace(/\s+/gu, " ").trim();
   const summary = text || (preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment"));
@@ -68,10 +73,16 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
 
-  return <SidebarMenuItem>
-    <SidebarMenuButton className="relative h-16 gap-2 pl-1.5 data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl"
-      render={<button type="button" />} isActive={selected} aria-current={selected ? "page" : undefined}
-      aria-label={label} aria-description={description} title={status ? tooltip : undefined} tooltip={tooltip} onClick={onClick}>
+  return <SidebarMenuItem><ContextMenu>
+    <SidebarMenuButton ref={button} data-bot-id={bot.id} className="relative h-16 gap-2 pl-1.5 data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl"
+      render={<ContextMenuTrigger render={<button type="button" />} />} isActive={selected} aria-current={selected ? "page" : undefined}
+      aria-label={label} aria-description={description} title={status ? tooltip : undefined} tooltip={tooltip} onClick={onClick}
+      onKeyDown={event => {
+        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        event.currentTarget.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: left, clientY: bottom }));
+      }}>
       <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : 52} interactive frame={frame} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 group-data-[collapsible=icon]:hidden">
         <span className="truncate text-[15px] leading-5 font-medium">{bot.name}</span>
@@ -85,5 +96,12 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
         {Icon ? <Icon /> : <span className="size-2 rounded-full bg-unread" />}
       </span>}
     </SidebarMenuButton>
-  </SidebarMenuItem>;
+    <ContextMenuContent finalFocus={returnFocus}>
+      <ContextMenuGroup>
+        <ContextMenuItem variant="destructive" onClick={() => setBotAction({ kind: "delete", bot, returnFocus })}>
+          <Trash2Icon />{translate(locale, "conversation.nav.delete")}
+        </ContextMenuItem>
+      </ContextMenuGroup>
+    </ContextMenuContent>
+  </ContextMenu></SidebarMenuItem>;
 }

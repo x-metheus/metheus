@@ -50,6 +50,14 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("right-click and keyboard menus preserve the open Conversation and drawer and return focus", async () => {
+  await exerciseOnboarding("bot-sidebar-menu");
+});
+
+test("the sidebar confirms deletion, returns focus to a neighbor and keeps the current Bot open", async () => {
+  await exerciseOnboarding("bot-sidebar-delete");
+});
+
 test("Bot previews track unread replies, pending actions and collapsed indicators without opening background streams", async () => {
   await exerciseOnboarding("bot-previews");
 });

@@ -267,6 +267,7 @@ export const en = {
   "conversation.nav.newBot": "New Bot",
   "conversation.nav.overview": "Overview",
   "conversation.nav.renameBot": "Double-click to rename this Bot",
+  "conversation.nav.delete": "Delete",
   "conversation.nav.deleteBot": "Delete Bot",
   "conversation.nav.deletePrompt": "Delete {name}?",
   "conversation.nav.deleteDescription": "The daemon will permanently delete this Bot and its Conversation.",

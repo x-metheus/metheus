@@ -6,7 +6,7 @@ import {
 
 export function ConfirmDialog({
   trigger, open, onOpenChange, title, description, descriptionProps, titleClassName, cancelLabel, confirmLabel,
-  confirmVariant, onConfirm, disabled = false, focusCancel = false, children,
+  confirmVariant, onConfirm, disabled = false, focusCancel = false, finalFocus, children,
 }: {
   trigger?: ReactElement;
   open?: boolean;
@@ -21,6 +21,7 @@ export function ConfirmDialog({
   onConfirm: () => void;
   disabled?: boolean;
   focusCancel?: boolean;
+  finalFocus?: ComponentProps<typeof AlertDialogContent>["finalFocus"];
   children?: ReactNode;
 }) {
   const [internalOpen, setInternalOpen] = useState(trigger === undefined);
@@ -31,7 +32,7 @@ export function ConfirmDialog({
     onOpenChange?.(next);
   }}>
     {trigger && <AlertDialogTrigger render={trigger} />}
-    <AlertDialogContent initialFocus={focusCancel ? cancel : undefined}>
+    <AlertDialogContent finalFocus={finalFocus} initialFocus={focusCancel ? cancel : undefined}>
       <AlertDialogHeader>
         <AlertDialogTitle className={titleClassName}>{title}</AlertDialogTitle>
         <AlertDialogDescription {...descriptionProps}>{description}</AlertDialogDescription>

@@ -1,5 +1,5 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -24,6 +24,13 @@ export function AgentBotNav({ bots, selected, select, avatarFrame, create, creat
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
   const collapsed = !isMobile && state === "collapsed";
+  const list = useRef<HTMLElement>(null);
+  function neighbor(id: string, index: number) {
+    // The menu can unmount before React removes its row from the DOM.
+    const buttons = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("[data-bot-id]") ?? [])
+      .filter(button => button.dataset.botId !== id);
+    return buttons[index] ?? buttons.at(-1) ?? settingsButton.current;
+  }
   const newBot = translate(locale, "conversation.nav.newBot");
   function navigate(action: () => void) {
     setOpenMobile(false);
@@ -48,10 +55,10 @@ export function AgentBotNav({ bots, selected, select, avatarFrame, create, creat
     <SidebarContent>
       <SidebarGroup className="group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:py-1">
         <SidebarGroupContent>
-          <nav aria-label={translate(locale, "conversation.nav.title")}>
-            <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1.5">{bots.map(bot => {
+          <nav ref={list} aria-label={translate(locale, "conversation.nav.title")}>
+            <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1.5">{bots.map((bot, index) => {
               const request = credentialRequests.get(bot.id);
-              return <BotNavItem key={bot.id} bot={bot} selected={bot.id === selected} collapsed={collapsed}
+              return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
                 frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} feed={feeds.get(bot.id)}
                 credentialRequested={!!request} onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))} />;
             })}</SidebarMenu>

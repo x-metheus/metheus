@@ -269,6 +269,7 @@ export const ja = {
   "conversation.nav.newBot": "新しい Bot",
   "conversation.nav.overview": "概要",
   "conversation.nav.renameBot": "ダブルクリックして Bot 名を変更",
+  "conversation.nav.delete": "削除",
   "conversation.nav.deleteBot": "Bot を削除",
   "conversation.nav.deletePrompt": "{name} を削除しますか？",
   "conversation.nav.deleteDescription": "Agent Daemon はこの Bot とその会話を完全に削除します。",

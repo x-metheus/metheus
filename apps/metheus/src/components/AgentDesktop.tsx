@@ -470,7 +470,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
   const cancel = () => { if (!busy && !write.isRunning()) close(); };
   const closeOnDismiss = (open: boolean) => { if (!open) cancel(); };
   const notice = error && <ProblemDisplay problem={error} actions={{ reload }} />;
-  if (deleting) return <ConfirmDialog open onOpenChange={closeOnDismiss} disabled={busy} focusCancel
+  if (deleting) return <ConfirmDialog open finalFocus={action.returnFocus} onOpenChange={closeOnDismiss} disabled={busy} focusCancel
     title={translate(locale, "conversation.nav.deletePrompt", { name: action.bot.name })}
     description={translate(locale, "conversation.nav.deleteDescription")}
     cancelLabel={translate(locale, "conversation.cancel")}

@@ -269,6 +269,7 @@ export const zhHant = {
   "conversation.nav.newBot": "新增 Bot",
   "conversation.nav.overview": "總覽",
   "conversation.nav.renameBot": "按兩下更改 Bot 名稱",
+  "conversation.nav.delete": "刪除",
   "conversation.nav.deleteBot": "刪除 Bot",
   "conversation.nav.deletePrompt": "要刪除 {name} 嗎？",
   "conversation.nav.deleteDescription": "Agent Daemon 會永久刪除這個 Bot 及其對話。",
