@@ -405,15 +405,27 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     return space;
   }
 
+  async function renameSpace(id: string, name: string) {
+    await agentDaemon.renameSpace(id, name, scope);
+    if (isCurrentConnection(scope)) await queryClient.invalidateQueries({ queryKey: daemonQueries.spaces(scope).queryKey });
+  }
+
+  async function deleteSpace(id: string) {
+    await agentDaemon.deleteSpace(id, scope);
+    if (!isCurrentConnection(scope)) return;
+    await Promise.all([daemonQueries.spaces(scope), daemonQueries.bots(scope)].map(({ queryKey }) =>
+      queryClient.invalidateQueries({ queryKey })));
+  }
+
   async function saveBot(id: string, patch: BotUpdate) {
     if (patch.name === "") throw new ProblemError({ code: "bot_name_required", field: "name" });
     await cacheSavedBot(await agentDaemon.updateBot(id, patch, scope));
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={visible} allBots={bots.data ?? []} placementSupported={placementSupported}
+  return <ConversationLayout sidebar={<AgentBotNav bots={visible} allBots={bots.data} placementSupported={placementSupported}
       spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} switchSpace={id => switchSpace(baseUrl, id)} createSpace={createSpace}
-      saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
+      renameSpace={renameSpace} deleteSpace={deleteSpace} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>

@@ -207,6 +207,7 @@ async function requestAttachment<T>(
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
+const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
@@ -335,6 +336,14 @@ export const agentDaemon = {
   async createSpace(name: string, scope: ConnectionScope) {
     requireBotPlacement(scope);
     return json<Space>("/spaces", { method: "POST", body: JSON.stringify({ name }) }, scope);
+  },
+  async renameSpace(id: string, name: string, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    return json<Space>(spacePath(id), { method: "PATCH", body: JSON.stringify({ name }) }, scope);
+  },
+  async deleteSpace(id: string, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    await request(spacePath(id), { method: "DELETE" }, scope);
   },
   async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) {
     requireAvatarSupport(scope, avatar);

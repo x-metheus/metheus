@@ -168,6 +168,27 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           spaces.push(space);
           return reply(space);
         }
+        if (path.startsWith("/spaces/")) {
+          const index = spaces.findIndex(space => path === `/spaces/${space.id}`);
+          assert.ok(index >= 0);
+          if (method === "DELETE") {
+            const [removed] = spaces.splice(index, 1);
+            bots.forEach((bot, i) => {
+              if (bot.space !== removed!.id) return;
+              const home = { ...bot };
+              delete home.space;
+              bots[i] = home;
+            });
+            return reply(null);
+          }
+          assert.equal(method, "PATCH");
+          const name = JSON.parse(body!).name;
+          if (!name) return { connectionGeneration, status: 400, outcome: { kind: "problem", problem: {
+            code: "request_invalid", field: "name", message: "Space name required",
+          } } };
+          spaces[index] = { ...spaces[index]!, name };
+          return reply(spaces[index]);
+        }
         if (path === "/bots" && method === "POST") {
           assert.ok(settings.active);
           const input = JSON.parse(body!);
@@ -288,7 +309,10 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   }
 
   async function botMenu(name: string, gesture: "mouse" | "ContextMenu" | "F10" = "mouse") {
-    const button = await element(`nav button[aria-label="${name}"]`) as HTMLButtonElement;
+    return contextMenu(await element(`nav button[aria-label="${name}"]`) as HTMLButtonElement, gesture);
+  }
+
+  async function contextMenu(button: HTMLButtonElement, gesture: "mouse" | "ContextMenu" | "F10" = "mouse") {
     await act(async () => {
       if (gesture === "mouse") button.dispatchEvent(new browser.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
       else {
@@ -551,6 +575,65 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(bots.length, 0);
       break;
     }
+    case "bot-sidebar-space-menu": {
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      await send("caught_up", null);
+      const work = await element('button[aria-label="Work"]') as HTMLButtonElement;
+      const home = await element('button[aria-label="Home"]') as HTMLButtonElement;
+      const labels = (menu: Awaited<ReturnType<typeof contextMenu>>) =>
+        [...menu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent.trim());
+      const menu = await contextMenu(work, "F10");
+      assert.deepEqual(labels(menu), ["New Space…", "Rename…", "Delete"]);
+      assert.equal(home.getAttribute("aria-pressed"), "true");
+      await dismissBotMenu(menu);
+      await until(() => document.activeElement === work, "focus after Escape");
+      await chooseMenuItem(await contextMenu(work), "Rename…");
+      const input = await element('[role="dialog"] input') as HTMLInputElement;
+      assert.equal(input.value, "Work");
+      await fill('[role="dialog"] input', "   ");
+      await click("Save changes");
+      await element('[role="dialog"] input[aria-invalid="true"]');
+      await fill('[role="dialog"] input', "  Projects ");
+      await click("Save changes");
+      await until(() => work.getAttribute("aria-label") === "Projects" && document.activeElement === work, "renamed dot and focus");
+      const homeMenu = await contextMenu(home, "ContextMenu");
+      assert.deepEqual(labels(homeMenu), ["New Space…"]);
+      await chooseMenuItem(homeMenu, "New Space…");
+      await fill('[role="dialog"] input', "Art");
+      await click("Create Space");
+      await element('button[aria-label="Art"][aria-pressed="true"]');
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      break;
+    }
+    case "bot-sidebar-space-remove": {
+      await element('h1[title="Other Bot"]');
+      await collapseSidebar();
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" }, { id: "art", name: "Art" });
+      bots.splice(1, 1);
+      bots.unshift({ ...notifiedBot, pinned: true, space: "work" });
+      await send("caught_up", null);
+      await click("Work");
+      const work = await element('button[aria-label="Work"]') as HTMLButtonElement;
+      const art = await element('button[aria-label="Art"]') as HTMLButtonElement;
+      await chooseMenuItem(await contextMenu(work), "Delete");
+      const confirmation = await element('[role="alertdialog"]');
+      assert.ok(confirmation.textContent.includes("Home"));
+      await click("Cancel");
+      await until(() => document.activeElement === work, "focus on the retained dot");
+      assert.equal(spaces.length, 2);
+      await chooseMenuItem(await contextMenu(work), "Delete");
+      await click("Delete Space");
+      await element('[aria-label="Home"][aria-pressed="true"]');
+      await until(() => document.activeElement === art, "focus on the adjacent dot");
+      assert.ok(root.querySelector('nav [aria-label="Pinned Bots"] [aria-label="Notification Bot"]'));
+      await chooseMenuItem(await contextMenu(art), "Delete");
+      await until(() => !art.isConnected && document.activeElement === root.querySelector('[data-sidebar="footer"] button[aria-label="Settings"]'), "focus on Settings after deleting last Space");
+      assert.equal(spaces.length, 0);
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      break;
+    }
     case "bot-sidebar-space-marks": {
       await element('h1[title="Other Bot"]');
       const send = await workspaceEvents();
@@ -607,6 +690,30 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Art");
       assert.ok(!root.querySelector('nav button[aria-label="Notification Bot"]'));
       await act(async () => initialList.resolve());
+      await element('nav button[aria-label="Notification Bot"]');
+
+      const delayedBots = Promise.withResolvers<void>();
+      holdList = delayedBots.promise;
+      spaces.pop();
+      bots[1] = notifiedBot;
+      await send("bot_list_changed", null);
+      await element('button[aria-label="Home"][aria-pressed="true"]');
+      await act(async () => delayedBots.resolve());
+      await element('nav button[aria-label="Notification Bot"]');
+
+      spaces[0] = { id: "work", name: "Projects" };
+      bots[1] = { ...notifiedBot, space: "work" };
+      await send("bot_list_changed", null);
+      await click("Projects");
+      const projectsBot = await element('nav button[aria-label="Notification Bot"]');
+      const delayedSpaces = Promise.withResolvers<void>();
+      holdSpaces = delayedSpaces.promise;
+      spaces.splice(0, 1, { id: "archive", name: "Archive" });
+      bots[1] = notifiedBot;
+      await send("bot_list_changed", null);
+      await until(() => !projectsBot.isConnected, "Bot moves before the Space disappears");
+      await act(async () => delayedSpaces.resolve());
+      await element('button[aria-label="Home"][aria-pressed="true"]');
       await element('nav button[aria-label="Notification Bot"]');
       break;
     }

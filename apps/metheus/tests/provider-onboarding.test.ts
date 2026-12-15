@@ -62,6 +62,14 @@ test("deleting the open Bot falls back to pins, the current Space, the full list
   await exerciseOnboarding("bot-sidebar-space-delete");
 });
 
+test("Space dot menus create and rename without selecting on open and restore focus", async () => {
+  await exerciseOnboarding("bot-sidebar-space-menu");
+});
+
+test("deleting a Space confirms for hidden pins and focuses a neighbor or Settings", async () => {
+  await exerciseOnboarding("bot-sidebar-space-remove");
+});
+
 test("Space dots prioritize attention over unread and ignore pins and work alone", async () => {
   await exerciseOnboarding("bot-sidebar-space-marks");
 });

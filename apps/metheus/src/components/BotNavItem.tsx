@@ -14,6 +14,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { InlineBotName, useBotUpdate } from "./BotEditor.tsx";
+import { useSidebarMenu } from "./useSidebarMenu.ts";
 
 // Older daemons don't publish workspace previews. Use already-opened Conversations
 // without starting a stream or loading history for each Bot in the sidebar.
@@ -92,7 +93,7 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
   onClick: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const button = useRef<HTMLButtonElement>(null);
+  const { button, returnFocus, openMenu } = useSidebarMenu(neighbor);
   const [renaming, setRenaming] = useState(false);
   const editing = useRef(false);
   useLayoutEffect(() => {
@@ -101,7 +102,6 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
       if (document.activeElement === document.body) button.current?.focus();
     }
   }, [renaming]);
-  const returnFocus = () => button.current ?? neighbor();
   const pinned = placementSupported && bot.pinned;
   const tile = pinned && !collapsed;
   const fallback = useLastMessage(preview || pinned ? undefined : feed);
@@ -122,12 +122,7 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
     )}
       render={<ContextMenuTrigger render={<button type="button" />} />} isActive={selected} aria-current={selected ? "page" : undefined}
       aria-label={label} aria-description={description} title={status ? tooltip : undefined} tooltip={tooltip} onClick={onClick}
-      onKeyDown={event => {
-        if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-        event.preventDefault();
-        const { left, bottom } = event.currentTarget.getBoundingClientRect();
-        event.currentTarget.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: left, clientY: bottom }));
-      }}>
+      onKeyDown={openMenu}>
       <span className="relative flex shrink-0">
         <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : tile ? 60 : 52} interactive frame={frame} />
         {status && (collapsed || tile) && <BotStatusMark status={status} overlay />}
