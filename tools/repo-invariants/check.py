@@ -264,6 +264,22 @@ class StaticRepoInvariants(unittest.TestCase):
         self.assertEqual(violations, [], "\n".join(violations))
 
 
+    def test_main_regression_runs_every_check_and_owns_rust_caches(self):
+        # A PR can only restore caches saved by main. Its own copies evict those.
+        workflows = ROOT / ".github/workflows"
+        regression = (workflows / "regression.yml").read_text(encoding="utf-8")
+        checks = sorted(workflows.glob("ci-*.yml"))
+        called = re.findall(r"uses: \./\.github/workflows/(\S+)", regression)
+        self.assertEqual(sorted(called), [path.name for path in checks])
+        for path in checks:
+            with self.subTest(workflow=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(
+                    text.count("uses: Swatinem/rust-cache@"),
+                    text.count("save-if: ${{ github.ref == 'refs/heads/main' }}"),
+                )
+
+
 class CargoRepoInvariants(unittest.TestCase):
     def test_workspace_members_inherit_workspace_lints(self):
         missing = []
@@ -325,6 +341,14 @@ class CargoRepoInvariants(unittest.TestCase):
                 )
                 crates = {line.split()[0] for line in tree.splitlines() if line.strip()}
                 self.assertEqual(sorted(filter(graphical.fullmatch, crates)), [])
+
+    def test_desktop_ci_skips_only_crates_it_does_not_use(self):
+        workflow = (ROOT / ".github/workflows/ci-desktop.yml").read_text(encoding="utf-8")
+        skipped = {f"metheus-{name}" for name in re.findall(r"'!crates/([^/]+)/", workflow)}
+        metadata = cargo_metadata()
+        desktop, = (pkg["id"] for pkg in metadata["packages"] if pkg["name"] == "metheus")
+        self.assertTrue(skipped)
+        self.assertEqual(sorted(skipped & transitive_dependencies(metadata, desktop)), [])
 
     def test_shared_crate_dependency_boundaries(self):
         metadata = cargo_metadata()

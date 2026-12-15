@@ -17,6 +17,7 @@ on:
       - 'mise.toml'
       - '.github/workflows/ci-bot-screen.yml'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

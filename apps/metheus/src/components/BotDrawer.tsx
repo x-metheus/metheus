@@ -17,6 +17,7 @@ import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
 import { BotScreen } from "./BotScreen.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
+import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
 
 type Draft = { name: string; original: string } | { avatar: AvatarIdentity };
 
@@ -75,6 +76,7 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
 
   return <aside ref={drawer} tabIndex={-1} id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
     className="relative flex h-full w-[clamp(23rem,30vw,32rem)] max-w-[calc(100%-3.5rem)] shrink-0 flex-col border-l border-sidebar-border bg-background outline-none max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-lg">
+    <TitlebarDragRegion />
     <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botScreen.close")}
       onClick={dismiss}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">

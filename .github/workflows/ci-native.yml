@@ -1,0 +1,58 @@
+name: native
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - 'apps/agent-daemon/src/**'
+      - 'apps/agent-daemon/Cargo.toml'
+      - 'apps/metheus/src-tauri/**'
+      # Include new crates by default. These hold no platform code beyond two Unix guards.
+      - 'crates/**'
+      - '!crates/agent/**'
+      - '!crates/bot-screen-protocol/**'
+      - '!crates/credential-redaction/**'
+      - '!crates/egress/**'
+      - '!crates/protocol/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/ci-native.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-native:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
+      - run: cargo check --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features --all-targets
+      # Limit concurrent PowerShell and daemon launches on hosted runners.
+      - run: cargo test --locked -p metheus-daemon-instance -p metheus-local-tools -p metheus-private-fs -- --test-threads=1
+
+  macos-native:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
+      - run: cargo check --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features --all-targets

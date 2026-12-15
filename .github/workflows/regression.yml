@@ -1,0 +1,71 @@
+name: regression
+# Runs every check on main. GitHub shares caches from main with all PRs, but
+# never shares one PR's caches with another, so this also keeps PR builds warm.
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.last.outputs.run }}
+    steps:
+      - id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/regression.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].head_sha')
+          if [[ $GITHUB_EVENT_NAME == schedule && $passed == "$GITHUB_SHA" ]]; then
+            echo "Already passed on $GITHUB_SHA"
+          else
+            echo run=true >> "$GITHUB_OUTPUT"
+          fi
+  avatar:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-avatar.yml
+  bot-screen:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-bot-screen.yml
+  boundaries:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-boundaries.yml
+  daemon-image:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-daemon-image.yml
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-desktop.yml
+  docs-tools:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-docs-tools.yml
+  frontend:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-frontend.yml
+  native:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-native.yml
+  native-vault:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-native-vault.yml
+  product-eval:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-product-eval.yml
+  rust:
+    needs: changes
+    if: needs.changes.outputs.run
+    uses: ./.github/workflows/ci-rust.yml

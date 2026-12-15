@@ -39,13 +39,15 @@ const permissionModes = ["automatic_review", "always_allow", "requires_approval"
 
 const bearerTokenRequired = { code: "desktop_mcp_bearer_token_required", field: "credential" } as const;
 
-export function ConnectApps({ scope }: { scope: ConnectionScope }) {
+export function ConnectApps({ scope, initialConnectorId }: { scope: ConnectionScope; initialConnectorId?: string | undefined }) {
   const { locale } = useDisplayLanguage();
   const appsQuery = useQuery(daemonQueries.mcpApps(scope));
   const [search, setSearch] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
   const [category, setCategory] = useState("");
-  const [selection, setSelection] = useState<{ id: string | undefined; connect: boolean }>();
+  const [selection, setSelection] = useState<{ id: string | undefined; connect: boolean } | undefined>(
+    initialConnectorId ? { id: initialConnectorId, connect: false } : undefined,
+  );
   const list = useRef<HTMLElement>(null);
   const returnTo = useRef<{ scrollTop: number; target: string }>(null);
 

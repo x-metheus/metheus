@@ -350,6 +350,13 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     selectBot(baseUrl, id);
   }, [baseUrl, cancelNotification]);
 
+  const selectAcrossSpaces = useCallback((bot: AgentBot, messageId?: string) => {
+    const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
+    // useBotLists validates the selected Space when the first list arrives.
+    if (!bot.pinned && (!bot.space || !spaces || spaces.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
+    select(bot.id, messageId);
+  }, [baseUrl, queryClient, scope, select]);
+
   const targetReached = useCallback((reached: { messageId: string }) => {
     setTarget(current => current === reached ? undefined : current);
   }, []);
@@ -360,14 +367,14 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     // A new navigation or reset detaches this call's completion handler.
     openNotification(notificationTarget.target, { onSuccess: (listed, { bot, destination, requestId }) => {
       if (!isCurrentConnection(scope) || (placementSupported && !listed)) return;
-      const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
-      if (listed && !listed.pinned && (!listed.space || spaces?.some(space => space.id === listed.space))) switchSpace(baseUrl, listed.space);
       const tasks = destination === "scheduled_tasks";
-      select(bot, !tasks && requestId ? `credential-request-${requestId}` : undefined);
+      const messageId = !tasks && requestId ? `credential-request-${requestId}` : undefined;
+      if (listed) selectAcrossSpaces(listed, messageId);
+      else select(bot, messageId);
       setBotDrawerTab(tasks ? "overview" : undefined);
       if (tasks) refreshTasks(bot);
     } });
-  }, [notificationTarget, scope, openNotification, placementSupported, queryClient, baseUrl, refreshTasks, select]);
+  }, [notificationTarget, scope, openNotification, placementSupported, refreshTasks, select, selectAcrossSpaces]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -391,18 +398,20 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       switchSpace(baseUrl, id);
     },
   };
-  return <ConversationLayout sidebar={<AgentBotNav {...navigation} hints={hints} selected={botId} avatarFrame={avatarFrame}
+  return <ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
       <div className="flex min-w-0 flex-1 flex-col">
-        {pairingProblem}
-        {shellProblems}
-        {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
-        {rename && <SidebarRenameStatus rename={rename} />}
-        {missingBot && <ProblemDisplay problem={missingBot} />}
-        {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
-        {syncProblem && <ProblemDisplay problem={syncProblem} />}
+        <div className="flex flex-col empty:hidden max-md:titlebar-overlay:pt-12">
+          {pairingProblem}
+          {shellProblems}
+          {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
+          {rename && <SidebarRenameStatus rename={rename} />}
+          {missingBot && <ProblemDisplay problem={missingBot} />}
+          {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
+          {syncProblem && <ProblemDisplay problem={syncProblem} />}
+        </div>
         <div className="relative min-h-0 flex-1">
           <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} />
           {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
