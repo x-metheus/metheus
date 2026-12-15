@@ -545,13 +545,14 @@ function SidebarMenuButton({
     }
   }
 
+  const preview = tooltip.variant === "preview"
   return (
-    <Tooltip>
+    <Tooltip disableHoverablePopup={preview}>
       {comp}
       <TooltipContent
         side="right"
         align="center"
-        hidden={state !== "collapsed" || isMobile}
+        hidden={isMobile || (!preview && state !== "collapsed")}
         {...tooltip}
       />
     </Tooltip>

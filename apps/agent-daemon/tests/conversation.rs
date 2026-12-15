@@ -162,7 +162,13 @@ impl Daemon {
         Self::launch(command).await
     }
 
-    async fn launch(mut command: Command) -> Self {
+    async fn launch(command: Command) -> Self {
+        Self::try_launch(command)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    async fn try_launch(mut command: Command) -> Result<Self, String> {
         let mut child = ManagedChild(command.spawn().expect("start Agent Daemon binary"));
         let mut stderr = child.0.stderr.take().expect("daemon stderr is piped");
         let stderr = tokio::task::spawn_blocking(move || {
@@ -200,10 +206,10 @@ impl Daemon {
         if received == 0 {
             let logs = stderr.await.expect("collect daemon stderr");
             assert_secret_free(&logs);
-            panic!(
+            return Err(format!(
                 "daemon exited before binding: {}",
                 String::from_utf8_lossy(&logs)
-            );
+            ));
         }
         assert_secret_free(line.as_bytes());
         let url = line
@@ -216,12 +222,12 @@ impl Daemon {
             stdout.read_to_end(&mut logs).expect("read daemon stdout");
             logs
         });
-        Self {
+        Ok(Self {
             child,
             url,
             stdout,
             stderr,
-        }
+        })
     }
 
     async fn stop(mut self) {

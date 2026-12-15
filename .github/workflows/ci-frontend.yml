@@ -8,6 +8,7 @@ on:
       - 'apps/metheus-avatars/**'
       - '.github/workflows/ci-frontend.yml'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

@@ -75,17 +75,67 @@ async fn standalone_https_paired_client_contract() {
 
 #[tokio::test]
 async fn private_http_pairs_and_reconnects_after_restart_without_admin_routes() {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    paired_client_contract(Transport::Http(address), Screen::Absent).await;
+    paired_client_contract(Transport::Http(None), Screen::Absent).await;
 }
 
 enum Transport<'a> {
     Local,
-    Http(std::net::SocketAddr),
+    Http(Option<std::net::SocketAddr>),
     Https(&'a Https),
+}
+
+fn http_address() -> std::net::SocketAddr {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+fn remote_port_in_use(error: &str) -> bool {
+    error
+        .lines()
+        .any(|line| line.contains("remote_bind_failed") && line.contains("io_kind=Some(AddrInUse)"))
+}
+
+impl Transport<'_> {
+    async fn launch(
+        &mut self,
+        directory: &std::path::Path,
+        command: impl Fn() -> std::process::Command,
+    ) -> (Daemon, String) {
+        match self {
+            Self::Local => {
+                let daemon = Daemon::launch(command()).await;
+                let origin = daemon.url.clone();
+                (daemon, origin)
+            }
+            Self::Https(tls) => {
+                let mut command = command();
+                tls.configure(&mut command, directory);
+                (Daemon::launch(command).await, tls.url())
+            }
+            Self::Http(preferred) => {
+                let http = |address: std::net::SocketAddr| {
+                    let mut command = command();
+                    command.arg("--remote-listen").arg(address.to_string());
+                    command
+                };
+                // LISTENING advertises only the local socket. Another listener can take
+                // the remote port between our probe and the daemon's bind, even on restart.
+                let address = preferred.get_or_insert_with(http_address);
+                let daemon = match Daemon::try_launch(http(*address)).await {
+                    Ok(daemon) => daemon,
+                    Err(error) if remote_port_in_use(&error) => {
+                        eprintln!("Remote address {address} already in use, choosing another port");
+                        *address = http_address();
+                        Daemon::launch(http(*address)).await
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                (daemon, format!("http://{address}"))
+            }
+        }
+    }
 }
 
 async fn assert_remote_restrictions(
@@ -187,7 +237,7 @@ async fn webhook_and_cancellation(
         .expect("deleting the Bot cancels the in-flight Run");
 }
 
-async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
+async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -203,28 +253,15 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
             tls.client().timeout(super::DEADLINE)
         })
     };
-    let endpoint = |daemon: &Daemon| match &transport {
-        Transport::Local => daemon.url.clone(),
-        Transport::Http(address) => format!("http://{address}"),
-        Transport::Https(tls) => tls.url(),
-    };
     let start = || {
         let mut command = settings_command(&db, &provider);
         screen.configure(directory.path(), &mut command);
-        match &transport {
-            Transport::Local => (),
-            Transport::Http(address) => {
-                command.arg("--remote-listen").arg(address.to_string());
-            }
-            Transport::Https(tls) => tls.configure(&mut command, directory.path()),
-        }
         command
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
             .env("METHEUS_AGENT_MODEL", MODEL);
         command
     };
-    let daemon = Daemon::launch(start()).await;
-    let origin = endpoint(&daemon);
+    let (daemon, origin) = transport.launch(directory.path(), start).await;
     let anonymous = versioned_client(builder());
     let health: Value = anonymous
         .get(format!("{origin}/health"))
@@ -441,8 +478,7 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
         .await;
     daemon.stop().await;
 
-    let daemon = Daemon::launch(start()).await;
-    let origin = endpoint(&daemon);
+    let (daemon, origin) = transport.launch(directory.path(), start).await;
     let bots = format!("{origin}/bots");
     let url = format!("{bots}/{bot}");
     let settings = format!("{origin}/settings");

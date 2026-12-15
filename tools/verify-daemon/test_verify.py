@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import target_lock
 import verify
 
 
@@ -17,6 +19,9 @@ def command(output, code=0):
 
 
 class VerificationTest(unittest.TestCase):
+    require_loopback = False
+    retain = None
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -174,22 +179,28 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertFalse(verify.resume_checks(report, "abc", False))
 
     def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
-        if not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
+        if not self.require_loopback and not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
             self.skipTest("requires a local Cargo Daemon build")
         revision, dirty = verify.checkout()
         if dirty:
             self.skipTest("PR evidence requires a clean checkout")
         stages = [(name, args) for name, args in verify.checks("pr") if name in ("build-eval-daemon", "eval-offline")]
-        stages[0][1].append("--offline")
-        with patch.object(verify, "checks", return_value=stages), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+        if not self.require_loopback:
+            stages[0][1].append("--offline")
+        self.enterContext(target_lock.hold("verifier-loopback"))
+        output = io.StringIO()
+        with patch.object(verify, "checks", return_value=stages), redirect_stdout(output), redirect_stderr(output), \
                 patch.object(tempfile, "gettempdir", return_value=str(self.directory)), \
                 patch.dict(os.environ, METHEUS_EVAL_DAEMON="stale"):
             code = verify.verify(self.directory, revision, False, "pr")
         report = self.directory / "summary.json"
         checks = json.loads(report.read_bytes())["checks"]
+        if self.retain:
+            # Snapshot the original logs and bundles before any destructive negative control.
+            shutil.copytree(self.directory, self.retain)
+        self.assertEqual(code, 0, output.getvalue()[-4000:])
         result = checks["eval-offline"]
         self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
-        self.assertEqual(code, 0, result)
         self.assertFalse(result["merge_blocked"])
         self.assertIsNone(result["owner_disposition"])
         self.assertEqual(len(result["historical"]), 2)

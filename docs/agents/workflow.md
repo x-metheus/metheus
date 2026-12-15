@@ -11,6 +11,10 @@ Apply the relevant section when using a skill or delegating that step. Pass the 
 
 ## Implementing related changes
 
+For multi-ticket `implement-spec` work that crosses handoffs, initialize a [private task record](../../tools/agent-workflow/README.md) with the merge base and complete ticket map. Update decisions, pending work and resource ownership at handoff. Record verification and CI with the revision each actually ran against. On resume, read `status` and reconcile outstanding resources with the workspace before repeating an operation.
+
+For mixed changes preview [focused checks](../../tools/verify-daemon/README.md) with `mise run check-changed -- --base origin/main --dry-run`. Add tests for indirect dependencies the selector cannot see. Use `test-stress` to diagnose intermittent failures, retaining the first failure and the complete series.
+
 - Share the baseline revision, paths, design decisions and completed checks once. Before starting a dependent ticket, inspect what landed on the integration branch and narrow the remaining work. If another ticket already solved it, verify the acceptance criteria and skip the duplicate implementation.
 - Run the smallest relevant test while editing. For host/device dispatch, scheduling, transfer or recovery changes, use `mise run test-execution-targets` before integration. Skip that extra run if the full workspace suite will run on the same inputs. Keep the worktree's build outputs through the last check.
 - Hand off the commit, changed behavior, tests and report paths. The merger checks the integration result and any conflict resolutions. Reserve the full PR run for the integrated change.
@@ -24,6 +28,8 @@ Apply the relevant section when using a skill or delegating that step. Pass the 
 ## Reviewing a change
 
 Give both reviewers the same immutable base and head, spec and relevant compatibility decisions. Keep their reports separate and wait for both before issuing the final review.
+
+For a recorded multi-ticket `code-review`, each reviewer indexes implementations, tests and shared dependencies in their [own evidence rows](../../tools/agent-workflow/README.md). On re-review, run `impact` for each axis. Retrace affected requirements and any newly discovered callers. Unclassified paths require full review. Confirm each proposed reuse against the final diff, then record a new independent report covering every requirement. The index identifies candidates only.
 
 - Standards review follows [Coding Standards](../../CODING_STANDARDS.md), including the production call trace for shared behavior.
 - Spec review follows each replacement or consolidation through every production entry point. Identify surviving old paths and check whether the spec requires them.
@@ -45,7 +51,7 @@ For product evaluations, link the offline report, selection and exclusions. Bloc
 
 ## Choosing PR and CI scope
 
-Independent path-filtered workflows under [.github/workflows/](../../.github/workflows/) run only the checks relevant to changed files:
+Independent path-filtered workflows under [.github/workflows/](../../.github/workflows/) run only the checks relevant to changed files. [regression.yml](../../.github/workflows/regression.yml) runs all of them on `main` daily, adds the remaining Rust feature combinations and docs, and saves the Rust caches that PRs restore. Dispatch a `ci-*.yml` on your branch when a change needs a check its paths don't select, such as `ci-native-vault.yml` after a `keyring` update. Register each new `ci-*.yml` there. Split a slow workflow by `paths` before adding a planner script:
 
 | Change scope | PR policy | Local verification |
 | :--- | :--- | :--- |
@@ -65,7 +71,7 @@ A small visual change may go straight to `main` without a PR when all of these h
 - You looked at the result in the app or a screenshot before committing. The commit message names the before and after values.
 - It is one commit, so `git revert` undoes it.
 
-No CI runs on pushes to `main`, so these local checks are the only gate. If the user asks for a PR anyway, merge it once the local checks pass without waiting for CI.
+No CI runs on pushes to `main`, and the daily regression reports only afterwards, so these local checks are the only gate. If the user asks for a PR anyway, merge it once the local checks pass without waiting for CI.
 
 ## Maintaining downloaded skills
 

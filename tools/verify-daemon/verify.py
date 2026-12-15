@@ -13,6 +13,8 @@ import sys
 import tempfile
 from uuid import uuid4
 
+import target_lock
+
 ROOT = Path(__file__).resolve().parents[2]
 RESULT = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
 BUN_RESULT = re.compile(r"^\s*(\d+) (pass|fail|skip)\s*$")
@@ -158,7 +160,7 @@ def offline_result(report, log, artifact):
         sys.path.pop(0)
 
 
-def run_check(name, command, directory, *, artifact=None):
+def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
     if name == "test-daemon-recovery" and os.name != "posix":
         return {"status": "skipped", "reason": "Unix-only backup fixture"}
     log = directory / f"{name}.log"
@@ -169,7 +171,7 @@ def run_check(name, command, directory, *, artifact=None):
         if not artifact:
             log.write_text("Missing Cargo Daemon artifact\n")
             return {"status": "failed", "log": log.name, "reason": "Missing Cargo Daemon artifact"}
-        out = Path(tempfile.gettempdir()) / f"metheus-offline-{uuid4().hex}"
+        out = (evidence_dir or Path(tempfile.gettempdir())) / f"metheus-offline-{uuid4().hex}"
         command = [*command, "--daemon", artifact["path"], "--daemon-sha256", artifact["sha256"], "--out", str(out)]
     if name == "docs":
         env["RUSTDOCFLAGS"] = "-D warnings"
@@ -249,7 +251,7 @@ def resume_checks(report, revision, dirty):
     return passed
 
 
-def verify(directory, revision, dirty, plan="daemon", passed=None):
+def verify(directory, revision, dirty, plan="daemon", passed=None, *, evidence_dir=None):
     summary = {"plan": plan, "revision": revision, "dirty": dirty, "status": "running", "checks": {}}
     report = directory / "summary.json"
     print(f"Verification report: {report}", flush=True)
@@ -259,7 +261,7 @@ def verify(directory, revision, dirty, plan="daemon", passed=None):
             print(f"Running {name}", flush=True)
             if name == "eval-offline":
                 artifact = summary["checks"].get("build-eval-daemon", {}).get("artifact")
-                result = run_check(name, command, directory, artifact=artifact)
+                result = run_check(name, command, directory, artifact=artifact, evidence_dir=evidence_dir)
             else:
                 result = run_check(name, command, directory)
         summary["checks"][name] = result
@@ -285,7 +287,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", choices=("daemon", "pr", "targets"), nargs="?", default="daemon")
     parser.add_argument("--resume", action="store_true", help="Reuse passing PR stages on the same clean commit")
+    parser.add_argument("--evidence-dir", type=Path, help="Retain both offline populations outside the checkout")
+    parser.add_argument("--with-studies", action="store_true", help="Also run explicit synthetic study acceptance")
     args = parser.parse_args()
+    if args.with_studies and not args.evidence_dir:
+        parser.error("--with-studies requires --evidence-dir")
+    if args.evidence_dir and (args.plan != "pr" or args.resume):
+        parser.error("--evidence-dir requires a fresh PR run")
+    with target_lock.hold(f"verify-{args.plan}"):
+        return execute(parser, args)
+
+
+def execute(parser, args):
     revision, dirty = checkout()
     root = ROOT / "target" / f"verify-{args.plan}" / revision
     passed = {}
@@ -297,10 +310,22 @@ def main():
             passed = resume_checks(report, revision, dirty)
         except (OSError, ValueError) as error:
             parser.error(str(error))
+    if args.evidence_dir:
+        import proof
+        if dirty:
+            parser.error("Archiving requires a clean checkout")
+        args.evidence_dir = args.evidence_dir.absolute()
+        try:
+            proof.create(args.evidence_dir)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     root.mkdir(parents=True, exist_ok=True)
     prefix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ-")
     directory = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
-    return verify(directory, revision, dirty, args.plan, passed)
+    code = verify(directory, revision, dirty, args.plan, passed, evidence_dir=args.evidence_dir)
+    if args.evidence_dir:
+        return proof.finish(args.evidence_dir, directory, code, args.with_studies)
+    return code
 
 
 if __name__ == "__main__":
