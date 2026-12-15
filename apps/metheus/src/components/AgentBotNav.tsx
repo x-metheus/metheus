@@ -62,9 +62,10 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 }
 
 export function AgentBotNav({
-  spaces, currentSpace, switchSpace, createSpace, placementSupported, bots, saveBot, reload, selected, select, avatarFrame,
+  hints, spaces, currentSpace, switchSpace, createSpace, placementSupported, bots, saveBot, reload, selected, select, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
+  hints: boolean;
   spaces: Space[];
   currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
@@ -128,6 +129,7 @@ export function AgentBotNav({
       space: id ? { kind: "space", id } : { kind: "home" },
     } });
     return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
+      hint={hints && index < 9 ? index + 1 : undefined}
       spaces={spaces} moveTo={moveTo} newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: moveTo })}
       placementSupported={placementSupported} placing={placement.isPending}
       togglePin={() => placement.mutate({ bot, index, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}

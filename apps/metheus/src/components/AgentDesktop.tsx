@@ -263,6 +263,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const [syncProblem, setSyncProblem] = useState<DisplayProblem>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
+  const [hints, showHints] = useState(false);
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const firstBotButton = useRef<HTMLButtonElement>(null);
   const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
@@ -414,10 +415,14 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={visible} placementSupported={placementSupported}
-      spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} switchSpace={id => switchSpace(baseUrl, id)} createSpace={createSpace}
-      saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
-      previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
+  const navigation = {
+    bots: visible, select, credentialRequests, currentSpace,
+    spaces: placementSupported ? spaces.data ?? [] : [],
+    switchSpace: (id: string | undefined) => switchSpace(baseUrl, id),
+  };
+  return <ConversationLayout sidebar={<AgentBotNav {...navigation} hints={hints} placementSupported={placementSupported} createSpace={createSpace}
+      saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} avatarFrame={avatarFrame}
+      previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
       <div className="flex min-w-0 flex-1 flex-col">
@@ -452,7 +457,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         save={patch => saveBot(bot.id, patch)} />}
     </>}>
     {/* The mobile sheet unmounts its contents between visits. */}
-    <BotShortcuts macos={macos} bots={visible} select={select} credentialRequests={credentialRequests} />
+    <BotShortcuts macos={macos} showHints={showHints} {...navigation} />
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
       title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}

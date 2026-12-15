@@ -71,10 +71,11 @@ function RenameRow({ bot, save, reload, close }: {
   </SidebarMenuItem>;
 }
 
-export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
+export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
   bot: AgentBot;
+  hint: number | undefined;
   spaces: Space[];
   moveTo: (id: string | undefined) => void;
   newSpace: (returnFocus: () => HTMLElement | null) => void;
@@ -116,6 +117,10 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
 
   if (renaming) return <RenameRow bot={bot} save={save} reload={reload} close={() => setRenaming(false)} />;
 
+  const number = hint && <kbd aria-hidden="true" className={cn(
+    "grid size-4 shrink-0 place-items-center rounded-sm bg-primary font-sans text-xs font-medium text-primary-foreground",
+    (collapsed || tile) && "absolute top-0 right-0 ring-2 ring-sidebar",
+  )}>{hint}</kbd>;
   return <SidebarMenuItem><ContextMenu>
     <SidebarMenuButton ref={button} data-bot-id={bot.id} className={cn(
       "relative data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl",
@@ -131,6 +136,7 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
       }}>
       <span className="relative flex shrink-0">
         <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : tile ? 60 : 52} interactive frame={frame} />
+        {(collapsed || tile) && number}
         {status && (collapsed || tile) && <BotStatusMark status={status} overlay />}
       </span>
       {tile ? <span className="w-full truncate text-center text-sm leading-5 font-medium">{bot.name}</span> : <>
@@ -138,7 +144,7 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
           <span className="truncate text-[15px] leading-5 font-medium">{bot.name}</span>
           {summary && <span className="truncate text-[13px] leading-[18px] font-normal text-muted-foreground" dir="auto">{summary}</span>}
         </span>
-        {status && !collapsed && <BotStatusMark status={status} overlay={false} />}
+        {!collapsed && (number ?? (status && <BotStatusMark status={status} overlay={false} />))}
       </>}
     </SidebarMenuButton>
     <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>

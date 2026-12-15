@@ -50,6 +50,14 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test.each(["macos", "ctrl"])("delayed Bot hints on %s track both widths, status marks and the visible order", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-hints-navigation`);
+});
+
+test.each(["macos", "ctrl"])("Space arrows on %s leave the composer and open Bot in place and update Bot shortcuts", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-navigation`);
+});
+
 test("Bot shortcuts respect composition, menus, dialogs and controlled Screen focus", async () => {
   await exerciseOnboarding("bot-sidebar-guards");
 });

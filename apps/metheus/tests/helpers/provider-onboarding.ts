@@ -7,6 +7,7 @@ import { act } from "react";
 import type { AgentBot, AgentSettings, BotUpdate, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
 import type { CredentialRequest } from "../../src/lib/credentialRequests.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
+import { checkHints, checkNavigation } from "./sidebar-navigation.ts";
 import { avatarColors, metheusAvatar } from "./bot-avatar.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
@@ -74,6 +75,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
     : scenario === "skip" || avatars || drawerScenario || sidebar ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
+  if (scenario.endsWith("-navigation")) {
+    spaces.push({ id: "work", name: "Work" }, { id: "empty", name: "Empty" });
+    bots[1] = { ...notifiedBot, pinned: true };
+    bots.push(...Array.from({ length: 9 }, (_, i) => ({ ...otherBot, id: `work-${i}`, name: `Work ${i}`, space: "work" })));
+  }
   if (scenario === "bot-sidebar-spaces-restart") {
     spaces.push({ id: "space-0", name: "Work" });
     bots.push({ ...otherBot, id: "created", name: "First Bot", space: "space-0" });
@@ -496,6 +502,25 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-macos-hints-navigation":
+    case "bot-sidebar-ctrl-hints-navigation": {
+      await element('h1[title="Notification Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      await send("conversation_previews", bots.slice(0, 2).map(({ id }) => ({
+        bot: id, role: "assistant", position: "1", status: "approval", text: "Daily report",
+      })));
+      await element('nav [data-bot-status="approval"]');
+      await checkHints(browser, shortcut, current.macos, collapseSidebar);
+      break;
+    }
+    case "bot-sidebar-macos-navigation":
+    case "bot-sidebar-ctrl-navigation": {
+      await element('h1[title="Notification Bot"]');
+      await element('[aria-label="Work"][aria-pressed="false"]');
+      await checkNavigation(browser, shortcut);
       break;
     }
     case "bot-sidebar-guards": {
