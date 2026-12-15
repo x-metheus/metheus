@@ -47,6 +47,8 @@ import { daemonQueries } from "../src/lib/daemonQueries.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
+import { deferredResponse } from "./helpers/deferred-response.ts";
+import { scrollGeometry } from "./helpers/scroll-geometry.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 import { TimelineCache, type CachedConversationTimeline } from "../src/lib/timelineCache.ts";
@@ -806,6 +808,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
 });
 
 type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send" | "follow" | "retry">> & {
+  waitForSnapshot?: () => Promise<void>;
   feed?: ConversationFeed;
   scope?: typeof daemonScope;
   cache?: CachedConversationTimeline;
@@ -850,10 +853,14 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 
   try {
-    await run(async (snapshot, { feed = createConversationFeed(), scope = daemonScope, cache, target, onBotChanged, timelinePage = unexpected, send = unexpected, retry = unexpected, follow } = {}) => {
+    await run(async (snapshot, { feed = createConversationFeed(), scope = daemonScope, cache, target, onBotChanged, waitForSnapshot,
+      timelinePage = unexpected, send = unexpected, retry = unexpected, follow } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
-        conversation: async () => snapshot,
+        conversation: async () => {
+          if (waitForSnapshot) await waitForSnapshot();
+          return snapshot;
+        },
         timelinePage,
         send,
         retry,
@@ -869,7 +876,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
       await act(async () => root.render(createElement(Conversation, {
         botId: snapshot.bot.id, scope, feed, transport, cache, target, onBotChanged,
       })));
-      expect(current.connection).toBe("connected");
+      if (!waitForSnapshot) expect(current.connection).toBe("connected");
       return {
         session: () => current,
         gestures,
@@ -1025,20 +1032,16 @@ test("scrolled-away arrivals stay still when returning to the end", async () => 
     const { receive } = await open(messageSnapshot([user]));
     const view = viewport();
     const row = view.querySelector<HTMLElement>('[data-message-id="5"]')!;
-    Object.defineProperty(view, "clientHeight", { value: 200 });
+    const scrollTo = scrollGeometry(view, { clientHeight: 200, scrollHeight: 800 });
     row.getBoundingClientRect = () => new window.DOMRect(0, -view.scrollTop, 400, 800);
     await act(async () => {
       view.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: -300 }));
-      view.scrollTop = 300;
-      view.dispatchEvent(new window.Event("scroll"));
     });
+    await scrollTo(300);
     expect(view.dataset.scrollable).toContain("end");
     await receive(messageFrame("22", "2", reply));
     expect(view.scrollTop).toBe(300);
-    await act(async () => {
-      view.scrollTop = 600;
-      view.dispatchEvent(new window.Event("scroll"));
-    });
+    await scrollTo(600);
     expect(view.dataset.scrollable).not.toContain("end");
     expect(effects).toHaveLength(0);
     await receive(messageFrame("23", "3", plain));
@@ -1080,9 +1083,8 @@ test("following the end survives a live reply, status removal and late measureme
     await withConversationRows(async (open, _effects, viewport) => {
       const { receive } = await open(messageSnapshot([user]));
       const view = viewport();
-      Object.defineProperty(view, "clientHeight", { value: 200 });
       const resize = async (height: number) => {
-        Object.defineProperty(view, "scrollHeight", { configurable: true, value: height });
+        scrollGeometry(view, { clientHeight: 200, scrollHeight: height });
         await act(async () => {
           measure();
           await new Promise(resolve => window.requestAnimationFrame(resolve));
@@ -1635,12 +1637,12 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
   const oldest = history.slice(0, 30);
   const newest = history.slice(90);
   const requested: string[] = [];
-  const firstPage = Promise.withResolvers<ConversationTimelinePage>();
+  const firstPage = deferredResponse<ConversationTimelinePage>();
   const timelinePage: ConversationTransport["timelinePage"] = async (botId, before, limit) => {
     expect(botId).toBe(bot.id);
     expect(limit).toBe(30);
     requested.push(before);
-    if (before === "91") return firstPage.promise;
+    if (before === "91") return firstPage.request();
     if (before === "61") return { items: history.slice(30, 60), hasEarlier: true };
     throw new Error(`Unexpected page before ${before}`);
   };
@@ -1654,6 +1656,8 @@ test("scrolling fills the first-to-fifth gap before showing cached history", asy
     expect(visibleMessages(session())).toEqual(expected(91));
     expect(requested).toEqual([]);
 
+    await scrollEarlier();
+    await firstPage.started;
     await scrollEarlier();
     expect(requested).toEqual(["91"]);
     expect(session().loadingEarlier).toBe(true);
@@ -1721,16 +1725,39 @@ test("Conversation history skips future item and card kinds while paging through
   });
 });
 
-test("revisiting a Bot waits for its fresh snapshot before consuming a search target", async () => {
+test.each(["snapshot", "earlier page"])("revisiting a Bot waits for the search target in the fresh %s", async source => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, timelineSnapshot([timelineMessage(31)], false));
+  const target = timelineMessage(31);
+  reconcileConversationSnapshot(feed, timelineSnapshot([target], true));
+  const snapshot = deferredResponse();
+  const page = deferredResponse<ConversationTimelinePage>();
+  const requested: string[] = [];
+  const latest = timelineMessage(91);
+  const fresh = timelineSnapshot(source === "snapshot" ? [target, latest] : [latest], true);
   const anchors: Session["targetAnchor"][] = [];
   await withConversationSession(async open => {
-    const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
-      feed, target: { messageId: "31" },
-      timelinePage: async () => ({ items: [timelineMessage(31)], hasEarlier: false }),
+    const { session } = await open(fresh, {
+      feed, target: { messageId: "31" }, waitForSnapshot: snapshot.request,
+      timelinePage: async (_bot, before) => {
+        requested.push(before);
+        return page.request();
+      },
     });
-    expect(anchors[0]).toBeUndefined();
+    await snapshot.started;
+    expect(visibleMessages(session())).toEqual([target.message]);
+    expect(anchors).not.toContain("31");
+    expect(requested).toEqual([]);
+
+    await act(async () => snapshot.resolve());
+    expect(session().connection).toBe("connected");
+    if (source === "earlier page") {
+      await page.started;
+      expect(visibleMessages(session())).toEqual([latest.message]);
+      expect(anchors).not.toContain("31");
+      await act(async () => page.resolve({ items: [target], hasEarlier: true }));
+    }
+    expect(requested).toEqual(source === "snapshot" ? [] : ["91"]);
+    expect(visibleMessages(session())).toEqual([target.message, latest.message]);
     expect(session().targetAnchor).toBe("31");
   }, session => { anchors.push(session.targetAnchor); return null; });
 });

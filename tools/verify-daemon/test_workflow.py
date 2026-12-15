@@ -88,6 +88,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("fetch-depth: 0", checkout)
         setup, replay = daemon.split("- run: mise run test-verifier-loopback\n")
         self.assertIn("install -y bubblewrap", setup)
+        self.assertLess(setup.index("install -y bubblewrap"), setup.index("mise run verify-preflight"))
+        self.assertLess(replay.index("test -x target/debug/metheus-agent-daemon"), replay.index("mise run eval-check"))
         self.assertNotIn("cargo build", daemon)  # The verifier owns the single build.
         self.assertIn("tools/verify-daemon/loopback.py", tasks["test-verifier-loopback"]["run"])
         self.assertIn("--require-clean", (self.root / "tools/verify-daemon/verify.py").read_text())

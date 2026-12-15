@@ -2,6 +2,21 @@
 
 Run from the repository root with Python 3.11+ and the usual project dependencies installed.
 
+## Verification status
+
+```sh
+mise run verify-preflight
+mise run verify-status
+mise run verify-status -- --plan daemon --json
+mise run verify-status -- --report path/to/summary.json --ci-json path/to/checks.json
+```
+
+Preflight returns 0 on a capable host, 1 for prerequisites that prevent starting, and 2 for partial coverage. It probes the ordered JSON aggregate used in migrations, SQLite WAL and lock handoff in the temporary directory, and the isolated system runtime on Linux. A successful smoke test cannot rule out later filesystem contention. If storage fails, choose a writable local `TMPDIR`. Full replay needs Linux with private namespaces. Keep isolation enabled.
+
+Status inspects the latest `pr`, `daemon` or `targets` report for HEAD, falling back to the most recent older run when needed. It shows the recorded checkout, active stage, failures and log paths. The command exits 0 when it can display a report, including failed reports. Check `status` and `clean_match` in JSON before using a result. A released run lock leaves an `interrupted` report. Older reports without a lock cannot establish liveness. Resume candidates still require unchanged dependencies and a matching preflight on `mise run verify-pr -- --resume`.
+
+Supply a PR checks snapshot with `headSha` and a `checkRuns` array of objects containing `name`, `status` and optional `url`. Use `--ci-json -` for stdin. The commit must match the report. The Linux `eval-offline` job covers the full replay and runs `eval-check` with the built Daemon. Unix recovery runs in `rust-daemon`. Missing observations remain unconfirmed. CI observations never change the local verdict, enable reuse or qualify an incomplete run for archival.
+
 ## Repeat a test
 
 ```sh

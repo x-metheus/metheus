@@ -25,7 +25,7 @@ class VerificationTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.directory = Path(folder.name)
+        self.directory = Path(folder.name).resolve()
 
     def run_checks(self, *checks, end=("abc123", True)):
         with patch.object(verify, "checks", return_value=checks), redirect_stdout(io.StringIO()):

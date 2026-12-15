@@ -20,6 +20,7 @@ Judgment-call invariants not fully enforceable by CI, types, or tests.
 
 ## Desktop Frontend
 
+- When a user action depends on independent async data sources, trace different completion orders. Check whether a late response overrides the user's choice, redirects navigation or moves an interactive element the user is about to select.
 - Share one confirmation and warning guard across every UI entry point for the same action (update banner, About, protocol block page).
 - Fail closed on timeouts or transport errors in destructive or process-stop checks (e.g., probing a Managed Agent Daemon before an update). Fail open for advisory UI hints (e.g., remote protocol `/health` refresh) so verified offline actions stay available.
 - Preserve the last confirmed TanStack Query `data` for safety guards (e.g., `settings.data?.active === null`) so failed background refetches never fail open; invalidate cached settings on `provider_unconfigured` signals.

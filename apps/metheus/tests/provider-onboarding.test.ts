@@ -50,8 +50,12 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
-test("global search keeps groups in order and selects the right Space when lists arrive late", async () => {
-  await exerciseOnboarding("bot-sidebar-search-pending-navigation");
+test.each(["messages", "links"])("global search keeps groups in order with %s first and navigates before Spaces arrive", async first => {
+  await exerciseOnboarding(`bot-sidebar-search-pending-${first}-navigation`);
+});
+
+test("global search cancels both old queries and ignores late results", async () => {
+  await exerciseOnboarding("bot-sidebar-search-replaced-navigation");
 });
 
 test("global search groups Bots, connectors and links before scrollable history across Spaces", async () => {

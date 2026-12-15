@@ -62,7 +62,7 @@ class Metering(unittest.TestCase):
         self.ledger = budget.Ledger.create(self.path, self.manifest)
         return metering.Meter(self.ledger, self.trial)
 
-    @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
+    @unittest.skipUnless(sys.platform == "linux" and DAEMON.is_file(), "requires the Linux fixture Daemon")
     def test_daemon_direct_and_metered_tool_exchange(self):
         meter = self.start()
 
@@ -398,7 +398,7 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertEqual(state["attempts"][0]["evidence"], "missing")
         self.assertEqual(len(meter.received_ids), 1)
 
-    @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
+    @unittest.skipUnless(sys.platform == "linux" and DAEMON.is_file(), "requires the Linux fixture Daemon")
     def test_missing_usage_retains_hold_and_independent_core_verdict(self):
         self.profile["cases"] = ["conversation.feeling"]
         self.profile["capabilities"] = ["chat"]
