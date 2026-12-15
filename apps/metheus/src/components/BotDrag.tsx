@@ -14,7 +14,7 @@ const sensors = [PointerSensor.configure({
 })];
 // The source stays in its list while the preview follows the pointer.
 const plugins = [AutoScroller, Cursor, PreventSelection];
-const Dragging = createContext(false);
+const PinDrop = createContext<"idle" | "active" | undefined>(undefined);
 const OverDot = createContext<string | undefined>(undefined);
 
 export function useBotOverDot() {
@@ -23,8 +23,9 @@ export function useBotOverDot() {
 
 export function PinTarget() {
   const { locale } = useDisplayLanguage();
-  return useContext(Dragging) && <div data-bot-drop="pins"
-    className="absolute inset-1 grid place-items-center rounded-xl border border-dashed border-sidebar-primary bg-sidebar text-center text-xs text-sidebar-foreground">
+  const state = useContext(PinDrop);
+  return state && <div data-bot-drop="pins" data-drop-state={state}
+    className="absolute inset-1 grid place-items-center rounded-xl border border-dashed border-sidebar-foreground/20 bg-sidebar-accent px-2 text-center text-xs font-medium text-muted-foreground motion-full:transition-colors motion-full:duration-(--motion-fast) data-[drop-state=active]:border-sidebar-foreground/45 data-[drop-state=active]:bg-secondary data-[drop-state=active]:text-sidebar-foreground">
     {translate(locale, "conversation.nav.dropToPin")}
   </div>;
 }
@@ -59,7 +60,8 @@ function hitTest({ x, y }: Point, space: string | undefined): Hit | undefined {
 
 function Preview({ name, point, hit }: { name: string; point: Point; hit: Hit | undefined }) {
   return <>
-    {hit?.anchor && createPortal(<span className={cn("pointer-events-none absolute rounded-full bg-sidebar-primary", hit.edge)} />, hit.anchor)}
+    {hit?.anchor && createPortal(<span data-bot-drop-indicator=""
+      className={cn("pointer-events-none absolute rounded-full bg-sidebar-foreground/55", hit.edge)} />, hit.anchor)}
     {createPortal(<div aria-hidden="true"
       className="pointer-events-none fixed z-50 max-w-48 truncate rounded-lg bg-popover px-3 py-1.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10"
       style={{ left: point.x + 12, top: Math.max(4, point.y - 36) }}>{name}</div>, document.body)}
@@ -73,6 +75,7 @@ export function BotDrag({ lists, children }: { lists: BotLists; children: ReactN
   const bot = drag && bots.find(bot => bot.id === drag.id);
   const [hit, setHit] = useState<Hit>();
   const dot = hit?.target.kind === "dot" ? hit.target.space ?? "" : undefined;
+  const pinDrop = drag ? (hit?.target.kind === "pins" && !hit.anchor ? "active" : "idle") : undefined;
   const label = dot === "" ? translate(locale, "conversation.nav.home") : spaces.find(item => item.id === dot)?.name;
   useLayoutEffect(() => {
     if (!drag) return;
@@ -102,7 +105,7 @@ export function BotDrag({ lists, children }: { lists: BotLists; children: ReactN
       const patch = hit && botDrop(bots, id, hit.target);
       if (patch) placement.mutate({ id, patch });
     }}>
-    <Dragging.Provider value={!!drag}><OverDot.Provider value={dot}>{children}</OverDot.Provider></Dragging.Provider>
+    <PinDrop.Provider value={pinDrop}><OverDot.Provider value={dot}>{children}</OverDot.Provider></PinDrop.Provider>
     {drag && bot && <Preview name={label ?? bot.name} point={drag.point} hit={hit} />}
   </DragDropProvider>;
 }
