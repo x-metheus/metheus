@@ -7,7 +7,7 @@ import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import type { AgentBot, Space } from "../lib/agentDaemon.ts";
+import type { AgentBot } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setBotAction, type BotAction } from "../lib/appUiStore.ts";
 import { botStatus, type BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
@@ -93,15 +93,11 @@ export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> 
   </SidebarMenuItem> };
 }
 
-export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
+export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
   bot: AgentBot;
   hint: number | undefined;
-  spaces: Space[];
-  moveTo: (id: string | undefined) => void;
-  newSpace: (returnFocus: SidebarMenuTarget["returnFocus"]) => void;
-  placementSupported: boolean;
-  placing: boolean;
-  togglePin: () => void;
+  lists: Pick<BotLists, "spaces" | "placement" | "supported">;
+  newSpace: (returnFocus: SidebarMenuTarget["returnFocus"], onCreated: (id: string) => void) => void;
   selected: boolean;
   collapsed: boolean;
   frame: AvatarFrame | undefined;
@@ -114,7 +110,11 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
 }) {
   const { locale } = useDisplayLanguage();
   const { returnFocus } = menu;
-  const pinned = placementSupported && bot.pinned;
+  const { spaces, placement, supported } = lists;
+  const pinned = supported && bot.pinned;
+  const disabled = !supported || placement.isPending;
+  const togglePin = () => placement.mutate({ id: bot.id, patch: { pin: pinned ? { kind: "unpin" } : { kind: "pin" } } });
+  const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: { space: id ? { kind: "space", id } : { kind: "home" } } });
   const tile = pinned && !collapsed;
   const fallback = useLastMessage(preview || pinned ? undefined : feed);
   const text = (preview?.text ?? fallback)?.replace(/\s+/gu, " ").trim();
@@ -125,7 +125,7 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
 
-  const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing });
+  const drag = useDraggable({ id: bot.id, disabled });
 
   const number = hint && <kbd aria-hidden="true" className={cn(
     "grid size-4 shrink-0 place-items-center rounded-sm bg-primary font-sans text-xs font-medium text-primary-foreground",
@@ -154,12 +154,12 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
     </SidebarMenuButton>
     <ContextMenuContent finalFocus={returnFocus}>
       <ContextMenuGroup>
-        <ContextMenuItem disabled={!placementSupported || placing} onClick={togglePin}>
+        <ContextMenuItem disabled={disabled} onClick={togglePin}>
           {pinned ? <PinOffIcon /> : <PinIcon />}
           {translate(locale, pinned ? "conversation.nav.unpin" : "conversation.nav.pin")}
         </ContextMenuItem>
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger disabled={!placementSupported || placing}>
+          <DropdownMenuSubTrigger disabled={disabled}>
             <ForwardIcon />{translate(locale, "conversation.nav.moveTo")}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
@@ -169,11 +169,11 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
             </DropdownMenuRadioGroup>
             <ContextMenuSeparator />
             <ContextMenuGroup>
-              <ContextMenuItem onClick={() => newSpace(returnFocus)}><CirclePlusIcon />{translate(locale, "conversation.nav.newSpace")}</ContextMenuItem>
+              <ContextMenuItem onClick={() => newSpace(returnFocus, moveTo)}><CirclePlusIcon />{translate(locale, "conversation.nav.newSpace")}</ContextMenuItem>
             </ContextMenuGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        {!placementSupported && <ContextMenuItem onClick={() => setAboutOpen(true)}>
+        {!supported && <ContextMenuItem onClick={() => setAboutOpen(true)}>
           <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
         </ContextMenuItem>}
         <ContextMenuItem disabled={preview?.role !== "assistant"} onClick={() => preview && setUnread(preview, !preview.unread)}>

@@ -89,16 +89,14 @@ export function AgentBotNav({
     setOpenMobile(false);
     action();
   }
+  function addSpace(returnFocus: ReturnFocus, onCreated: (id: string) => void = switchSpace) {
+    setAddingSpace({ returnFocus, onCreated });
+  }
   function item(bot: AgentBot, index: number) {
     if (editor?.bot === bot) return editor.row;
-    const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: {
-      space: id ? { kind: "space", id } : { kind: "home" },
-    } });
     return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
-      spaces={spaces} moveTo={moveTo} newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: moveTo })}
-      placementSupported={placementSupported} placing={placement.isPending}
-      togglePin={() => placement.mutate({ id: bot.id, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}
+      lists={lists} newSpace={addSpace}
       frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
       credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
   }
@@ -117,7 +115,7 @@ export function AgentBotNav({
       <DropdownMenuGroup>
         <DropdownMenuItem disabled={createDisabled} onClick={() => navigate(create)}><BotIcon />{newBot}</DropdownMenuItem>
         <DropdownMenuItem disabled={!placementSupported}
-          onClick={() => setAddingSpace({ returnFocus: () => addButton.current, onCreated: switchSpace })}>
+          onClick={() => addSpace(() => addButton.current)}>
           <CirclePlusIcon />{newSpace}
         </DropdownMenuItem>
         {!placementSupported && <DropdownMenuItem onClick={() => setAboutOpen(true)}>
@@ -163,7 +161,7 @@ export function AgentBotNav({
         {spaces.length > 0 && <SidebarMenuItem className={collapsed ? "" : "min-w-0 flex-1"}>
           <SpaceDots lists={lists} switchSpace={switchSpace} collapsed={collapsed}
             previews={previews} credentialRequests={credentialRequests} settingsButton={settingsButton}
-            newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: switchSpace })} />
+            newSpace={addSpace} />
         </SidebarMenuItem>}
         {collapsed && <SidebarMenuItem>{addMenu}</SidebarMenuItem>}
         <SidebarMenuItem>
