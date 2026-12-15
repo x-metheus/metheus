@@ -551,6 +551,36 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(bots.length, 0);
       break;
     }
+    case "bot-sidebar-space-marks": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      bots[1] = { ...notifiedBot, space: "work" };
+      bots.push({ ...otherBot, id: "writer", space: "work" });
+      bots.unshift({ ...otherBot, id: "pin", pinned: true });
+      await send("caught_up", null);
+      const dot = await element('button[aria-label="Work"]');
+      const mark = () => dot.querySelector("[data-space-status]")?.getAttribute("data-space-status");
+      const preview = (position: string, status: string | null) => send("conversation_previews", [
+        { bot: notifiedBot.id, role: "user", position, status, text: "Report" },
+        { bot: "writer", role: "assistant", position, status: "working", text: "Draft" },
+        { bot: "pin", role: "assistant", position, status: "approval", text: "Approve" },
+      ]);
+      await preview("1", "working");
+      assert.equal(mark(), undefined);
+      await preview("2", null);
+      assert.equal(mark(), "unread");
+      assert.ok(!root.querySelector('[aria-label="Home"] [data-space-status]'));
+      for (const status of ["approval", "input", "failed"]) {
+        await preview("2", status);
+        assert.equal(mark(), "attention");
+        await preview("2", null);
+        assert.equal(mark(), "unread");
+      }
+      await send("credential_request", request);
+      assert.equal(mark(), "attention");
+      break;
+    }
     case "bot-sidebar-space-sync": {
       const send = await workspaceEvents();
       await send("caught_up", null);

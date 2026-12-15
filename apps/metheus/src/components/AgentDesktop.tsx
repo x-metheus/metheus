@@ -411,7 +411,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={visible} placementSupported={placementSupported}
+  return <ConversationLayout sidebar={<AgentBotNav bots={visible} allBots={bots.data ?? []} placementSupported={placementSupported}
       spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} switchSpace={id => switchSpace(baseUrl, id)} createSpace={createSpace}
       saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}

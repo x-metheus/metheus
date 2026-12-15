@@ -272,6 +272,7 @@ export const zhHans = {
   "conversation.nav.spaceName": "空间名称",
   "conversation.nav.emptySpace": "此空间为空。",
   "conversation.nav.spaces": "空间",
+  "conversation.nav.spaceAttention": "有 Bot 需要你处理",
   "conversation.nav.home": "主页",
   "conversation.nav.newBot": "新建 Bot",
   "conversation.nav.overview": "概览",

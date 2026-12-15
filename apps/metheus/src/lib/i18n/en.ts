@@ -270,6 +270,7 @@ export const en = {
   "conversation.nav.spaceName": "Space name",
   "conversation.nav.emptySpace": "This Space is empty.",
   "conversation.nav.spaces": "Spaces",
+  "conversation.nav.spaceAttention": "A Bot needs your attention",
   "conversation.nav.home": "Home",
   "conversation.nav.newBot": "New Bot",
   "conversation.nav.overview": "Overview",

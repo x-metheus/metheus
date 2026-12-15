@@ -62,6 +62,10 @@ test("deleting the open Bot falls back to pins, the current Space, the full list
   await exerciseOnboarding("bot-sidebar-space-delete");
 });
 
+test("Space dots prioritize attention over unread and ignore pins and work alone", async () => {
+  await exerciseOnboarding("bot-sidebar-space-marks");
+});
+
 test("workspace refreshes reveal Bots when their Spaces arrive last and when Bots arrive last", async () => {
   await exerciseOnboarding("bot-sidebar-space-sync");
 });

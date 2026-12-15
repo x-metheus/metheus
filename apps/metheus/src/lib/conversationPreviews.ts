@@ -5,6 +5,12 @@ import { isCurrentConnection } from "./pairing.ts";
 
 export type BotPreview = ConversationPreview & { unread: boolean };
 
+export function botStatus(preview: BotPreview | undefined, credentialRequested: boolean) {
+  if (credentialRequested) return "credential";
+  if (preview?.unread && (!preview.status || preview.status === "working")) return "unread";
+  return preview?.status;
+}
+
 // Keep only the timeline position on disk. The first snapshot establishes a baseline
 // for this device so installing an update doesn't flag every old reply as unread.
 function readPositions(origin: string, persist: boolean) {

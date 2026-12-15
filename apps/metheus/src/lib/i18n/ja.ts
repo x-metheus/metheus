@@ -272,6 +272,7 @@ export const ja = {
   "conversation.nav.spaceName": "スペース名",
   "conversation.nav.emptySpace": "このスペースは空です。",
   "conversation.nav.spaces": "スペース",
+  "conversation.nav.spaceAttention": "対応が必要な Bot があります",
   "conversation.nav.home": "ホーム",
   "conversation.nav.newBot": "新しい Bot",
   "conversation.nav.overview": "概要",

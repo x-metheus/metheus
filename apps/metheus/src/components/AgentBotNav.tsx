@@ -62,10 +62,11 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 }
 
 export function AgentBotNav({
-  spaces, currentSpace, switchSpace, createSpace, placementSupported, bots, saveBot, reload, selected, select, avatarFrame,
+  spaces, currentSpace, switchSpace, createSpace, allBots, placementSupported, bots, saveBot, reload, selected, select, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
   spaces: Space[];
+  allBots: AgentBot[];
   currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
   createSpace: (name: string) => Promise<Space | undefined>;
@@ -190,7 +191,8 @@ export function AgentBotNav({
     <SidebarFooter className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-2 group-data-[collapsible=icon]:pb-3">
       <SidebarMenu className={spaces.length && !collapsed ? "flex-row items-center" : "group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1"}>
         {spaces.length > 0 && <SidebarMenuItem className={collapsed ? "" : "min-w-0 flex-1"}>
-          <SpaceDots spaces={spaces} currentSpace={currentSpace} switchSpace={switchSpace} collapsed={collapsed} />
+          <SpaceDots spaces={spaces} currentSpace={currentSpace} switchSpace={switchSpace} collapsed={collapsed}
+            bots={allBots} previews={previews} credentialRequests={credentialRequests} />
         </SidebarMenuItem>}
         {collapsed && <SidebarMenuItem>{addMenu}</SidebarMenuItem>}
         <SidebarMenuItem>

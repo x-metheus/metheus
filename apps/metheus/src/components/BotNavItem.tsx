@@ -8,7 +8,7 @@ import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, Dropdow
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import type { AgentBot, BotUpdate, Space } from "../lib/agentDaemon.ts";
 import { setAboutOpen, setBotAction } from "../lib/appUiStore.ts";
-import type { BotPreview } from "../lib/conversationPreviews.ts";
+import { botStatus, type BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -107,8 +107,7 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
   const fallback = useLastMessage(preview || pinned ? undefined : feed);
   const text = (preview?.text ?? fallback)?.replace(/\s+/gu, " ").trim();
   const summary = text || (preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment"));
-  const status = credentialRequested ? "credential"
-    : preview?.unread && (!preview.status || preview.status === "working") ? "unread" : preview?.status;
+  const status = botStatus(preview, credentialRequested);
   const label = credentialRequested ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
   const description = status === "working" ? translate(locale, "conversation.activityStatus.working")
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
