@@ -31,29 +31,34 @@ async fn setup() -> (tempfile::NamedTempFile, Store, Uuid) {
 const SUMMARY: &str = "A model-written summary of the duties.";
 
 async fn save_duties(store: &Store, bot: Uuid, text: &str, evidence: &str) -> Result<i64> {
+    let message_id = user_message(store, bot, text).await?;
     save_change(
         store,
         bot,
-        text,
+        message_id,
         evidence,
         duties::Change::Add {
             text: SUMMARY.into(),
         },
     )
-    .await
+    .await?;
+    Ok(message_id)
+}
+
+async fn user_message(store: &Store, bot: Uuid, text: &str) -> Result<i64> {
+    let text = text.to_owned();
+    store
+        .run(move |db| Ok(insert_message(&db.connection, bot, Role::User, &text)?))
+        .await
 }
 
 async fn save_change(
     store: &Store,
     bot: Uuid,
-    text: &str,
+    message_id: i64,
     evidence: &str,
     change: duties::Change,
-) -> Result<i64> {
-    let text = text.to_owned();
-    let message_id = store
-        .run(move |db| Ok(insert_message(&db.connection, bot, Role::User, &text)?))
-        .await?;
+) -> Result<()> {
     store
         .commit_reply(
             bot,
@@ -67,7 +72,7 @@ async fn save_change(
             Settlement::default(),
         )
         .await?;
-    Ok(message_id)
+    Ok(())
 }
 
 fn proposal(name: &str) -> Arguments {
@@ -99,21 +104,24 @@ async fn set_allowed(store: &Store, bot: Uuid, allowed: bool) {
 
 #[tokio::test]
 async fn removing_a_duty_supersedes_pending_and_running_plans_even_after_later_chat() {
-    for running in [false, true] {
+    for running in [true, false] {
         let (_file, store, bot) = setup().await;
+        let remove = "Stop checking the feed.";
+        // Retry an earlier failed message after a newer one added the duty.
+        let retry = user_message(&store, bot, remove).await.unwrap();
         let instruction = "Check the release feed each day.";
-        let revision = save_duties(&store, bot, instruction, instruction)
+        save_duties(&store, bot, instruction, instruction)
             .await
             .unwrap();
-        if running {
-            let plan = store.claim_autonomous_planning(bot).await.unwrap().unwrap();
-            assert_eq!(plan.revision, revision);
-        }
-        let remove = "Stop checking the feed.";
+        let plan = if running {
+            Some(store.claim_autonomous_planning(bot).await.unwrap().unwrap())
+        } else {
+            None
+        };
         save_change(
             &store,
             bot,
-            remove,
+            retry,
             remove,
             duties::Change::Remove {
                 passage: SUMMARY.into(),
@@ -145,13 +153,15 @@ async fn removing_a_duty_supersedes_pending_and_running_plans_even_after_later_c
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            store
-                .create_autonomous_task(bot, revision, proposal("Stale release check"))
-                .await
-                .unwrap()
-                .is_none()
-        );
+        if let Some(plan) = plan {
+            assert!(
+                store
+                    .create_autonomous_task(bot, plan.revision, proposal("Stale release check"))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
         assert!(store.scheduled_plans(Some(bot)).await.unwrap().is_empty());
     }
 }
@@ -163,42 +173,56 @@ async fn resumed_work_can_change_duties_again_from_the_same_message() {
     let message_id = save_duties(&store, bot, text, "Watch the feed and tag releases")
         .await
         .unwrap();
-    let change = |changes, evidence: &str| duties::Update {
-        source: UserMessageSource { bot, message_id },
-        changes,
-        evidence: evidence.to_owned(),
-    };
-    for update in [
-        change(
-            vec![duties::Change::Add {
-                text: "Tag releases.".into(),
-            }],
-            "tag releases",
-        ),
-        change(
-            vec![
-                duties::Change::Remove {
-                    passage: SUMMARY.into(),
-                },
-                duties::Change::Remove {
-                    passage: "Tag releases.".into(),
-                },
-            ],
-            "drop both",
-        ),
-    ] {
-        let settlement = Settlement::default();
+    let first = store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+    save_change(
+        &store,
+        bot,
+        message_id,
+        "tag releases",
+        duties::Change::Add {
+            text: "Tag releases.".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let second = store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+    assert!(
         store
-            .commit_reply(
-                bot,
-                Uuid::new_v4(),
-                "Saved.".into(),
-                Some(update),
-                settlement,
-            )
+            .create_autonomous_task(bot, first.revision, proposal("Stale feed check"))
             .await
-            .unwrap();
-    }
+            .unwrap()
+            .is_none()
+    );
+    assert!(second.revision > first.revision);
+    assert_eq!(second.evidence, "tag releases");
+    store
+        .commit_reply(
+            bot,
+            Uuid::new_v4(),
+            "Removed.".into(),
+            Some(duties::Update {
+                source: UserMessageSource { bot, message_id },
+                changes: vec![
+                    duties::Change::Remove {
+                        passage: SUMMARY.into(),
+                    },
+                    duties::Change::Remove {
+                        passage: "Tag releases.".into(),
+                    },
+                ],
+                evidence: "drop both".into(),
+            }),
+            Settlement::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .create_autonomous_task(bot, second.revision, proposal("Stale release tagging"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     // Only the line break between the removed duties was left.
     let bots = store.list_bots().await.unwrap();
     assert_eq!(bots.iter().find(|row| row.id == bot).unwrap().duties, None);
@@ -253,7 +277,8 @@ async fn creation_requires_a_claimed_current_authored_duty_and_an_enabled_bot() 
             .is_err()
     );
     let evidence = "Keep checking the release feed and report new releases.";
-    let revision = save_duties(&store, bot, &format!("{evidence} Also, hello."), evidence)
+    let revision = DutyRevisionId(1);
+    save_duties(&store, bot, &format!("{evidence} Also, hello."), evidence)
         .await
         .unwrap();
     assert!(
@@ -274,7 +299,7 @@ async fn creation_requires_a_claimed_current_authored_duty_and_an_enabled_bot() 
             .is_none()
     );
 
-    let replacement = save_duties(
+    save_duties(
         &store,
         bot,
         "Watch the new release feed, please.",
@@ -289,15 +314,13 @@ async fn creation_requires_a_claimed_current_authored_duty_and_an_enabled_bot() 
             .unwrap()
             .is_none()
     );
-    assert_eq!(
-        store
-            .claim_autonomous_planning(bot)
-            .await
-            .unwrap()
-            .unwrap()
-            .revision,
-        replacement
-    );
+    let replacement = store
+        .claim_autonomous_planning(bot)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    assert!(replacement > revision);
     set_allowed(&store, bot, false).await;
     assert!(
         store
@@ -342,16 +365,13 @@ async fn disabled_plans_count_toward_the_cap_until_deleted() {
     let mut old_task = None;
     for index in 0..autonomous_tasks::MAX_TASKS {
         let duty = format!("Monitor project {index} releases.");
-        let revision = save_duties(&store, bot, &duty, &duty).await.unwrap();
-        assert_eq!(
-            store
-                .claim_autonomous_planning(bot)
-                .await
-                .unwrap()
-                .unwrap()
-                .revision,
-            revision
-        );
+        save_duties(&store, bot, &duty, &duty).await.unwrap();
+        let revision = store
+            .claim_autonomous_planning(bot)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
         let task = proposal(&format!("Project {index}"));
         let Some(Change::Arm(plan)) = store
             .create_autonomous_task(bot, revision, task.clone())
@@ -377,7 +397,7 @@ async fn disabled_plans_count_toward_the_cap_until_deleted() {
         old_task = Some(plan.id);
     }
     let duty = "Check new releases for another project.";
-    let revision = save_duties(&store, bot, duty, duty).await.unwrap();
+    save_duties(&store, bot, duty, duty).await.unwrap();
     assert!(
         store
             .claim_autonomous_planning(bot)
@@ -392,15 +412,12 @@ async fn disabled_plans_count_toward_the_cap_until_deleted() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(
-        store
-            .claim_autonomous_planning(bot)
-            .await
-            .unwrap()
-            .unwrap()
-            .revision,
-        revision
-    );
+    let revision = store
+        .claim_autonomous_planning(bot)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
     assert!(
         store
             .create_autonomous_task(bot, revision, proposal("Another project"))
@@ -414,10 +431,16 @@ async fn disabled_plans_count_toward_the_cap_until_deleted() {
 async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
     let (_file, store, bot) = setup().await;
     let duty = "Monitor project releases and report each new version.";
-    let revision = save_duties(&store, bot, &format!("{duty} Thanks!"), duty)
+    let second = "Check the calendar too.";
+    let message_id = save_duties(&store, bot, &format!("{duty} {second}"), duty)
         .await
         .unwrap();
-    store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+    let revision = store
+        .claim_autonomous_planning(bot)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
     let Some(Change::Arm(plan)) = store
         .create_autonomous_task(bot, revision, proposal("Releases"))
         .await
@@ -426,6 +449,25 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
         panic!("duty authorizes the plan");
     };
     let task = plan.id;
+    save_change(
+        &store,
+        bot,
+        message_id,
+        second,
+        duties::Change::Add {
+            text: second.into(),
+        },
+    )
+    .await
+    .unwrap();
+    let replies = store.conversation(bot).await.unwrap().unwrap().messages;
+    assert_eq!(
+        replies
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Saved.", "Saved."]
+    );
     assert!(
         serde_json::to_value(&plan)
             .unwrap()
@@ -444,8 +486,8 @@ async fn editing_and_disabling_preserve_permissions_findings_and_failures() {
     let run = start(&store, bot, task).await;
     let scope = run.task.execution(run.id);
     assert_eq!(scope.mode, PermissionMode::ReadOnly);
-    assert!(scope.autonomous);
-    let Some(source @ Source::Duties(_)) = scope.approval_source(bot) else {
+    assert_eq!(scope.request, Some(TaskRequest::Duties(revision)));
+    let Some(source @ Source::Duties { .. }) = scope.approval_source(bot) else {
         panic!("the duty is the approval source")
     };
     assert_eq!(
@@ -502,8 +544,13 @@ async fn autonomous_runs_publish_only_new_cards_and_necessary_input() {
 
     let (_file, store, bot) = setup().await;
     let duty = "Monitor project releases and report each new version.";
-    let revision = save_duties(&store, bot, duty, duty).await.unwrap();
-    store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+    save_duties(&store, bot, duty, duty).await.unwrap();
+    let revision = store
+        .claim_autonomous_planning(bot)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
     let Some(Change::Arm(plan)) = store
         .create_autonomous_task(bot, revision, proposal("Releases"))
         .await

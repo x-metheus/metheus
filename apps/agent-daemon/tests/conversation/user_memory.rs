@@ -925,7 +925,7 @@ async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_f
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
     let reader = bot_id(&reader);
-    let mut earlier = ReplyStream::new(daemon.send(&client, reader, "旧值").await);
+    let mut earlier = ReplyStream::new(daemon.send(&client, reader, "旧值，旧地址 A").await);
     let held = provider.next().await;
 
     for key in ["facts.x", "facts.y"] {
@@ -995,7 +995,7 @@ async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_f
         assert_eq!(expected[key], *value);
     }
     assert_eq!(expected["facts.tail"], tail);
-    chat_reply(call, &mut earlier, "好。").await;
+    let delayed = call;
 
     // Adding 17 bytes exceeds the first 16-byte eviction by exactly one.
     // Restating a protects it. The two remaining siblings tie on source order.
@@ -1015,6 +1015,27 @@ async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_f
         serde_json::from_str::<serde_json::Value>(data[0]).unwrap(),
         expected
     );
+    chat_reply(call, &mut stream, "好。").await;
+
+    // The old value fits now, but eviction must not undo its correction to 乙.
+    propose(delayed, "facts.b", "A", "旧地址 A").await;
+    let call = provider.next().await;
+    assert!(last_tool_result(&call).contains("An equal or newer user statement"));
+    chat_reply(call, &mut earlier, "好。").await;
+
+    // Leave enough space for every forgotten key to show up.
+    let mut stream = ReplyStream::new(daemon.send(&client, writer, "短").await);
+    propose(provider.next().await, "facts.tail", "短", "短").await;
+    let call = provider.next().await;
+    let data = memory_data(&call);
+    expected["facts.tail"] = json!("短");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(data[0]).unwrap(),
+        expected
+    );
+    let forgotten: serde_json::Value = serde_json::from_str(data[1]).unwrap();
+    assert_eq!(forgotten.as_object().unwrap().len(), 2);
+    assert!(forgotten["facts.x"].is_number() && forgotten["facts.y"].is_number());
     let snapshot = data.join("\n");
     chat_reply(call, &mut stream, "好。").await;
     daemon.stop().await;
@@ -1031,6 +1052,14 @@ async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_f
         persisted[entry["key"].as_str().unwrap()] = entry["value"].clone();
     }
     assert_eq!(persisted, expected);
+    chat_reply(call, &mut stream, "好。").await;
+    let mut stream = ReplyStream::new(daemon.send(&client, writer, "新地址 C").await);
+    let call = provider.next().await;
+    assert!(call.body["messages"].to_string().contains("丙，乙，甲"));
+    propose(call, "facts.b", "C", "新地址 C").await;
+    let call = provider.next().await;
+    assert!(last_tool_result(&call).contains("Saved UserMemory."));
+    assert!(memory_data(&call)[0].contains(r#""facts.b":"C""#));
     chat_reply(call, &mut stream, "好。").await;
     daemon.stop().await;
 }

@@ -78,7 +78,7 @@ impl ExecutionScopes<'_, '_> {
         source: Option<&UserMessageOrigin>,
     ) -> Option<Source> {
         match self.for_call(call, agent) {
-            Some(scope) if scope.autonomous => scope.approval_source(bot),
+            Some(scope) if scope.is_autonomous() => scope.approval_source(bot),
             scope => source
                 .map(|source| Source::User(source.0))
                 .or_else(|| scope?.approval_source(bot)),
@@ -125,7 +125,7 @@ fn reserve_model(
         if decision.is_decided()
             || !scopes
                 .for_agent(agent)
-                .is_some_and(|scope| scope.autonomous)
+                .is_some_and(ExecutionScope::is_autonomous)
         {
             continue;
         }
@@ -256,7 +256,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use metheus_daemon_core::execution_scope::ReportingMode;
+    use metheus_daemon_core::execution_scope::{ReportingMode, TaskRequest};
+    use metheus_daemon_core::store::autonomous_tasks::DutyRevisionId;
 
     fn tool(world: &mut World, agent: Entity, name: &str, arguments: Value) -> Entity {
         let function = ToolFunction::new(ToolName::new(name).unwrap(), arguments);
@@ -284,8 +285,7 @@ mod tests {
             task: Uuid::new_v4(),
             run: Uuid::new_v4(),
             mode: PermissionMode::ReadOnly,
-            request: Some(42),
-            autonomous: true,
+            request: Some(TaskRequest::Duties(DutyRevisionId(42))),
             reporting_mode: ReportingMode::NewFindings,
             precheck_failure: false,
             after_handback: false,

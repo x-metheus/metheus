@@ -582,6 +582,8 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
     let backups = home.join("backups");
     fs::create_dir(&backups).unwrap();
     let snapshot = backups.join("metheus.sqlite3.pre-upgrade.bak");
+    let staging = backups.join(".metheus.sqlite3.pre-upgrade.tmp");
+    fs::write(&staging, b"interrupted snapshot").unwrap();
     let manual = backups.join("manual.sqlite3");
     let old = backups
         .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
@@ -612,6 +614,7 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
         fs::read_to_string(home.join("instance-id")).unwrap()
     );
     assert!(!snapshot.exists());
+    assert!(!staging.exists());
     assert_eq!(fs::read(&manual).unwrap(), b"operator copy");
     assert_eq!(fs::read(&old).unwrap(), b"old automatic copy");
     child.kill().unwrap();

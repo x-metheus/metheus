@@ -11,7 +11,7 @@ use crate::cards::CardResponse;
 use crate::conversation_writer::{ReplySink, WriterError};
 use crate::reply_entry_id::ReplyEntryId;
 use crate::settings::ModelAdmissionSnapshot;
-use crate::store::autonomous_tasks::Planning;
+use crate::store::autonomous_tasks::{DutyRevisionId, Planning};
 use crate::store::scheduled_tasks::{Arguments, Plan, Run, events::Event as TriggerEvent};
 use crate::store::work::{Continuation, UserMessageSource};
 use crate::store::{ActiveExecution, RestoredConversation};
@@ -92,7 +92,7 @@ pub trait RuntimeSubmit: Send + Sync {
 
 pub struct PlanningProposal {
     pub bot: Uuid,
-    pub revision: i64,
+    pub revision: DutyRevisionId,
     pub arguments: Arguments,
 }
 

@@ -288,7 +288,8 @@ CREATE TABLE memory_superseded_reports (
 
 CREATE TABLE user_memory (
     key TEXT PRIMARY KEY NOT NULL,
-    value TEXT NOT NULL,
+    -- Eviction clears the value but keeps its order to reject delayed writes.
+    value TEXT,
     source_bot_id BLOB NOT NULL,
     source_message_id INTEGER NOT NULL,
     source_order INTEGER NOT NULL,
@@ -387,14 +388,15 @@ CREATE TABLE bot_autonomous_tasks_disabled (
 );
 
 CREATE TABLE bot_duty_revisions (
-    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     evidence TEXT NOT NULL,
     planning_state INTEGER NOT NULL DEFAULT 0 CHECK (planning_state IN (0, 1, 2))
 );
 
 CREATE INDEX bot_duty_revisions_by_bot
-    ON bot_duty_revisions(bot_id, message_id DESC);
+    ON bot_duty_revisions(bot_id, id DESC);
 
 CREATE TABLE bot_autonomous_model_budget (
     bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -417,6 +419,7 @@ CREATE TABLE scheduled_tasks (
     active_run_input TEXT,
     read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     request_message_id INTEGER,
+    duty_revision_id INTEGER REFERENCES bot_duty_revisions(id) CHECK (duty_revision_id IS NULL OR request_message_id IS NULL),
     event_trigger TEXT,
     event_revision BLOB
 );
@@ -434,10 +437,6 @@ CREATE TABLE scheduled_task_reported_findings (
     task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     finding_key TEXT NOT NULL,
     PRIMARY KEY (task_id, finding_key)
-);
-
-CREATE TABLE scheduled_autonomous_tasks (
-    task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
 );
 
 CREATE TABLE scheduled_autonomous_reported_findings (

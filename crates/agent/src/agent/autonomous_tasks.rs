@@ -131,7 +131,7 @@ mod tests {
             &store,
             Planning {
                 bot,
-                revision: 1,
+                revision: metheus_daemon_core::store::autonomous_tasks::DutyRevisionId(1),
                 evidence: "Check the release feed daily.".into(),
                 time_zone: Some("Etc/UTC".into()),
                 model,
