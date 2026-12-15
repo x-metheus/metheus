@@ -638,7 +638,7 @@ export const zhHans = {
   "mcpStore.confirmRemoveApp": "要移除 {name} 吗？",
   "mcpStore.removeConnectionDescription": "此操作会移除此 Agent Daemon 上所有 Bot 共用的连接和已存凭据。",
   "mcpStore.cancel": "取消",
-  "mcpStore.close": "关闭",
+  "mcpStore.backToConnectors": "返回连接器列表",
   "mcpStore.editNamedApp": "编辑 {name}",
   "mcpStore.editApp": "编辑连接器",
   "mcpStore.appDetails": "连接器详情",

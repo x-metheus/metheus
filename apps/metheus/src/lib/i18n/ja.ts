@@ -638,7 +638,7 @@ export const ja = {
   "mcpStore.confirmRemoveApp": "{name} を削除しますか？",
   "mcpStore.removeConnectionDescription": "この Agent Daemon のすべての Bot が共有する接続と保存済み認証情報が削除されます。",
   "mcpStore.cancel": "キャンセル",
-  "mcpStore.close": "閉じる",
+  "mcpStore.backToConnectors": "コネクタ一覧に戻る",
   "mcpStore.editNamedApp": "{name} を編集",
   "mcpStore.editApp": "コネクタを編集",
   "mcpStore.appDetails": "コネクタの詳細",

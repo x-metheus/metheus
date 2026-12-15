@@ -1,12 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { ChevronRightIcon, CircleCheckIcon, SearchIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeftIcon, ChevronRightIcon, CircleCheckIcon, SearchIcon } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlertIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -46,7 +45,29 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
   const [search, setSearch] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
   const [category, setCategory] = useState("");
-  const [selection, setSelection] = useState<{ id?: string; connect?: boolean }>();
+  const [selection, setSelection] = useState<{ id: string | undefined; connect: boolean }>();
+  const list = useRef<HTMLElement>(null);
+  const returnTo = useRef<{ scrollTop: number; target: string }>(null);
+
+  function openPage(id?: string, connect = false) {
+    const pane = list.current?.closest<HTMLElement>('[role="region"]');
+    returnTo.current = { scrollTop: pane?.scrollTop ?? 0, target: id ? `mcp-details-${id}` : "mcp-add" };
+    setSelection({ id, connect });
+  }
+
+  useLayoutEffect(() => {
+    if (selection || !returnTo.current || !list.current) return;
+    const { scrollTop, target } = returnTo.current;
+    returnTo.current = null;
+    const pane = list.current.closest<HTMLElement>('[role="region"]');
+    if (pane) pane.scrollTop = scrollTop;
+    // A removed or filtered-out connector no longer has a listing to focus.
+    (document.getElementById(target) ?? document.getElementById("settings-connect-apps"))?.focus({ preventScroll: true });
+  }, [selection]);
+
+  if (selection) return <McpAppPage scope={scope} initialId={selection.id} connect={selection.connect}
+    back={() => setSelection(undefined)} />;
+
   const apps = appsQuery.data ?? [];
   const categories = [...new Set(apps.map(mcpCategory))].map(value => ({ value, label: mcpCategoryLabel(locale, value) }));
   const collator = new Intl.Collator(locale);
@@ -57,7 +78,7 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
   const numbers = new Intl.NumberFormat(locale);
   const plurals = new Intl.PluralRules(locale);
 
-  return <section aria-labelledby="settings-connect-apps" className="@container flex flex-col gap-5">
+  return <section ref={list} aria-labelledby="settings-connect-apps" className="@container flex flex-col gap-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 id="settings-connect-apps" tabIndex={-1} className="text-lg font-semibold tracking-tight">{translate(locale, "settings.mcpStore.title")}</h2>
       {appsQuery.data && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -81,7 +102,7 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
           onChange={event => setSearch(event.target.value)} />
         <InputGroupAddon><SearchIcon aria-hidden="true" /></InputGroupAddon>
       </InputGroup>
-      <Button variant="outline" disabled={!appsQuery.data} onClick={() => setSelection({})}>
+      <Button id="mcp-add" variant="outline" disabled={!appsQuery.data} onClick={() => openPage()}>
         <PlusIcon data-icon="inline-start" /> {translate(locale, "mcpStore.addCustomMcp")}
       </Button>
     </div>
@@ -111,14 +132,13 @@ export function ConnectApps({ scope }: { scope: ConnectionScope }) {
         return <div key={kind} className="flex flex-col gap-4 py-1">
           {kind === "mcpStore.customMcp" && <h3 className="font-medium">{translate(locale, kind)}</h3>}
           <ul role="list" className="grid grid-cols-1 -mx-2 gap-x-4 gap-y-1 @xl:grid-cols-2">
-            {entries.map(app => <McpListing key={app.id} app={app} onSelect={connect => setSelection({ id: app.id, connect })} />)}
+            {entries.map(app => <McpListing key={app.id} app={app} onSelect={connect => openPage(app.id, connect)} />)}
           </ul>
         </div>;
       }) : <Empty className="rounded-xl border p-4">
         <EmptyHeader><EmptyDescription>{translate(locale, apps.length ? "mcpStore.noMatchingApps" : "mcpStore.noApps")}</EmptyDescription></EmptyHeader>
       </Empty>}
     </>}
-    {selection && <McpAppDialog scope={scope} initialId={selection.id} connect={!!selection.connect} close={() => setSelection(undefined)} />}
   </section>;
 }
 
@@ -145,7 +165,7 @@ function McpListing({ app, onSelect }: { app: McpApp; onSelect: (connect: boolea
     <ItemContent className="min-w-0 gap-0.5">
       <ItemTitle className="max-w-full">
         <button type="button" className="cursor-pointer truncate text-left outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-ring"
-          aria-label={detailsLabel} title={[description, summary].filter(Boolean).join("\n")} onClick={() => onSelect(false)}>
+          id={`mcp-details-${app.id}`} aria-label={detailsLabel} title={[description, summary].filter(Boolean).join("\n")} onClick={() => onSelect(false)}>
           {app.name}{app.account && ` · ${app.account}`}
         </button>
         <span className="sr-only">{summary}</span>
@@ -160,14 +180,20 @@ function McpListing({ app, onSelect }: { app: McpApp; onSelect: (connect: boolea
   </Item>;
 }
 
-function McpAppDialog({ scope, initialId, connect, close }: {
-  scope: ConnectionScope; initialId: string | undefined; connect: boolean; close: () => void;
+function McpAppPage({ scope, initialId, connect, back }: {
+  scope: ConnectionScope; initialId: string | undefined; connect: boolean; back: () => void;
 }) {
   const { locale } = useDisplayLanguage();
   const client = useQueryClient();
   const listKey = daemonQueries.mcpApps(scope).queryKey;
   const [id, setId] = useState(initialId);
   const [editing, setEditing] = useState(id === undefined);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    const pane = heading.current?.closest<HTMLElement>('[role="region"]');
+    if (pane) pane.scrollTop = 0;
+    heading.current?.focus({ preventScroll: true });
+  }, [editing]);
   const [removal, setRemoval] = useState<string>();
   const [authorizing, setAuthorizing] = useState(false);
   const [externalFeedback, setExternalFeedback] = useState<{ problem: DisplayProblem; retry?: () => void }>();
@@ -219,7 +245,7 @@ function McpAppDialog({ scope, initialId, connect, close }: {
       await client.cancelQueries({ queryKey: listKey, exact: true });
       client.setQueryData(listKey, apps => apps?.filter(app => app.id !== appId));
       client.removeQueries({ queryKey: daemonQueries.mcpApp(scope, appId).queryKey, exact: true });
-      close();
+      back();
     },
   });
   const pending = authorizing ? "authorize" : saveApp.isPending ? "save" : removeApp.isPending ? "remove" : undefined;
@@ -242,7 +268,7 @@ function McpAppDialog({ scope, initialId, connect, close }: {
       problem?.code === "mcp_app_not_found");
     const closeDetails = id === undefined || missingApp;
     void client.invalidateQueries({ queryKey: listKey, exact: closeDetails });
-    if (closeDetails) close();
+    if (closeDetails) back();
     else setEditing(false);
   }
 
@@ -335,12 +361,14 @@ function McpAppDialog({ scope, initialId, connect, close }: {
     }
   }
 
+  // Use the listing for presentation only. Actions still depend on the detail query.
+  const preview = app ?? client.getQueryData(listKey)?.find(entry => entry.id === id);
   const title = id === undefined ? translate(locale, "mcpStore.addCustomMcp")
     : editing ? (app ? translate(locale, "mcpStore.editNamedApp", { name: app.name }) : translate(locale, "mcpStore.editApp"))
-    : app?.name ?? translate(locale, "mcpStore.appDetails");
+    : preview?.name ?? translate(locale, "mcpStore.appDetails");
 
   const busy = detail.isFetching || !!pending;
-  const description = app && mcpAppDescription(locale, app);
+  const description = preview && mcpAppDescription(locale, preview);
   const canConnect = app?.official?.authorizationMode && !app.official.setupProblem && !app.connections?.length;
   const editButton = app && <Button variant={app.official ? "outline" : "default"} size="sm" disabled={busy} onClick={() => {
     clearFeedback();
@@ -349,84 +377,85 @@ function McpAppDialog({ scope, initialId, connect, close }: {
     {translate(locale, app.official ? "mcpStore.editPermissions" : "mcpStore.edit")}
   </Button>;
 
-  return <Dialog open onOpenChange={open => { if (!open && !pending && !write.isRunning() && !authorization.current) close(); }}>
-    <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-3xl sm:p-8" showCloseButton={!pending}
-      closeLabel={translate(locale, "mcpStore.close")}>
-      <DialogHeader className="gap-3 pr-7">
-        <div className="flex flex-wrap items-center gap-3">
-          {!editing && app && <McpAppLogo app={app} size="large" />}
-          <DialogTitle className="min-w-0 flex-1 wrap-anywhere">{title}</DialogTitle>
-          {!editing && canConnect && <Button variant="secondary" disabled={busy} onClick={() => void authorize()}>
-            <PlusIcon data-icon="inline-start" />{translate(locale, "mcpStore.connectAccount")}
-          </Button>}
-        </div>
-        {!editing && description && <p className="text-muted-foreground wrap-anywhere">{description}</p>}
-      </DialogHeader>
-      {editing ? <McpAppForm app={app} saving={pending === "save"} problem={feedback?.problem} save={save}
-        clearProblem={clearFeedback} reload={reload} cancel={() => {
-          if (write.isRunning()) return;
-          clearFeedback();
-          if (id === undefined) close();
-          else setEditing(false);
-        }} /> : <>
-        {detail.isFetching && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner aria-hidden /> {translate(locale, app?.official ? "mcpStore.loadingDetails" : "mcpStore.loadingConnection")}
-        </p>}
-        {detailProblem && <ProblemDisplay
-          problem={detailProblem}
-          actions={{ retry: () => void detail.refetch(), reload }} busy={detail.isFetching} />}
-        {!removal && feedback && <ProblemDisplay problem={feedback.problem} actions={{ ...retryAction, reload }} busy={!!pending} />}
-        {app?.official && <section aria-labelledby="mcp-connections" className="flex flex-col gap-2">
-          <h3 id="mcp-connections" className="px-3 text-xs text-muted-foreground">{translate(locale, "mcpStore.connections")}</h3>
-          {app.official.setupProblem && <Alert><AlertDescription>
-            <ProblemDisplay problem={app.official.setupProblem} variant="inline" />
-          </AlertDescription></Alert>}
-          {pending === "authorize" && <div className="flex flex-wrap items-center gap-2">
-            <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner aria-hidden /> {translate(locale, "mcpStore.completeAuthorization")}</p>
-            <Button variant="outline" size="sm" onClick={() => authorization.current?.abort()}>{translate(locale, "mcpStore.cancel")}</Button>
+  return <section aria-labelledby="mcp-page-title" className="flex min-w-0 flex-col gap-5">
+    <Button id="settings-connect-apps" variant="ghost" size="sm" className="-ms-2 self-start" disabled={!!pending}
+      onClick={() => { if (!write.isRunning() && !authorization.current) back(); }}>
+      <ArrowLeftIcon data-icon="inline-start" />{translate(locale, "mcpStore.backToConnectors")}
+    </Button>
+    <header className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-3">
+        {!editing && preview && <McpAppLogo app={preview} size="large" />}
+        <h2 id="mcp-page-title" ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-lg font-semibold tracking-tight wrap-anywhere outline-none">{title}</h2>
+        {!editing && detail.isFetching && <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner aria-hidden /> <span className="sr-only">{translate(locale, preview?.official ? "mcpStore.loadingDetails" : "mcpStore.loadingConnection")}</span>
+        </span>}
+        {!editing && canConnect && <Button variant="secondary" disabled={busy} onClick={() => void authorize()}>
+          <PlusIcon data-icon="inline-start" />{translate(locale, "mcpStore.connectAccount")}
+        </Button>}
+      </div>
+      {!editing && description && <p className="text-muted-foreground wrap-anywhere">{description}</p>}
+    </header>
+    {editing ? <McpAppForm app={app} saving={pending === "save"} problem={feedback?.problem} save={save}
+      clearProblem={clearFeedback} reload={reload} cancel={() => {
+        if (write.isRunning()) return;
+        clearFeedback();
+        if (id === undefined) back();
+        else setEditing(false);
+      }} /> : <>
+      {detailProblem && <ProblemDisplay
+        problem={detailProblem}
+        actions={{ retry: () => void detail.refetch(), reload }} busy={detail.isFetching} />}
+      {!removal && feedback && <ProblemDisplay problem={feedback.problem} actions={{ ...retryAction, reload }} busy={!!pending} />}
+      {app?.official && <section aria-labelledby="mcp-connections" className="flex flex-col gap-2">
+        <h3 id="mcp-connections" className="px-3 text-xs text-muted-foreground">{translate(locale, "mcpStore.connections")}</h3>
+        {app.official.setupProblem && <Alert><AlertDescription>
+          <ProblemDisplay problem={app.official.setupProblem} variant="inline" />
+        </AlertDescription></Alert>}
+        {pending === "authorize" && <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner aria-hidden /> {translate(locale, "mcpStore.completeAuthorization")}</p>
+          <Button variant="outline" size="sm" onClick={() => authorization.current?.abort()}>{translate(locale, "mcpStore.cancel")}</Button>
+        </div>}
+        <div className="divide-y divide-border rounded-xl border">
+          {app.connections?.length ? <ul role="list" className="divide-y divide-border">
+            {app.connections.map(connection => <li key={connection.id} className="flex min-w-0 flex-wrap items-center gap-2 p-4">
+              <h4 className="font-medium wrap-anywhere">{connection.account || app.name}</h4>
+              <McpStatus app={connection} />
+              <div className="ml-auto flex flex-wrap gap-2" aria-label={translate(locale, "mcpStore.manageAccount", { name: connection.account ?? app.name })} role="group">
+                {app.official?.authorizationMode && <Button variant="outline" size="sm" disabled={busy}
+                  onClick={() => void authorize(connection.id)}>{translate(locale, "mcpStore.reconnect")}</Button>}
+                {removalDialog(connection, app.name, connection.id)}
+              </div>
+            </li>)}
+          </ul> : <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+            <span>{translate(locale, "mcpStore.noConnections")}</span><McpStatus app={app} />
           </div>}
-          <div className="divide-y divide-border rounded-xl border">
-            {app.connections?.length ? <ul role="list" className="divide-y divide-border">
-              {app.connections.map(connection => <li key={connection.id} className="flex min-w-0 flex-wrap items-center gap-2 p-4">
-                <h4 className="font-medium wrap-anywhere">{connection.account || app.name}</h4>
-                <McpStatus app={connection} />
-                <div className="ml-auto flex flex-wrap gap-2" aria-label={translate(locale, "mcpStore.manageAccount", { name: connection.account ?? app.name })} role="group">
-                  {app.official?.authorizationMode && <Button variant="outline" size="sm" disabled={busy}
-                    onClick={() => void authorize(connection.id)}>{translate(locale, "mcpStore.reconnect")}</Button>}
-                  {removalDialog(connection, app.name, connection.id)}
-                </div>
-              </li>)}
-            </ul> : <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-              <span>{translate(locale, "mcpStore.noConnections")}</span><McpStatus app={app} />
-            </div>}
-            <p className="px-4 py-3 text-xs text-muted-foreground wrap-anywhere">OAuth · {app.endpoint}</p>
+          <p className="px-4 py-3 text-xs text-muted-foreground wrap-anywhere">OAuth · {app.endpoint}</p>
+        </div>
+      </section>}
+      {app && !app.official && <CustomConnection app={app} />}
+      {app && <section aria-labelledby="mcp-permissions" className="flex flex-col gap-2">
+        <h3 id="mcp-permissions" className="px-3 text-xs text-muted-foreground">{translate(locale, "mcpStore.toolPermissions")}</h3>
+        <div className="divide-y divide-border rounded-xl border">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+            <Badge variant="secondary">{translate(locale, `mcpStore.permission.${app.permission}`)}</Badge>
+            {app.official && editButton}
           </div>
-        </section>}
-        {app && !app.official && <CustomConnection app={app} />}
-        {app && <section aria-labelledby="mcp-permissions" className="flex flex-col gap-2">
-          <h3 id="mcp-permissions" className="px-3 text-xs text-muted-foreground">{translate(locale, "mcpStore.toolPermissions")}</h3>
-          <div className="divide-y divide-border rounded-xl border">
-            <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-              <Badge variant="secondary">{translate(locale, `mcpStore.permission.${app.permission}`)}</Badge>
-              {app.official && editButton}
-            </div>
-            {app.official ? app.connections?.map(connection => <div key={connection.id}>
-              {app.connectionCount > 1 && <h4 className="px-4 pt-3 font-medium wrap-anywhere">{connection.account}</h4>}
-              <McpTools tools={connection.tools} />
-            </div>) : <McpTools tools={app.tools} />}
-          </div>
-        </section>}
-        {app?.official && <McpOfficialInformation official={app.official} openSource={openSource} />}
-        {app && !app.official && <DialogFooter>
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void detail.refetch()}>
-            <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "mcpStore.refreshConnection")}
-          </Button>
-          {editButton}
-          {removalDialog(app, app.name)}
-        </DialogFooter>}
-      </>}
-    </DialogContent>
-  </Dialog>;
+          {app.official ? app.connections?.map(connection => <div key={connection.id}>
+            {app.connectionCount > 1 && <h4 className="px-4 pt-3 font-medium wrap-anywhere">{connection.account}</h4>}
+            <McpTools tools={connection.tools} />
+          </div>) : <McpTools tools={app.tools} />}
+        </div>
+      </section>}
+      {app?.official && <McpOfficialInformation official={app.official} openSource={openSource} />}
+      {app && !app.official && <footer className="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void detail.refetch()}>
+          <RefreshCwIcon data-icon="inline-start" /> {translate(locale, "mcpStore.refreshConnection")}
+        </Button>
+        {editButton}
+        {removalDialog(app, app.name)}
+      </footer>}
+    </>}
+  </section>;
 }
 
 function mcpStatusLabel(locale: Locale, app: Pick<McpApp, "status" | "official">) {
@@ -592,12 +621,12 @@ function McpAppForm({ app, saving, problem, save, clearProblem, reload, cancel }
         {permission.error}
       </Field>
       {problem && !inlineProblem && <ProblemDisplay problem={problem} actions={{ retry: () => { if (canSave) save(update); }, reload }} busy={!canSave} />}
-      <DialogFooter>
+      <footer className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" disabled={saving} onClick={cancel}>{translate(locale, "mcpStore.cancel")}</Button>
         <Button type="submit" disabled={!canSave}>
           {saving && <Spinner data-icon="inline-start" aria-hidden />} {translate(locale, app ? "mcpStore.saveChanges" : "mcpStore.addApp")}
         </Button>
-      </DialogFooter>
+      </footer>
     </FieldGroup>
   </form>;
 }
