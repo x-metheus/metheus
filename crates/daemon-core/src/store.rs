@@ -592,7 +592,8 @@ impl Store {
         self.run(move |db| {
             let id = Uuid::new_v4();
             db.connection.execute(
-                "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
+                "INSERT INTO bots (id, name, avatar, position)
+                 SELECT ?1, ?2, ?3, coalesce(max(position), 0) + 1 FROM bots",
                 params![
                     id.as_bytes().as_slice(),
                     name,
@@ -620,7 +621,7 @@ impl Store {
     pub async fn list_bots(&self) -> Result<Vec<Bot>> {
         self.run(|db| {
             let mut statement = db.connection.prepare_cached(&format!(
-                "SELECT {BOT_COLUMNS} FROM bots ORDER BY name COLLATE NOCASE, id"
+                "SELECT {BOT_COLUMNS} FROM bots ORDER BY position"
             ))?;
             Ok(statement
                 .query_map([], read_bot)?
