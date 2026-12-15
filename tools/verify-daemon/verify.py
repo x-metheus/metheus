@@ -224,10 +224,14 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
         except (OSError, ValueError, KeyError, TypeError):
             result.update(status="failed", reason="Missing or ambiguous Cargo Daemon artifact")
     if name == "eval-offline":
+        report = out / "summary.json"
         try:
-            result.update(offline_result(out / "summary.json", log, artifact))
-        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
-            result.update(status="failed", reason="Missing or invalid offline evidence")
+            result.update(offline_result(report, log, artifact))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.CalledProcessError):
+            reason = "Invalid offline report or evidence" if report.is_file() else "Missing offline report evidence"
+            result.update(status="failed", reason=reason)
+        if code:
+            result.setdefault("reason", "Offline runner exited unsuccessfully")
     if (name.startswith("test-daemon-") or name.endswith("-tests")
             or name in {"test-workspace", "test-execution-targets", "eval-check"}):
         result.update(log_counts(log, name))
@@ -296,16 +300,16 @@ def verify(directory, revision, dirty, plan="daemon", passed=None, *, evidence_d
             else:
                 result = run_check(name, command, directory)
         summary["checks"][name] = result
-        if name == "eval-offline" and "problems" in result:
-            print(name, offline_diagnostic(result), file=sys.stderr, flush=True)
-        else:
-            print(name, json.dumps(result), flush=True)
         if result["status"] == "failed":
             summary["status"] = "failed"
-            if "problems" not in result:
+            if name == "eval-offline":
+                print(name, offline_diagnostic(result), file=sys.stderr, flush=True)
+            else:
+                print(name, json.dumps(result), flush=True)
                 with (directory / result["log"]).open(encoding="utf-8", errors="replace") as log:
                     sys.stderr.writelines(deque(log, maxlen=25))
             break
+        print(name, json.dumps(result), flush=True)
         report.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     else:
         summary["status"] = "passed"

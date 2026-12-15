@@ -166,8 +166,12 @@ def verification_failure(out, summary, *, daemon, baseline=None, issue=None):
             or set(summary["historical"]) != set(history)):
         return "blocked merge, undispatched cases or historical inventory mismatch"
     registry = catalog.executors()
+    invalid_bundle = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError)
     for key, (name, version) in {**{name: (name, v) for name, v in selected.items()}, **history}.items():
-        row = case_result(out / key)
+        try:
+            row = case_result(out / key)
+        except invalid_bundle:
+            return f"missing or invalid case evidence for {key}"
         module = registry[name, version]
         if (row != summary["historical" if key in history else "cases"][key]
                 or row["case_id"] != name or row["revision"] != version
@@ -175,7 +179,10 @@ def verification_failure(out, summary, *, daemon, baseline=None, issue=None):
                 or row["inputs"] != runner.input_digests(module, daemon)):
             return f"case evidence or inputs mismatch for {key}"
     for scenario in delegation.SCENARIOS:
-        row = delegation_result(out / ("cross.delegation." + scenario), scenario)
+        try:
+            row = delegation_result(out / ("cross.delegation." + scenario), scenario)
+        except invalid_bundle:
+            return f"missing or invalid Delegation evidence for {scenario}"
         if (not row["matched"] or row != summary["delegation"][scenario]
                 or row["unmeasured"] != delegation.UNMEASURED or row["inputs"] != runner.input_digests(delegation, daemon)):
             return f"Delegation evidence or inputs mismatch for {scenario}"

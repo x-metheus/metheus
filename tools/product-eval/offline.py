@@ -28,7 +28,15 @@ def user_memory(api, messages, *, absent):
 
 
 @contextmanager
-def serving(provider):
+def serving(provider, *, drain_requests=False):
+    if drain_requests:
+        # ThreadingHTTPServer normally leaves handlers running after server_close.
+        # Bound client I/O and join the workers before releasing their wait receiver.
+        class BoundedHandler(provider.RequestHandlerClass):
+            timeout = 10
+
+        provider.RequestHandlerClass = BoundedHandler
+        provider.daemon_threads = False
     provider.stopped = False
     thread = threading.Thread(target=provider.serve_forever, args=(0.02,), daemon=True)
     thread.start()
@@ -70,8 +78,9 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     cfg = SimpleNamespace(mode="offline", daemon=daemon, recall_model=None, **thresholds)
     if endpoint is None:
         workload = {"model": "scripted-model", "advertised_model_metadata": metadata or {"scripted-model": LIMITS}}
-        servers = serving(api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond,
-                                       observe_stream=observe_stream))
+        server = api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond,
+                              observe_stream=observe_stream)
+        servers = serving(server, drain_requests=signals is not None)
     else:
         if vault or metadata is not None or observe_request is not None or observe_stream is not None:
             raise ValueError("the controlled endpoint owns model metadata and request observations")

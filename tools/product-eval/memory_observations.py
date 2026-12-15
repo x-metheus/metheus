@@ -168,7 +168,8 @@ class MemoryRequests:
             # Drain the worker before reporting transport failure on the runner
             # thread, separately from the scripted Provider outcome.
             self.wait_error = error
-            self.record("process", "wait_timeout", scope=f"{role}_backstop", turn=turn)
+            kind = "wait_timeout" if isinstance(error, TimeoutError) else "wait_error"
+            self.record("process", kind, scope=f"{role}_backstop", turn=turn)
         else:
             self.record("process", "memory_wait", role=role, turn=turn)
 

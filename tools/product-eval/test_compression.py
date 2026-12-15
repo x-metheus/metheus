@@ -38,11 +38,12 @@ class WaitSignalTest(unittest.TestCase):
     def test_missing_wait_is_a_runner_error_even_when_the_script_expects_provider_failure(self):
         observed = []
         requests = memory_observations.MemoryRequests(lambda _, kind, **fields: observed.append(kind))
-        with memory_observations.wait_signals() as signals, patch.object(signals, "wait", side_effect=TimeoutError):
-            requests.hold(signals, "bot-a", 7, "reflector")
-        with self.assertRaises(TimeoutError):
-            requests.finish()
-        self.assertEqual(observed, ["wait_timeout"])
+        for error, kind in [(TimeoutError, "wait_timeout"), (ConnectionError, "wait_error")]:
+            with memory_observations.wait_signals() as signals, patch.object(signals, "wait", side_effect=error):
+                requests.hold(signals, "bot-a", 7, "reflector")
+            with self.assertRaises(error):
+                requests.finish()
+            self.assertEqual(observed.pop(), kind)
 
 
 class BackstopTest(unittest.TestCase):

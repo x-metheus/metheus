@@ -183,6 +183,15 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
             self.assertNotIn("private trial detail", diagnostic)
             daemon.write_bytes(b"changed")
 
+    def test_missing_offline_report_never_copies_private_log_to_ci(self):
+        _, build = self.build_fixture()
+        code, report, errors = self.run_checks(build, ("eval-offline", command("private raw trial", 1)))
+        self.assertEqual(code, 1)
+        self.assertIn("offline report", errors)
+        self.assertNotIn("private raw trial", errors)
+        log = self.directory / report["checks"]["eval-offline"]["log"]
+        self.assertIn("private raw trial", log.read_text())
+
     def test_offline_diagnostic_includes_missing_history_and_unmatched_controls(self):
         missing = {"missing_checks": {"original rule": 1}, "unavailable": ["workspace"]}
         unexpected = {"verdicts": ["pass"]}
@@ -279,7 +288,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
             # Snapshot the original logs and bundles before any destructive negative control.
             shutil.copytree(self.directory, self.retain)
         result = checks.get("eval-offline", {})
-        diagnostic = verify.offline_diagnostic(result) if "problems" in result else output.getvalue()[-4000:]
+        diagnostic = verify.offline_diagnostic(result) if result else output.getvalue()[-4000:]
         self.assertEqual(code, 0, diagnostic)
         self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
         self.daemon = Path(result["artifact"]["path"])
@@ -325,6 +334,9 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         evidence.chmod(0o600)
         evidence.unlink()
         self.assertFalse(verify.resume_checks(report, revision, False))
+        diagnostic = verify.offline_diagnostic(verify.offline_result(path, log, result["artifact"]))
+        self.assertIn("conversation.feeling", diagnostic)
+        self.assertNotIn(str(self.directory), diagnostic)
 
     def test_workspace_generates_snapshots_only_during_workspace_tests(self):
         probe = [sys.executable, "-c", (
