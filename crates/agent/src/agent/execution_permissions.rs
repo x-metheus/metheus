@@ -78,7 +78,7 @@ impl ExecutionScopes<'_, '_> {
         source: Option<&UserMessageOrigin>,
     ) -> Option<Source> {
         match self.for_call(call, agent) {
-            Some(scope) if scope.autonomous => scope.approval_source(bot),
+            Some(scope) if scope.duty_revision.is_some() => scope.approval_source(bot),
             scope => source
                 .map(|source| Source::User(source.0))
                 .or_else(|| scope?.approval_source(bot)),
@@ -125,7 +125,7 @@ fn reserve_model(
         if decision.is_decided()
             || !scopes
                 .for_agent(agent)
-                .is_some_and(|scope| scope.autonomous)
+                .is_some_and(|scope| scope.duty_revision.is_some())
         {
             continue;
         }
@@ -284,8 +284,8 @@ mod tests {
             task: Uuid::new_v4(),
             run: Uuid::new_v4(),
             mode: PermissionMode::ReadOnly,
-            request: Some(42),
-            autonomous: true,
+            request: None,
+            duty_revision: Some(metheus_daemon_core::store::autonomous_tasks::DutyRevisionId(42)),
             reporting_mode: ReportingMode::NewFindings,
             precheck_failure: false,
             after_handback: false,

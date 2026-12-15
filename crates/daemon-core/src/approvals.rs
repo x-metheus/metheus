@@ -16,6 +16,7 @@ use crate::activity_problems;
 use crate::cards::CardResponse;
 use crate::execution_target::PlaceKind;
 use crate::store::Store;
+use crate::store::autonomous_tasks::DutyRevisionId;
 use crate::store::work::UserMessageSource;
 use metheus_protocol::operation::Operation;
 
@@ -274,13 +275,14 @@ pub const EVENT: &str = "approval";
 #[derive(Clone, Copy, Debug)]
 pub enum Source {
     User(UserMessageSource),
-    Duties(UserMessageSource),
+    Duties { bot: Uuid, revision: DutyRevisionId },
 }
 
 impl Source {
-    pub(crate) fn message(self) -> UserMessageSource {
+    pub(crate) fn bot(self) -> Uuid {
         match self {
-            Self::User(source) | Self::Duties(source) => source,
+            Self::User(source) => source.bot,
+            Self::Duties { bot, .. } => bot,
         }
     }
 }

@@ -35,7 +35,8 @@ pub use reporting::{INVALID_FINDINGS, Published, Report};
 use super::SubagentFailure;
 use super::recovery::{self, ReceiptOwner, ScheduledRunFailure, SettingsShortcut};
 use super::{
-    History, ReplyOrigin, RestoredConversation, Store, autonomous_tasks,
+    History, ReplyOrigin, RestoredConversation, Store,
+    autonomous_tasks::{self, DutyRevisionId},
     events as conversation_events, notifications, restore_conversation, settle_reply,
 };
 use crate::execution_scope::{ExecutionScope, PermissionMode, ReportingMode};
@@ -116,7 +117,7 @@ pub struct Plan {
     #[serde(skip)]
     request: Option<i64>,
     #[serde(skip)]
-    autonomous: bool,
+    duty_revision: Option<DutyRevisionId>,
     #[serde(serialize_with = "serialize_occurrence")]
     #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub next_occurrence: Option<DateTime<Utc>>,
@@ -192,7 +193,7 @@ pub struct Task {
     #[serde(default)]
     request: Option<i64>,
     #[serde(default)]
-    autonomous: bool,
+    duty_revision: Option<DutyRevisionId>,
 }
 
 impl Task {
@@ -203,7 +204,7 @@ impl Task {
             run,
             mode: self.permission_mode,
             request: self.request,
-            autonomous: self.autonomous,
+            duty_revision: self.duty_revision,
             reporting_mode: self.reporting_mode,
             precheck_failure: false,
             after_handback: self.after_handback,
@@ -233,14 +234,14 @@ pub struct ScheduledTasksList {
 const COLUMNS: &str = "id, bot_id, name, instructions, time_zone, deadline, running, recurrence, anchor, enabled, active_run,
     EXISTS (SELECT 1 FROM scheduled_task_new_findings_mode WHERE task_id = scheduled_tasks.id),
     (SELECT definition FROM scheduled_prechecks WHERE task_id = scheduled_tasks.id),
-    read_only, request_message_id, event_trigger, event_revision,
-    EXISTS (SELECT 1 FROM scheduled_autonomous_tasks WHERE task_id = scheduled_tasks.id)";
+    read_only, request_message_id, event_trigger, event_revision, duty_revision_id";
 const ZONE_REQUIRED: &str = "Ask the user which IANA time zone to use, such as Europe/Paris.";
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
     let deadline = row.get(5)?;
     let enabled: bool = row.get(9)?;
-    let autonomous: bool = row.get(17)?;
+    let duty_revision = row.get::<_, Option<i64>>(17)?.map(DutyRevisionId);
+    let autonomous = duty_revision.is_some();
     let next_occurrence = DateTime::from_timestamp_millis(deadline)
         .ok_or(rusqlite::Error::IntegralValueOutOfRange(5, deadline))?;
     let recurrence = row
@@ -294,7 +295,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Plan> {
             PermissionMode::Normal
         },
         request: row.get(14)?,
-        autonomous,
+        duty_revision,
     })
 }
 
@@ -370,7 +371,7 @@ impl Plan {
             reporting_mode: self.reporting_mode,
             permission_mode: self.permission_mode,
             request: self.request,
-            autonomous: self.autonomous,
+            duty_revision: self.duty_revision,
         }
     }
 
@@ -438,6 +439,7 @@ pub(crate) fn execution_authorized(
     Ok(plan.enabled
         && plan.active_run == Some(*scope.run.as_bytes())
         && plan.request == scope.request
+        && plan.duty_revision == scope.duty_revision
         && plan.permission_mode == scope.mode
         && plan.trigger_authorized(db)?)
 }
@@ -717,7 +719,7 @@ impl Store {
     pub(crate) async fn create_autonomous_task(
         &self,
         bot: Uuid,
-        revision: i64,
+        revision: DutyRevisionId,
         args: Arguments,
     ) -> Result<Option<Change>> {
         if !matches!(args.action, Action::Create) || args.id.is_some() {
@@ -734,7 +736,7 @@ impl Store {
         bot: Uuid,
         args: Arguments,
         source: Option<UserMessageSource>,
-        autonomous_revision: Option<i64>,
+        autonomous_revision: Option<DutyRevisionId>,
     ) -> Result<(serde_json::Value, Option<Change>)> {
         use serde_json::json;
 
@@ -821,8 +823,8 @@ impl Store {
             {
                 return error("Autonomous task creation is unavailable for this duty.");
             }
-            let autonomous = autonomous_revision.is_some()
-                || previous.as_ref().is_some_and(|plan| plan.autonomous);
+            let duty_revision = autonomous_revision.or_else(|| previous.as_ref().and_then(|plan| plan.duty_revision));
+            let autonomous = duty_revision.is_some();
             let Timing { time_zone, next_occurrence, recurrence, anchor, event } =
                 match Timing::resolve(&args, previous.as_ref(), default_zone.as_deref(), now) {
                     Ok(timing) => timing,
@@ -861,8 +863,7 @@ impl Store {
             };
             // A schedule, name, or reporting edit does not replace the request that authorized the work.
             let request = match &previous {
-                _ if autonomous_revision.is_some() => autonomous_revision,
-                Some(plan) if plan.autonomous => plan.request,
+                _ if autonomous => None,
                 Some(plan) if plan.instructions == instructions
                     && plan.permission_mode == permission_mode && !update_precheck => plan.request,
                 _ => source.filter(|source| source.bot == bot).map(|source| source.message_id),
@@ -870,7 +871,7 @@ impl Store {
             let plan = Plan {
                 id: previous.as_ref().map_or_else(Uuid::new_v4, |plan| plan.id), bot,
                 name, instructions, precheck, time_zone, next_occurrence,
-                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event, autonomous,
+                recurrence, enabled, anchor, reporting_mode, permission_mode, request, event, duty_revision,
                 running: previous.as_ref().is_some_and(|plan| plan.running),
                 active_run: previous.as_ref().and_then(|plan| plan.active_run),
             };
@@ -882,8 +883,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO scheduled_tasks
                  (id, bot_id, name, instructions, time_zone, deadline, recurrence, anchor,
-                  read_only, request_message_id, event_trigger, event_revision)
-                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8, ?9, ?10, ?11, ?12)
+                  read_only, request_message_id, event_trigger, event_revision, duty_revision_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, instructions = excluded.instructions,
                      time_zone = excluded.time_zone, deadline = COALESCE(?6, deadline), recurrence = excluded.recurrence,
                      anchor = excluded.anchor, read_only = excluded.read_only, request_message_id = excluded.request_message_id,
@@ -891,12 +892,12 @@ impl Store {
                 params![plan.id.as_bytes(), bot.as_bytes(), plan.name, plan.instructions,
                     plan.time_zone.as_deref().unwrap_or_default(), next_occurrence.map(|next| next.timestamp_millis()), rule, anchor,
                     plan.permission_mode == PermissionMode::ReadOnly, plan.request,
-                    event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes())],
+                    event_trigger, plan.event.as_ref().map(|event| *event.revision.as_bytes()),
+                    plan.duty_revision.map(|revision| revision.0)],
             )?;
             webhooks::configure(&tx, &plan)?;
             if let Some(revision) = autonomous_revision {
-                tx.execute("INSERT INTO scheduled_autonomous_tasks (task_id) VALUES (?1)", [plan.id.as_bytes()])?;
-                tx.execute("UPDATE bot_duty_revisions SET planning_state = 2 WHERE message_id = ?1", [revision])?;
+                tx.execute("UPDATE bot_duty_revisions SET planning_state = 2 WHERE id = ?1", [revision.0])?;
             }
             match (autonomous, args.reporting_mode) {
                 (true, _) | (false, Some(ReportingMode::NewFindings)) => {
@@ -1397,7 +1398,9 @@ fn publish(
     report: Report,
 ) -> Result<(Option<Published>, Option<ProblemBody>)> {
     let report = match report {
-        Report::Completed(reply) if scope.autonomous && scope.reports_new_findings() => {
+        Report::Completed(reply)
+            if scope.duty_revision.is_some() && scope.reports_new_findings() =>
+        {
             Report::findings(reply).unwrap_or(Report::InvalidFindings)
         }
         report => report,
@@ -1405,7 +1408,7 @@ fn publish(
     let reply = match report {
         Report::Completed(reply) => reply,
         Report::Findings(findings, reply) => {
-            let scope = if task.autonomous {
+            let scope = if task.duty_revision.is_some() {
                 FindingScope::Autonomous { bot, task: task.id }
             } else {
                 FindingScope::Plan(task_id)

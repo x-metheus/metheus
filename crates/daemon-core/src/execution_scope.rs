@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::approvals::Source;
 use crate::execution_target::PlaceKind;
+use crate::store::autonomous_tasks::DutyRevisionId;
 use crate::store::work::UserMessageSource;
 use metheus_protocol::operation::OperationKind;
 
@@ -56,7 +57,7 @@ pub struct ExecutionScope {
     pub mode: PermissionMode,
     pub request: Option<i64>,
     #[serde(default)]
-    pub autonomous: bool,
+    pub duty_revision: Option<DutyRevisionId>,
     #[serde(default)]
     pub reporting_mode: ReportingMode,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -69,20 +70,18 @@ pub struct ExecutionScope {
 impl ExecutionScope {
     pub fn reports_new_findings(self) -> bool {
         !self.precheck_failure
-            && (self.autonomous || self.reporting_mode == ReportingMode::NewFindings)
+            && (self.duty_revision.is_some() || self.reporting_mode == ReportingMode::NewFindings)
     }
 
     /// Use the authored request or exact saved duty that authorized the plan.
     pub fn approval_source(self, bot: Uuid) -> Option<Source> {
-        let source = UserMessageSource {
+        if let Some(revision) = self.duty_revision {
+            return Some(Source::Duties { bot, revision });
+        }
+        Some(Source::User(UserMessageSource {
             bot,
             message_id: self.request?,
-        };
-        Some(if self.autonomous {
-            Source::Duties(source)
-        } else {
-            Source::User(source)
-        })
+        }))
     }
 }
 

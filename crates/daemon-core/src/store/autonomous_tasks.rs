@@ -14,9 +14,15 @@ pub(super) const MAX_TASKS: u32 = 3;
 /// Planning, Actions, Subagents, approval reviews and retries share this daily allowance.
 const DAILY_MODEL_TOKENS: u64 = 200_000;
 
+/// Identifies one committed update, including retries of the same message.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
+pub struct DutyRevisionId(pub i64);
+
 pub struct Planning {
     pub bot: Uuid,
-    pub revision: i64,
+    pub revision: DutyRevisionId,
     pub evidence: String,
     pub time_zone: Option<String>,
     pub model: ModelAdmissionSnapshot,
@@ -61,10 +67,7 @@ pub(super) fn save_duties(db: &Connection, bot: Uuid, update: duties::Update) ->
     };
     db.execute(
         "INSERT INTO bot_duty_revisions (message_id, bot_id, evidence, planning_state)
-         VALUES (?1, ?2, ?3, ?4)
-         -- Resumed work keeps the same source message as its interrupted Turn.
-         ON CONFLICT(message_id) DO UPDATE SET
-             evidence = excluded.evidence, planning_state = excluded.planning_state",
+         VALUES (?1, ?2, ?3, ?4)",
         params![
             update.source.message_id,
             bot.as_bytes(),
@@ -83,10 +86,10 @@ pub(super) fn approval_text(
 
     match source {
         Source::User(source) => Ok(user_message_text(db, source)?),
-        Source::Duties(source) => Ok(db
+        Source::Duties { bot, revision } => Ok(db
             .query_row(
-                "SELECT evidence FROM bot_duty_revisions WHERE bot_id = ?1 AND message_id = ?2",
-                params![source.bot.as_bytes(), source.message_id],
+                "SELECT evidence FROM bot_duty_revisions WHERE bot_id = ?1 AND id = ?2",
+                params![bot.as_bytes(), revision.0],
                 |row| row.get(0),
             )
             .optional()?),
@@ -98,20 +101,20 @@ pub(super) fn eligible(db: &Connection, bot: Uuid) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM bots WHERE id = ?1)
            AND NOT EXISTS(SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = ?1)
-           AND (SELECT count(*) FROM scheduled_autonomous_tasks o
-                JOIN scheduled_tasks t ON t.id = o.task_id WHERE t.bot_id = ?1) < ?2",
+           AND (SELECT count(*) FROM scheduled_tasks
+                WHERE bot_id = ?1 AND duty_revision_id IS NOT NULL) < ?2",
         params![bot.as_bytes(), MAX_TASKS],
         |row| row.get(0),
     )?)
 }
 
-pub(super) fn latest(db: &Connection, bot: Uuid) -> Result<Option<(i64, String, u8)>> {
+pub(super) fn latest(db: &Connection, bot: Uuid) -> Result<Option<(DutyRevisionId, String, u8)>> {
     Ok(db
         .query_row(
-            "SELECT message_id, evidence, planning_state FROM bot_duty_revisions
-         WHERE bot_id = ?1 ORDER BY message_id DESC LIMIT 1",
+            "SELECT id, evidence, planning_state FROM bot_duty_revisions
+             WHERE bot_id = ?1 ORDER BY id DESC LIMIT 1",
             [bot.as_bytes()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((DutyRevisionId(row.get(0)?), row.get(1)?, row.get(2)?)),
         )
         .optional()?)
 }
@@ -142,8 +145,8 @@ impl Store {
                 return Ok(None);
             };
             tx.execute(
-                "UPDATE bot_duty_revisions SET planning_state = 1 WHERE message_id = ?1",
-                [revision],
+                "UPDATE bot_duty_revisions SET planning_state = 1 WHERE id = ?1",
+                [revision.0],
             )?;
             tx.commit()?;
             Ok(Some(Planning {

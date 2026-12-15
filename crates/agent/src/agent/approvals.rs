@@ -131,7 +131,7 @@ async fn review(
     let request = CompletionRequest::new(input.to_string())
         .preamble(prompt)
         .max_tokens(256);
-    if matches!(proposal.source, Some(Source::Duties(_))) {
+    if matches!(proposal.source, Some(Source::Duties { .. })) {
         autonomous_tasks::reserve(store, proposal.bot, &request)?;
     }
     let kind = EffectKind::Completion {
