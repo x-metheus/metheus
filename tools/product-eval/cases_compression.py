@@ -9,7 +9,7 @@ import time
 from cases_activation import COMMITS, UNMEASURED as ACTIVATION_GAPS, commit_check, projection, scoped, send
 from evidence import digest
 from memory_observations import (MemoryRequests, committed_history, injected_summaries, measurements,
-                                 model_budget, observation_snapshot, staged_reflection, wait_prepared)
+                                 model_budget, observation_snapshot, staged_reflection, wait_prepared, wait_signals)
 from offline import create_bot, fixture
 from runner import finding
 from workload import LIMITS, memory_fixture
@@ -98,7 +98,6 @@ def history(packet, daemon, record, trial, spec, *, controlled=None, prompts=Non
     prompts = prompts or list(notebook(packet, probe, count))
     delayed = scenario in ("slow", "failed")
     held = threading.Event()
-    release = threading.Event()
 
     def respond(request, role):
         messages = request["messages"]
@@ -118,9 +117,7 @@ def history(packet, daemon, record, trial, spec, *, controlled=None, prompts=Non
             record("process", "worker_input", role=role, facts=facts)
             if role == "reflector" and delayed and not held.is_set():
                 held.set()
-                if not release.wait(timeout=5):
-                    raise ValueError("missing backstop request")
-                time.sleep(0.25)
+                requests.hold(signals, bot, count, role)
                 if scenario == "failed":
                     raise ValueError("scripted Reflector failure")
             result["content"] = summarize(result["content"], facts, role)
@@ -128,7 +125,8 @@ def history(packet, daemon, record, trial, spec, *, controlled=None, prompts=Non
 
     options = (dict(endpoint=controlled(metadata, requests, record), restart=True) if controlled
                else dict(metadata=metadata, observe_request=requests))
-    with fixture(daemon, record, respond, policy=policy, **options) as (start, switch):
+    with (wait_signals(delayed) as signals,
+          fixture(daemon, record, respond, policy=policy, signals=signals, **options) as (start, switch)):
         record("process", "configuration", overrides=policy, metadata=metadata, scripted=True)
         phases = [(1, count)] if delayed or count <= 4 else [(1, 4), (5, count)]
         for first, last in phases:
@@ -149,7 +147,6 @@ def history(packet, daemon, record, trial, spec, *, controlled=None, prompts=Non
                                model=last_model, scripted=True)
                     if delayed and index == count:
                         record("process", "submit", turn=index, started_s=time.monotonic() - requests.origin)
-                        release.set()
                     send(api, base, key, bot, prompts[index - 1], trial, record)
                     if index >= 2:
                         wait_prepared(root, bot)

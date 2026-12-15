@@ -5,7 +5,6 @@ import { BotIcon, PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentBot } from "../lib/agentDaemon.ts";
 import { openSettings, setAboutOpen, type ReturnFocus } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
@@ -21,6 +20,7 @@ import { BotNavItem, InlineRename, type useSidebarRename } from "./BotNavItem.ts
 import { GlobalSearch } from "./GlobalSearch.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
+import { SidebarActionButton } from "./SidebarActionButton.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
 import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
 import { useSpaceTransition, type SpaceNavigation } from "./spaceNavigation.ts";
@@ -107,17 +107,13 @@ export function AgentBotNav({
   const add = translate(locale, "conversation.nav.add");
   const newSpace = translate(locale, "conversation.nav.newSpace");
   const createSpaceLabel = translate(locale, "conversation.nav.createSpace");
-  const search = <GlobalSearch scope={scope} bots={lists.placed} collapsed={collapsed}
+  const search = <GlobalSearch scope={scope} bots={lists.placed}
     onConnector={connectorId => navigate(() => openSettings({ connectorId }, null))}
     onSelect={(bot, messageId) => navigate(() => selectAcrossSpaces(bot, messageId))} />;
   const addMenu = <DropdownMenu>
-    <Tooltip>
-      <TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={addButton} variant={collapsed ? "ghost" : "outline"}
-        size="icon" className={collapsed ? "size-11" : "relative"} aria-label={add} />} />}>
-        <PlusIcon />
-      </TooltipTrigger>
-      <TooltipContent side="right" hidden={isMobile}>{add}</TooltipContent>
-    </Tooltip>
+    <DropdownMenuTrigger render={<SidebarActionButton ref={addButton} label={add} />}>
+      <PlusIcon />
+    </DropdownMenuTrigger>
     <DropdownMenuContent side={collapsed ? "right" : "bottom"} align="end">
       <DropdownMenuGroup>
         <DropdownMenuItem disabled={createDisabled} onClick={() => navigate(create)}><BotIcon />{newBot}</DropdownMenuItem>

@@ -599,7 +599,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const search = 'button[aria-label="Global search"]';
       const input = '[role="dialog"] input[type="search"]';
       await element('[aria-label="Work"][aria-pressed="false"]');
-      await element(`[data-sidebar="header"] ${search} + ${addButton}`);
+      const headerAdd = await element(`[data-sidebar="header"] ${search} + ${addButton}`);
+      const headerSearch = await element(`[data-sidebar="header"] ${search}`);
+      assert.equal(headerSearch.className, headerAdd.className);
+      assert.ok(!headerAdd.classList.contains("border-border"), "sidebar chrome actions must use unified ghost styling");
+      assert.equal(headerSearch.getAttribute("title"), null);
+      assert.equal(headerAdd.getAttribute("title"), null);
       assert.ok(!root.querySelector('[data-sidebar="header"]')?.textContent?.includes("Metheus"));
       await click("Global search");
       await fill(input, "oThEr");
@@ -608,8 +613,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await collapseSidebar();
       assert.equal(root.querySelector('[data-sidebar="header"] svg'), null);
       const footer = await element('[data-sidebar="footer"]');
-      assert.deepEqual([...footer.querySelectorAll("button")].slice(-3).map(button => button.getAttribute("aria-label")),
+      const footerActions = [...footer.querySelectorAll("button")].slice(-3);
+      assert.deepEqual(footerActions.map(button => button.getAttribute("aria-label")),
         ["Global search", "Add", "Settings"]);
+      assert.equal(footerActions[0]?.className, footerActions[1]?.className);
+      assert.equal(footerActions[0]?.getAttribute("title"), null);
+      assert.equal(footerActions[1]?.getAttribute("title"), null);
       await click("Global search");
       assert.equal((await element(input) as HTMLInputElement).value, "");
       await fill(input, "  budget ");
