@@ -15,7 +15,8 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
-import { nameDraft, NameDialogForm } from "./NameDialog.tsx";
+import { nameDraft } from "./NameDialog.tsx";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { BotLists } from "./useBotLists.ts";
 import type { SidebarMenuTarget } from "./useSidebarMenu.ts";
 
@@ -68,7 +69,7 @@ function BotStatusMark({ status, overlay }: { status: keyof typeof indicators; o
 /** The workspace stays mounted while the mobile sidebar and the edited row come and go. */
 export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> | undefined, lists: BotLists) {
   const confirmed = lists.bots.data;
-  const bot = action && confirmed?.find(item => item.id === action.bot.id);
+  const bot = action && lists.rows.find(item => item.id === action.bot.id);
   const close = useCallback(() => {
     if (!action) return;
     setBotAction(undefined, action);
@@ -83,47 +84,29 @@ export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> 
     if (action && confirmed && !bot) close();
   }, [action, confirmed, bot, close]);
   if (!action || !bot) return;
-  const inline = action.mode === "inline" && lists.rows.some(row => row.id === bot.id);
-  return { bot, action, inline, editor };
+  return { bot, original: action.bot.name, editor };
 }
 
 type Rename = NonNullable<ReturnType<typeof useSidebarRename>>;
 
-function useRenameDraft({ bot, action, editor }: Rename) {
-  const [name, setName] = useState(editor.submittedName ?? action.bot.name);
-  return nameDraft({ original: action.bot.name, latest: bot.name, name, change: next => { editor.reset(); setName(next); } });
-}
-
 export function InlineRename({ rename }: { rename: Rename }) {
-  const { bot, editor } = rename;
-  const draft = useRenameDraft(rename);
+  const { bot, original, editor } = rename;
+  const [name, setName] = useState(editor.submittedName ?? original);
+  const draft = nameDraft({ original, latest: bot.name, name, change: next => { editor.reset(); setName(next); } });
   return <SidebarMenuItem className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
     <span className="flex shrink-0"><BotAvatar botId={bot.id} avatar={bot.avatar} size={52} /></span>
     <BotNameField draft={draft} editor={editor} id={`sidebar-name-${bot.id}`} blur="cancel" />
   </SidebarMenuItem>;
 }
 
-export function RenameDialog({ rename }: { rename: Rename }) {
+export function SidebarRenameStatus({ rename }: { rename: Rename }) {
   const { isMobile, openMobile, open } = useSidebar();
-  const { action, editor: { closeEditor }, inline } = rename;
-  const visible = inline && (isMobile ? openMobile : open);
+  const { closeEditor, error } = rename.editor;
+  const visible = isMobile ? openMobile : open;
   useLayoutEffect(() => {
-    if (action.mode === "inline" && !visible) {
-      // An explicit save can fail after its row disappears. Offer a retry in that case.
-      closeEditor(() => setBotAction({ ...action, mode: "dialog" }, action));
-    }
-  }, [action, visible, closeEditor]);
-  return action.mode === "dialog" && <RenameForm rename={rename} />;
-}
-
-function RenameForm({ rename }: { rename: Rename }) {
-  const { locale } = useDisplayLanguage();
-  const { action, editor } = rename;
-  const draft = useRenameDraft(rename);
-  return <NameDialogForm title={translate(locale, "conversation.nav.rename")}
-    label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
-    draft={draft} submit={() => editor.saveName(draft)} busy={editor.busy} error={editor.error}
-    returnFocus={action.returnFocus} close={editor.closeEditor} />;
+    if (!visible) closeEditor();
+  }, [visible, closeEditor]);
+  return !visible && error && <ProblemDisplay problem={error} />;
 }
 
 export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
@@ -214,10 +197,10 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
           {translate(locale, preview?.unread ? "conversation.nav.markRead" : "conversation.nav.markUnread")}
         </ContextMenuItem>
       </ContextMenuGroup>
-      {!pinned && <>
+      {!collapsed && !pinned && <>
         <ContextMenuSeparator />
         <ContextMenuGroup>
-          <ContextMenuItem onClick={() => setBotAction({ kind: "rename", bot, mode: collapsed ? "dialog" : "inline", returnFocus })}>
+          <ContextMenuItem onClick={() => setBotAction({ kind: "rename", bot, returnFocus })}>
             <PencilIcon />{translate(locale, "conversation.nav.rename")}
           </ContextMenuItem>
         </ContextMenuGroup>

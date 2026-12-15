@@ -39,7 +39,7 @@ import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
 import { AgentBotNav } from "./AgentBotNav.tsx";
-import { RenameDialog, useSidebarRename } from "./BotNavItem.tsx";
+import { SidebarRenameStatus, useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
@@ -275,7 +275,8 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     setFallback(botId);
   }, [botId]);
   const feed = bot && conversationFeed(feeds, bot.id);
-  const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!action);
+  const botDialog = action?.kind === "rename" ? undefined : action;
+  const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!botDialog);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
     if (feed) setPresentation({ feed, frame });
@@ -398,6 +399,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         {pairingProblem}
         {shellProblems}
         {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
+        {rename && <SidebarRenameStatus rename={rename} />}
         {missingBot && <ProblemDisplay problem={missingBot} />}
         {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
         {syncProblem && <ProblemDisplay problem={syncProblem} />}
@@ -427,23 +429,22 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     </>}>
     {/* The mobile sheet unmounts its contents between visits. */}
     <BotShortcuts macos={macos} showHints={showHints} {...navigation} />
-    {rename && <RenameDialog key={rename.bot.id} rename={rename} />}
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
-    {action && action.kind !== "rename" && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
-      action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
-      setBotAction(undefined, action);
+    {botDialog && <BotDialog key={botDialog.kind === "create" ? "create" : `${botDialog.kind}:${botDialog.bot.id}`}
+      action={botDialog} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, botDialog)} reload={() => {
+      setBotAction(undefined, botDialog);
       void bots.refetch();
     }} submit={async (name, avatar) => {
-      if (action.kind === "delete") {
-        await agentDaemon.remove(action.bot.id, scope);
+      if (botDialog.kind === "delete") {
+        await agentDaemon.remove(botDialog.bot.id, scope);
         if (!isCurrentConnection(scope)) return;
-        if (activeBotId.current === action.bot.id) setBotDrawerTab(undefined);
-        forget(action.bot.id);
+        if (activeBotId.current === botDialog.bot.id) setBotDrawerTab(undefined);
+        forget(botDialog.bot.id);
       } else {
         const created = await lists.createBot(name, avatar);
         if (created) select(created.id);
       }
-      setBotAction(undefined, action);
+      setBotAction(undefined, botDialog);
     }} />}
   </ConversationLayout>;
 }

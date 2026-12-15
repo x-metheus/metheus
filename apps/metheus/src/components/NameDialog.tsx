@@ -24,7 +24,7 @@ export function nameDraft({ original, latest, name, change }: {
   return { name, value, change, unchanged: !!value && (value === original || value === latest) };
 }
 
-export function NameDialog({ initialName, save, close, ...props }: DialogProps & {
+export function NameDialog({ initialName, save, close, title, label, submitLabel, returnFocus }: DialogProps & {
   initialName: string;
   save: (name: string) => Promise<void>;
 }) {
@@ -34,19 +34,17 @@ export function NameDialog({ initialName, save, close, ...props }: DialogProps &
   const [name, setName] = useState(original);
   const draft = nameDraft({ original, latest: initialName, name, change: next => { update.reset(); setName(next); } });
   const cancel = () => { if (!write.isRunning()) close(); };
-  return <NameDialogForm {...props} draft={draft} close={cancel} busy={update.isPending}
-    error={update.isError ? problemFromError(update.error) : undefined}
-    submit={() => draft.unchanged ? cancel() : void write.run(() => update.mutateAsync(draft.value, { onSuccess: close }))} />;
-}
-
-export function NameDialogForm({ title, label, submitLabel, draft, submit, busy, error, close, returnFocus }: DialogProps & {
-  draft: NameDraft; submit: () => void; busy: boolean; error: ReturnType<typeof problemFromError> | undefined;
-}) {
+  const busy = update.isPending;
+  const error = update.isError ? problemFromError(update.error) : undefined;
+  function submit() {
+    if (draft.unchanged) return cancel();
+    void write.run(() => update.mutateAsync(draft.value, { onSuccess: close }));
+  }
   const { locale } = useDisplayLanguage();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const field = problemField(error, "name", id);
-  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
+  return <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
     <DialogContent className="sm:max-w-sm" initialFocus={input} finalFocus={returnFocus}
       showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
@@ -61,7 +59,7 @@ export function NameDialogForm({ title, label, submitLabel, draft, submit, busy,
           </Field>
         </FieldGroup>
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={busy} onClick={close}>{translate(locale, "conversation.cancel")}</Button>
+          <Button type="button" variant="outline" disabled={busy} onClick={cancel}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy}>
             {busy && <Spinner data-icon="inline-start" />}{submitLabel}
           </Button>

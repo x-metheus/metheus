@@ -92,7 +92,7 @@ export function AgentBotNav({
     setAddingSpace({ returnFocus, onCreated });
   }
   function item(bot: AgentBot, index: number) {
-    if (!collapsed && rename?.inline && bot.id === rename.bot.id) return <InlineRename key={bot.id} rename={rename} />;
+    if (!collapsed && rename?.bot.id === bot.id) return <InlineRename key={bot.id} rename={rename} />;
     return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
       lists={lists} newSpace={addSpace}

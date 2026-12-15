@@ -10,7 +10,7 @@ import type { NameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: () => void, close: () => void) {
-  const pending = useRef<{ dismissDrawer?: () => void; retryInDialog?: () => void }>(undefined);
+  const pending = useRef<{ dismissDrawer?: () => void }>(undefined);
   const update = useMutation({ networkMode: "always", mutationFn: save });
   const busy = update.isPending;
   const error = update.isError ? problemFromError(update.error) : undefined;
@@ -20,11 +20,8 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
     update.reset();
   }, [update.reset]);
 
-  const closeEditor = useCallback((retryInDialog?: () => void) => {
-    if (pending.current) {
-      if (retryInDialog) pending.current.retryInDialog = retryInDialog;
-      return;
-    }
+  const closeEditor = useCallback(() => {
+    if (pending.current) return;
     reset();
     close();
   }, [reset, close]);
@@ -36,7 +33,7 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
       onSettled: (_, error) => {
         const request = pending.current;
         pending.current = undefined;
-        if (error) return request?.retryInDialog?.();
+        if (error) return;
         closeEditor();
         request?.dismissDrawer?.();
       },

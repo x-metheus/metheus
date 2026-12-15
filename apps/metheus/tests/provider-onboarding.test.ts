@@ -155,7 +155,7 @@ test("inline sidebar rename cancels on blur, validates and retries with Enter on
   await exerciseOnboarding("bot-sidebar-old-peer");
 });
 
-test("a remote move cancels inline editing and deletion closes an open rename dialog", async () => {
+test("a remote move or deletion cancels inline editing without opening a dialog", async () => {
   await exerciseOnboarding("bot-sidebar-rename-remote");
 });
 
@@ -163,12 +163,12 @@ test("the workspace finishes a pending rename while the mobile sidebar is closed
   await exerciseOnboarding("bot-sidebar-rename-resize");
 });
 
-test("a failed save across sidebar collapse keeps the typed name in the dialog for retry", async () => {
+test("a submitted rename that fails while collapsed can be retried inline after expanding", async () => {
   await exerciseOnboarding("bot-sidebar-rename-collapse");
 });
 
-test("the collapsed sidebar renames in a dialog and keeps a failed save editable", async () => {
-  await exerciseOnboarding("bot-sidebar-dialog");
+test("the collapsed Bot menu omits Rename for mouse and keyboard and restores it on expansion", async () => {
+  await exerciseOnboarding("bot-sidebar-collapsed-menu");
 });
 
 test("only Bot replies can be marked unread, and a closed Bot keeps the mark across restart", async () => {

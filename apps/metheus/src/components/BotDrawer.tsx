@@ -109,7 +109,7 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
           onChange={avatar => { reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
         {notice}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => closeEditor()}>{translate(locale, "conversation.cancel")}</Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={closeEditor}>{translate(locale, "conversation.cancel")}</Button>
           {avatarSupported && <Button size="sm" disabled={busy} onClick={() => commit({ avatar })}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.saveChanges")}
           </Button>}
