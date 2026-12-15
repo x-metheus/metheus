@@ -1573,6 +1573,7 @@ fn cancelling_or_retiring_a_stream_closes_http_while_the_webview_is_behind() {
         let (_app, window, frames) = fixture.streaming_app();
         let server = fixture.serve_request("GET /conversations/events HTTP/1.1", |request| {
             assert!(!request.headers.contains_key("last-event-id"));
+            assert_eq!(request.headers[metheus_protocol::conversation::PREVIEWS_HEADER], "1");
             request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\nevent: caught_up\ndata: null\n\n").expect("open SSE stream");
             assert_peer_closed(&mut request.wire);
         });

@@ -1,4 +1,5 @@
 import { DaemonError, type ConversationSyncFrame, type DeviceNotification } from "./agentDaemon.ts";
+import type { ConversationPreview } from "./generated/daemonApi.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect } from "./daemonReconnect.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -12,7 +13,8 @@ type FollowConversationSync = (
 export async function syncConversations(
   follow: FollowConversationSync,
   signal: AbortSignal,
-  { notify, refreshBots, credentials, onProblem, reconnectDelayMs = 1000 }: {
+  { notify, refreshBots, previews, credentials, onProblem, reconnectDelayMs = 1000 }: {
+    previews?: (changes: ConversationPreview[]) => void;
     refreshBots?: () => void;
     notify?: (notification: DeviceNotification) => void;
     onProblem?: (problem: DisplayProblem | undefined) => void;
@@ -53,6 +55,8 @@ export async function syncConversations(
             }
             credentials.attention(new Map(pending));
           }, report);
+        } else if (frame.event === "conversation_previews") {
+          if (caughtUp) previews?.(frame.data);
         } else if (frame.event === "bot_profile_changed") {
           if (caughtUp) refreshBots?.();
         } else if (frame.event === "device_notification") {

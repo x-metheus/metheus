@@ -11,7 +11,7 @@ import type { ScreenChannel } from "./screenChannel.ts";
 import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
-  ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
+  ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
@@ -470,6 +470,7 @@ export type ConversationFrame = DurableConversationFrame
   | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame
   | { id?: never; event: "caught_up"; data: null };
 export type ConversationSyncFrame =
+  | { event: "conversation_previews"; data: ConversationPreview[] }
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" }
@@ -526,6 +527,7 @@ export async function followConversationSync(
     if (payload.kind !== "event" || payload.id) return;
     const { event, data } = payload;
     if (event === "caught_up") received({ event });
+    else if (event === "conversation_previews") received({ event, data: readEventData<ConversationPreview[]>(data) });
     else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });

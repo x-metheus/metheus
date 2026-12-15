@@ -194,6 +194,14 @@ export type ComputerHelp = {
 
 export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "computer_help"; help: ComputerHelp };
 
+export type ConversationPreview = {
+	bot: string,
+	position: string,
+	role: Role | null,
+	text: string,
+	status: PreviewStatus | null,
+};
+
 export type ConversationSnapshot = {
 	bot: Bot,
 	unsettled: Item[],
@@ -474,6 +482,8 @@ export type PermissionMode =
 "read_only";
 
 export type Persistence = "vault" | "ephemeral";
+
+export type PreviewStatus = "approval" | "input" | "failed" | "working";
 
 export type ProtocolMismatch = {
 	code: string,

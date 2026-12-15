@@ -112,6 +112,9 @@ pub(crate) async fn stream_daemon_events<R: Runtime>(
             let mut outgoing = outgoing
                 .header(ACCEPT, "text/event-stream")
                 .header(CACHE_CONTROL, "no-store");
+            if request.path == "/conversations/events" {
+                outgoing = outgoing.header(metheus_protocol::conversation::PREVIEWS_HEADER, "1");
+            }
             if let Some(cursor) = request.last_event_id {
                 outgoing = outgoing.header("last-event-id", cursor);
                 if request.path.starts_with("/bots/") {

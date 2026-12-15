@@ -51,7 +51,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
-  const avatars = scenario === "bot-avatars" || scenario === "bot-avatar-sync" || scenario === "bot-avatar-races";
+  const avatars = scenario === "bot-previews" || scenario === "bot-avatars" || scenario === "bot-avatar-sync" || scenario === "bot-avatar-races";
   if (avatars) browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
     : providerRemoval || loginAutostartRetry || scenario.startsWith("bot-") ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
@@ -400,6 +400,58 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-previews": {
+      const other = await element('nav button[aria-label="Notification Bot"]');
+      const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
+      let sequence = 0;
+      const send = (event: string, data: unknown) => act(async () => sync.onmessage({
+        connectionGeneration: "0", sequence: ++sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
+      }));
+      const update = (position: string, status: string | null, incoming = true) => send("conversation_previews", [{
+        bot: notifiedBot.id, text: "Daily report\n  is ready", position, status, role: incoming ? "assistant" : "user",
+      }]);
+      const indicator = () => other.querySelector("[data-bot-status]")?.getAttribute("data-bot-status");
+      // A compatible older daemon supplies cards through the active Conversation only.
+      const active = await element('nav [aria-current="page"]');
+      const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+        kind: "event", id: "1", event: "item", data: JSON.stringify({
+          kind: "message", position: "1", settled: false, message: { id: 1, role: "assistant", text: "", cards: [{
+            id: "draft-card", kind: "question", blocking: true,
+            question: { id: "draft", prompt: "Which draft is ready?", kind: "text", required: true },
+          }] },
+        }),
+      } }));
+      assert.ok(active.textContent.includes("Which draft is ready?"));
+      await send("caught_up", null);
+      await update("9007199254740992", null);
+      assert.ok(other.textContent.includes("Daily report is ready"));
+      assert.equal(indicator(), undefined);
+      await update("9007199254740993", "working");
+      assert.equal(indicator(), "unread");
+      for (const status of ["approval", "input", "failed"]) {
+        await update("9007199254740993", status);
+        assert.equal(indicator(), status);
+      }
+      await update("9007199254740993", null);
+      assert.equal(indicator(), "unread");
+      for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
+      const divider = await element('[role="separator"][aria-label="Sidebar"]');
+      await act(async () => divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true })));
+      assert.ok(other.querySelector('[data-bot-status="unread"]')?.classList.contains("absolute"));
+      assert.equal(streams.has("/bots/notified/events"), false);
+      await click(notifiedBot.name);
+      await element('nav [aria-current="page"][aria-label="Notification Bot"]');
+      assert.equal(indicator(), undefined);
+      await update("9007199254740993", "approval");
+      assert.equal(indicator(), "approval");
+      await update("9007199254740993", null);
+      assert.equal(indicator(), undefined);
+      await click(otherBot.name);
+      await update("9007199254740994", "working", false);
+      assert.equal(indicator(), "working");
+      break;
+    }
     case "bot-avatars": {
       const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
       const other = await element('nav button[aria-label="Notification Bot"]:not([aria-current])');
@@ -467,8 +519,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       } }));
       const label = "Notification Bot · Credential requested";
       const alert = await element(`nav button[aria-label="${label}"]`);
-      assert.equal(alert.querySelectorAll("svg").length, 1);
-      assert.equal(alert.querySelector("[data-part]"), null);
+      assert.ok(alert.querySelector('[data-bot-status="credential"] svg'));
+      assert.ok(avatarColors(alert, 52).includes(metheusAvatar.colors.flame));
       assert.equal(streams.has("/bots/notified/events"), false);
       await click(label);
       await element('nav [aria-current="page"][aria-label="Notification Bot · Credential requested"]');

@@ -12,6 +12,7 @@ pub(crate) use events::bot_exists;
 pub(crate) mod mcp;
 pub mod notifications;
 mod observations;
+mod previews;
 mod recall_index;
 pub mod recovery;
 pub mod scheduled_tasks;
@@ -32,6 +33,7 @@ pub use events::{
     ActivityStart, ConversationEvent, LiveReply, ReplyFragment, ReplySegment, TurnEvent,
 };
 pub use notifications::LiveEvent;
+pub use previews::{ConversationPreview, PreviewStatus};
 pub use subagents::SubagentFailure;
 pub use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 
@@ -247,7 +249,7 @@ impl ReplyParts {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -587,26 +589,30 @@ impl Store {
         avatar: Option<BotAvatar>,
     ) -> Result<Bot> {
         let live = self.live.clone();
-        self.run(move |db| {
-            let id = Uuid::new_v4();
-            db.connection.execute(
-                "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
-                params![
-                    id.as_bytes().as_slice(),
+        let bot = self
+            .run(move |db| {
+                let id = Uuid::new_v4();
+                db.connection.execute(
+                    "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
+                    params![
+                        id.as_bytes().as_slice(),
+                        name,
+                        avatar.as_ref().map(serde_json::to_string).transpose()?
+                    ],
+                )?;
+                live.register_bot(id);
+                Ok(Bot {
+                    id,
                     name,
-                    avatar.as_ref().map(serde_json::to_string).transpose()?
-                ],
-            )?;
-            live.register_bot(id);
-            Ok(Bot {
-                id,
-                name,
-                duties: None,
-                avatar: avatar.map(Box::new),
-                allow_autonomous_task_creation: true,
+                    duties: None,
+                    avatar: avatar.map(Box::new),
+                    allow_autonomous_task_creation: true,
+                })
             })
-        })
-        .await
+            .await?;
+        // A new Bot has an empty preview even before its first timeline event.
+        self.events_changed();
+        Ok(bot)
     }
 
     pub async fn list_bots(&self) -> Result<Vec<Bot>> {
