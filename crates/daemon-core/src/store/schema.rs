@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 mod backup;
 pub(crate) use backup::BackupOperation;
+pub use backup::discard_upgrade_backup;
 #[cfg(test)]
 mod tests;
 
@@ -161,31 +162,32 @@ fn initialize(
     // Read through SQLite so that committed changes in a WAL are visible.
     let application_id = db.pragma_query_value(None, "application_id", |row| row.get(0))?;
     let found_version = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match (application_id, found_version) {
+    let refusal = match (application_id, found_version) {
         (METHEUS_APP_ID, found_version) if found_version > current_version => {
-            return Err(OpenError::SchemaTooNew {
+            Some(OpenError::SchemaTooNew {
                 found_version,
                 supported_version: current_version,
-            });
+            })
         }
-        (METHEUS_APP_ID, 1..) => {}
-        (0, 0) if schema_is_empty(db)? => {}
-        _ => {
-            // Closing the last connection must not checkpoint a rejected database's WAL.
-            db.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
-            return Err(OpenError::SchemaUnversioned {
-                application_id,
-                found_version,
-            });
-        }
+        (METHEUS_APP_ID, 1..) => None,
+        (0, 0) if schema_is_empty(db)? => None,
+        _ => Some(OpenError::SchemaUnversioned {
+            application_id,
+            found_version,
+        }),
+    };
+    if let Some(error) = refusal {
+        // Closing the last connection must not checkpoint a rejected database's WAL.
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+        return Err(error);
     }
 
     let backup_path = match path {
         Some(path) if 0 < found_version && found_version < current_version => {
-            Some(backup::create(db, path, found_version).map_err(OpenError::BackupFailed)?)
+            backup::create(db, path).map_err(OpenError::BackupFailed)?
         }
         Some(path) => {
             backup::tighten_existing_permissions(path)
@@ -197,56 +199,65 @@ fn initialize(
 
     let completed =
         usize::try_from(found_version).expect("validated schema version is nonnegative");
-    for (to, migration) in (1..=current_version).zip(migrations).skip(completed) {
-        if let Err(cause) = apply_migration(db, migration, to) {
-            return Err(OpenError::MigrationFailed {
-                from: to - 1,
-                to,
-                backup_path,
-                cause,
-            });
+    let pending = &migrations[completed..];
+    if pending.is_empty() {
+        return Ok(());
+    }
+    migrate(db, pending, found_version, current_version, backup_path)
+}
+
+fn migrate(
+    db: &mut Connection,
+    pending: &[Migration],
+    found_version: i32,
+    current_version: i32,
+    mut backup_path: Option<PathBuf>,
+) -> Result<(), OpenError> {
+    let disable_foreign_keys = pending.iter().any(|step| step.disable_foreign_keys);
+    let mut to = found_version + 1;
+    let result = (|| -> anyhow::Result<()> {
+        // SQLite ignores changes to foreign_keys while a transaction is active.
+        if disable_foreign_keys {
+            db.pragma_update(None, "foreign_keys", false)?;
         }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (version, step) in (to..=current_version).zip(pending) {
+            to = version;
+            (step.apply)(&tx)?;
+        }
+        if disable_foreign_keys {
+            let has_violation = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+            anyhow::ensure!(!has_violation, "foreign key check found a violation");
+        }
+        if found_version == 0 {
+            tx.pragma_update(None, "application_id", METHEUS_APP_ID)?;
+        }
+        tx.pragma_update(None, "user_version", current_version)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    let restore = disable_foreign_keys.then(|| db.pragma_update(None, "foreign_keys", true));
+    if let Err(cause) = result {
+        // Transaction::drop ignores rollback errors. Confirm the transaction ended
+        // and the original version is visible before discarding the snapshot.
+        if let Some(path) = &backup_path
+            && db.is_autocommit()
+            && db
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+                .ok()
+                == Some(found_version)
+            && backup::remove(path)
+        {
+            backup_path = None;
+        }
+        return Err(OpenError::MigrationFailed {
+            from: to - 1,
+            to,
+            backup_path,
+            cause,
+        });
     }
-    if let Some(directory) = backup_path.as_deref().and_then(Path::parent)
-        && let Err(error) = backup::prune(directory)
-    {
-        tracing::warn!(
-            error_code = "database_backup_prune_failed",
-            backup_directory = %directory.display(),
-            kind = ?error.kind(),
-            "Could not prune automatic database backups"
-        );
-    }
-    Ok(())
-}
-
-fn apply_migration(db: &mut Connection, migration: &Migration, to: i32) -> anyhow::Result<()> {
-    if !migration.disable_foreign_keys {
-        return apply_in_transaction(db, migration, to);
-    }
-
-    // SQLite ignores changes to foreign_keys while a transaction is active.
-    let result = db
-        .pragma_update(None, "foreign_keys", false)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| apply_in_transaction(db, migration, to));
-    // The transaction has committed or been dropped and rolled back before restoration.
-    let restore = db.pragma_update(None, "foreign_keys", true);
-    result.and(restore.map_err(anyhow::Error::from))
-}
-
-fn apply_in_transaction(db: &mut Connection, migration: &Migration, to: i32) -> anyhow::Result<()> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    (migration.apply)(&tx)?;
-    if migration.disable_foreign_keys {
-        let has_violation = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
-        anyhow::ensure!(!has_violation, "foreign key check found a violation");
-    }
-    if to == 1 {
-        tx.pragma_update(None, "application_id", METHEUS_APP_ID)?;
-    }
-    tx.pragma_update(None, "user_version", to)?;
-    tx.commit()?;
+    restore.transpose()?;
     Ok(())
 }
 
