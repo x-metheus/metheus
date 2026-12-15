@@ -200,9 +200,29 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         }))
         self.assertFalse(verify.resume_checks(report, "abc", False))
 
+    def test_loopback_is_optional_only_during_discovery(self):
+        host = {'errors': [], 'unavailable': {'eval-offline': 'requires private namespaces'}}
+        with patch.object(verify.preflight, 'probe', return_value=host), patch.object(target_lock, 'hold') as hold:
+            with self.assertRaisesRegex(unittest.SkipTest, 'private namespaces'):
+                self.check_loopback_host()
+            self.require_loopback = True
+            with self.assertRaisesRegex(AssertionError, 'private namespaces'):
+                self.check_loopback_host()
+            hold.assert_not_called()
+
+    def check_loopback_host(self):
+        host = verify.preflight.probe()
+        if host['errors']:
+            self.fail('; '.join(host['errors']))
+        if reason := host['unavailable'].get('eval-offline'):
+            if self.require_loopback:
+                self.fail(reason)
+            self.skipTest(reason)
+
     def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
         if not self.require_loopback and not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
             self.skipTest("requires a local Cargo Daemon build")
+        self.check_loopback_host()
         revision, dirty = verify.checkout()
         if dirty:
             self.skipTest("PR evidence requires a clean checkout")
