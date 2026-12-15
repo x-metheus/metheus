@@ -137,6 +137,7 @@ export function AgentBotNav({
   }
   const add = translate(locale, "conversation.nav.add");
   const newSpace = translate(locale, "conversation.nav.newSpace");
+  const createSpaceLabel = translate(locale, "conversation.nav.createSpace");
   const addMenu = <DropdownMenu>
     <Tooltip>
       <TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={addButton} variant={collapsed ? "ghost" : "outline"}
@@ -159,7 +160,7 @@ export function AgentBotNav({
     </DropdownMenuContent>
   </DropdownMenu>;
   return <>
-    {addingSpace && <NameDialog title={newSpace} label={translate(locale, "conversation.nav.spaceName")} initialName=""
+    {addingSpace && <NameDialog title={createSpaceLabel} submitLabel={createSpaceLabel} label={translate(locale, "conversation.nav.spaceName")} initialName=""
       save={async name => {
         const space = await createSpace(name);
         if (space) addingSpace.onCreated(space.id);

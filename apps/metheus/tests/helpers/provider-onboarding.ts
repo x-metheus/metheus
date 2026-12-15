@@ -500,7 +500,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(first?.getAttribute("aria-disabled"), "true");
       await chooseMenuItem(menu, "New Space…");
       await fill('[role="dialog"] input', "  Work  ");
-      await click("Save changes");
+      await click("Create Space");
       await element('button[aria-label="Work"][aria-pressed="true"]');
       assert.deepEqual(spaces, [{ id: "space-0", name: "Work" }]);
       assert.ok(root.querySelector('h1[title="Other Bot"]'));
@@ -585,7 +585,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await collapseSidebar();
       await chooseMenuItem(await addMenu(), "New Space…");
       await fill('[role="dialog"] input', "Work");
-      await click("Save changes");
+      await click("Create Space");
       await element('[data-sidebar="footer"] [aria-label="Work"][aria-pressed="true"]');
       assert.ok(root.querySelector('[data-sidebar="footer"] button[aria-label="Settings"]'));
       assert.ok(!root.querySelector("nav [data-bot-id]"));
@@ -630,12 +630,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const pinned = await element('nav [aria-label="Pinned Bots"] button');
       await chooseMenuItem(await moveMenu("Home"), "New Space…");
       await fill('[role="dialog"] input', "Work");
-      await click("Save changes");
+      await click("Create Space");
       await element('button[aria-label="Home"][aria-pressed="true"]');
       await until(() => bots[1]?.space === "space-0", "moved pin");
       assert.ok(pinned.isConnected);
       const menu = await moveMenu("Work");
       await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!.click());
+      await until(() => !menu.isConnected, "closed Move to menu");
       await until(() => !bots[1]?.space, "moved home");
       assert.ok(pinned.isConnected);
       await chooseBotAction(notifiedBot.name, "Unpin");

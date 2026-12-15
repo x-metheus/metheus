@@ -492,6 +492,7 @@ export const en = {
   "conversation.nav.allowAutonomousTaskCreation": "Allow autonomous task creation",
   "conversation.nav.allowAutonomousTaskCreationHint": "Let this Bot create read-only Scheduled Tasks from its saved duties. Existing tasks follow their own switches.",
   "conversation.nav.createBot": "Create Bot",
+  "conversation.nav.createSpace": "Create Space",
   "conversation.nav.saveChanges": "Save changes",
   "conversation.nav.loadingBots": "Loading Bots…",
   "conversation.nav.firstBot": "Create your first Bot",

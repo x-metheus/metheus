@@ -494,6 +494,7 @@ export const zhHans = {
   "conversation.nav.allowAutonomousTaskCreation": "允许自主创建任务",
   "conversation.nav.allowAutonomousTaskCreationHint": "允许这个 Bot 根据已保存的职责创建只读定时任务。现有任务仍由各自的开关控制。",
   "conversation.nav.createBot": "创建 Bot",
+  "conversation.nav.createSpace": "创建空间",
   "conversation.nav.saveChanges": "保存更改",
   "conversation.nav.loadingBots": "正在加载 Bot…",
   "conversation.nav.firstBot": "创建你的第一个 Bot",

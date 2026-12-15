@@ -494,6 +494,7 @@ export const zhHant = {
   "conversation.nav.allowAutonomousTaskCreation": "允許自主建立任務",
   "conversation.nav.allowAutonomousTaskCreationHint": "允許這個 Bot 依照已儲存的職責建立唯讀排程任務。現有任務仍由各自的開關控制。",
   "conversation.nav.createBot": "建立 Bot",
+  "conversation.nav.createSpace": "建立空間",
   "conversation.nav.saveChanges": "儲存變更",
   "conversation.nav.loadingBots": "正在載入 Bot…",
   "conversation.nav.firstBot": "建立你的第一個 Bot",

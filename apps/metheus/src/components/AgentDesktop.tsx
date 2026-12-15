@@ -450,7 +450,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     </>}>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
-      title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")}
+      title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
       returnFocus={action.returnFocus} close={() => setBotAction(undefined, action)} save={async name => {
         if (name !== action.bot.name && name !== bots.data?.find(bot => bot.id === action.bot.id)?.name) {
           await saveBot(action.bot.id, { name });

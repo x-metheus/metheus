@@ -153,8 +153,8 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
             <DropdownMenuRadioGroup value={bot.space ?? ""} onValueChange={id => moveTo(id || undefined)}>
-              <DropdownMenuRadioItem value="">{translate(locale, "conversation.nav.home")}</DropdownMenuRadioItem>
-              {spaces.map(space => <DropdownMenuRadioItem key={space.id} value={space.id}>{space.name}</DropdownMenuRadioItem>)}
+              <DropdownMenuRadioItem value="" closeOnClick>{translate(locale, "conversation.nav.home")}</DropdownMenuRadioItem>
+              {spaces.map(space => <DropdownMenuRadioItem key={space.id} value={space.id} closeOnClick>{space.name}</DropdownMenuRadioItem>)}
             </DropdownMenuRadioGroup>
             <ContextMenuSeparator />
             <ContextMenuGroup>

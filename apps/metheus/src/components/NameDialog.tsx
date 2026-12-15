@@ -11,9 +11,10 @@ import { problemField, problemFromError } from "../lib/problems.ts";
 import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function NameDialog({ title, label, initialName, save, close, returnFocus }: {
+export function NameDialog({ title, label, submitLabel, initialName, save, close, returnFocus }: {
   title: string;
   label: string;
+  submitLabel: string;
   initialName: string;
   save: (name: string) => Promise<void>;
   close: () => void;
@@ -51,7 +52,7 @@ export function NameDialog({ title, label, initialName, save, close, returnFocus
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={cancel}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy}>
-            {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.saveChanges")}
+            {busy && <Spinner data-icon="inline-start" />}{submitLabel}
           </Button>
         </DialogFooter>
       </form>

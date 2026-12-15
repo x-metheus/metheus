@@ -494,6 +494,7 @@ export const ja = {
   "conversation.nav.allowAutonomousTaskCreation": "タスクの自動作成を許可",
   "conversation.nav.allowAutonomousTaskCreationHint": "この Bot が保存済みの役割に基づいて読み取り専用のスケジュールタスクを作成できます。既存のタスクには個別の設定が適用されます。",
   "conversation.nav.createBot": "Bot を作成",
+  "conversation.nav.createSpace": "スペースを作成",
   "conversation.nav.saveChanges": "変更を保存",
   "conversation.nav.loadingBots": "Bot を読み込み中…",
   "conversation.nav.firstBot": "最初の Bot を作成",
