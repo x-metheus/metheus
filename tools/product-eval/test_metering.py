@@ -32,6 +32,8 @@ def send(provider, request=REQUEST, path="/v1/responses"):
     try:
         client.request("POST", path, json.dumps(request), {"Authorization": "Bearer downstream-only"})
         with client.getresponse() as response:
+            if response.headers.get_content_type() == "application/json":
+                return response.status, json.load(response)
             return response.status, [json.loads(line[6:]) for line in response if line.startswith(b"data: ")]
     finally:
         client.close()
@@ -341,6 +343,17 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertLess(event["finished_ns"] - hold["deadline_ns"], 500_000_000)
         self.assertEqual(self.ledger.snapshot()["stop"]["reason"], "timeout")
 
+    def test_unfinished_whole_response_keeps_the_reservation_without_delivering_a_reply(self):
+        self.start()
+        meter = metering.Meter(self.ledger, self.trial, seconds=1, fault="stall")
+        with meter.serve(self.respond, self.record) as provider:
+            self.assertEqual(send(provider, dict(REQUEST, stream=False)), (504, []))
+        hold, = self.ledger.snapshot()["attempts"]
+        self.assertEqual(hold["status"], "unresolved")
+        event, = [e for e in self.events if e["kind"] == "attempt"]
+        self.assertEqual(event["outcome"], "timeout")
+        self.assertIsNone(event["first_frame_ns"])
+
     def test_interrupted_trial_can_inspect_flushed_events_without_inventing_a_result(self):
         self.start()
         out = self.path.parent / "trial"
@@ -412,7 +425,8 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
             for path in ("/v1/chat/completions", "http://example.invalid/v1/responses", "/v1/responses?target=other"):
                 with self.subTest(path=path):
                     self.assertEqual(send(provider, path=path)[0], 403)
-            for change in (dict(stream=False), dict(model="other"), dict(max_output_tokens=None),
+            for change in (dict(stream=0), dict(stream="false"), dict(stream=None),
+                           dict(model="other"), dict(max_output_tokens=None),
                            dict(max_output_tokens=257), dict(tools=[{"type": "web_search"}]), dict(background=True)):
                 with self.subTest(change=change):
                     self.assertEqual(send(provider, dict(REQUEST, **change))[0], 403)
@@ -473,6 +487,23 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertFalse(meter.received_ids)
         self.assertEqual(self.ledger.snapshot()["stop"]["reason"], "exhausted")
 
+    def test_whole_responses_preserve_the_wire_and_settle_without_a_token_timestamp(self):
+        meter = self.start(requests=2)
+        wires = []
+        meter.observe_wire = wires.append
+        requests = [dict(REQUEST, stream=False), {k: v for k, v in REQUEST.items() if k != "stream"}]
+        for request in requests:
+            with meter.serve(self.respond, self.record) as provider:
+                status, result = send(provider, request)
+                self.assertEqual(status, 200)
+                self.assertEqual(result["output"][0]["content"][0]["text"], "Done.")
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(result["usage"], self.events[-1]["receipt"]["usage"])
+        self.assertEqual(wires, requests)
+        self.assertEqual([a["status"] for a in self.ledger.snapshot()["attempts"]], ["settled", "settled"])
+        self.assertFalse(any(e["kind"] == "provider_first_token" for e in self.events))
+        self.assertTrue(all(e["first_frame_ns"] is None for e in self.events if e["kind"] == "attempt"))
+
     def test_one_stream_one_committed_hold_and_one_peer_bill(self):
         meter = self.start(requests=1)
         upstream = []
@@ -486,6 +517,7 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
             status, frames = send(provider)
             self.assertEqual(status, 200)
             self.assertEqual(frames[1]["delta"], "Done.")
+            self.assertEqual(sum(e["kind"] == "provider_first_token" for e in self.events), 1)
             self.assertEqual(send(provider)[0], 403)
         self.assertEqual(len(self.received), 1)
         hold, = self.before_reply["attempts"]
