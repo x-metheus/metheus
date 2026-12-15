@@ -71,7 +71,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 
 ### Deletion
 
-- Turn on SQLite `secure_delete` for every connection the daemon opens, before any other work.
+- Turn on SQLite `secure_delete` for the daemon's database connection, before any other work.
 - Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Facts and preferences shared by your Bots are kept.”
 - The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain.
 
@@ -87,7 +87,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 ### Upgrades and the temporary backup
 
 - Run all pending migration steps in one transaction, with the version change. Any failure rolls everything back, including steps that had succeeded. If a step needs foreign keys off, turn them off before the transaction and check all of them before it commits.
-- Before upgrading an existing database, write one backup under a fixed name in `backups`, with the existing private permissions, temporary file and sync. If the backup can't be written, don't upgrade.
+- Before upgrading an existing database, write one backup under a fixed name in `backups` that a user wouldn't pick for their own copy, with the existing private permissions, temporary file and sync. If the backup can't be written, don't upgrade.
 - If the upgrade fails, delete the backup, because the database is unchanged.
 - If the upgrade succeeds, keep the backup until the daemon is serving its local API, then delete it. If the daemon stops before that, the backup stays. It is the only way back, since the previous version refuses the upgraded database.
 - If that backup already exists before an upgrade, keep it and don't write another. No version has started successfully since it was made.

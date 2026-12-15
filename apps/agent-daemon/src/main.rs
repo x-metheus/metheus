@@ -189,7 +189,11 @@ fn run(
             let backup = instance::database_backup_path(home.path());
             return serve(home, options, diagnostics, launch).inspect_err(|_| {
                 if backup.is_file() {
-                    tracing::error!(backup_path = %backup.display(), "Database upgrade backup retained");
+                    tracing::error!(
+                        error_code = "database_backup_retained",
+                        backup_path = %backup.display(),
+                        "Database upgrade backup retained"
+                    );
                 }
             });
         }

@@ -87,7 +87,7 @@ async fn migration_snapshots_contain_only_ciphertext() {
     assert_eq!(ciphertext(&db, handle), envelope);
     drop(db);
 
-    let snapshot = home.join("backups/metheus.sqlite3.bak");
+    let snapshot = home.join("backups/metheus.sqlite3.pre-upgrade.bak");
     assert_secret_free(&fs::read(&snapshot).unwrap());
     let rollback_db = home.join("rollback.sqlite3");
     fs::copy(&snapshot, &rollback_db).unwrap();

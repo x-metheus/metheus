@@ -151,7 +151,7 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
     let mut upgraded = Connection::open(&existing).unwrap();
     initialize(&mut upgraded, Some(&existing), &migrations).unwrap();
     let [backup] = backup_paths(&backups).try_into().unwrap();
-    assert_eq!(backup, backups.join("metheus.sqlite3.bak"));
+    assert_eq!(backup, backups.join("metheus.sqlite3.pre-upgrade.bak"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -452,7 +452,9 @@ fn unconfirmed_rollback_preserves_the_backup_and_logs_its_path() {
     };
     let error = initialize(&mut db, Some(&database), &[MIGRATIONS[0], failure]).unwrap_err();
     assert!(!db.is_autocommit());
-    let snapshot = directory.path().join("backups/metheus.sqlite3.bak");
+    let snapshot = directory
+        .path()
+        .join("backups/metheus.sqlite3.pre-upgrade.bak");
     assert!(snapshot.is_file());
     let logs = capture_logs(|| crate::logging::startup_failure(&anyhow::Error::new(error)));
     assert!(
@@ -620,7 +622,7 @@ fn another_upgrade_before_startup_preserves_the_original_backup() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("metheus.sqlite3");
     let backups = directory.path().join("backups");
-    let snapshot = backups.join("metheus.sqlite3.bak");
+    let snapshot = backups.join("metheus.sqlite3.pre-upgrade.bak");
     let mut db = open_v1(&database);
     initialize(&mut db, Some(&database), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap();
     drop(db);

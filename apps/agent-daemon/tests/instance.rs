@@ -581,7 +581,7 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
     // A prior upgrade committed but the daemon never reached readiness.
     let backups = home.join("backups");
     fs::create_dir(&backups).unwrap();
-    let snapshot = backups.join("metheus.sqlite3.bak");
+    let snapshot = backups.join("metheus.sqlite3.pre-upgrade.bak");
     let manual = backups.join("manual.sqlite3");
     let old = backups
         .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
@@ -621,7 +621,7 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
 async fn failed_backup_removal_warns_and_is_retried_on_the_next_managed_start() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
-    let snapshot = home.join("backups/metheus.sqlite3.bak");
+    let snapshot = home.join("backups/metheus.sqlite3.pre-upgrade.bak");
     // A directory at the reserved name makes remove_file fail even as root.
     fs::create_dir_all(&snapshot).unwrap();
     let token = metheus_daemon_instance::generate_token().unwrap();
