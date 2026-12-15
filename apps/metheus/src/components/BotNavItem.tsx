@@ -2,19 +2,21 @@ import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import type { AgentBot, BotUpdate, Space } from "../lib/agentDaemon.ts";
-import { setAboutOpen, setBotAction } from "../lib/appUiStore.ts";
+import type { AgentBot, Space } from "../lib/agentDaemon.ts";
+import { setAboutOpen, setBotAction, type BotAction } from "../lib/appUiStore.ts";
 import { botStatus, type BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
-import { InlineBotName, useBotUpdate } from "./BotEditor.tsx";
+import { useBotName, useBotUpdate } from "./BotEditor.tsx";
+import { NameDialogForm } from "./NameDialog.tsx";
+import type { BotLists } from "./useBotLists.ts";
 import type { SidebarMenuTarget } from "./useSidebarMenu.ts";
 
 // Older daemons don't publish workspace previews. Use already-opened Conversations
@@ -63,24 +65,28 @@ function BotStatusMark({ status, overlay }: { status: keyof typeof indicators; o
   </span>;
 }
 
-function RenameRow({ bot, collapsed, save, reload, close }: {
-  bot: AgentBot; collapsed: boolean; save: (patch: BotUpdate) => Promise<void>; reload: () => void; close: () => void;
+export function RenameBot({ bot, action, lists, collapsed, children }: {
+  bot: AgentBot; action: Extract<BotAction, { kind: "rename" }>; lists: BotLists; collapsed: boolean; children: ReactNode;
 }) {
-  const editor = useBotUpdate(save, reload, close);
-  const row = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    // The rail has no room for an editor. Leaving it saves the name.
-    if (collapsed) row.current?.querySelector("input")?.blur();
-  }, [collapsed]);
-  return <SidebarMenuItem ref={row} className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
+  const { locale } = useDisplayLanguage();
+  const editor = useBotUpdate(patch => lists.saveBot(bot.id, patch), lists.reload, () => {
+    setBotAction(undefined, action);
+    action.returnFocus();
+  });
+  const { draft, field, save, leave } = useBotName(bot, editor, `sidebar-name-${bot.id}`);
+  const leaveRow = useEffectEvent(() => { if (!draft.unchanged) leave(); });
+  useLayoutEffect(() => { if (collapsed) leaveRow(); }, [collapsed]);
+  if (collapsed) return <>{children}<NameDialogForm title={translate(locale, "conversation.nav.rename")}
+    label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
+    draft={draft} submit={save} busy={editor.busy} error={editor.error} returnFocus={action.returnFocus}
+    close={() => { if (!editor.busy) editor.closeEditor(); }} /></>;
+  return <SidebarMenuItem className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
     <span className="flex shrink-0"><BotAvatar botId={bot.id} avatar={bot.avatar} size={52} /></span>
-    <InlineBotName bot={bot} editor={editor} id={`sidebar-name-${bot.id}`} />
+    {field}
   </SidebarMenuItem>;
 }
 
-export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, save, reload, onClick }: {
-  save: (patch: BotUpdate) => Promise<void>;
-  reload: () => void;
+export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
   bot: AgentBot;
   hint: number | undefined;
   spaces: Space[];
@@ -101,7 +107,6 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
 }) {
   const { locale } = useDisplayLanguage();
   const { returnFocus } = menu;
-  const [renaming, setRenaming] = useState(false);
   const pinned = placementSupported && bot.pinned;
   const tile = pinned && !collapsed;
   const fallback = useLastMessage(preview || pinned ? undefined : feed);
@@ -113,8 +118,7 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
 
-  const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing || renaming });
-  if (renaming) return <RenameRow bot={bot} collapsed={collapsed} save={save} reload={reload} close={() => { setRenaming(false); returnFocus(); }} />;
+  const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing });
 
   const number = hint && <kbd aria-hidden="true" className={cn(
     "grid size-4 shrink-0 place-items-center rounded-sm bg-primary font-sans text-xs font-medium text-primary-foreground",
@@ -173,10 +177,7 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
       {!pinned && <>
         <ContextMenuSeparator />
         <ContextMenuGroup>
-          <ContextMenuItem onClick={() => {
-            if (collapsed) return setBotAction({ kind: "rename", bot, returnFocus });
-            setRenaming(true);
-          }}>
+          <ContextMenuItem onClick={() => setBotAction({ kind: "rename", bot, returnFocus })}>
             <PencilIcon />{translate(locale, "conversation.nav.rename")}
           </ContextMenuItem>
         </ContextMenuGroup>

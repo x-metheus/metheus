@@ -572,11 +572,29 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await chooseBotAction(otherBot.name, "Rename Bot");
       await fill("nav input", "Reports");
       await shortcut("ArrowRight", { altKey: true });
+      const list = await element('[data-sidebar="content"]');
+      await act(async () => list.dispatchEvent(new browser.WheelEvent("wheel", { deltaX: 120, bubbles: true, cancelable: true })));
       assert.ok(root.querySelector('[aria-label="Home"][aria-pressed="true"]'));
       assert.equal((await element("nav input") as HTMLInputElement).value, "Reports");
       await collapseSidebar();
+      assert.equal(root.querySelector("nav input"), null);
       await element('nav button[aria-label="Reports"]');
       assert.deepEqual(edits, [{ name: "Reports" }]);
+      break;
+    }
+    case "bot-sidebar-rename-collapse": {
+      failNextEdit = true;
+      await chooseBotAction(otherBot.name, "Rename Bot");
+      await fill("nav input", "Reports");
+      await collapseSidebar();
+      assert.equal(root.querySelector("nav input"), null);
+      await act(async () => writeResponse.resolve());
+      const dialog = await element('[role="dialog"]');
+      await until(() => dialog.textContent.includes("Could not reach the Agent Daemon."), "failed save on collapse");
+      assert.equal(dialog.querySelector("input")?.value, "Reports");
+      await click("Save changes");
+      await element('nav button[aria-label="Reports"]');
+      assert.deepEqual(edits, [{ name: "Reports" }, { name: "Reports" }]);
       break;
     }
     case "bot-sidebar-guards": {

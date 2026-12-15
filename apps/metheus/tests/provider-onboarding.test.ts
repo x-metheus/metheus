@@ -151,6 +151,10 @@ test("inline sidebar rename cancels, validates, saves on blur and retries with E
   await exerciseOnboarding("bot-sidebar-old-peer");
 });
 
+test("a failed save on sidebar collapse keeps the typed name in the dialog for retry", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-collapse");
+});
+
 test("the collapsed sidebar renames in a dialog and keeps a failed save editable", async () => {
   await exerciseOnboarding("bot-sidebar-dialog");
 });

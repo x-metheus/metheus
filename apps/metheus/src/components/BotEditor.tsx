@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
@@ -7,6 +7,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField, problemFromError } from "../lib/problems.ts";
 import { useMutationGuard } from "../lib/useMutationGuard.ts";
+import { useNameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: () => void, close: () => void) {
@@ -43,32 +44,18 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
   return { busy, error, failedName: error && update.variables?.name, notice, commit, dismiss, closeEditor, reset: update.reset };
 }
 
-export function InlineBotName({ bot, editor, id, className }: {
-  bot: AgentBot;
-  editor: ReturnType<typeof useBotUpdate>;
-  id: string;
-  className?: string;
-}) {
+export function useBotName(bot: AgentBot, editor: ReturnType<typeof useBotUpdate>, id: string, className?: string) {
   const { locale } = useDisplayLanguage();
-  const [originalName] = useState(bot.name);
-  const [name, setName] = useState(originalName);
-  const { busy, closeEditor, commit, reset } = editor;
-  // A blur can precede the mutation reset notification. Only suppress a retry
-  // when the input still contains the name that failed.
-  const failed = editor.failedName === name.trim();
+  const { busy, closeEditor, commit } = editor;
+  const draft = useNameDraft(bot.name, editor.reset);
+  const failed = editor.failedName === draft.value;
   const nameProblem = problemField(failed ? editor.error : undefined, "name", id);
-  function save() {
-    const trimmed = name.trim();
-    // An untouched input must not undo a rename received while it was open.
-    if (trimmed === originalName || trimmed === bot.name) return closeEditor();
-    commit({ name: trimmed });
-  }
-
-  return <Field className="items-center" data-invalid={nameProblem.control["aria-invalid"]}>
+  const save = () => draft.unchanged ? closeEditor() : commit({ name: draft.value });
+  const leave = () => { if (!failed && !busy) save(); };
+  const field = <Field className="items-center" data-invalid={nameProblem.control["aria-invalid"]}>
     <Input id={id} aria-label={translate(locale, "conversation.nav.botName")} autoFocus required
-      className={className} value={name} readOnly={busy} {...nameProblem.control} onFocus={event => event.currentTarget.select()}
-      onChange={event => { reset(); setName(event.target.value); }}
-      onBlur={() => { if (!failed && !busy) save(); }}
+      className={className} value={draft.name} readOnly={busy} {...nameProblem.control} onFocus={event => event.currentTarget.select()}
+      onChange={event => draft.change(event.target.value)} onBlur={leave}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
@@ -81,4 +68,11 @@ export function InlineBotName({ bot, editor, id, className }: {
       }} />
     {nameProblem.error ? <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} /> : failed && editor.notice}
   </Field>;
+  return { field, draft, save, leave };
+}
+
+export function InlineBotName({ bot, editor, id, className }: {
+  bot: AgentBot; editor: ReturnType<typeof useBotUpdate>; id: string; className?: string;
+}) {
+  return useBotName(bot, editor, id, className).field;
 }

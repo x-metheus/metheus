@@ -16,11 +16,11 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
 import { BotDrag, PinTarget } from "./BotDrag.tsx";
-import { BotNavItem } from "./BotNavItem.tsx";
+import { BotNavItem, RenameBot } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
-import { useSpaceTransition } from "./spaceNavigation.ts";
+import { useSpaceTransition, type SpaceNavigation } from "./spaceNavigation.ts";
 import { useSidebarMenu } from "./useSidebarMenu.ts";
 import { useSpaceSwipe } from "./useSpaceSwipe.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -54,12 +54,13 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 }
 
 export function AgentBotNav({
-  hints, lists, switchSpace, selected, select, avatarFrame,
+  hints, lists, switchSpace, rename, selected, select, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
   hints: boolean;
   lists: BotLists;
-  switchSpace: (id: string | undefined) => void;
+  switchSpace: SpaceNavigation["switchSpace"];
+  rename: SpaceNavigation["rename"];
   setUnread: (row: BotPreview, unread: boolean) => void;
   previews: ReadonlyMap<string, BotPreview> | undefined;
   feeds: ReadonlyMap<string, ConversationFeed>;
@@ -77,9 +78,9 @@ export function AgentBotNav({
   const addButton = useRef<HTMLButtonElement>(null);
   const collapsed = !isMobile && state === "collapsed";
   const openBot = useOpenBot(select, credentialRequests);
-  const { spaces, currentSpace, supported: placementSupported, placement, pins, rows, visible: bots, createSpace, saveBot, reload } = lists;
+  const { spaces, currentSpace, supported: placementSupported, placement, pins, rows, visible: bots, createSpace, reload } = lists;
   const spaceList = useSpaceTransition(spaces, currentSpace);
-  const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
+  const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace, rename });
   const menu = useSidebarMenu(bots, settingsButton);
   const newBot = translate(locale, "conversation.nav.newBot");
   const settingsLabel = translate(locale, "settings.title");
@@ -91,14 +92,15 @@ export function AgentBotNav({
     const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: {
       space: id ? { kind: "space", id } : { kind: "home" },
     } });
-    return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
+    const button = <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
       spaces={spaces} moveTo={moveTo} newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: moveTo })}
       placementSupported={placementSupported} placing={placement.isPending}
       togglePin={() => placement.mutate({ id: bot.id, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}
-      save={patch => saveBot(bot.id, patch)} reload={reload}
       frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
       credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
+    return rename?.bot.id === bot.id
+      ? <RenameBot key={bot.id} bot={bot} action={rename} lists={lists} collapsed={collapsed}>{button}</RenameBot> : button;
   }
   const add = translate(locale, "conversation.nav.add");
   const newSpace = translate(locale, "conversation.nav.newSpace");

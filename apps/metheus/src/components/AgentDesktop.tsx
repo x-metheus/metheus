@@ -46,7 +46,6 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { BotShortcuts } from "./BotShortcuts.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
 import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
-import { NameDialog } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
 import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -384,7 +383,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   const navigation = {
-    lists, select, credentialRequests,
+    lists, select, credentialRequests, rename: action?.kind === "rename" ? action : undefined,
     switchSpace: (id: string | undefined) => {
       cancelNotification();
       switchSpace(baseUrl, id);
@@ -428,9 +427,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     {/* The mobile sheet unmounts its contents between visits. */}
     <BotShortcuts macos={macos} showHints={showHints} {...navigation} />
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
-    {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
-      title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
-      returnFocus={action.returnFocus} close={() => setBotAction(undefined, action)} save={name => lists.saveBot(action.bot.id, { name })} /> : action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
+    {action && action.kind !== "rename" && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
       setBotAction(undefined, action);
       void bots.refetch();

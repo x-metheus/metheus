@@ -12,50 +12,53 @@ import { problemField, problemFromError } from "../lib/problems.ts";
 import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function NameDialog({ title, label, submitLabel, initialName, save, close, returnFocus }: {
-  title: string;
-  label: string;
-  submitLabel: string;
+type DialogProps = { title: string; label: string; submitLabel: string; close: () => void; returnFocus: ReturnFocus };
+
+export function useNameDraft(initialName: string, reset: () => void) {
+  const [original] = useState(initialName);
+  const [name, setName] = useState(original);
+  const value = name.trim();
+  // An untouched draft must not undo another desktop's rename.
+  const unchanged = !!value && (value === original || value === initialName);
+  return { name, value, unchanged, change: (next: string) => { reset(); setName(next); } };
+}
+
+export function NameDialog({ initialName, save, close, ...props }: DialogProps & {
   initialName: string;
   save: (name: string) => Promise<void>;
-  close: () => void;
-  returnFocus: ReturnFocus;
+}) {
+  const write = useMutationGuard();
+  const update = useMutation({ networkMode: "always", mutationFn: save });
+  const draft = useNameDraft(initialName, update.reset);
+  const cancel = () => { if (!write.isRunning()) close(); };
+  return <NameDialogForm {...props} draft={draft} close={cancel} busy={update.isPending}
+    error={update.isError ? problemFromError(update.error) : undefined}
+    submit={() => draft.unchanged ? cancel() : void write.run(() => update.mutateAsync(draft.value, { onSuccess: close }))} />;
+}
+
+export function NameDialogForm({ title, label, submitLabel, draft, submit, busy, error, close, returnFocus }: DialogProps & {
+  draft: ReturnType<typeof useNameDraft>; submit: () => void; busy: boolean; error: ReturnType<typeof problemFromError> | undefined;
 }) {
   const { locale } = useDisplayLanguage();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [originalName] = useState(initialName);
-  const [name, setName] = useState(originalName);
-  const write = useMutationGuard();
-  const update = useMutation({ networkMode: "always", mutationFn: save });
-  const busy = update.isPending;
-  const error = update.isError ? problemFromError(update.error) : undefined;
   const field = problemField(error, "name", id);
-  const cancel = () => { if (!write.isRunning()) close(); };
-
-  return <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
+  return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="sm:max-w-sm" initialFocus={input} finalFocus={returnFocus}
       showCloseButton={!busy} closeLabel={translate(locale, "conversation.close")}>
       <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
-      <form noValidate className="flex flex-col gap-4" onSubmit={event => {
-        event.preventDefault();
-        const trimmed = name.trim();
-        // An untouched name must not undo a rename received while the dialog was open.
-        if (trimmed && trimmed === originalName) return cancel();
-        void write.run(() => update.mutateAsync(trimmed, { onSuccess: close }));
-      }}>
+      <form noValidate className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); submit(); }}>
         {error && !field.error && <ProblemDisplay problem={error} />}
         <FieldGroup>
           <Field data-invalid={field.control["aria-invalid"]}>
             <FieldLabel htmlFor={id}>{label}</FieldLabel>
-            <Input ref={input} id={id} required readOnly={busy} value={name} {...field.control}
-              onFocus={event => event.currentTarget.select()}
-              onChange={event => { update.reset(); setName(event.target.value); }} />
+            <Input ref={input} id={id} required readOnly={busy} value={draft.name} {...field.control}
+              onFocus={event => event.currentTarget.select()} onChange={event => draft.change(event.target.value)} />
             {field.error && <ProblemDisplay problem={field.error} variant="field" id={field.id} />}
           </Field>
         </FieldGroup>
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={busy} onClick={cancel}>{translate(locale, "conversation.cancel")}</Button>
+          <Button type="button" variant="outline" disabled={busy} onClick={close}>{translate(locale, "conversation.cancel")}</Button>
           <Button type="submit" disabled={busy}>
             {busy && <Spinner data-icon="inline-start" />}{submitLabel}
           </Button>
