@@ -9,11 +9,12 @@ use crate::store::{Role, insert_message, timeline};
 #[test]
 fn only_typed_infrastructure_problems_admit_retry() {
     assert!(retryable_work("interrupted", None));
+    let legacy = r#"{"code":"turn_stream_truncated","message":"Stream interrupted"}"#;
+    assert!(retryable_work("failed", Some(legacy)));
     for (failure, eligible) in [
         (TurnFailure::ProviderAuthentication, true),
         (TurnFailure::ProviderRateLimit, true),
         (TurnFailure::ProviderUnavailable, true),
-        (TurnFailure::StreamTruncated, true),
         (TurnFailure::DaemonInterrupted, true),
         (TurnFailure::ContextRetryable, false),
         (TurnFailure::ContextAfterTools, false),
@@ -728,7 +729,7 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
             bot,
             original,
             Settlement::default(),
-            TurnFailure::StreamTruncated,
+            TurnFailure::ProviderUnavailable,
         )
         .await
         .unwrap();

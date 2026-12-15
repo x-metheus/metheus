@@ -157,8 +157,7 @@ async fn corrected_run(action: Action) {
         Action::ProviderUnavailable => {
             let mut attempt = revised;
             for _ in 0..2 {
-                attempt.text("Unpublished Action output").await;
-                attempt.server_error().await;
+                attempt.exhaust_retries(&mut provider).await;
                 attempt = provider.next().await;
                 assert!(attempt.last_message().to_string().contains(correction));
                 assert_eq!(
@@ -169,8 +168,7 @@ async fn corrected_run(action: Action) {
             // Conversation Sync delivers live alerts to a device that reconnects mid-Run.
             drop(alerts);
             alerts = daemon.notifications(&client, &token).await;
-            attempt.text("Unpublished Action output").await;
-            attempt.server_error().await;
+            attempt.exhaust_retries(&mut provider).await;
             Some("turn_provider_unavailable")
         }
         Action::InvalidAfterRetry | Action::FailedBeforeAcknowledgement | Action::Offline => {

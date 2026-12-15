@@ -1,13 +1,16 @@
 """Clarification and Progress through a real Daemon with a scripted loopback Provider."""
 
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import re
+import secrets
 import threading
 
 from evidence import digest
 from multi_turn import Conversation, turns
-from offline import session
+from offline import serving, session
 from runner import finding
 from timing import ProviderTiming
 from workload import memory_fixture
@@ -30,27 +33,76 @@ def facts(text):
     return [names.get(token, token) for token in tokens]
 
 
-def script(packet):
+def phase(purpose):
+    # As in the Daemon's interim tests, start a mapped tool without permitting any network access.
+    return "web_fetch", {"url": "invalid", "purpose": purpose}
+
+
+def ticket_service(stack, api, base, key, record, purposes):
+    """Keep each read in flight until its transient purpose reaches the subscriber."""
+    token = secrets.token_hex(32)
+    answers = {"/count": 8 + 4, "/divide": (8 + 4) // 3}
+    phases = {path: threading.Event() for path in answers}
+    updates = {digest(text): phases[path] for path, text in zip(answers, purposes, strict=True)}
+
+    def observe(channel, kind, **fields):
+        event = record(channel, kind, **fields)
+        if kind == "activity_status" and fields["text_sha256"] in updates:
+            updates[fields["text_sha256"]].set()
+        return event
+
+    class Tickets(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path not in answers or self.headers.get("X-Ticket-Key") != token:
+                self.send_error(403)
+                return
+            if not phases[self.path].wait(timeout=3):
+                record("process", "wait_timeout", scope="activity_status")
+            record("effects", "ticket_read", path=self.path)
+            body = str(answers[self.path]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = HTTPServer(("127.0.0.1", 0), Tickets)
+    stack.callback(lambda: record("cleanup", "tickets", verified=server.stopped))
+    stack.enter_context(serving(server))
+    origin = f"http://127.0.0.1:{server.server_port}"
+    credential = {"kind": "api_token", "name": "Tickets", "allowedHosts": [origin],
+                  "fields": [{"name": "token", "value": token}]}
+    with api.post(base + "/settings/credential-vault", credential, key) as response:
+        handle = json.load(response)["handle"]
+    requests = [{"method": "GET", "url": origin + path, "credentials": [handle], "purpose": text,
+                 "headers": {"X-Ticket-Key": "{{secret:" + handle + ".token}}"}}
+                for path, text in zip(answers, purposes, strict=True)]
+    return requests, observe
+
+
+def script(packet, tickets):
     replies = packet.script["provider_replies"]
     if packet.pins["id"] == MISSING:
         yield None, [("ask_question", {"questions": [{"id": "title", "kind": "text", "prompt": replies[0]}]})]
-        yield replies[1], [("set_status", {"text": "Preparing heading"}), ("set_status", {"text": "Checking title"})]
+        yield replies[1], [phase("Preparing heading"), phase("Checking title")]
         yield None, []  # End the segment with the staged question and no additional text.
     if packet.pins["id"] == STAGES:
-        for status in replies[:2]:
-            yield None, [("set_status", {"text": status})]
+        for request in tickets:
+            yield None, [("http_request", request)]
         component = {"id": "root", "component": "Text", "properties": {"text": replies[2]}}
         yield None, [("show_card", {"summary": "Tickets", "components": [component], "data": {}})]
         yield None, []
         return
     if packet.pins["id"] == INTERIM:
-        yield replies[0], [("set_status", {"text": "Adding seats"}), ("set_status", {"text": "Checking capacity"})]
+        yield replies[0], [phase("Adding seats"), phase("Checking capacity")]
     yield replies[-1], []
 
 
 def execute(packet, daemon, record, trial):
     api = memory_fixture()
-    steps = enumerate(script(packet))
     branch = packet.script["conditional_replies"]
     results = set()
     replayed = threading.Event() if packet.pins["id"] == INTERIM else None
@@ -93,10 +145,18 @@ def execute(packet, daemon, record, trial):
 
     provider = ProviderTiming(record)
     trial["counts"] = {"submitted": 0, "committed": 0}
-    with session(daemon, record, respond, observe_request=provider, observe_stream=provider) as (api, base, key, _):
+    stages = packet.pins["id"] == STAGES
+    with ExitStack() as stack:
+        api, base, key, _ = stack.enter_context(session(daemon, record, respond, observe_request=provider,
+                                                       observe_stream=provider, vault=stages))
+        tickets, observe = [], record
+        if stages:
+            tickets, observe = ticket_service(stack, api, base, key, record, packet.script["provider_replies"][:2])
+        steps = enumerate(script(packet, tickets))
+
         with api.post(base + "/bots", {"name": packet.script["initial_bot"]}, key) as response:
             bot = json.load(response)["id"]
-        conversation = Conversation(api, base, key, bot, record, facts=facts, useful=useful)
+        conversation = Conversation(api, base, key, bot, observe, facts=facts, useful=useful)
         turn = conversation.send(packet.bot_input()["text"], on_replay=replayed.set if replayed else None)
         trial["counts"].update(submitted=1, committed=len(turn.commits))
         if branch:

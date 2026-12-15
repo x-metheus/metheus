@@ -203,7 +203,7 @@ impl Origin<'_, '_> {
 }
 
 fn called<T: ScreenRead>(
-    called: On<ToolCalled<T>>,
+    called: On<ToolCalled<super::activity_status::WithPurpose<T>>>,
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,

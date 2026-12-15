@@ -176,7 +176,6 @@ pub(super) async fn scheduled_result(stream: &mut ReplyStream) -> Value {
 
 async fn reply(call: ProviderCall, text: &str) {
     call.text(text).await;
-    call.finish().await;
 }
 
 async fn switch_model_while_busy(daemon: &Daemon, client: &Client, model: &str) {
@@ -277,31 +276,7 @@ async fn scheduled_task_discovery_is_scoped_to_a_bot_turn() {
 }
 
 pub(super) async fn messages_tool(call: ProviderCall, id: &str, name: &str, args: Value) {
-    for frame in [
-        json!({"type":"message_start", "message":{"id":"msg_discovery", "type":"message",
-            "role":"assistant", "model":call.body["model"], "content":[], "stop_reason":null,
-            "stop_sequence":null, "usage":{"input_tokens":3, "output_tokens":1}}}),
-        json!({"type":"content_block_start", "index":0, "content_block":{
-            "type":"tool_use", "id":id, "name":name, "input":{}}}),
-    ] {
-        call.frame(frame.to_string()).await;
-    }
-    if args != json!({}) {
-        call.frame(
-            json!({"type":"content_block_delta", "index":0, "delta":{
-            "type":"input_json_delta", "partial_json":args.to_string()}})
-            .to_string(),
-        )
-        .await;
-    }
-    for frame in [
-        json!({"type":"content_block_stop", "index":0}),
-        json!({"type":"message_delta", "delta":{"stop_reason":"tool_use", "stop_sequence":null},
-            "usage":{"output_tokens":2}}),
-        json!({"type":"message_stop"}),
-    ] {
-        call.frame(frame.to_string()).await;
-    }
+    call.tools(&[(id, name, args)]).await;
 }
 
 #[tokio::test]
@@ -335,10 +310,6 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
     continued
         .messages_reply("Scheduled Tasks are available.")
         .await;
-    assert_eq!(
-        stream.expect("fragment").await["text"],
-        "Scheduled Tasks are available."
-    );
     assert_eq!(
         stream.expect("committed").await["text"],
         "Scheduled Tasks are available."
@@ -629,11 +600,21 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     assert_eq!(root.body["model"], NEW_MODEL);
     assert_discovery_offer(&root);
     let task = tool_definition(&root, "task").unwrap();
+    // Keep the existing task budget and account separately for display metadata.
+    let mut parameters = task["parameters"].clone();
+    let purpose = parameters["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("purpose")
+        .unwrap();
+    assert_eq!(purpose["type"], "string");
     let characters = task["description"].as_str().unwrap().chars().count()
-        + task["parameters"].to_string().chars().count();
+        + parameters.to_string().chars().count();
     assert!(characters <= 2_000, "task uses {characters} characters");
-    root.text("A short joke").await;
-    assert_eq!(unrelated.expect("fragment").await["text"], "A short joke");
+    assert!(
+        task["parameters"].to_string().chars().count() - parameters.to_string().chars().count()
+            <= 200
+    );
     reply(lookup, "Manifest lists the arrival.").await;
     let continuation = provider.next().await;
     assert_eq!(continuation.body["model"], MODEL);
@@ -650,7 +631,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     assert!(plans(&daemon, &client, id).await.is_empty());
     let mut reopened = daemon.events(&client, id, checkpoint).await;
     assert_eq!(scheduled_result(&mut reopened).await, result);
-    root.finish().await;
+    root.text("A short joke").await;
     assert_eq!(unrelated.expect("committed").await["text"], "A short joke");
     let history = daemon.read(&client, id).await;
     assert_eq!(
@@ -855,7 +836,7 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
         "Cancelling this Run also removes the one-time plan.",
     )
     .await;
-    assert!(!run.frames.is_closed());
+    assert!(!run.response.is_closed());
     let history = daemon.read(&client, id).await;
     let other_bot = daemon.create(&client).await;
     let task = output["plan"]["id"].as_str().unwrap();
@@ -869,7 +850,7 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
         cancel(id).send().await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    timeout(DEADLINE, run.frames.closed())
+    timeout(DEADLINE, run.response.closed())
         .await
         .expect("Rig drops the cancelled provider call");
     assert!(plans(&daemon, &client, id).await.is_empty());
@@ -1004,8 +985,7 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
         "saved"
     );
     let before_failure = daemon.snapshot(&client, id).await;
-    continued.text("Partial Action output").await;
-    drop(continued);
+    continued.exhaust_retries(&mut provider).await;
 
     for _ in 0..2 {
         let retry = provider.next().await;
@@ -1015,8 +995,7 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
         assert!(brief.contains("Retry this Action"));
         assert!(brief.contains("Completed external operations for this Run: write (Agent Daemon)"));
         assert!(!brief.contains("retry-marker.txt"));
-        retry.text("Partial Action output").await;
-        drop(retry);
+        retry.exhaust_retries(&mut provider).await;
     }
     let [failure]: [Value; 1] = wait_for_failures(&daemon, &client, id, 1)
         .await
@@ -1275,8 +1254,7 @@ async fn recurring_action_retry_preserves_the_admitted_brief_when_the_plan_is_ed
     )
     .await;
     chat_reply(call, &mut stream, "Future checks updated.").await;
-    action.text("Partial result").await;
-    drop(action);
+    action.exhaust_retries(&mut provider).await;
     let attempt = provider.next().await;
     let brief = attempt.last_message().to_string();
     assert!(brief.contains("Look up the parcel status."), "{brief}");
@@ -1480,7 +1458,7 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
         toggle(id, false).send().await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    timeout(DEADLINE, active.frames.closed())
+    timeout(DEADLINE, active.response.closed())
         .await
         .expect("the active Run stops");
     let disabled = &plans(&daemon, &client, id).await[0];
@@ -1531,7 +1509,7 @@ async fn recurring_scheduled_task_edits_future_runs_and_toggles_from_chat_and_dr
     assert_eq!(output["plan"]["enabled"], false);
     assert_eq!(output["nextLocalOccurrence"], Value::Null);
     chat_reply(call, &mut stream, "Disabled the parcel check.").await;
-    timeout(DEADLINE, active.frames.closed())
+    timeout(DEADLINE, active.response.closed())
         .await
         .expect("chat also stops the Run");
     assert_eq!(
@@ -1562,7 +1540,6 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     const CORRECTION: &str = "Check Alder in the south depot for this Run.";
     const OBSOLETE: &str = "Alder north result GRN-807.";
     const CORRECTED: &str = "Alder south result BLU-159.";
-    const STOPPED: &str = "Stopped Alder result RED-316.";
     const BIRCH: &str = "There are twelve Birch parcels.";
     let directory = tempfile::tempdir().unwrap();
     let client = http_client();
@@ -1620,8 +1597,8 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
             && run["state"] == "running"
             && run["scheduledTask"]["id"] == independent["plan"]["id"]));
         chat_reply(call, &mut stream, response).await;
-        assert!(!alder.frames.is_closed());
-        assert!(!birch.frames.is_closed());
+        assert!(!alder.response.is_closed());
+        assert!(!birch.response.is_closed());
     }
 
     let mut stream = ReplyStream::new(daemon.send(&client, id, CORRECTION).await);
@@ -1667,7 +1644,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     reply(alder, OBSOLETE).await;
     let revised = provider.next().await;
     assert!(revised.last_message().to_string().contains(CORRECTION));
-    assert!(!birch.frames.is_closed());
+    assert!(!birch.response.is_closed());
     reply(revised, CORRECTED).await;
     assert!(
         scheduled_result(&mut events).await["text"]
@@ -1686,8 +1663,6 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
             .find(|plan| plan["id"] == *task)
             .unwrap(),
     );
-    // A partial answer already received from the provider must never become a final result.
-    alder.text(STOPPED).await;
     let stop = "Stop only the current Alder check.";
     let mut stream = ReplyStream::new(daemon.send(&client, id, stop).await);
     provider
@@ -1713,7 +1688,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     .await;
     let root = provider.next().await;
     assert!(
-        !alder.frames.is_closed(),
+        !alder.response.is_closed(),
         "a stale Run ID cannot stop the current occurrence"
     );
     root.tools(&[(
@@ -1728,7 +1703,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
             .to_string()
             .contains("Future occurrences remain enabled")
     );
-    timeout(DEADLINE, alder.frames.closed())
+    timeout(DEADLINE, alder.response.closed())
         .await
         .expect("Alder's in-flight model call stops");
     chat_reply(
@@ -1742,7 +1717,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     assert_eq!(plan["enabled"], true);
     assert_eq!(plan["running"], false);
     assert_eq!(occurrence(plan), next);
-    assert!(!birch.frames.is_closed());
+    assert!(!birch.response.is_closed());
     reply(birch, BIRCH).await;
     assert!(
         scheduled_result(&mut events).await["text"]
@@ -1753,7 +1728,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
 
     let mut events = daemon.events(&client, id, events.cursor.unwrap()).await;
     let (alder, birch) = scheduled_run_pair(&mut provider, PRIMARY, INDEPENDENT).await;
-    assert!(!birch.frames.is_closed());
+    assert!(!birch.response.is_closed());
     reply(alder, "Alder ran again on schedule.").await;
     assert!(
         scheduled_result(&mut events).await["text"]
@@ -1763,11 +1738,7 @@ async fn chat_controls_target_one_scheduled_run_and_leave_the_next_occurrence_en
     );
     let history = daemon.read(&client, id).await;
     let replies = transcript(&history);
-    assert!(
-        replies
-            .iter()
-            .all(|(_, text)| !text.contains(OBSOLETE) && !text.contains(STOPPED))
-    );
+    assert!(replies.iter().all(|(_, text)| !text.contains(OBSOLETE)));
     assert_eq!(
         replies
             .iter()
@@ -2032,7 +2003,7 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
             .status(),
         StatusCode::NO_CONTENT
     );
-    timeout(DEADLINE, cancelled.frames.closed())
+    timeout(DEADLINE, cancelled.response.closed())
         .await
         .expect("The cancelled Run stops its model call");
     let snapshot = daemon.read(&client, id).await;
@@ -2056,10 +2027,11 @@ async fn stage_chart(
     let run = provider.next().await;
     let run = super::tool_discovery_search::load_native(provider, run, "attach_images").await;
     assert!(tool_definition(&run, "write").is_none());
-    run.text("I am collecting the chart for findings validation.")
-        .await;
-    run.tools(&[("attach", "attach_images", json!({"paths":["chart.png"]}))])
-        .await;
+    run.text_and_tools(
+        "I am collecting the chart for findings validation.",
+        &[("attach", "attach_images", json!({"paths":["chart.png"]}))],
+    )
+    .await;
     super::host_tools::decide_attachments(daemon, id, events, &json!(["chart.png"]), "approve")
         .await;
     let run = provider.next().await;

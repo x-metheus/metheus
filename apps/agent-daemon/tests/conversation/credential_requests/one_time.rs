@@ -211,7 +211,6 @@ async fn one_time_http_is_scoped_to_live_work() {
             assert_eq!(output["code"], UNAVAILABLE);
         }
         child.text("Reports check finished.").await;
-        child.finish().await;
         root = provider.next().await;
         assert!(root.body.to_string().contains("Reports check finished."));
     }

@@ -101,7 +101,6 @@ async fn tool_discovery_stays_out_of_observational_memory() {
         assert!(!observed.contains(marker));
     }
     observer.text("Saved notes").await;
-    observer.finish().await;
     chat_reply(chat, &mut stream, "Done.").await;
     daemon.stop().await;
 }
@@ -298,7 +297,6 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
                 observed += 1;
                 call.text(&format!("Observation {observed}. {}", "detail ".repeat(27)))
                     .await;
-                call.finish().await;
             } else if system_prompt(&call)
                 .starts_with("Condense historical Conversation observations")
             {
@@ -330,7 +328,6 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
                 && let Some(held) = reflector.take()
             {
                 held.text("Reflected notebooks one and two").await;
-                held.finish().await;
             }
         }
         if saw_reflection {
@@ -346,7 +343,7 @@ async fn reflection_replaces_its_prefix_and_keeps_newer_observations() {
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Read the notebook.").await);
     let chat = loop {
         let call = provider.next().await;
-        if call.frames.is_closed() {
+        if call.response.is_closed() {
             continue;
         }
         if call.is_observation() || call.is_reflection() {
@@ -423,7 +420,6 @@ async fn prepared_observation_waits_for_activation_and_retains_the_raw_tail() {
     assert_eq!(raw.matches("Check the ledger").count(), 1);
     chat_reply(chat, &mut stream, "Checked").await;
     observer.text("Ledger A41 was recorded.").await;
-    observer.finish().await;
     wait_for_staged_work(
         &db,
         "SELECT count(*) FROM memory_observations WHERE active = 0",
@@ -491,7 +487,6 @@ async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
             .is_err()
     );
     observer.text("Recorded label G-17.").await;
-    observer.finish().await;
     let chat = provider.next().await;
     assert!(system_prompt(&chat).contains("Recorded label G-17."));
     let raw = chat.body["messages"].to_string();
@@ -528,7 +523,6 @@ async fn catch_up_commits_multiple_disjoint_batches_before_dispatch() {
             assert_eq!(input.contains(page), page_index == index);
         }
         observer.text(&format!("Recorded shelf {label}.")).await;
-        observer.finish().await;
     }
     let chat = provider.next().await;
     let raw = chat.body["messages"].to_string();
@@ -578,7 +572,6 @@ async fn staged_reflection_survives_restart_and_waits_for_activation() {
     seed_history(&db, bot, &[("Original GAMMA", Some(&notes[2]))]);
     let candidate = "Condensed facts for ALPHA and BETA.";
     reflector.text(candidate).await;
-    reflector.finish().await;
     wait_for_staged_work(&db, "SELECT count(*) FROM memory_staged_reflections").await;
     daemon.stop().await;
 
@@ -671,7 +664,6 @@ async fn reflection_backstop_waits_and_a_failed_reflector_keeps_the_complete_log
     let padding = notes[0].len() + notes[1].len() - invalid_label.len();
     let invalid_result = format!("{invalid_label}{}", "x".repeat(padding));
     reflector.text(&invalid_result).await;
-    reflector.finish().await;
     let chat = provider.next().await;
     assert!(!chat.is_reflection(), "the held turn retried reflection");
     let system = system_prompt(&chat);
@@ -738,7 +730,6 @@ async fn smaller_model_reflects_a_fitting_prefix_with_its_own_output_budget() {
     assert!(condensed.len() > 2048);
     assert_waits_for_slow_worker(&mut provider, &mut stream).await;
     reflector.text(&condensed).await;
-    reflector.finish().await;
 
     let chat = provider.next().await;
     assert!(
@@ -779,7 +770,6 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
         "🗃".repeat(3475)
     );
     reflector.text(&oversized).await;
-    reflector.finish().await;
     let chat = provider.next().await;
     assert!(system_prompt(&chat).contains(&oversized));
     chat_reply(chat, &mut stream, "Ready on the large model").await;
@@ -815,7 +805,6 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
         assert!(whole.starts_with(prefix) && whole.len() > prefix.len());
         let prefix_len = prefix.len();
         first.text("First notebook fact.").await;
-        first.finish().await;
 
         let last = next_reflection_fragment(&mut provider, &mut stream, SMALL_MODEL).await;
         let input = transcript_sent_to_observer(&last);
@@ -824,10 +813,11 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
         assert_eq!(suffix, &whole[prefix_len..]);
         assert_eq!(active(), original);
         if !succeeds {
-            last.text("Partial result must stay private.").await;
-            last.chunk(json!({}), Some("length")).await;
-            last.frame("[DONE]").await;
-            drop(last);
+            last.chat(
+                json!({"role":"assistant", "content":"Partial result must stay private."}),
+                "length",
+            )
+            .await;
             tokio::select! {
                 error = stream.expect("error") => assert_eq!(error["code"], "turn_context_retryable"),
                 _ = provider.next() => panic!("a failed fragment must not allow actor dispatch or retry"),
@@ -847,7 +837,6 @@ async fn smaller_model_compacts_one_oversized_active_reflection_atomically() {
 
         let condensed = "First notebook fact. Final notebook fact.";
         last.text(condensed).await;
-        last.finish().await;
         let chat = provider.next().await;
         chat.assert_request(CHAT_PATH, SMALL_MODEL, BOOTSTRAP_KEY);
         let system = system_prompt(&chat);
@@ -1054,7 +1043,6 @@ async fn compact_both_ranges(unchanged: Option<&str>) {
                 )
             );
             call.text(note).await;
-            call.finish().await;
             saw_unchanged = true;
         } else {
             assert!(!saw_older);
@@ -1063,7 +1051,6 @@ async fn compact_both_ranges(unchanged: Option<&str>) {
             }
             assert!(!input.contains("First late fact."));
             call.text(old_summary).await;
-            call.finish().await;
             saw_older = true;
         }
     }
@@ -1111,7 +1098,6 @@ async fn finish_late_reflection(
     assert!(whole.starts_with(part) && part.len() < whole.len());
     let prefix_len = part.len();
     first.text("First late fact.").await;
-    first.finish().await;
     let last = next_reflection_fragment(provider, stream, model).await;
     let (prior, suffix) = transcript_sent_to_observer(&last)
         .split_once("\n\nSource continuation:\n")
@@ -1119,7 +1105,6 @@ async fn finish_late_reflection(
     assert!(prior.ends_with("First late fact."));
     assert_eq!(suffix, &whole[prefix_len..]);
     last.text(condensed).await;
-    last.finish().await;
 }
 
 fn reflection_transcript((after, through, text, _): &(i64, i64, String, bool)) -> String {
@@ -1343,7 +1328,6 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
 
     let summary = "Historical catalog observation";
     observation.text(summary).await;
-    observation.finish().await;
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, bot, summary).await;
     assert!(system_prompt(&chat).contains(&format!("through committed message {through} (")));
@@ -1447,7 +1431,6 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     chat_reply(chat, &mut stream, "Sage tray labeled").await;
     let second_summary = "Historical sage catalog";
     successful.text(second_summary).await;
-    successful.finish().await;
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, second, second_summary).await;
     assert!(
@@ -1459,10 +1442,9 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     chat_reply(chat, &mut stream, "Sage checked").await;
 
     let partial = "Incomplete opal summary";
-    failed.text(partial).await;
-    failed.chunk(json!({}), Some("length")).await;
-    failed.frame("[DONE]").await;
-    drop(failed);
+    failed
+        .chat(json!({"role":"assistant", "content":partial}), "length")
+        .await;
     let retry = timeout(DEADLINE, async {
         let mut retry = None;
         loop {
@@ -1491,7 +1473,6 @@ async fn bots_observe_independently_and_chat_continues_after_a_failed_observatio
     assert!(transcript_sent_to_observer(&retry).starts_with(&first_input));
     let first_summary = "Historical opal catalog";
     retry.text(first_summary).await;
-    retry.finish().await;
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, first, first_summary).await;
     assert!(!system_prompt(&chat).contains(second_summary));
@@ -1533,7 +1514,6 @@ async fn a_slow_observation_resumes_the_request_without_blocking_another_bot() {
     chat_reply(chat, &mut other, "Independent reply").await;
     assert_waits_for_slow_worker(&mut provider, &mut pending).await;
     observer.text("The historical catalog was confirmed.").await;
-    observer.finish().await;
     let chat = provider.next().await;
     let resumed = chat.last_message()["content"].as_str().unwrap();
     assert!(
@@ -1624,7 +1604,6 @@ async fn observation_stops_before_interrupted_work_after_restart() {
 
     let summary = "Historical catalog before the interrupted work";
     observation.text(summary).await;
-    observation.finish().await;
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, bot, summary).await;
     let through = &history["messages"][1]["id"];
@@ -1646,7 +1625,6 @@ async fn observation_stops_before_interrupted_work_after_restart() {
     observation
         .text("Historical notes after the interrupted work")
         .await;
-    observation.finish().await;
     let (mut stream, chat) = request_with_summary(
         &daemon,
         &client,
@@ -1690,7 +1668,6 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
     chat_reply(chat, &mut stream, "Checked.").await;
     let summary = "Historical record of the first catalog.";
     observation.text(summary).await;
-    observation.finish().await;
     let (mut stream, chat) =
         request_with_summary(&daemon, &client, &mut provider, saved, summary).await;
     chat_reply(chat, &mut stream, "Ready.").await;
@@ -1721,7 +1698,7 @@ async fn deleting_bots_cancels_pending_observation_and_removes_saved_observation
             .unwrap();
         assert_eq!(result.status(), reqwest::StatusCode::NO_CONTENT);
     }
-    timeout(DEADLINE, held_observation.frames.closed())
+    timeout(DEADLINE, held_observation.response.closed())
         .await
         .expect("deletion cancels the pending summary request");
     daemon.stop().await;

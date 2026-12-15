@@ -14,11 +14,13 @@ import { CredentialVault } from "../src/components/settings/CredentialVault.tsx"
 import { GeneralSettings } from "../src/components/settings/GeneralSettings.tsx";
 import { ProviderSettings } from "../src/components/settings/ProviderSettings.tsx";
 import { SettingsDialog, useSettingsDialog } from "../src/components/settings/Settings.tsx";
+import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "../src/components/ui/message-scroller.tsx";
 import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { AgentSettings, BotCardPart, BotPermissionSettings, ConversationSnapshot, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { useSyncAppearance } from "../src/lib/appearance.ts";
-import { closeSettings, setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
+import { MotionProvider } from "../src/lib/MotionProvider.tsx";
+import { closeSettings, restoreMotionPreference, setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
@@ -57,7 +59,7 @@ async function withDesktop(
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData, File: browser.File,
-    MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
+    DOMRect: browser.DOMRect, MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
     IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
@@ -70,15 +72,18 @@ async function withDesktop(
   const client = new QueryClient();
   async function start(languages: string[], content?: ReactNode) {
     await act(async () => root?.unmount());
+    restoreMotionPreference();
     const nextRoot = createRoot(element as unknown as HTMLElement);
     root = nextRoot;
     await act(async () => nextRoot.render(
       <DisplayLanguageProvider preferredLanguages={languages}>
         <AppearanceSync />
-        <QueryClientProvider client={client}>
-          {view}
-          {content}
-        </QueryClientProvider>
+        <MotionProvider>
+          <QueryClientProvider client={client}>
+            {view}
+            {content}
+          </QueryClientProvider>
+        </MotionProvider>
       </DisplayLanguageProvider>,
     ));
   }
@@ -133,7 +138,7 @@ function showAvatars() {
   };
 }
 
-test("General remembers the avatar motion switch and keeps live poses and picker previews still", async () => {
+test("General remembers Motion and applies the live OS limit to avatars and picker previews", async () => {
   await withDesktop(async (browser, start) => {
     showAvatars();
     const launch = (pose: "working" | "attention") => start(["en"], <>
@@ -141,7 +146,14 @@ test("General remembers the avatar motion switch and keeps live poses and picker
       <BotAvatar botId="other" avatar={metheusAvatar} size={48} interactive />
       <BotAvatarPicker draft={metheusAvatar} disabled={false} onChange={() => {}} />
     </>);
-    const toggle = () => browser.document.querySelector<BrowserElement>('[role="switch"][aria-labelledby="avatar-motion-label"]')!;
+    const buttons = () => [...browser.document.querySelectorAll<BrowserElement>('[aria-labelledby="motion-label"] button')];
+    const choose = (label: string) => act(async () => buttons().find(button => button.textContent === label)!.click());
+    const selected = () => buttons().find(button => button.getAttribute("aria-pressed") === "true")?.textContent;
+    const effective = () => browser.document.documentElement.dataset.motion;
+    const system = (reduce: boolean) => act(async () => {
+      browser.happyDOM.settings.device.prefersReducedMotion = reduce ? "reduce" : "no-preference";
+      browser.dispatchEvent(new browser.Event("resize"));
+    });
     const cases = [{ size: 32, live: true }, { size: 96, live: true }, { size: 48, live: false }];
     const avatars = () => cases.map(({ size }) => browser.document.querySelector(`svg[width="${size}"]`)!);
     const artwork = () => avatars().map(svg => svg.innerHTML);
@@ -154,24 +166,73 @@ test("General remembers the avatar motion switch and keeps live poses and picker
       await new Promise(requestAnimationFrame);
       artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving && cases[index]!.live));
     };
+    browser.localStorage.setItem("metheus.animateBotAvatars", "false");
     await launch("working");
-    expect(browser.document.getElementById("avatar-motion-label")?.textContent).toBe("Animate Bot avatars");
-    expect(toggle().getAttribute("aria-checked")).toBe("true");
-    await checkMotion(true);
-    await act(async () => toggle().click());
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(browser.localStorage.getItem("metheus.animateBotAvatars")).toBe("false");
+    expect(browser.document.getElementById("motion-label")?.textContent).toBe("Motion");
+    expect(selected()).toBe("Reduced");
+    expect(effective()).toBe("reduced");
     await checkMotion(false);
     const [working] = artwork();
-    await launch("attention");
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(artwork()[0]).not.toBe(working);
-    await checkMotion(false);
-    await act(async () => toggle().click());
+    await choose("Full");
+    expect(browser.localStorage.getItem("metheus.motion")).toBe("full");
     await checkMotion(true);
-    browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
-    await launch("working");
+    await system(true);
+    expect(selected()).toBe("Full");
+    expect(effective()).toBe("reduced");
     await checkMotion(false);
+    await system(false);
+    expect(effective()).toBe("full");
+    await checkMotion(true);
+    await choose("Off");
+    await system(true);
+    expect(effective()).toBe("off");
+    await checkMotion(false);
+    expect(browser.localStorage.getItem("metheus.motion")).toBe("off");
+    await launch("attention");
+    expect(selected()).toBe("Off");
+    expect(artwork()[0]).not.toBe(working);
+    await system(false);
+    await choose("Reduced");
+    expect(browser.localStorage.getItem("metheus.motion")).toBe("reduced");
+    await checkMotion(false);
+  });
+});
+
+test("Motion finishes an active jump to latest and leaves subsequent manual scrolling alone", async () => {
+  await withDesktop(async (browser, start) => {
+    const scrolls: ScrollToOptions[] = [];
+    await start(["en"], <MessageScrollerProvider defaultScrollPosition="start">
+      <MessageScroller>
+        <MessageScrollerViewport ref={node => {
+          if (!node) return;
+          Object.defineProperties(node, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+          node.scrollTo = options => { if (typeof options === "object") scrolls.push(options); };
+        }}>
+          <MessageScrollerContent><MessageScrollerItem messageId="last" ref={node => {
+            if (node) node.getBoundingClientRect = () => new browser.DOMRect(0, 0, 100, 1000);
+          }} /></MessageScrollerContent>
+        </MessageScrollerViewport>
+        <MessageScrollerButton />
+      </MessageScroller>
+    </MessageScrollerProvider>);
+    const jump = () => act(async () => browser.document.querySelector<BrowserButton>('[data-slot="message-scroller-button"]')!.click());
+    const choose = (label: string) => act(async () => [...browser.document.querySelectorAll<BrowserElement>('[aria-labelledby="motion-label"] button')]
+      .find(button => button.textContent === label)!.click());
+    await jump();
+    expect(scrolls.at(-1)).toEqual({ top: 800, behavior: "smooth" });
+    await choose("Reduced");
+    expect(scrolls.at(-1)).toEqual({ top: 800, behavior: "instant" });
+    scrolls.length = 0;
+    await jump();
+    await choose("Off");
+    await jump();
+    expect(scrolls.map(scroll => scroll.behavior)).toEqual(["instant", "instant"]);
+    await choose("Full");
+    await jump();
+    const viewport = browser.document.querySelector('[data-slot="message-scroller-viewport"]')!;
+    viewport.dispatchEvent(new browser.WheelEvent("wheel", { bubbles: true, deltaY: -10 }));
+    await choose("Off");
+    expect(scrolls.at(-1)?.behavior).toBe("smooth");
   });
 });
 
@@ -451,7 +512,7 @@ test("Conversation navigation follows the Display Language", async () => {
       await chooseLanguage(browser, "繁體中文");
       expect(browser.document.querySelector('nav[aria-label="Bot 清單"]') !== null).toBe(true);
       expect(browser.document.querySelector('button[aria-label="新增 Bot"]') !== null).toBe(true);
-      expect(browser.document.querySelector('button[aria-label="切換側邊欄"]') !== null).toBe(true);
+      expect(browser.document.querySelector('[role="separator"][aria-label="側邊欄"]')).not.toBeNull();
 
       const newBot = await waitForSettingsElement(browser, 'button[aria-label="新增 Bot"]');
       await act(async () => (newBot as BrowserElement).click());
@@ -948,6 +1009,7 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
     await waitForSettingsElement(browser, 'main [data-slot="empty-title"]');
     expect(browser.document.querySelector("main h1.sr-only")?.textContent).toBe("Bots");
     expect(browser.document.querySelector("main header, main h1 button")).toBeNull();
+    expect(browser.document.querySelector('[data-slot="resizable-handle"]')).toBeNull();
     const toggle = browser.document.querySelector<BrowserButton>('main button[aria-label="Toggle Sidebar"]')!;
     await act(async () => toggle.click());
     const settings = await waitForSettingsElement(browser, 'button[aria-label="Settings"]') as BrowserButton;
@@ -955,6 +1017,15 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
     const close = await waitForSettingsElement(browser, 'button[aria-label="Close Settings"]') as BrowserButton;
     await act(async () => close.click());
     expect(browser.document.activeElement).toBe(toggle);
+
+    const content = browser.document.querySelector('main [data-slot="empty-title"]');
+    await act(async () => {
+      // Happy DOM records the initial media query match on its first resize event.
+      browser.dispatchEvent(new browser.Event("resize"));
+      browser.happyDOM.setInnerWidth(1024);
+    });
+    expect(browser.document.querySelector('[role="separator"][aria-label="Sidebar"]')).not.toBeNull();
+    expect(browser.document.querySelector('main [data-slot="empty-title"]')).toBe(content);
   }, workspace());
 });
 
@@ -993,18 +1064,30 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     await act(async () => setAppearanceMode("dark"));
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
     expect(avatarColors(drawer, 80)).toEqual(colors);
-    const wrapper = browser.document.querySelector<BrowserElement>('[data-slot="sidebar-wrapper"]')!;
-    expect(wrapper.style.getPropertyValue("--sidebar-width-icon")).toBe("5.5rem");
+    expect(browser.document.querySelectorAll('button[aria-label="Toggle Sidebar"]')).toHaveLength(0);
+    const divider = browser.document.querySelector<BrowserElement>('[role="separator"][aria-label="Sidebar"]')!;
+    expect(divider.childElementCount).toBe(0);
     expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
     expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="New Bot"]')).toBeNull();
-    const sidebar = browser.document.querySelector<BrowserButton>('button[aria-label="Toggle Sidebar"]')!;
-    await act(async () => { sidebar.focus(); sidebar.click(); });
+    // Happy DOM has no layout. Give the resizable panels a measurable horizontal axis.
+    for (const panel of browser.document.querySelectorAll("[data-panel]")) {
+      Object.defineProperty(panel, "offsetWidth", { value: 512 });
+    }
+    await act(async () => { divider.focus(); divider.click(); });
     expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
-    expect(browser.document.activeElement).toBe(sidebar);
+    expect(browser.document.activeElement).toBe(divider);
+    await act(async () => {
+      divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true }));
+    });
     expect(avatarColors(selected, 48)).toEqual(colors);
     expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
     expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
-    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBe(sidebar);
+    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBeNull();
+    await act(async () => {
+      divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(avatarColors(selected, 52)).toEqual(colors);
+    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).not.toBeNull();
     const expectRestored = () => {
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
       const restored = browser.document.querySelector<BrowserButton>(trigger)!;

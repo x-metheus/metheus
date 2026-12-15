@@ -33,7 +33,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     HTMLElement: browser.HTMLElement, SVGElement: browser.SVGElement, Element: browser.Element, Node: browser.Node, NodeFilter: browser.NodeFilter,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-    ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
+    DOMRect: browser.DOMRect, ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
     IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,

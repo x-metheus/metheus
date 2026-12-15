@@ -283,6 +283,13 @@ async fn mcp_request(
                 state.refreshed_calls.fetch_add(1, Ordering::SeqCst);
             }
             assert_ne!(body["params"]["arguments"]["item"], Value::Null);
+            if body["params"]["arguments"]["item"] == "purpose fixture" {
+                assert_eq!(
+                    body["params"]["arguments"],
+                    json!({"item":"purpose fixture", "purpose":"server field"})
+                );
+                assert!(!body.to_string().contains("Checking stock"));
+            }
             if state.drop_response.swap(false, Ordering::SeqCst) {
                 return Response::builder()
                     .header("content-type", "application/json")
@@ -638,6 +645,57 @@ async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
     assert!(!wire.contains(CREDENTIAL));
     assert!(!wire.contains(SESSION_PREFIX));
     assert!(!wire.contains("Private model instructions"));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn mcp_status_resolves_local_app_and_preserves_only_nested_purpose() {
+    use super::activity_status::status_frame;
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    assert!(status_frame(&mut events).await.is_null());
+    let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, "Update stock.").await;
+    let mut arguments = args(&registered, "change_item", "purpose fixture");
+    arguments["purpose"] = json!("Checking stock");
+    arguments["arguments"]["purpose"] = json!("server field");
+    tool(provider.next().await, 1, "mcp_call", arguments).await;
+    let thinking = status_frame(&mut events).await;
+    assert_eq!(thinking["kind"], "thinking");
+    assert_eq!(
+        status_frame(&mut events).await,
+        json!({"turnId":thinking["turnId"],"text":null,"kind":"using_app"})
+    );
+    let status = status_frame(&mut events).await;
+    assert_eq!(
+        status,
+        json!({"turnId":thinking["turnId"],"text":"Checking stock","kind":"using_app","app":"Fixture inventory"})
+    );
+    assert_eq!(daemon.snapshot(&client, id).await["activityStatus"], status);
+    let reviewed = review(&mut provider, REQUEST_AUTHORIZED).await;
+    assert_eq!(
+        reviewed["proposed_call"]["arguments"],
+        json!({"item":"purpose fixture", "purpose":"server field"})
+    );
+    let next = provider.next().await;
+    assert!(latest_result(&next).contains("fixture done"));
+    assert_eq!(status_frame(&mut events).await, thinking);
+
+    let missing = json!({"id":uuid::Uuid::new_v4()});
+    tool(next, 2, "mcp_call", args(&missing, "find_item", "unknown")).await;
+    let next = provider.next().await;
+    assert_eq!(
+        status_frame(&mut events).await,
+        json!({"turnId":thinking["turnId"],"text":null,"kind":"using_app"})
+    );
+    assert_eq!(status_frame(&mut events).await, thinking);
+    chat_reply(next, &mut reply, "Updated.").await;
     daemon.stop().await;
 }
 

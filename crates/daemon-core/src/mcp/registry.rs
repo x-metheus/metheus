@@ -535,6 +535,29 @@ impl Registry {
         Ok(())
     }
 
+    /// Local display metadata only. Reading a status must never start discovery,
+    /// contact a server or substitute a connection or account label.
+    pub async fn app_name(&self, id: Uuid) -> Result<Option<String>, SettingsError> {
+        if let Some(app) = self.0.official.app(id) {
+            return Ok(Some(app.name().to_owned()));
+        }
+        Ok(self
+            .0
+            .store
+            .mcp_entry(id)
+            .await?
+            .filter(|entry| {
+                let config = &entry.configuration;
+                config.authentication != Authentication::OAuth
+                    && !config
+                        .account
+                        .as_deref()
+                        .is_some_and(|account| config.name.eq_ignore_ascii_case(account))
+                    && config.name != config.endpoint
+            })
+            .map(|entry| entry.configuration.name))
+    }
+
     pub async fn detail(&self, id: Uuid) -> Result<AppDetail, SettingsError> {
         if let Some(app) = self.0.official.app(id) {
             return self.official_detail(app).await;

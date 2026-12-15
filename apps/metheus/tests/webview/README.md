@@ -1,3 +1,7 @@
+# Conversation scroll regression
+
+Run `bun --cwd=apps/metheus run dev` from the repository root and open `http://127.0.0.1:7322/tests/webview/conversation.html` in a foreground WebKit window. The page reports `PASS` when short messages move by the requested scroll distance and prepending history preserves the visible message. This needs a layout engine because DOM emulators do not measure offscreen rows.
+
 # Bot Avatar acceptance on Linux
 
 Run from the repository root with Bun, Python 3, PyGObject, GTK 3, WebKitGTK 4.1 and a graphical session. Allow at least 660 CSS pixels of window height. Leave the window visible with reduced motion off. The harness hides and restores it during the run.

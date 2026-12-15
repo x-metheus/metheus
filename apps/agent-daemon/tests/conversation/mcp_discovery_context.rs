@@ -90,7 +90,6 @@ async fn a_follow_up_to_the_same_subagent_does_not_replay_a_previous_turn_schema
     let (child, schema) = search(&mut provider, child, "schema", load(&saved, "lookup")).await;
     assert_eq!(schema["status"], "loaded");
     child.text("Ready.").await;
-    child.finish().await;
     let report = provider.next().await;
     let text = "Check once more.";
     report
@@ -101,12 +100,9 @@ async fn a_follow_up_to_the_same_subagent_does_not_replay_a_previous_turn_schema
     let (child, second) = search(&mut provider, child, "reload", load(&saved, "lookup")).await;
     assert_eq!(second["status"], "loaded");
     root.text("Checking again.").await;
-    root.finish().await;
     child.text("Done.").await;
-    child.finish().await;
     let report = provider.next().await;
     report.text("Checked.").await;
-    report.finish().await;
     daemon.stop().await;
 }
 
@@ -152,10 +148,8 @@ async fn admission_can_excerpt_a_result_just_below_the_compaction_threshold() {
             chat_reply(call, &mut stream, "Done.").await;
         } else {
             call.text("Done.").await;
-            call.finish().await;
             let report = provider.next().await;
             report.text("Done.").await;
-            report.finish().await;
             assert_eq!(stream.until("committed").await["text"], "Done.");
         }
         daemon.stop().await;
@@ -207,12 +201,10 @@ async fn later_pressure_preserves_complete_schemas_on_each_agent_and_model() {
                 Agent::Root => chat_reply(call, &mut stream, "Done.").await,
                 Agent::Subagent | Agent::Run => {
                     call.text("Done.").await;
-                    call.finish().await;
                     if matches!(agent, Agent::Subagent) {
                         let report = provider.next().await;
                         assert!(!report.body.to_string().contains(&"x".repeat(1400)));
                         report.text("Done.").await;
-                        report.finish().await;
                     }
                     loop {
                         let committed = stream.until("committed").await;
@@ -302,7 +294,6 @@ async fn impossible_later_context_never_dispatches_a_partial_request_or_replays_
                     report.last_message()
                 );
                 report.text("Context exhausted.").await;
-                report.finish().await;
                 assert_eq!(
                     stream.until("committed").await["text"],
                     "Context exhausted."

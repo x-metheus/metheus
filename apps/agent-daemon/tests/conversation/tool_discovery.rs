@@ -144,6 +144,16 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
         Connection::Inventory => CORE_WITH_INVENTORY,
     };
     assert_eq!(native_names(call), expected, "{api:?} {connection:?}");
+    assert!(!instructions.join(" ").contains("set_status"));
+    for tool in body["tools"].as_array().unwrap() {
+        let tool = tool.get("function").unwrap_or(tool);
+        let schema = tool.get("parameters").unwrap_or(&tool["input_schema"]);
+        assert_eq!(
+            schema["properties"]["purpose"].is_object(),
+            matches!(tool["name"].as_str(), Some("task" | "mcp_call")),
+            "{tool}"
+        );
+    }
     // Guidance can mention a deferred name in prose. No system message may carry
     // a schema, including a definition serialized inside a text block.
     let system_text = instructions.concat().replace("\\\"", "\"");
@@ -214,7 +224,7 @@ impl Script {
             Api::Responses => {
                 assert_eq!(call.uri.path(), "/schedule/responses");
                 assert_eq!(call.body["model"], MODEL);
-                assert_eq!(call.body["stream"], true);
+                assert_ne!(call.body["stream"], true);
             }
         }
         assert!(!call.body.to_string().contains(CREDENTIAL));
@@ -299,12 +309,11 @@ impl Script {
         match self.api {
             Api::Chat => {
                 call.text(text).await;
-                call.finish().await;
             }
             Api::Responses => provider_settings::send_responses_reply(call, text).await,
             Api::Messages => call.messages_reply(text).await,
         }
-        assert_eq!(stream.expect("fragment").await["text"], text);
+
         assert_eq!(stream.expect("committed").await["text"], text);
         assert!(stream.next().await.is_none());
     }

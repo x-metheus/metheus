@@ -179,7 +179,10 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
         activity_status: Some(ActivityStatus {
             turn_id: Uuid::from_u128(6),
             text: "Reviewing the draft".into(),
+            kind: Some(metheus_protocol::conversation::ActivityKind::Reading),
+            app: None,
         }),
+        activity_step: None,
         native_desktop_consent_pending: false,
         cursor: i64::MAX.to_string(),
     };
