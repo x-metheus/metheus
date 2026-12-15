@@ -683,7 +683,10 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "PUT", "path": "/bots"}),
         json!({"method": "DELETE", "path": "/spaces"}),
         json!({"method": "GET", "path": "/spaces?unexpected=1"}),
-        json!({"method": "PATCH", "path": "/spaces/abc"}),
+        json!({"method": "GET", "path": "/spaces/abc"}),
+        json!({"method": "PATCH", "path": "/spaces"}),
+        json!({"method": "PATCH", "path": "/spaces/abc?unexpected=1"}),
+        json!({"method": "DELETE", "path": "/spaces/abc/bots"}),
         json!({"method": "POST", "path": "/spaces/abc"}),
         json!({"method": "PATCH", "path": "/bots/abc/scheduled-tasks/failures/def"}),
         json!({"method": "POST", "path": "/bots/abc/tools/def/retry"}),
@@ -719,7 +722,7 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
 }
 
 #[test]
-fn spaces_can_be_listed_and_created_through_the_authenticated_json_proxy() {
+fn spaces_can_be_listed_created_renamed_and_deleted_through_the_authenticated_json_proxy() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
     for (request, line) in [
@@ -730,6 +733,14 @@ fn spaces_can_be_listed_and_created_through_the_authenticated_json_proxy() {
         (
             json!({"method":"POST", "path":"/spaces", "body":r#"{"name":"Work"}"#}),
             "POST /spaces HTTP/1.1",
+        ),
+        (
+            json!({"method":"PATCH", "path":"/spaces/abc", "body":r#"{"name":"Projects"}"#}),
+            "PATCH /spaces/abc HTTP/1.1",
+        ),
+        (
+            json!({"method":"DELETE", "path":"/spaces/abc"}),
+            "DELETE /spaces/abc HTTP/1.1",
         ),
     ] {
         let server = fixture.reply(line, "200 OK", "[]");
