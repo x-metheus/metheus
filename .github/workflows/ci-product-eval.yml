@@ -69,7 +69,6 @@ jobs:
           PROFILE
             probe_namespaces
           fi
-      - run: cargo build --locked -p metheus-agent-daemon
-      - run: mise run eval-offline -- --require-clean
+      - run: mise run test-verifier-loopback
         env:
           METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}

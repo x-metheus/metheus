@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import acceptance_audit
 import accounting
 import budget
 import catalog
@@ -89,8 +90,7 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(summary["unresolved_nanos"], attempt["spend_nanos"])
                 continue
             self.assertEqual(attempt["status"], "settled")
-            # Independent peer tariff in billionths of a dollar, per started four bytes.
-            price = 1000 * ((arrival["input_bytes"] + 3) // 4) + 4000 * ((arrival["output_bytes"] + 3) // 4)
+            price = acceptance_audit.peer_price(arrival)
             self.assertEqual(attempt["charge_nanos"], price)
             settled += price
         self.assertEqual(summary["settled_nanos"], settled)
@@ -98,6 +98,8 @@ class Acceptance(unittest.TestCase):
         self.assertEqual([row["trial_id"] for row in summary["rows"]], planned)
         self.assertFalse(summary["missing_attempt_evidence"])
         if reviews:
+            # Advisory grading has no study.json snapshot for later session reconciliation.
+            evidence.save(run / "acceptance-ledger.json", state)
             self.assertEqual({p["role"] for p in upstream}, {"grader"})
             return run, summary, None
         report = study_report.read(run)

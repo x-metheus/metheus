@@ -523,6 +523,123 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
 }
 
 #[tokio::test]
+async fn user_memory_distinguishes_exclusive_reply_languages_from_limited_requests() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let writer = bot_id(&writer);
+    let reader = bot_id(&reader);
+    assert_ne!(writer, reader);
+    let key = "preferences.reply_language";
+
+    let mut stored = json!([]);
+    let mut check = async |statement: &str, proposal: &str, save: Option<&str>| {
+        let case = format!("{statement:?} proposed as {proposal:?}");
+        let (expected, result) = match save {
+            Some(language) => (language, "Saved UserMemory."),
+            None => (
+                stored[0]["value"].as_str().expect("prior language"),
+                "UserMemory was not written",
+            ),
+        };
+        let mut stream = ReplyStream::new(daemon.send(&client, writer, statement).await);
+        let call = provider.next().await;
+        let call = load_native(&mut provider, call, "remember_user_memory").await;
+        propose(call, key, proposal, statement).await;
+        let continued = provider.next().await;
+        let receipt = last_tool_result(&continued);
+        assert!(receipt.contains(result), "{case}: {receipt}");
+        chat_reply(continued, &mut stream, "Understood.").await;
+
+        let mut stream = ReplyStream::new(daemon.send(&client, reader, "Hello.").await);
+        let call = provider.next().await;
+        assert!(
+            system_prompt(&call).contains(&format!(r#""{key}":"{expected}""#)),
+            "{case}"
+        );
+        let call = load_native(&mut provider, call, "inspect_user_memory").await;
+        tool_call(call, "inspect_user_memory", json!({"key": key})).await;
+        let continued = provider.next().await;
+        let entries = inspection(&continued);
+        assert_eq!(entries[0]["value"], expected, "{case}");
+        if save.is_some() {
+            assert_eq!(entries[0]["source"]["evidence"], statement, "{case}");
+            assert_eq!(entries[0]["source"]["bot_id"], writer, "{case}");
+            stored = entries;
+        } else {
+            assert_eq!(entries, stored, "{case} changed the saved source");
+        }
+        chat_reply(continued, &mut stream, "Hello.").await;
+    };
+
+    for ending in ["", " only"] {
+        check(
+            "Please respond in en-IN only by default.",
+            &format!("en-IN{ending}"),
+            Some("en-IN"),
+        )
+        .await;
+        // Try restrictions first so a mistaken write would change both the
+        // language and the evidence seen by the other Bot.
+        for (prefix, language) in [
+            ("Always reply in", "Old Mon"),
+            ("Always respond in", "European Portuguese"),
+            ("From now on, reply in", "Serbian in Latin script"),
+            ("My preferred language is", "Biao Mon"),
+            (
+                "My default reply language is",
+                "Korean (alias for Hangul + Han)",
+            ),
+            ("Set my reply language to", "English (U.S.)"),
+            ("Change my reply language to", "Spanish (Latin America)"),
+            ("Update my reply language to", "Brazilian Portuguese"),
+        ] {
+            let proposal = format!("{language}{ending}");
+            for scope in ["this week", "for this conversation", "when I ask"] {
+                check(
+                    &format!("{prefix} {language} only {scope}."),
+                    &proposal,
+                    None,
+                )
+                .await;
+            }
+            // A proposal can also absorb a purpose into the language itself.
+            let purpose = format!("{language} for invoices");
+            check(
+                &format!("{prefix} {purpose} only."),
+                &format!("{purpose}{ending}"),
+                None,
+            )
+            .await;
+            check(
+                &format!("{prefix} {language} only."),
+                &proposal,
+                Some(language),
+            )
+            .await;
+        }
+    }
+    for (prefix, proposal) in [
+        ("Always reply in", "Spanish only when I ask"),
+        ("My preferred language is", "English (UK) only this week"),
+        (
+            "Change my reply language to",
+            "Old Mon only for this conversation",
+        ),
+    ] {
+        check(&format!("{prefix} {proposal}."), proposal, None).await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -923,16 +1040,20 @@ async fn forget(call: ProviderCall, key: &str, evidence: &str) {
     .await;
 }
 
-fn inspection(call: &ProviderCall) -> serde_json::Value {
-    let result = call.body["messages"]
+fn last_tool_result(call: &ProviderCall) -> &str {
+    call.body["messages"]
         .as_array()
         .unwrap()
         .iter()
         .rev()
         .find(|message| message["role"] == "tool")
-        .expect("Rig returns an inspection result");
-    serde_json::from_str(result["content"].as_str().expect("inspect result text"))
-        .expect("inspect result is JSON")
+        .expect("Rig returns a tool result")["content"]
+        .as_str()
+        .expect("tool result text")
+}
+
+fn inspection(call: &ProviderCall) -> serde_json::Value {
+    serde_json::from_str(last_tool_result(call)).expect("inspect result is JSON")
 }
 
 fn assert_tool_result(call: &ProviderCall, expected: &str) {

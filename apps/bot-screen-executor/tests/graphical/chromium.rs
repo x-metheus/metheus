@@ -354,7 +354,8 @@ fn closing_last_window_preserves_the_screen_and_restarts_only_on_demand() {
     let url = site();
     let first = open(&mut executor, bot, revision, &url);
     let pid = browser_pid(root.path(), bot);
-    key(pid, "ctrl+w");
+    // The startup about:blank tab can outlive navigation. Close the whole window.
+    key(pid, "ctrl+shift+w");
     wait_for(|| !executor.children().contains(&pid));
     assert_eq!(executor.probe(bot, ScreenState::Active), revision);
     assert!(pages(&mut executor, bot, revision).is_empty());

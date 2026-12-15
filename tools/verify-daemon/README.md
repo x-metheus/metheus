@@ -1,0 +1,29 @@
+# Focused local checks
+
+Run from the repository root with Python 3.11+ and the usual project dependencies installed.
+
+## Repeat a test
+
+```sh
+mise run test-stress -- --repeat 10 -p metheus-protocol --test shell_problem --exact health_and_protocol_version_contracts_stay_frozen
+mise run test-stress -- --repeat 5 -- bun test --cwd=apps/metheus ./tests/bot-drop.test.ts
+```
+
+`python3 -B tools/verify-daemon/stress.py` takes the same arguments after the first `--`. Choose a Cargo package, one of `--lib`, `--bin NAME`, `--test TARGET` and an exact test name including module prefixes. Optional flags include `--features LIST`, `--no-default-features` and `--ignored`. Cargo builds once with `--locked`. Each attempt runs the native test binary in its package directory and requires exactly one pass. This bypasses custom Cargo runners.
+
+For other commands, put an executable and separate arguments after `--`. This mode trusts the process exit code and hashes the launched executable, which may be an interpreter. Every attempt runs in a fresh process. Any failure makes the command fail even if later attempts pass.
+
+The printed `target/test-stress/<run>/summary.json` records timing, exit codes, executable SHA-256, log paths and selected environment values. Children inherit the environment with `RUST_BACKTRACE=1` or `full`. Logs and arguments may contain private data. Keep the run directory local and remove it when finished.
+
+## Check changed files
+
+```sh
+mise run check-changed -- --dry-run
+mise run check-changed -- --base origin/main
+```
+
+`python3 -B tools/verify-daemon/changed.py` also accepts `--dry-run` and `--base REV`. The default base is `HEAD`. The command combines commits since the merge base with staged, unstaged and non-ignored untracked paths. Dry runs only print commands. Execution stops at the first failure.
+
+All changes select static invariants. Desktop and release edits select typechecking and changed Bun tests or tests directly referencing changed paths. This misses transitive imports. Avatar edits select the package build, matching Bun tests and desktop typechecking. Playground edits select its build or changed Playwright specs, which build on startup. Rust edits select the owning package's unit or integration targets. Shared test fixtures can select all package tests and root Cargo changes select a workspace check. Protocol, binding test and generated contract edits select snapshot checks plus a generated diff against `HEAD`, so uncommitted tracked snapshot edits fail. Update flags are cleared. Evaluation tools, workflows, mise and verifier edits select the corresponding local tool tests.
+
+These quick checks supplement the repository's [verification guidance](../../DEVELOPMENT.md#checks). They never invoke `verify-pr` or run a live evaluation.

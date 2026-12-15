@@ -21,7 +21,8 @@ run = "cargo test --locked -p metheus-daemon-core --all-features && cargo test -
 
 [tasks.test-daemon-fast]
 description = "Run Agent Daemon unit and integration tests without the local Recall ML engine"
-run = "cargo test --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
+run = "python3 -B tools/verify-daemon/target_lock.py test-daemon-fast cargo test --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
+run_windows = "python -B tools/verify-daemon/target_lock.py test-daemon-fast cargo test --locked -p metheus-bot-screen-protocol -p metheus-agent -p metheus-daemon-core -p metheus-agent-daemon --no-default-features"
 
 [tasks.test-execution-targets]
 description = "Run host, device, scheduling, discovery and recovery regressions together"
@@ -30,16 +31,17 @@ run_windows = "python -B tools/verify-daemon/verify.py targets"
 
 [tasks.test-daemon-default]
 description = "Run the default-feature Agent Daemon suites used in CI"
-run = "cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging"
+run = "python3 -B tools/verify-daemon/target_lock.py test-daemon-default cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging"
+run_windows = "python -B tools/verify-daemon/target_lock.py test-daemon-default cargo test --locked -p metheus-agent-daemon --bins --test conversation --test diagnostic_codes --test instance --test logging"
 
 [tasks.test-daemon-recovery]
 description = "Run the timed offline backup and restore test in isolation (Unix)"
-run = "bash tools/verify-daemon/test-ignored.sh -p metheus-agent-daemon --test conversation scheduled_tasks::backup_restore::offline_backup_restores_only_one_active_deployment"
+run = "python3 -B tools/verify-daemon/target_lock.py test-daemon-recovery bash tools/verify-daemon/test-ignored.sh -p metheus-agent-daemon --test conversation scheduled_tasks::backup_restore::offline_backup_restores_only_one_active_deployment"
 
 [tasks.verify-daemon]
 description = "Verify the Agent Daemon and save per-run logs and summary.json under target/verify-daemon"
-run = "python3 tools/verify-daemon/verify.py"
-run_windows = "python tools/verify-daemon/verify.py"
+run = "python3 -B tools/verify-daemon/verify.py"
+run_windows = "python -B tools/verify-daemon/verify.py"
 
 [tasks.test-rig-acl]
 description = "Check the Rig/Bevy dependency graphs and the metheus-agent public API"
@@ -78,6 +80,10 @@ run = [
   "cargo doc --workspace --no-deps --locked",
 ]
 
+[tasks.test-verifier-loopback]
+description = "Build the Daemon and require a clean offline replay and rejection of altered evidence"
+run = "python3 -B tools/verify-daemon/loopback.py"
+
 [tasks.eval-check]
 description = "Validate product cases and run offline evaluation tooling tests"
 run = "python3 -B -m unittest discover -s tools/product-eval"
@@ -85,8 +91,8 @@ run_windows = "python -B -m unittest discover -s tools/product-eval"
 
 [tasks.eval-offline]
 description = "Replay supported Core cases against a local Agent Daemon with scripted responses"
-run = "python3 -B tools/product-eval/suite.py"
-run_windows = "python -B tools/product-eval/suite.py"
+run = "python3 -B tools/verify-daemon/target_lock.py eval-offline"
+run_windows = "python -B tools/verify-daemon/target_lock.py eval-offline"
 
 [tasks.eval-rescore]
 description = "Reassess a saved offline case with a compatible rubric"
@@ -106,6 +112,26 @@ run_windows = "python -B tools/product-eval/plan.py"
 [tasks.eval-study]
 description = "Run an explicitly authorized synthetic study against a pinned Linux Daemon"
 run = "python3 -B tools/product-eval/study.py"
+
+[tasks.test-stress]
+description = "Repeat an exact test and preserve every outcome"
+run = "python3 -B tools/verify-daemon/target_lock.py test-stress tools/verify-daemon/stress.py"
+run_windows = "python -B tools/verify-daemon/target_lock.py test-stress tools/verify-daemon/stress.py"
+
+[tasks.check-changed]
+description = "Select focused checks from committed and local changes"
+run = "python3 -B tools/verify-daemon/target_lock.py check-changed tools/verify-daemon/changed.py"
+run_windows = "python -B tools/verify-daemon/target_lock.py check-changed tools/verify-daemon/changed.py"
+
+[tasks.verify-evidence]
+description = "Audit retained PR evidence on the verified revision without dispatch"
+run = "python3 -B tools/verify-daemon/proof.py"
+run_windows = "python -B tools/verify-daemon/proof.py"
+
+[tasks.agent-workflow]
+description = "Record private handoffs and reconcile incremental reviews"
+run = "python3 -B tools/agent-workflow/workflow.py"
+run_windows = "python -B tools/agent-workflow/workflow.py"
 
 [tasks.verify-pr]
 description = "Verify contracts, Rust and Bun packages with per-stage logs under target/verify-pr"
