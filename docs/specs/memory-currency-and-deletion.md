@@ -10,7 +10,7 @@ I told my **Bots** my delivery address three months ago and it changed today. Sa
 
 **Bot Duties** are rewritten as a whole on every change, so changing one rule can lose another, and I can never remove the last one.
 
-When I delete a **Bot**, the app says it is gone permanently, but its messages stay in automatic backups with no time limit and in unused pages of the database.
+When I delete a **Bot**, the app says it is gone permanently, but its messages stay in unused pages of the database, and the confirmation doesn't mention automatic backups that may still hold them.
 
 ## Solution
 
@@ -18,7 +18,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 - **Always in view.** Every **Bot** request includes all of **UserMemory**. When it is full, the fact I have gone longest without restating is dropped, and the **Bot** tells me.
 - **Rules change one at a time.** Changing one of the **Bot Duties** leaves the others word for word.
 - **Dated history.** **Recall** results and the source of **Observational Memory** show when each message was written.
-- **Deletion that holds.** Deleting a **Bot** overwrites its content in the database. Automatic backups expire after 30 days, and the confirmation says so.
+- **Deletion that holds.** Deleting a **Bot** overwrites its content in the database. The confirmation says that automatic backups may still contain a copy.
 
 ## User Stories
 
@@ -35,7 +35,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 11. As a user, I want to remove the last duty, so that a **Bot** can have none.
 12. As a user, I want a **Bot** with full duties to ask which one to remove, so that a rule never disappears silently.
 13. As a user, I want a **Bot** to say roughly when something was discussed, so that I can judge whether it still applies.
-14. As a user, I want a deleted **Bot**'s messages gone from the database, and gone from automatic backups within 30 days.
+14. As a user, I want a deleted **Bot**'s messages gone from the database, not just hidden.
 15. As a user, I want the confirmation to say what outlives the deletion before I confirm.
 
 ## Implementation Decisions
@@ -66,8 +66,8 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 ### Deletion
 
 - Turn on SQLite `secure_delete` for every connection the daemon opens, before any other work.
-- Delete automatic backups older than 30 days at startup and once a day while the daemon runs, including the last one. Keep the existing limit of three. Judge age by the timestamp in the generated file name, and leave other files alone. A failed cleanup is logged and doesn't stop the daemon.
-- Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Automatic backups may keep a copy for up to 30 days. Preferences shared by your Bots are kept.”
+- Leave automatic backups as they are: up to three, pruned after a migration. They have no age limit, so a deleted **Bot** can remain in one indefinitely.
+- Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Existing automatic backups may still contain a copy. Preferences shared by your Bots are kept.”
 
 ### Existing data
 
@@ -75,13 +75,13 @@ There is no migration, conversion or compatibility code, as decided by the owner
 
 ## Testing Decisions
 
-Test what a user or the model provider can observe. Use the existing daemon integration suite with a scripted provider and a real database. It is the only seam needed, apart from backup age and file content, which belong with the schema and backup tests. A scripted model proves what the daemon accepts, stores and sends. It doesn't prove that a live model judges meaning correctly, so report that as unmeasured.
+Test what a user or the model provider can observe. Use the existing daemon integration suite with a scripted provider and a real database. It is the only seam needed, apart from database file content, which belongs with the store tests. A scripted model proves what the daemon accepts, stores and sends. It doesn't prove that a live model judges meaning correctly, so report that as unmeasured.
 
 - **UserMemory suite.** In Chinese: save address A, correct it to B and see only B in another **Bot**'s request, with A still found by **Recall**. Forget, then restate. Reject evidence that isn't in the latest message. Keep the source order, restart and delayed write tests. Fill the section and check that the oldest fact goes, the fixed preferences stay, restating a fact protects it, and the result names what was dropped.
 - Remove assertions that require English phrasing or reject it by keyword. This includes the limited reply language cases, whose meaning the model now judges.
 - **Duties suite.** Change one duty among several and compare the rest byte for byte. Cover removing the last duty, a missing or repeated passage, a full duties text, and no **Scheduled Task** proposal after a removal.
 - **Observational Memory suite.** The observer transcript and **Recall** results carry times, before and after a restart.
-- **Schema and backup tests.** After deleting a **Bot**, its marker text is absent from the database file. A backup older than 30 days goes at startup without a migration, a newer one stays, and a file with another name stays.
+- **Store tests.** After deleting a **Bot**, its marker text is absent from the database file.
 
 ### Product evaluation cases
 
@@ -95,6 +95,7 @@ Test what a user or the model provider can observe. Use the existing daemon inte
 - Faster **Recall** search. Start when one **Bot** nears 100,000 messages or a lookup takes more than a second.
 - An evaluation of repeated Reflection.
 - A vector layer for extracted facts, similarity merging, time decay, removal of cold vectors, vector caps and background tidying.
+- An age limit for automatic backups, dropped by the owner on 2026-12-15.
 - `VACUUM`, WAL truncation and a different backup method. A database that has used `secure_delete` from the start has nothing for them to clean.
 - Copies made by the user's own system backups, and content already sent to model providers.
 
