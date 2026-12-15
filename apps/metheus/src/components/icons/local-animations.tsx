@@ -1,6 +1,6 @@
 import {
   CircleAlert, Ellipsis, File, Image, KeyRound, Monitor, PanelLeft,
-  Paperclip, Pencil, Save, Trash2, type LucideIcon,
+  Paperclip, Pencil, Save, Search, Trash2, type LucideIcon,
 } from "lucide-react";
 import { motion, type TargetAndTransition } from "motion/react";
 import { useIconMotion, type AnimatedIconProps } from "./animated-icon";
@@ -30,4 +30,5 @@ export const PanelLeftIcon = animateLucideIcon(PanelLeft, { x: [0, 2, 0] });
 export const PaperclipIcon = animateLucideIcon(Paperclip, { rotate: [0, -28, 0] });
 export const PencilIcon = animateLucideIcon(Pencil, { x: [0, 1, -1, 0], rotate: [0, -12, 8, 0] });
 export const SaveIcon = animateLucideIcon(Save, { y: [0, 2, 0] });
+export const SearchIcon = animateLucideIcon(Search, { scale: [1, 1.12, 1], rotate: [0, -10, 0] });
 export const Trash2Icon = animateLucideIcon(Trash2, { rotate: [0, -10, 10, 0] });

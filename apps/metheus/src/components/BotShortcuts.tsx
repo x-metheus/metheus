@@ -67,7 +67,8 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
     window.addEventListener("compositionend", reset, { signal, capture: true });
     window.addEventListener("blur", reset, { signal });
     document.addEventListener("visibilitychange", reset, { signal });
-    window.addEventListener("keydown", keydown, { signal });
+    // Workspace shortcuts must run before a Sheet consumes composite navigation keys.
+    window.addEventListener("keydown", keydown, { signal, capture: true });
     window.addEventListener("keyup", checkModifier, { signal, capture: true });
     window.addEventListener("pointermove", checkModifier, { signal, capture: true });
     window.addEventListener("focusin", () => { if (shortcutsBlocked()) hide(); }, { signal });

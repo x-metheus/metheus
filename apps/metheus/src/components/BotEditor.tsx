@@ -1,43 +1,114 @@
-import { useMutation } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { createStore, useSelector } from "@tanstack/react-store";
+import { useCallback } from "react";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { BotUpdate } from "../lib/agentDaemon.ts";
+import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
+import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField, problemFromError } from "../lib/problems.ts";
 import type { NameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
-export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: () => void, close: () => void) {
-  const pending = useRef<{ dismissDrawer?: () => void }>(undefined);
-  const update = useMutation({ networkMode: "always", mutationFn: save });
-  const busy = update.isPending;
-  const error = update.isError ? problemFromError(update.error) : undefined;
+type Submission = { patch: BotUpdate; error?: DisplayProblem; onSaved?: () => void };
 
-  const reset = useCallback(() => {
-    pending.current = undefined;
-    update.reset();
-  }, [update.reset]);
+// The workspace owns submitted edits. Unsaved drafts still belong to the visible editor.
+export function createBotEdits() {
+  const submissions = createStore(new Map<string, Submission>());
+  function put(id: string, submission?: Submission) {
+    submissions.setState(current => {
+      if (!submission && !current.has(id)) return current;
+      const next = new Map(current);
+      if (submission) next.set(id, submission);
+      else next.delete(id);
+      return next;
+    });
+  }
+  function pending(id: string) {
+    const current = submissions.get().get(id);
+    return current?.error ? undefined : current;
+  }
+
+  async function submit(id: string, patch: BotUpdate, save: (patch: BotUpdate) => Promise<void>, close: () => void) {
+    if (pending(id)) return;
+    const request: Submission = { patch };
+    put(id, request);
+    try {
+      await save(patch);
+    } catch (failure) {
+      if (pending(id) === request) put(id, { patch, error: problemFromError(failure) });
+      return;
+    }
+    if (pending(id) !== request) return;
+    put(id);
+    close();
+    request.onSaved?.();
+  }
+
+  function dismiss(id: string, action: () => void) {
+    // Clicking Close can start a blur save before the click reaches the button.
+    const current = pending(id);
+    if (current) current.onSaved = action;
+    else {
+      put(id);
+      action();
+    }
+  }
+
+  function retain(bots: AgentBot[]) {
+    for (const id of submissions.get().keys()) {
+      if (!bots.some(bot => bot.id === id)) put(id);
+    }
+  }
+
+  function discard(id: string) {
+    if (!pending(id)) put(id);
+  }
+
+  return { submissions, submit, dismiss, retain, discard, busy: (id: string) => !!pending(id) };
+}
+
+export type BotEdits = ReturnType<typeof createBotEdits>;
+
+export function useBotSubmission(edits: BotEdits, id: string | undefined) {
+  return useSelector(edits.submissions, state => id ? state.get(id) : undefined);
+}
+
+export function BotEditFailures({ edits, bots, details, rename }: {
+  edits: BotEdits; bots: AgentBot[] | undefined; details: string | undefined; rename: string | undefined;
+}) {
+  const submissions = useSelector(edits.submissions, state => state);
+  if (!submissions.size) return null;
+  return <>{bots?.map(bot => {
+    const error = submissions.get(bot.id)?.error;
+    if (!error || bot.id === details || bot.id === rename) return null;
+    return <div key={bot.id} className="flex items-center gap-2 px-4 py-2">
+      <span className="truncate font-medium">{bot.name}</span>
+      <ProblemDisplay variant="inline" problem={error} />
+    </div>;
+  })}</>;
+}
+
+export function useBotUpdate(edits: BotEdits, id: string | undefined, save: (patch: BotUpdate) => Promise<void>,
+  reload: () => void, close: () => void) {
+  const submission = useBotSubmission(edits, id);
+  const error = submission?.error;
+  const busy = !id || (!!submission && !error);
+  const reset = useCallback(() => { if (id) edits.discard(id); }, [edits, id]);
 
   const closeEditor = useCallback(() => {
-    if (pending.current) return;
+    if (id && edits.busy(id)) return;
     reset();
     close();
-  }, [reset, close]);
+  }, [edits, id, reset, close]);
+
+  function dismiss(action: () => void) {
+    if (id) edits.dismiss(id, action);
+    else action();
+  }
 
   function commit(patch: BotUpdate) {
-    if (pending.current) return;
-    pending.current = {};
-    update.mutate(patch, {
-      onSettled: (_, error) => {
-        const request = pending.current;
-        pending.current = undefined;
-        if (error) return;
-        closeEditor();
-        request?.dismissDrawer?.();
-      },
-    });
+    if (id) void edits.submit(id, patch, save, close);
   }
 
   function saveName(draft: NameDraft) {
@@ -45,17 +116,11 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
     else commit({ name: draft.value });
   }
 
-  function dismiss(action: () => void) {
-    // An outside click can start a blur save before it reaches the drawer.
-    if (pending.current) pending.current.dismissDrawer = action;
-    else action();
-  }
-
   const notice = error && <ProblemDisplay problem={error} actions={{
-    retry: () => { if (update.variables) commit(update.variables); },
+    retry: () => commit(submission.patch),
     reload: () => { closeEditor(); reload(); },
   }} />;
-  return { busy, error, notice, submittedName: update.variables?.name, commit, saveName, dismiss, closeEditor, reset };
+  return { busy, error, notice, submitted: submission?.patch, commit, saveName, closeEditor, dismiss, reset };
 }
 
 export function BotNameField({ draft, editor, id, className, blur }: {
@@ -76,6 +141,7 @@ export function BotNameField({ draft, editor, id, className, blur }: {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
+          event.stopPropagation();
           closeEditor();
         } else if (event.key === "Enter") {
           event.preventDefault();
