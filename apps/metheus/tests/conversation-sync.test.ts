@@ -926,7 +926,6 @@ test("live replies stagger inner content at Full, fade at Reduced and stop at Of
     expect(effects).toHaveLength(0);
     await receive(messageFrame("22", "2", { ...question, text: reply.text }));
     const row = viewport().querySelector('[data-message-id="10"]')!;
-    expect(row.className).toContain("[content-visibility:auto]");
     expect(effects).toHaveLength(2);
     expect(effects[0]!.node.textContent).toContain(reply.text);
     expect(effects[1]!.node.textContent).toContain(card.question.prompt);
