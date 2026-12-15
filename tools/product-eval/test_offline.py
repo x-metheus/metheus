@@ -1,5 +1,6 @@
 """Exercise ordinary disposable sessions without starting a real Daemon."""
 
+from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
 import json
 import os
@@ -7,11 +8,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
 from urllib.error import HTTPError
 
+from memory_observations import wait_signals
 from offline import serving
 from workload import memory_fixture
 
@@ -46,6 +49,33 @@ class ScriptedCompletions(unittest.TestCase):
                                 with self.assertRaises(IncompleteRead):
                                     response.read()
                     self.assertEqual(observed, ["request", "finished"])
+
+    def test_shutdown_drains_a_worker_even_when_the_pressure_turn_never_arrives(self):
+        api = memory_fixture()
+        started = threading.Event()
+        timed_out = threading.Event()
+
+        def respond(request, kind):
+            started.set()
+            try:
+                signals.wait("missing-bot", 3, "observer", timeout=0.3)
+            except TimeoutError:
+                timed_out.set()
+            return {"content": "Ready"}, "stop"
+
+        def submit():
+            body = {"model": "model", "messages": [{"role": "user", "content": "hello"}]}
+            with api.post(api.provider_url(provider) + "/chat/completions", body, api.LOOPBACK_KEY) as response:
+                response.read()
+
+        provider = api.Provider(SimpleNamespace(mode="offline"), {}, "\x00", scripted_reply=respond)
+        with wait_signals() as signals, ThreadPoolExecutor(1) as pool:
+            with serving(provider, drain_requests=True):
+                pending = pool.submit(submit)
+                self.assertTrue(started.wait(timeout=2))
+            self.assertTrue(timed_out.is_set())
+            self.assertIsNotNone(provider.calls[0]["finished"])
+            pending.result(timeout=2)
 
     def test_streaming_chat_is_rejected(self):
         api = memory_fixture()

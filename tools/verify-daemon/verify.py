@@ -142,6 +142,33 @@ def daemon_artifact(log):
         return {"path": str(binary), "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
 
 
+def offline_problems(summary):
+    """Report failed rules without dumping requests, observations or full trial bundles into CI."""
+    problems = {}
+    keys = ("statuses", "verdicts", "failures", "violations", "missing_checks", "extra_checks", "unavailable")
+    for group in ("cases", "historical", "delegation"):
+        rows = summary.get(group, {})
+        if not isinstance(rows, dict):
+            raise ValueError("invalid offline group")
+        for name, row in rows.items():
+            if not isinstance(row, dict):
+                raise ValueError("invalid offline case")
+            if group == "delegation":
+                if row.get("matched"):
+                    continue  # Matched negative controls intentionally contain failed checks.
+                name = f"cross.delegation.{name}"
+            elif row.get("complete") and not row.get("failed"):
+                continue
+            problems[name] = {key: row[key] for key in keys if row.get(key)}
+    return problems
+
+
+def offline_diagnostic(result):
+    # The raw log ends in the entire suite JSON, which can bury the first failure.
+    keys = ("status", "reason", "exit_code", "covered", "checks", "failed_checks", "problems")
+    return json.dumps({k: result[k] for k in keys if k in result})
+
+
 def offline_result(report, log, artifact):
     # Keep verification of the suite and its evidence with the offline runner.
     sys.path.insert(0, str(ROOT / "tools/product-eval"))
@@ -154,9 +181,13 @@ def offline_result(report, log, artifact):
         result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
                   "artifact": artifact,
                   **{key: summary[key] for key in keys}}
-        if (suite.file_digest(Path(artifact["path"])) != artifact["sha256"]
-                or not suite.verified(report.parent, summary, daemon=artifact["sha256"])):
-            result.update(status="failed", reason="Incomplete, failed or stale offline evidence")
+        if suite.file_digest(Path(artifact["path"])) != artifact["sha256"]:
+            reason = "Daemon digest mismatch"
+        else:
+            reason = suite.verification_failure(report.parent, summary, daemon=artifact["sha256"])
+        if reason is not None:
+            result.update(status="failed", reason=f"Offline evidence rejected ({reason})",
+                          problems=offline_problems(summary))
         return result
     finally:
         sys.path.pop(0)
@@ -205,10 +236,14 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
         except (OSError, ValueError, KeyError, TypeError):
             result.update(status="failed", reason="Missing or ambiguous Cargo Daemon artifact")
     if name == "eval-offline":
+        report = out / "summary.json"
         try:
-            result.update(offline_result(out / "summary.json", log, artifact))
-        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
-            result.update(status="failed", reason="Missing or invalid offline evidence")
+            result.update(offline_result(report, log, artifact))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.CalledProcessError):
+            reason = "Invalid offline report or evidence" if report.is_file() else "Missing offline report evidence"
+            result.update(status="failed", reason=reason)
+        if code:
+            result.setdefault("reason", "Offline runner exited unsuccessfully")
     if (name.startswith("test-daemon-") or name.endswith("-tests")
             or name in {"test-workspace", "test-execution-targets", "eval-check"}):
         result.update(log_counts(log, name))
@@ -333,12 +368,17 @@ def run_plan(directory, revision, dirty, plan, passed, evidence_dir, host):
             else:
                 result = run_check(name, command, directory)
         results[name] = result
-        print(name, json.dumps(result), flush=True)
         if result["status"] == "failed":
-            with (directory / result["log"]).open(encoding="utf-8", errors="replace") as log:
-                sys.stderr.writelines(deque(log, maxlen=25))
+            if name == "eval-offline":
+                print(name, offline_diagnostic(result), file=sys.stderr, flush=True)
+            else:
+                print(name, json.dumps(result), flush=True)
+                with (directory / result["log"]).open(encoding="utf-8", errors="replace") as log:
+                    sys.stderr.writelines(deque(log, maxlen=25))
             if plan != "pr":
                 break
+        else:
+            print(name, json.dumps(result), flush=True)
     summary.pop("current", None)
     states = {result["status"] for result in results.values()}
     end_revision, end_dirty = checkout()

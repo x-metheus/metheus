@@ -18,7 +18,8 @@ type OnboardingConnectionTab = "local" | "remote";
 export type BotAction = { kind: "create" }
   | { kind: "rename"; bot: AgentBot; returnFocus: ReturnFocus }
   | { kind: "delete"; bot: AgentBot; returnFocus?: ReturnFocus };
-type BotDrawerTab = "overview" | "settings";
+type BotDetailsTab = "overview" | "settings";
+export type BotDetailsState = { botId: string | undefined; tab: BotDetailsTab };
 
 type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };
 
@@ -37,7 +38,7 @@ type AppUiState = {
   providerStepSkipped: boolean;
   onboardingConnectionTab: OnboardingConnectionTab;
   notificationTargets: readonly QueuedNotification[];
-  botDrawerTab: BotDrawerTab | undefined;
+  botDetails: BotDetailsState;
   botAction: BotAction | undefined;
 };
 
@@ -50,11 +51,21 @@ const dismissedCombinedUpdateKey = (origin: string) => `metheus.dismissedCombine
 const currentSpaceKey = (baseUrl: string) => `metheus.agent-space:${baseUrl}`;
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
+// A new object identifies each navigation, including another visit to the same tab.
+function openedDetails(botId: string, tab: BotDetailsTab = "overview"): BotDetailsState {
+  return { botId, tab };
+}
+
+function closedDetails(previous?: BotDetailsState): BotDetailsState {
+  // Keep the last tab visible while the sidebar slides out.
+  return { botId: undefined, tab: previous?.tab ?? "overview" };
+}
+
 const appUiStore = createStore<AppUiState>({
   settings: closedSettings, aboutOpen: false, appearanceMode: "system", motion: "full",
   automaticUpdateChecks: true, dismissedUpdateVersion: null,
   dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, currentSpaces: {}, providerStepSkipped: false,
-  onboardingConnectionTab: "local", notificationTargets: [], botDrawerTab: undefined, botAction: undefined,
+  onboardingConnectionTab: "local", notificationTargets: [], botDetails: closedDetails(), botAction: undefined,
 });
 
 export function useAppUi<T>(select: (state: AppUiState) => T): T {
@@ -65,7 +76,7 @@ export function setUiConnectionGeneration(connectionGeneration: ConnectionGenera
   appUiStore.setState(state => state.connectionGeneration === connectionGeneration ? state : {
     ...state, connectionGeneration,
     providerStepSkipped: false, onboardingConnectionTab: "local",
-    settings: closedSettings, botDrawerTab: undefined, botAction: undefined,
+    settings: closedSettings, botDetails: closedDetails(), botAction: undefined,
     notificationTargets: state.notificationTargets.filter(entry => entry.scope.connectionGeneration === connectionGeneration),
   });
 }
@@ -87,8 +98,14 @@ export function setAboutOpen(aboutOpen: boolean) {
   appUiStore.setState(state => state.aboutOpen === aboutOpen ? state : { ...state, aboutOpen });
 }
 
-export function setBotDrawerTab(botDrawerTab: BotDrawerTab | undefined) {
-  appUiStore.setState(state => ({ ...state, botDrawerTab }));
+export function openBotDetails(botId: string, tab: BotDetailsTab = "overview") {
+  appUiStore.setState(state => ({ ...state, botDetails: openedDetails(botId, tab) }));
+}
+
+export function closeBotDetails(expected?: BotDetailsState) {
+  appUiStore.setState(state => expected && expected !== state.botDetails ? state : {
+    ...state, botDetails: closedDetails(state.botDetails),
+  });
 }
 
 export function setBotAction(botAction: BotAction | undefined, expected?: BotAction) {
@@ -202,9 +219,14 @@ export function restoreSelectedBot(baseUrl: string) {
   appUiStore.setState(state => ({ ...state, selectedBots: { ...state.selectedBots, [baseUrl]: botId } }));
 }
 
-export function selectBot(baseUrl: string, botId: string) {
+export function selectBot(baseUrl: string, botId: string, destination: "conversation" | "overview" | "preserve" = "conversation") {
   writePreference(selectedBotKey(baseUrl), botId);
-  appUiStore.setState(state => ({ ...state, selectedBots: { ...state.selectedBots, [baseUrl]: botId } }));
+  appUiStore.setState(state => ({
+    ...state,
+    selectedBots: { ...state.selectedBots, [baseUrl]: botId },
+    botDetails: destination === "preserve" ? state.botDetails : destination === "overview"
+      ? openedDetails(botId) : closedDetails(state.botDetails),
+  }));
 }
 
 function readPreference(key: string) {

@@ -399,10 +399,12 @@ def _daemon_process(command, env, observe):
 
 @contextmanager
 def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False,
-           process_factory=_daemon_process):
+           process_factory=_daemon_process, memory_wait_port=None):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
+    if memory_wait_port is not None:
+        env["METHEUS_AGENT_MEMORY_WAIT_PORT"] = str(memory_wait_port)
     if workspace:
         env["RUST_LOG"] += ",metheus_daemon_core::logging=debug"
     if not workload.get("advertised_model_metadata"):

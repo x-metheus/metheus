@@ -1,8 +1,10 @@
 """Scripted model controls and sanitized observations shared by offline memory cases."""
 
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
+import json
 import re
+import socket
 import sqlite3
 from threading import Lock
 import time
@@ -44,6 +46,37 @@ def measurements(root, count, timeout=2):
         if len(rows) >= count or time.monotonic() >= deadline:
             return rows
         time.sleep(0.01)
+
+
+@contextmanager
+def wait_signals(enabled=True):
+    """One loopback receiver for a single delayed history."""
+    if not enabled:
+        yield None
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        yield WaitSignals(receiver)
+
+
+class WaitSignals:
+    def __init__(self, receiver):
+        self.receiver = receiver
+        self.port = receiver.getsockname()[1]
+
+    def wait(self, bot, turn, role, timeout=5):
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            self.receiver.settimeout(remaining)
+            data = self.receiver.recv(1024)
+            try:
+                event = json.loads(data)
+            except (ValueError, RecursionError):
+                continue
+            if (isinstance(event, dict) and event.get("bot") == bot and type(event.get("turn")) is int
+                    and event["turn"] == turn and event.get(role) is True):
+                return
+        raise TimeoutError("memory wait signal missing")
 
 
 def committed_history(history):
@@ -106,6 +139,7 @@ class MemoryRequests:
         self.record = record
         self.models = models
         self.calls = []
+        self.wait_error = None
         self._lock = Lock()
         self.origin = time.monotonic()
 
@@ -127,9 +161,23 @@ class MemoryRequests:
                     wire_estimator="ceil(JSON UTF-8 bytes / 4)", provider_usage=None,
                     **({"attempt_id": call["attempt_id"]} if "attempt_id" in call else {}))
 
+    def hold(self, signals, bot, turn, role):
+        try:
+            signals.wait(bot, turn, role)
+        except OSError as error:
+            # Drain the worker before reporting transport failure on the runner
+            # thread, separately from the scripted Provider outcome.
+            self.wait_error = error
+            kind = "wait_timeout" if isinstance(error, TimeoutError) else "wait_error"
+            self.record("process", kind, scope=f"{role}_backstop", turn=turn)
+        else:
+            self.record("process", "memory_wait", role=role, turn=turn)
+
     def finish(self):
         for request_id, call in enumerate(self.calls, 1):
             finished = call["finished"]
             self.record("process", "provider_finish", request_id=request_id, role=call["kind"],
                         finished_s=finished - self.origin if finished is not None else None,
                         error="provider_error" in call, canceled=call.get("client_cancelled", False))
+        if self.wait_error is not None:
+            raise self.wait_error

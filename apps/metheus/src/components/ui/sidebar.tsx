@@ -149,24 +149,68 @@ function SidebarProvider({
   )
 }
 
-function Sidebar({
-  side = "left",
-  variant = "sidebar",
-  collapsible = "offcanvas",
-  mobileTitle = "Sidebar",
-  mobileDescription = "Displays the mobile sidebar.",
-  className,
-  children,
-  dir,
-  ...props
-}: React.ComponentProps<"div"> & {
+type SidebarControl =
+  | { open: boolean; onOpenChange: (open: boolean) => void; isMobile?: boolean; finalFocus?: React.RefObject<HTMLElement | null> | undefined }
+  | { open?: never; onOpenChange?: never; isMobile?: never; finalFocus?: never }
+
+type SidebarProps = React.ComponentProps<"div"> & {
   side?: "left" | "right"
   variant?: "sidebar" | "floating" | "inset"
   collapsible?: "offcanvas" | "icon" | "none"
   mobileTitle?: string
   mobileDescription?: string
-}) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+}
+
+function Sidebar({ open, onOpenChange, isMobile, finalFocus, ...props }: SidebarProps & SidebarControl) {
+  const navigation = useSidebar()
+  if (open === undefined) return <SidebarLayout {...props} />
+
+  // Scope controls inside this sidebar without registering another shortcut or cookie.
+  return (
+    <SidebarContext.Provider value={{
+      state: open ? "expanded" : "collapsed",
+      open,
+      setOpen: onOpenChange,
+      openMobile: open,
+      setOpenMobile: onOpenChange,
+      isMobile: isMobile ?? navigation.isMobile,
+      toggleSidebar: () => onOpenChange(!open),
+    }}>
+      <SidebarLayout {...props} controlled finalFocus={finalFocus} />
+    </SidebarContext.Provider>
+  )
+}
+
+function SidebarLayout({
+  side = "left",
+  variant = "sidebar",
+  collapsible = "offcanvas",
+  mobileTitle = "Sidebar",
+  mobileDescription = "Displays the mobile sidebar.",
+  controlled = false,
+  finalFocus,
+  className,
+  children,
+  dir,
+  ...props
+}: SidebarProps & { controlled?: boolean; finalFocus?: React.RefObject<HTMLElement | null> | undefined }) {
+  const { isMobile, state, openMobile: sheetOpen, setOpenMobile: setSheetOpen } = useSidebar()
+  const root = React.useRef<HTMLDivElement>(null)
+  const popup = React.useRef<HTMLDivElement>(null)
+  const wasPanel = React.useRef(false)
+
+  // Base UI sets initial focus on open. An already open panel can become modal
+  // without reopening, with focus still in the conversation behind it.
+  React.useLayoutEffect(() => {
+    const enteringModal = wasPanel.current && isMobile && sheetOpen
+    wasPanel.current = !isMobile && sheetOpen
+    const element = popup.current
+    if (!enteringModal || !element || element.hasAttribute("data-nested-dialog-open")) return
+    const active = element.ownerDocument.activeElement
+    if (!element.contains(active) && !active?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+      element.focus({ preventScroll: true })
+    }
+  }, [isMobile, sheetOpen])
 
   if (collapsible === "none") {
     return (
@@ -183,35 +227,29 @@ function Sidebar({
     )
   }
 
-  if (isMobile) {
-    return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
-        <SheetContent
-          dir={dir}
-          data-sidebar="sidebar"
-          data-slot="sidebar"
-          data-mobile="true"
-          className="w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden"
-          style={
-            {
-              "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
-            } as React.CSSProperties
-          }
-          side={side}
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>{mobileTitle}</SheetTitle>
-            <SheetDescription>{mobileDescription}</SheetDescription>
-          </SheetHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
-        </SheetContent>
-      </Sheet>
-    )
-  }
+  const panelClass = cn(
+    controlled ? "absolute h-full" : "fixed h-svh",
+    "inset-y-0 z-10 flex w-(--sidebar-width) transition-[left,right,width] duration-(--motion-normal) ease-linear data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]",
+    variant === "floating" || variant === "inset"
+      ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
+      : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
+    className
+  )
+  const body = (
+    <div
+      data-sidebar="sidebar"
+      data-slot="sidebar-inner"
+      className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-2xl group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
+    >
+      {children}
+    </div>
+  )
 
   return (
     <div
-      className="group peer hidden text-sidebar-foreground md:block"
+      ref={root}
+      // Only isMobile switches layout. CSS hiding the panel first would blur active editors.
+      className={cn(isMobile ? "contents" : "group peer text-sidebar-foreground")}
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
       data-variant={variant}
@@ -219,7 +257,7 @@ function Sidebar({
       data-slot="sidebar"
     >
       {/* This is what handles the sidebar gap on desktop */}
-      <div
+      {!isMobile && <div
         data-slot="sidebar-gap"
         className={cn(
           "relative w-(--sidebar-width) bg-transparent transition-[width] duration-(--motion-normal) ease-linear",
@@ -229,28 +267,45 @@ function Sidebar({
             ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
             : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)"
         )}
-      />
-      <div
-        data-slot="sidebar-container"
-        data-side={side}
-        className={cn(
-          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-(--motion-normal) ease-linear data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
-          // Adjust the padding for floating and inset variants.
-          variant === "floating" || variant === "inset"
-            ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
-            : "group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l",
-          className
-        )}
-        {...props}
-      >
-        <div
-          data-sidebar="sidebar"
-          data-slot="sidebar-inner"
-          className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-2xl group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
-        >
-          {children}
+      />}
+      {/* Keep one popup across breakpoints so changing modality preserves the content tree. */}
+      {isMobile || (controlled && collapsible === "offcanvas") ? (
+        <Sheet open={sheetOpen} onOpenChange={setSheetOpen} modal={isMobile} disablePointerDismissal={!isMobile}>
+          <SheetContent
+            {...props}
+            ref={popup}
+            inert={!sheetOpen}
+            container={controlled ? root : undefined}
+            variant={isMobile ? "overlay" : "panel"}
+            role={isMobile ? "dialog" : "complementary"}
+            dir={dir}
+            data-sidebar="sidebar"
+            data-slot={isMobile ? "sidebar" : "sidebar-container"}
+            data-mobile={isMobile || undefined}
+            side={side}
+            showCloseButton={false}
+            finalFocus={finalFocus && (() => {
+              const active = document.activeElement
+              return isMobile || active === document.body || root.current?.contains(active) ? finalFocus.current : false
+            })}
+            className={cn(
+              isMobile ? "w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground" : panelClass,
+              !isMobile && "starting:data-[side=left]:left-[calc(var(--sidebar-width)*-1)] starting:data-[side=right]:right-[calc(var(--sidebar-width)*-1)]"
+            )}
+            style={isMobile ? { "--sidebar-width": SIDEBAR_WIDTH_MOBILE } as React.CSSProperties : props.style}
+          >
+            <SheetHeader className="sr-only">
+              <SheetTitle>{mobileTitle}</SheetTitle>
+              <SheetDescription>{mobileDescription}</SheetDescription>
+            </SheetHeader>
+            {body}
+          </SheetContent>
+        </Sheet>
+      ) : (
+        <div data-slot="sidebar-container" data-side={side} className={panelClass} {...props}>
+          {body}
         </div>
-      </div>
+      )}
     </div>
   )
 }

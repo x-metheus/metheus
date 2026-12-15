@@ -1,19 +1,21 @@
 import type { AvatarFrame, AvatarIdentity } from "@metheus/avatar";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { PencilIcon, Trash2Icon, XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Sidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useIsMobile } from "@/hooks/use-mobile";
 import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
-import { setBotAction, setBotDrawerTab, useAppUi } from "../lib/appUiStore.ts";
+import { closeBotDetails, openBotDetails, setBotAction, type BotDetailsState } from "../lib/appUiStore.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
-import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
+import { BotNameField, useBotUpdate, type BotEdits } from "./BotEditor.tsx";
 import { BotScreen } from "./BotScreen.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
@@ -21,30 +23,11 @@ import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
 
 type Draft = { name: string; original: string } | { avatar: AvatarIdentity };
 
-function useDrawerDismiss(onDismiss: () => void) {
-  const drawer = useRef<HTMLElement>(null);
-  const dismiss = useEffectEvent(onDismiss);
-  useEffect(() => {
-    drawer.current?.focus();
-    // A picker or confirmation rendered in a portal owns its own dismissal.
-    const overlayOpen = () => document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]');
-    function escape(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !overlayOpen()) dismiss();
-    }
-    function outside(event: MouseEvent) {
-      if (drawer.current && !event.composedPath().includes(drawer.current) && !overlayOpen()) dismiss();
-    }
-    window.addEventListener("keydown", escape);
-    document.addEventListener("click", outside, true);
-    return () => {
-      window.removeEventListener("keydown", escape);
-      document.removeEventListener("click", outside, true);
-    };
-  }, []);
-  return drawer;
-}
-
-export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
+export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, renamingInSidebar = false, save, reload }: {
+  details: BotDetailsState;
+  renamingInSidebar?: boolean;
+  edits: BotEdits;
+  trigger?: RefObject<HTMLButtonElement | null>;
   scope: ConnectionScope;
   bot: AgentBot;
   avatarFrame?: AvatarFrame | undefined;
@@ -52,33 +35,41 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
   reload: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const tab = useAppUi(state => state.botDrawerTab ?? "overview");
-  const drawer = useDrawerDismiss(dismiss);
+  const open = details.botId === bot.id;
+  // Below lg, keeping both sidebars inline leaves too little space for chat.
+  const isMobile = useIsMobile(1024);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const avatarSupported = useBotAvatarSupport(scope);
-  const [draft, setDraft] = useState<Draft>();
-  const avatar = draft && "avatar" in draft ? draft.avatar : undefined;
-  const renameDraft = draft && "name" in draft ? draft : undefined;
-  const editor = useBotUpdate(save, reload, () => {
+  const [localDraft, setDraft] = useState<Draft>();
+  const editor = useBotUpdate(edits, renamingInSidebar ? undefined : bot.id, save, reload, () => {
     setDraft(undefined);
     if (avatar) avatarButton.current?.focus();
   });
-  const { busy, notice, commit, closeEditor, reset } = editor;
+  const { busy, notice, commit, closeEditor, reset, submitted } = editor;
+  const draft = localDraft ?? (submitted?.name !== undefined ? { name: submitted.name, original: bot.name }
+    : submitted?.avatar ? { avatar: submitted.avatar } : undefined);
+  const avatar = draft && "avatar" in draft ? draft.avatar : undefined;
+  const renameDraft = draft && "name" in draft ? draft : undefined;
 
-  function dismiss() {
-    editor.dismiss(() => setBotDrawerTab(undefined));
+  function changeOpen(next: boolean) {
+    if (next) openBotDetails(bot.id);
+    else editor.dismiss(() => closeBotDetails(details));
   }
+
+  useEffect(() => {
+    if (!open) setDraft(undefined);
+  }, [open]);
 
   function rename() {
     reset();
     setDraft({ name: bot.name, original: bot.name });
   }
 
-  return <aside ref={drawer} tabIndex={-1} id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
-    className="relative flex h-full w-[clamp(23rem,30vw,32rem)] max-w-[calc(100%-3.5rem)] shrink-0 flex-col border-l border-sidebar-border bg-background outline-none max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-lg">
+  const title = translate(locale, "botScreen.drawer");
+  const content = <aside id="scheduled-tasks" aria-label={title} className="relative flex h-full flex-col bg-background outline-none">
     <TitlebarDragRegion />
     <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botScreen.close")}
-      onClick={dismiss}><XIcon /></Button>
+      onClick={() => changeOpen(false)}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">
       <header className="flex flex-col items-center gap-3">
         <Button ref={avatarButton} variant="ghost" className="relative size-20 p-0 enabled:[&>svg]:pointer-events-auto" disabled={busy || !!renameDraft}
@@ -104,9 +95,9 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
           </Button>
         </h1> : <BotNameField editor={editor} id="drawer-bot-name" blur="save"
           draft={nameDraft({ ...renameDraft, latest: bot.name, change: name => { reset(); setDraft({ ...renameDraft, name }); } })}
-          className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center text-lg font-semibold md:text-lg" />}
+          className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center" />}
       </header>
-      {avatar && <div id="avatar-editor" className="@container/field-group flex shrink-0 flex-col gap-3 border-b border-sidebar-border pb-5">
+      {avatar && <FieldGroup id="avatar-editor" className="shrink-0 gap-3 border-b border-sidebar-border pb-5">
         {avatarSupported ? <BotAvatarPicker idPrefix="drawer-avatar" draft={avatar} disabled={busy}
           onChange={avatar => { reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
         {notice}
@@ -116,8 +107,9 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.saveChanges")}
           </Button>}
         </div>
-      </div>}
-      <Tabs className="flex-1 gap-6" value={tab} onValueChange={value => setBotDrawerTab(value === "settings" ? "settings" : "overview")}>
+      </FieldGroup>}
+      {!draft && notice}
+      <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => openBotDetails(bot.id, value === "settings" ? "settings" : "overview")}>
         <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
           <TabsTrigger className="px-4" value="overview">{translate(locale, "conversation.nav.overview")}</TabsTrigger>
           <TabsTrigger className="px-4" value="settings">{translate(locale, "settings.title")}</TabsTrigger>
@@ -138,7 +130,6 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
               nativeButton render={<button type="button" />}
               onCheckedChange={allowAutonomousTaskCreation => commit({ allowAutonomousTaskCreation })} />
           </Field>
-          {!draft && notice}
           <Button variant="destructive" className="mt-auto" disabled={busy || !!draft} onClick={() => setBotAction({ kind: "delete", bot })}>
             <Trash2Icon data-icon="inline-start" />{translate(locale, "conversation.nav.deleteBot")}
           </Button>
@@ -146,4 +137,9 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
       </Tabs>
     </div>
   </aside>;
+
+  return <Sidebar side="right" collapsible="offcanvas" open={open} onOpenChange={changeOpen}
+    isMobile={isMobile} finalFocus={trigger} mobileTitle={title} mobileDescription={bot.name}>
+    {content}
+  </Sidebar>;
 }
