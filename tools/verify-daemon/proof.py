@@ -65,7 +65,7 @@ def verify_stages(directory, revision, *, loopback):
         log = directory / result['log']
         if not log.is_file() or ('log_sha256' in result and digest(log) != result['log_sha256']):
             raise ValueError(f'Missing or altered log: {name}')
-        if 'passed' in result:
+        if name in ('test-workspace', 'test-daemon-recovery', 'eval-check') or name.endswith('-tests'):
             counts = verify.log_counts(log, name)
             if (not counts['passed'] or counts['failed'] or counts.get('reason')
                     or any(result[key] != value for key, value in counts.items())):
@@ -79,10 +79,13 @@ def verify_stages(directory, revision, *, loopback):
 def audit(root, studies):
     sys.path.insert(0, str(verify.ROOT / 'tools/product-eval'))
     try:
-        import suite
-        import acceptance_audit
+        return replay(root, studies)
     finally:
         sys.path.pop(0)
+
+
+def replay(root, studies):
+    import suite
     revision, dirty = verify.checkout()
     if dirty:
         raise ValueError('Recheck from the clean verified commit')
@@ -106,7 +109,8 @@ def audit(root, studies):
         raise ValueError('The two offline populations have different inputs or coverage')
     result = dict(revision=revision, runs=len(runs), trials=len(trials), per_run=populations[0])
     if studies:
-        result['synthetic'] = acceptance_audit.reconcile(root / 'studies', revision, daemon)
+        import acceptance_audit
+        result['synthetic'] = acceptance_audit.reconcile(root / 'studies', revision, populations[0]['daemon'])
     if verify.checkout() != (revision, False):
         raise ValueError('Checkout changed while auditing evidence')
     return result
@@ -123,7 +127,7 @@ def seal(root, studies):
 
 def check(root, expected=None):
     path = root / 'evidence.json'
-    if path.is_symlink() or (expected and digest(path) != expected):
+    if path.is_symlink() or (expected is not None and digest(path) != expected):
         raise ValueError('Evidence index digest mismatch')
     index = read(path)
     if index['version'] != 1 or inventory(root) != index['files']:

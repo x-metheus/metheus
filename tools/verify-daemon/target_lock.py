@@ -13,6 +13,8 @@ TOKEN = "METHEUS_VERIFICATION_OWNER"
 
 
 def cargo_target():
+    if target := os.environ.get('CARGO_TARGET_DIR'):
+        return (ROOT / target).resolve()
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"], cwd=ROOT
     )
