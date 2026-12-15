@@ -84,6 +84,19 @@ pub struct Bot {
     pub avatar: Option<Box<BotAvatar>>,
     #[serde(rename = "allowAutonomousTaskCreation")]
     pub allow_autonomous_task_creation: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "specta", specta(type = JsonTrue))]
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<Uuid>,
+}
+
+/// A named Space. Home is represented by an absent Space on a Bot.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct Space {
+    pub id: Uuid,
+    pub name: String,
 }
 
 /// Resolved visual choices. Artwork and playback state belong to the client.
@@ -574,8 +587,76 @@ impl Store {
         .await?
     }
 
+    pub async fn list_spaces(&self) -> Result<Vec<Space>> {
+        self.run(|db| {
+            let mut statement = db
+                .connection
+                .prepare_cached("SELECT id, name FROM spaces ORDER BY position")?;
+            Ok(statement
+                .query_map([], |row| {
+                    Ok(Space {
+                        id: Uuid::from_bytes(row.get(0)?),
+                        name: row.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
+    pub async fn create_space(&self, name: String) -> Result<Space> {
+        let store = self.clone();
+        self.run(move |db| {
+            let id = Uuid::new_v4();
+            db.connection.execute(
+                "INSERT INTO spaces (id, name) VALUES (?1, ?2)",
+                params![id.as_bytes(), name],
+            )?;
+            store.bot_list_changed();
+            Ok(Space { id, name })
+        })
+        .await
+    }
+
+    pub async fn rename_space(&self, id: Uuid, name: String) -> Result<Space> {
+        let store = self.clone();
+        self.run(move |db| {
+            let changed = db.connection.execute(
+                "UPDATE spaces SET name = ?2 WHERE id = ?1",
+                params![id.as_bytes(), name],
+            )?;
+            anyhow::ensure!(changed != 0, UnknownSpace);
+            store.bot_list_changed();
+            Ok(Space { id, name })
+        })
+        .await
+    }
+
+    pub async fn delete_space(&self, id: Uuid) -> Result<()> {
+        let store = self.clone();
+        self.run(move |db| {
+            let tx = db.connection.transaction()?;
+            check_space(&tx, Some(id))?;
+            // Positions start at one and include hidden Pinned Bots in both lists.
+            let end: i64 = tx.query_row(
+                "SELECT coalesce(max(position), 0) FROM bots WHERE space IS NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE bots SET space = NULL, position = position + ?2 WHERE space = ?1",
+                params![id.as_bytes(), end],
+            )?;
+            tx.execute("DELETE FROM spaces WHERE id = ?1", [id.as_bytes()])?;
+            tx.commit()?;
+            store.bot_list_changed();
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn create_bot(&self, name: String) -> Result<Bot> {
-        self.create_bot_with_avatar(name, None).await
+        self.create_bot_with_avatar(name, None, None).await
     }
 
     /// Stores a new Bot and its optional avatar selection in a single write.
@@ -587,38 +668,49 @@ impl Store {
         &self,
         name: String,
         avatar: Option<BotAvatar>,
+        space: Option<Uuid>,
     ) -> Result<Bot> {
-        let live = self.live.clone();
-        let bot = self
-            .run(move |db| {
-                let id = Uuid::new_v4();
-                db.connection.execute(
-                    "INSERT INTO bots (id, name, avatar) VALUES (?1, ?2, ?3)",
-                    params![
-                        id.as_bytes().as_slice(),
-                        name,
-                        avatar.as_ref().map(serde_json::to_string).transpose()?
-                    ],
-                )?;
-                live.register_bot(id);
-                Ok(Bot {
-                    id,
+        let store = self.clone();
+        self.run(move |db| {
+            let id = Uuid::new_v4();
+            let tx = db.connection.transaction()?;
+            check_space(&tx, space)?;
+            tx.execute(
+                "INSERT INTO bots (id, name, avatar, space, position)
+                 SELECT ?1, ?2, ?3, ?4, coalesce(max(position), 0) + 1 FROM bots WHERE space IS ?4",
+                params![
+                    id.as_bytes().as_slice(),
                     name,
-                    duties: None,
-                    avatar: avatar.map(Box::new),
-                    allow_autonomous_task_creation: true,
-                })
+                    avatar.as_ref().map(serde_json::to_string).transpose()?,
+                    space.as_ref().map(Uuid::as_bytes),
+                ],
+            )?;
+            tx.commit()?;
+            store.live.register_bot(id);
+            store.bot_list_changed();
+            Ok(Bot {
+                id,
+                name,
+                duties: None,
+                avatar: avatar.map(Box::new),
+                allow_autonomous_task_creation: true,
+                pinned: false,
+                space,
             })
-            .await?;
-        // A new Bot has an empty preview even before its first timeline event.
-        self.events_changed();
-        Ok(bot)
+        })
+        .await
+    }
+
+    fn bot_list_changed(&self) {
+        self.changes
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 
     pub async fn list_bots(&self) -> Result<Vec<Bot>> {
         self.run(|db| {
             let mut statement = db.connection.prepare_cached(&format!(
-                "SELECT {BOT_COLUMNS} FROM bots ORDER BY name COLLATE NOCASE, id"
+                "SELECT {BOT_COLUMNS} FROM bots ORDER BY pin_position NULLS LAST,
+                 (SELECT position FROM spaces WHERE id = bots.space), position"
             ))?;
             Ok(statement
                 .query_map([], read_bot)?
@@ -670,6 +762,13 @@ impl Store {
                 }
                 bot.allow_autonomous_task_creation = allowed;
             }
+            if let Some(placement) = update.pin {
+                place_pin(&tx, id, placement)?;
+                bot.pinned = matches!(placement, PinPlacement::Pin { .. });
+            }
+            if let Some(placement) = update.space {
+                bot.space = place_in_space(&tx, id, placement)?;
+            }
             events::append(&tx, id, "bot", serde_json::to_string(&bot)?)?;
             tx.commit()?;
             store.events_changed();
@@ -679,25 +778,22 @@ impl Store {
     }
 
     pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool> {
-        let live = self.live.clone();
-        let deleted = self
-            .run(move |db| {
-                let tx = db.connection.transaction()?;
-                let key = bot.as_bytes();
-                // Existing databases require an explicit message delete before removing the Bot.
-                tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
-                let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
-                tx.commit()?;
-                live.discard_bot(bot);
-                Ok(deleted)
-            })
-            .await?;
-        if deleted {
-            self.activities.discard_bot(bot);
-            self.changes
-                .send_modify(|deletions| *deletions = deletions.wrapping_add(1));
-        }
-        Ok(deleted)
+        let store = self.clone();
+        self.run(move |db| {
+            let tx = db.connection.transaction()?;
+            let key = bot.as_bytes();
+            // Existing databases require an explicit message delete before removing the Bot.
+            tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
+            let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
+            tx.commit()?;
+            store.live.discard_bot(bot);
+            if deleted {
+                store.activities.discard_bot(bot);
+                store.bot_list_changed();
+            }
+            Ok(deleted)
+        })
+        .await
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -1118,14 +1214,113 @@ fn restore_conversation(
     Ok(bot.map(|bot| RestoredConversation { bot }))
 }
 
+/// A change to the pin order independent of the Bot's list position.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PinPlacement {
+    /// Insert before a current pin or append when the neighbor is absent.
+    Pin { before: Option<Uuid> },
+    /// Reveal the Bot at its stored list position.
+    Unpin {},
+}
+
+#[derive(Debug)]
+pub struct UnknownSpace;
+
+impl std::fmt::Display for UnknownSpace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Unknown Space")
+    }
+}
+
+impl std::error::Error for UnknownSpace {}
+
+fn check_space(tx: &Transaction<'_>, space: Option<Uuid>) -> Result<()> {
+    if let Some(id) = space {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM spaces WHERE id = ?1)",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(exists, UnknownSpace);
+    }
+    Ok(())
+}
+
+/// Place a Bot in the full order of a Space, including its Pinned Bots.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpacePlacement {
+    Home { before: Option<Uuid> },
+    Space { id: Uuid, before: Option<Uuid> },
+}
+
+fn insert_before(order: &mut Vec<Uuid>, bot: Uuid, before: Option<Uuid>) {
+    let index = before
+        .and_then(|neighbor| order.iter().position(|id| *id == neighbor))
+        .unwrap_or(order.len());
+    order.insert(index, bot);
+}
+
+fn place_in_space(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    placement: SpacePlacement,
+) -> Result<Option<Uuid>> {
+    let (space, before) = match placement {
+        SpacePlacement::Home { before } => (None, before),
+        SpacePlacement::Space { id, before } => (Some(id), before),
+    };
+    check_space(tx, space)?;
+    let key = space.as_ref().map(Uuid::as_bytes);
+    let mut order = tx
+        .prepare_cached("SELECT id FROM bots WHERE space IS ?1 AND id != ?2 ORDER BY position")?
+        .query_map(params![key, bot.as_bytes()], |row| {
+            Ok(Uuid::from_bytes(row.get(0)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    insert_before(&mut order, bot, before);
+    let mut update =
+        tx.prepare_cached("UPDATE bots SET position = ?2, space = ?3 WHERE id = ?1")?;
+    for (index, id) in order.iter().enumerate() {
+        update.execute(params![id.as_bytes(), index + 1, key])?;
+    }
+    Ok(space)
+}
+
+fn place_pin(tx: &Transaction<'_>, bot: Uuid, placement: PinPlacement) -> Result<()> {
+    let mut pins = tx
+        .prepare_cached(
+            "SELECT id FROM bots WHERE pin_position IS NOT NULL AND id != ?1 ORDER BY pin_position",
+        )?
+        .query_map([bot.as_bytes()], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match placement {
+        PinPlacement::Pin { before } => insert_before(&mut pins, bot, before),
+        PinPlacement::Unpin {} => {
+            tx.execute(
+                "UPDATE bots SET pin_position = NULL WHERE id = ?1",
+                [bot.as_bytes()],
+            )?;
+        }
+    }
+    let mut update = tx.prepare_cached("UPDATE bots SET pin_position = ?2 WHERE id = ?1")?;
+    for (index, id) in pins.iter().enumerate() {
+        update.execute(params![id.as_bytes(), index + 1])?;
+    }
+    Ok(())
+}
+
 pub struct BotUpdate {
+    pub pin: Option<PinPlacement>,
+    pub space: Option<SpacePlacement>,
     pub name: Option<String>,
     pub avatar: Option<BotAvatar>,
     pub allow_autonomous_task_creation: Option<bool>,
 }
 
 const BOT_COLUMNS: &str = "id, name, duties, NOT EXISTS (
-    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar";
+    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar, pin_position IS NOT NULL, space";
 
 fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     Ok(Bot {
@@ -1134,6 +1329,8 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         duties: row.get(2)?,
         allow_autonomous_task_creation: row.get(3)?,
         avatar: card_responses::read_json(row, 4)?,
+        pinned: row.get(5)?,
+        space: row.get::<_, Option<_>>(6)?.map(Uuid::from_bytes),
     })
 }
 

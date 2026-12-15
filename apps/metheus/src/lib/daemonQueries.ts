@@ -28,6 +28,10 @@ export const daemonQueries = {
     queryFn: ({ signal }) => agentDaemon.updateStatus(scope, signal),
     retry: false,
   }),
+  spaces: (scope: ConnectionScope) => queryOptions({
+    queryKey: ["agent-spaces"] as const,
+    queryFn: ({ signal }) => agentDaemon.spaces(signal, scope),
+  }),
   bots: (scope: ConnectionScope, onLoaded?: (bots: Bot[]) => void) => queryOptions({
     queryKey: ["agent-bots"] as const,
     queryFn: async ({ signal }) => {

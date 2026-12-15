@@ -180,6 +180,35 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: true,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "ALTER TABLE bots ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE bots ADD COLUMN pin_position INTEGER;
+                 WITH ordered AS (
+                     SELECT id, row_number() OVER (ORDER BY name COLLATE NOCASE, id) AS position
+                     FROM bots
+                 )
+                 UPDATE bots SET position = ordered.position FROM ordered WHERE bots.id = ordered.id;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "CREATE TABLE spaces (
+                     position INTEGER PRIMARY KEY,
+                     id BLOB NOT NULL UNIQUE,
+                     name TEXT NOT NULL
+                 );
+                 ALTER TABLE bots ADD COLUMN space BLOB REFERENCES spaces(id);",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

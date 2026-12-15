@@ -511,10 +511,14 @@ test("Conversation navigation follows the Display Language", async () => {
 
       await chooseLanguage(browser, "繁體中文");
       expect(browser.document.querySelector('nav[aria-label="Bot 清單"]') !== null).toBe(true);
-      expect(browser.document.querySelector('button[aria-label="新增 Bot"]') !== null).toBe(true);
+      expect(browser.document.querySelector('button[aria-label="新增"]') !== null).toBe(true);
+      expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="設定"]') !== null).toBe(true);
       expect(browser.document.querySelector('[role="separator"][aria-label="側邊欄"]')).not.toBeNull();
 
-      const newBot = await waitForSettingsElement(browser, 'button[aria-label="新增 Bot"]');
+      const add = await waitForSettingsElement(browser, 'button[aria-label="新增"]') as BrowserButton;
+      await act(async () => add.click());
+      const newBot = await waitForSettingsElement(browser, '[role="menuitem"]');
+      expect(newBot.textContent.trim()).toBe("新增 Bot");
       await act(async () => (newBot as BrowserElement).click());
       const submit = await waitForSettingsElement(browser, '[role="dialog"] button[type="submit"]');
       await act(async () => (submit as BrowserElement).click());
@@ -565,6 +569,18 @@ function changeInput(browser: Window, input: BrowserInput | BrowserTextarea, val
   input.dispatchEvent(new browser.Event("input", { bubbles: true }));
 }
 
+async function newBotItem(browser: Window) {
+  const add = await waitForSettingsElement(browser, 'button[aria-label="Add"]') as BrowserButton;
+  await act(async () => add.click());
+  const item = await waitForSettingsElement(browser, '[role="menuitem"]') as BrowserElement;
+  expect(item.textContent.trim()).toBe("New Bot");
+  return item;
+}
+
+async function dismissMenu(browser: Window, item: BrowserElement) {
+  await act(async () => item.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+}
+
 async function saveOpenAiProvider(browser: Window) {
   const add = browser.document.querySelector<BrowserButton>('button[aria-label="Add provider"]')!;
   await act(async () => add.click());
@@ -601,12 +617,13 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
     const bypass = [...browser.document.querySelectorAll("button")].find(button => button.textContent === bypassLabel);
     expect(bypass).toBeDefined();
     await act(async () => bypass!.click());
-    const sidebarNewBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    const sidebarNewBot = await newBotItem(browser);
     await waitForSettingsElement(browser, 'main [data-slot="empty-title"]');
-    expect(sidebarNewBot.disabled).toBe(true);
+    expect(sidebarNewBot.getAttribute("aria-disabled")).toBe("true");
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
       .toContain("Set up a Provider Configuration before creating a Bot.");
     await act(async () => sidebarNewBot.click());
+    await dismissMenu(browser, sidebarNewBot);
     expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
 
     const guidance = browser.document.querySelector('main [data-slot="empty-content"]')!;
@@ -626,10 +643,10 @@ test.each(providerSettingsAccess)("an empty workspace requires a Provider Config
     await act(async () => configure!.click());
     await waitForSettingsElement(browser, "#settings-providers");
     await saveOpenAiProvider(browser);
-    expect(sidebarNewBot.disabled).toBe(false);
     const emptyNewBot = browser.document.querySelector<BrowserButton>('main [data-slot="empty-content"] button')!;
     expect(emptyNewBot.textContent?.trim()).toBe("New Bot");
     expect(browser.document.activeElement === emptyNewBot).toBe(true);
+    expect((await newBotItem(browser)).getAttribute("aria-disabled")).not.toBe("true");
   }, workspace());
 });
 
@@ -643,13 +660,13 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
   await withSettingsResponses(responses, async (browser, start, client) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
-    const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    const newBot = await newBotItem(browser);
     responses["/settings"] = refreshedSettings.promise;
     await act(async () => { void client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
-    expect(newBot.disabled).toBe(false);
+    expect(newBot.getAttribute("aria-disabled")).not.toBe("true");
 
     await act(async () => refreshedSettings.resolve(unconfiguredSettings));
-    await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
+    await waitForSettingsElement(browser, '[role="menuitem"]:first-child[aria-disabled="true"]');
 
     responses["/settings"] = new Response(null, { status: 503 });
     await act(async () => {
@@ -658,7 +675,7 @@ test("pending and failed Agent Settings refreshes preserve the last confirmed pr
       await new Promise<void>(resolve => notifyManager.schedule(resolve));
     });
     expect(client.getQueryState(daemonQueries.settings(scope).queryKey)?.status).toBe("error");
-    expect(newBot.disabled).toBe(true);
+    expect(newBot.getAttribute("aria-disabled")).toBe("true");
     expect(browser.document.querySelector('main [data-slot="empty-description"]')?.textContent)
       .toBe("Set up a Provider Configuration before creating a Bot.");
   }, workspace());
@@ -680,7 +697,7 @@ test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after 
   await withSettingsResponses(responses, async (browser, start, client) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
-    const newBot = await waitForSettingsElement(browser, 'button[aria-label="New Bot"]') as BrowserButton;
+    const newBot = await newBotItem(browser);
     await act(async () => newBot.click());
     const name = await waitForSettingsElement(browser, "#bot-name") as BrowserInput;
     const form = name.form!;
@@ -690,7 +707,7 @@ test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after 
 
     responses["/settings"] = { ...unconfiguredSettings, writable };
     await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
-    await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
+    await waitForSettingsElement(browser, '[role="dialog"] button[type="submit"][disabled]');
     await act(async () => form.dispatchEvent(new browser.Event("submit", { bubbles: true, cancelable: true })));
     expect(botCreations).toBe(0);
     expect(submit.disabled).toBe(true);
@@ -784,7 +801,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
 
     responses["/settings"] = { ...unconfiguredSettings, writable };
     await act(async () => { await client.invalidateQueries({ queryKey: daemonQueries.settings(scope).queryKey }); });
-    await waitForSettingsElement(browser, 'button[aria-label="New Bot"][disabled]');
+    await waitForSettingsElement(browser, 'textarea[aria-label="Message"][disabled]');
     expect(message.disabled).toBe(true);
     expect(send.disabled).toBe(true);
     expect(attach.disabled).toBe(true);
@@ -1067,8 +1084,8 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     expect(browser.document.querySelectorAll('button[aria-label="Toggle Sidebar"]')).toHaveLength(0);
     const divider = browser.document.querySelector<BrowserElement>('[role="separator"][aria-label="Sidebar"]')!;
     expect(divider.childElementCount).toBe(0);
-    expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
-    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="New Bot"]')).toBeNull();
+    expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="Add"]')).toHaveLength(1);
+    expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Add"]')).toBeNull();
     // Happy DOM has no layout. Give the resizable panels a measurable horizontal axis.
     for (const panel of browser.document.querySelectorAll("[data-panel]")) {
       Object.defineProperty(panel, "offsetWidth", { value: 512 });
@@ -1080,14 +1097,14 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
       divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true }));
     });
     expect(avatarColors(selected, 48)).toEqual(colors);
-    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).toBeNull();
-    expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="New Bot"]')).toHaveLength(1);
+    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="Add"]')).toBeNull();
+    expect(browser.document.querySelectorAll('[data-sidebar="footer"] button[aria-label="Add"]')).toHaveLength(1);
     expect(browser.document.querySelector('[data-sidebar="footer"] button[aria-label="Toggle Sidebar"]')).toBeNull();
     await act(async () => {
       divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(avatarColors(selected, 52)).toEqual(colors);
-    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="New Bot"]')).not.toBeNull();
+    expect(browser.document.querySelector('[data-sidebar="header"] button[aria-label="Add"]')).not.toBeNull();
     const expectRestored = () => {
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
       const restored = browser.document.querySelector<BrowserButton>(trigger)!;
@@ -1107,7 +1124,7 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     await start(["en"]);
     const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
     expect(avatarColors(restored, 52)).toEqual(colors);
-    expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="New Bot"]')).toHaveLength(1);
+    expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="Add"]')).toHaveLength(1);
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });
 

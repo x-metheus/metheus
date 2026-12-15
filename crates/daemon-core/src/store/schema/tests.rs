@@ -133,19 +133,80 @@ async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::
     drop(store);
 
     let mut db = Connection::open(&path)?;
-    assert_eq!(pragma::<i32>(&db, "user_version"), 18);
+    assert_eq!(pragma::<i32>(&db, "user_version"), 20);
     let fresh = super::open_in_memory()?;
     assert_eq!(schema(&db), schema(&fresh));
     let before = fs::read(&path)?;
     assert!(matches!(
         initialize(&mut db, Some(&path), &MIGRATIONS[..13]),
         Err(OpenError::SchemaTooNew {
-            found_version: 18,
+            found_version: 20,
             supported_version: 13
         })
     ));
     drop(db);
     assert_eq!(fs::read(&path)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrading_v18_preserves_name_order_and_appends_new_bots() -> anyhow::Result<()> {
+    use crate::store::Store;
+    use uuid::Uuid;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.db");
+    let mut db = Connection::open(&path)?;
+    initialize(&mut db, None, &MIGRATIONS[..18])?;
+    for (id, name) in [(3, "ALPHA"), (1, "Beta"), (2, "alpha")] {
+        db.execute(
+            "INSERT INTO bots (id, name) VALUES (?1, ?2)",
+            rusqlite::params![Uuid::from_u128(id).as_bytes(), name],
+        )?;
+    }
+    drop(db);
+
+    let store = Store::open(&path)?;
+    store.create_bot("Aardvark".into()).await?;
+    let bots = store.list_bots().await?;
+    assert_eq!(
+        bots.iter().map(|bot| bot.name.as_str()).collect::<Vec<_>>(),
+        ["alpha", "ALPHA", "Beta", "Aardvark"]
+    );
+    for bot in bots {
+        let profile = serde_json::to_value(bot)?;
+        assert!(profile.get("pinned").is_none());
+        assert!(profile.get("space").is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrading_v19_keeps_pins_and_order_in_home() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.db");
+    let mut db = Connection::open(&path)?;
+    initialize(&mut db, None, &MIGRATIONS[..19])?;
+    db.execute_batch(
+        "INSERT INTO bots (id, name, position, pin_position) VALUES
+         (randomblob(16), 'A', 4, NULL), (randomblob(16), 'B', 1, 2),
+         (randomblob(16), 'C', 3, NULL), (randomblob(16), 'D', 2, 1);",
+    )?;
+    drop(db);
+
+    let store = crate::store::Store::open(&path)?;
+    let bots = store.list_bots().await?;
+    assert_eq!(
+        bots.iter()
+            .map(|b| (b.name.as_str(), b.pinned, b.space))
+            .collect::<Vec<_>>(),
+        [
+            ("D", true, None),
+            ("B", true, None),
+            ("C", false, None),
+            ("A", false, None)
+        ]
+    );
     Ok(())
 }
 

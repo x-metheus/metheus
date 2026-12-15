@@ -30,7 +30,7 @@ use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router};
 use metheus_daemon_core::stream_event::StreamEvent;
 use metheus_protocol::{Problem as DaemonProblem, ProblemBody};
@@ -51,7 +51,7 @@ use crate::store::work::Retry;
 use crate::store::work::UserMessageSource;
 use crate::store::{
     Bot, BotAvatar, BotUpdate, CardRejection, CardSubmission, ConversationSnapshot,
-    ConversationTimelinePage, MessageInput, Receipt, Store,
+    ConversationTimelinePage, MessageInput, Receipt, Space, Store,
 };
 use crate::updates::Updates;
 use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
@@ -66,6 +66,7 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
         .register::<BotCapabilities>()
+        .register::<Space>()
         .register::<computer::BotScreenPreview>()
         .register::<metheus_daemon_core::bot_computer::ScreenControl>()
         .register::<metheus_daemon_core::bot_computer::Action>()
@@ -134,6 +135,12 @@ impl Api {
     pub(crate) fn router(&self, audience: Audience, managed: Option<shutdown::Managed>) -> Router {
         use Shared::{Conversation, Settings};
         let mut routes = Routes::new(audience, &self.daemon);
+        routes.both(Conversation, "/spaces", get(list_spaces).post(create_space));
+        routes.both(
+            Conversation,
+            "/spaces/{space}",
+            patch(rename_space).delete(delete_space),
+        );
         routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
         routes.both(
             Conversation,
@@ -239,6 +246,7 @@ async fn write_settings(
 #[derive(Deserialize)]
 struct CreateBot {
     name: String,
+    space: Option<Uuid>,
     avatar: Option<BotAvatar>,
 }
 
@@ -259,6 +267,66 @@ fn bot_name(input: String) -> Result<String, ApiError> {
     }
 }
 
+async fn list_spaces(State(daemon): State<Daemon>) -> Result<Json<Vec<Space>>, ApiError> {
+    Ok(Json(daemon.store.list_spaces().await.map_err(store_error)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpaceName {
+    name: String,
+}
+
+fn space_name(input: SpaceName) -> Result<String, ApiError> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::RequestInvalid,
+            "Space name must be nonempty",
+            "name",
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+async fn create_space(
+    State(daemon): State<Daemon>,
+    RequestJson(input): RequestJson<SpaceName>,
+) -> Result<(StatusCode, Json<Space>), ApiError> {
+    let space = daemon
+        .store
+        .create_space(space_name(input)?)
+        .await
+        .map_err(store_error)?;
+    Ok((StatusCode::CREATED, Json(space)))
+}
+
+async fn rename_space(
+    State(daemon): State<Daemon>,
+    RequestPath(space): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<SpaceName>,
+) -> Result<Json<Space>, ApiError> {
+    daemon
+        .store
+        .rename_space(space, space_name(input)?)
+        .await
+        .map(Json)
+        .map_err(store_error)
+}
+
+async fn delete_space(
+    State(daemon): State<Daemon>,
+    RequestPath(space): RequestPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .store
+        .delete_space(space)
+        .await
+        .map_err(store_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn list_bots(State(daemon): State<Daemon>) -> Result<Json<Vec<Bot>>, ApiError> {
     Ok(Json(daemon.store.list_bots().await.map_err(store_error)?))
 }
@@ -269,7 +337,7 @@ async fn create_bot(
 ) -> Result<(StatusCode, Json<Bot>), ApiError> {
     let bot = daemon
         .store
-        .create_bot_with_avatar(bot_name(input.name)?, input.avatar)
+        .create_bot_with_avatar(bot_name(input.name)?, input.avatar, input.space)
         .await
         .map_err(store_error)?;
     Ok((StatusCode::CREATED, Json(bot)))
@@ -278,6 +346,8 @@ async fn create_bot(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EditBot {
+    pin: Option<crate::store::PinPlacement>,
+    space: Option<crate::store::SpacePlacement>,
     name: Option<String>,
     avatar: Option<BotAvatar>,
     allow_autonomous_task_creation: Option<bool>,
@@ -294,6 +364,8 @@ async fn update_bot(
         .update_bot(
             bot,
             BotUpdate {
+                pin: input.pin,
+                space: input.space,
                 name,
                 avatar: input.avatar,
                 allow_autonomous_task_creation: input.allow_autonomous_task_creation,
@@ -694,6 +766,14 @@ const STORAGE_FAILED: ApiError = ApiError::coded(
 );
 
 fn store_error(error: anyhow::Error) -> ApiError {
+    if error.is::<crate::store::UnknownSpace>() {
+        return ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::RequestInvalid,
+            "Unknown Space",
+            "space",
+        );
+    }
     crate::logging::failure("storage_failed", "Storage operation failed", &error);
     STORAGE_FAILED
 }

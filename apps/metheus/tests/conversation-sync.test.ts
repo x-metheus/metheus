@@ -3602,7 +3602,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   });
   applyConversationFrame(conversationFeed(feeds, replayed.bot), credentialFrame("14", replayed));
   const notifications: DeviceNotification[] = [];
-  const profileRefreshes: number[] = [];
+  const botRefreshes: number[] = [];
   const snapshotStarted = Promise.withResolvers<void>();
   const terminalsReceived = Promise.withResolvers<void>();
   let attention: ReadonlyMap<string, CredentialRequest> = new Map();
@@ -3642,7 +3642,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
       AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
       {
         notify: notification => notifications.push(notification), reconnectDelayMs: 0,
-        refreshBots: () => profileRefreshes.push(connections),
+        refreshBots: () => botRefreshes.push(connections),
         credentials: {
           loadPending: signal => agentDaemon.pendingCredentialRequests(signal, { expectedOrigin: baseUrl, connectionGeneration: "0" }),
           receive: update => {
@@ -3658,14 +3658,16 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
       },
     );
     await snapshotStarted.promise;
-    // Profile edits and terminal requests can arrive while reconnect catch-up is still in flight.
-    expect(profileRefreshes).toEqual([1, 2]);
+    // List changes, profile edits and terminal requests can arrive during reconnect catch-up.
+    expect(botRefreshes).toEqual([1, 2]);
+    live.enqueue(encoder.encode(encode("unknown_workspace_event", null)));
+    live.enqueue(encoder.encode(encode("bot_list_changed", null)));
     live.enqueue(encoder.encode(encode("bot_profile_changed", pending.bot)));
     live.enqueue(encoder.encode(terminals.map(update => encode("credential_request", update)).join("")));
     await terminalsReceived.promise;
     snapshot.resolve();
     await reconnected.promise;
-    expect(profileRefreshes).toEqual([1, 2, 2]);
+    expect(botRefreshes).toEqual([1, 2, 2, 2]);
     expect(notifications).toEqual([address]);
     expect([...attention.values()]).toEqual([pending]);
     const feed = conversationFeed(feeds, pending.bot);

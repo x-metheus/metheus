@@ -1,10 +1,8 @@
 import type { AvatarFrame, AvatarIdentity } from "@metheus/avatar";
-import { useMutation } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { PencilIcon, Trash2Icon, XIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,15 +11,14 @@ import { setBotAction, setBotDrawerTab, useAppUi } from "../lib/appUiStore.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { problemField, problemFromError, ProblemError } from "../lib/problems.ts";
-import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
+import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
 import { BotScreen } from "./BotScreen.tsx";
-import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
 
-type Draft = { name: string; originalName: string } | { avatar: AvatarIdentity };
+type Draft = { name: string; original: string } | { avatar: AvatarIdentity };
 
 function useDrawerDismiss(onDismiss: () => void) {
   const drawer = useRef<HTMLElement>(null);
@@ -55,60 +52,26 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
 }) {
   const { locale } = useDisplayLanguage();
   const tab = useAppUi(state => state.botDrawerTab ?? "overview");
-  const dismissAfterSave = useRef(false);
   const drawer = useDrawerDismiss(dismiss);
   const avatarButton = useRef<HTMLButtonElement>(null);
   const avatarSupported = useBotAvatarSupport(scope);
   const [draft, setDraft] = useState<Draft>();
   const avatar = draft && "avatar" in draft ? draft.avatar : undefined;
   const renameDraft = draft && "name" in draft ? draft : undefined;
-  const write = useMutationGuard();
-  const update = useMutation({
-    networkMode: "always",
-    mutationFn: (patch: BotUpdate) => {
-      if (patch.name === "") throw new ProblemError({ code: "bot_name_required", field: "name" });
-      return save(patch);
-    },
-  });
-  const busy = update.isPending;
-  const error = update.isError ? problemFromError(update.error) : undefined;
-  const nameProblem = problemField(error, "name", "drawer-bot-name");
-
-  function dismiss() {
-    // An outside click blurs the name input before the click reaches the document.
-    // Keep the editor available for a retry if that write fails.
-    if (write.isRunning()) dismissAfterSave.current = true;
-    else setBotDrawerTab(undefined);
-  }
-
-  function closeEditor() {
-    update.reset();
+  const editor = useBotUpdate(save, reload, () => {
     setDraft(undefined);
     if (avatar) avatarButton.current?.focus();
-  }
+  });
+  const { busy, notice, commit, closeEditor, reset } = editor;
 
-  function commit(patch: BotUpdate) {
-    if (busy || write.isRunning()) return;
-    // Blurring an untouched input must not undo a rename received while it was open.
-    if (patch.name !== undefined && (patch.name === renameDraft?.originalName || patch.name === bot.name)) return closeEditor();
-    void write.run(() => update.mutateAsync(patch, {
-      onSuccess: () => {
-        if (dismissAfterSave.current) setBotDrawerTab(undefined);
-        else closeEditor();
-      },
-      onError: () => { dismissAfterSave.current = false; },
-    }));
+  function dismiss() {
+    editor.dismiss(() => setBotDrawerTab(undefined));
   }
 
   function rename() {
-    update.reset();
-    setDraft({ name: bot.name, originalName: bot.name });
+    reset();
+    setDraft({ name: bot.name, original: bot.name });
   }
-
-  const notice = error && !nameProblem.error && <ProblemDisplay problem={error} actions={{
-    retry: () => { if (update.variables) commit(update.variables); },
-    reload: () => { closeEditor(); reload(); },
-  }} />;
 
   return <aside ref={drawer} tabIndex={-1} id="scheduled-tasks" aria-label={translate(locale, "botScreen.drawer")}
     className="relative flex h-full w-[clamp(23rem,30vw,32rem)] max-w-[calc(100%-3.5rem)] shrink-0 flex-col border-l border-sidebar-border bg-background outline-none max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-lg">
@@ -120,7 +83,7 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
           aria-label={translate(locale, "avatar.edit")} aria-expanded={!!avatar} aria-controls={avatar ? "avatar-editor" : undefined}
           onClick={() => {
             if (avatar) return closeEditor();
-            update.reset();
+            reset();
             setDraft({ avatar: botAppearance(bot.id, bot.avatar).identity });
           }}>
           <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} frame={avatarFrame} interactive />
@@ -137,29 +100,13 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
               <PencilIcon />
             </span>
           </Button>
-        </h1> : <Field className="items-center *:w-auto" data-invalid={nameProblem.control["aria-invalid"]}>
-          <Input id="drawer-bot-name" aria-label={translate(locale, "conversation.nav.botName")} autoFocus required
-            className="h-9 min-w-24 max-w-full field-sizing-content text-center text-lg font-semibold md:text-lg"
-            value={renameDraft.name} readOnly={busy} {...nameProblem.control} onFocus={event => event.currentTarget.select()}
-            onChange={event => { update.reset(); setDraft({ ...renameDraft, name: event.target.value }); }}
-            onBlur={() => { if (!error) commit({ name: renameDraft.name.trim() }); }}
-            onKeyDown={event => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === "Escape") {
-                event.preventDefault();
-                if (!busy) closeEditor();
-              } else if (event.key === "Enter") {
-                event.preventDefault();
-                commit({ name: renameDraft.name.trim() });
-              }
-            }} />
-          {nameProblem.error && <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} />}
-        </Field>}
-        {renameDraft && notice}
+        </h1> : <BotNameField editor={editor} id="drawer-bot-name" blur="save"
+          draft={nameDraft({ ...renameDraft, latest: bot.name, change: name => { reset(); setDraft({ ...renameDraft, name }); } })}
+          className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center text-lg font-semibold md:text-lg" />}
       </header>
       {avatar && <div id="avatar-editor" className="@container/field-group flex shrink-0 flex-col gap-3 border-b border-sidebar-border pb-5">
         {avatarSupported ? <BotAvatarPicker idPrefix="drawer-avatar" draft={avatar} disabled={busy}
-          onChange={avatar => { update.reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
+          onChange={avatar => { reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
         {notice}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" size="sm" disabled={busy} onClick={closeEditor}>{translate(locale, "conversation.cancel")}</Button>

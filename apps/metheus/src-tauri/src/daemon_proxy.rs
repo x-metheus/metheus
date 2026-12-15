@@ -441,7 +441,8 @@ fn valid_segment(segment: &str) -> bool {
 
 fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
     match (method.as_str(), path, query) {
-        ("GET" | "POST", ["bots"], None)
+        ("GET" | "POST", ["bots" | "spaces"], None)
+        | ("PATCH" | "DELETE", ["spaces", _], None)
         | ("GET" | "PATCH" | "DELETE", ["bots", _], None)
         | (
             "POST",

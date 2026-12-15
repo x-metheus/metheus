@@ -50,6 +50,140 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("sideways swipes advance one Space per gesture across pins, lists and empty Spaces", async () => {
+  await exerciseOnboarding("bot-sidebar-swipe-navigation");
+});
+
+test.each(["macos", "ctrl"])("delayed Bot hints on %s track both widths, status marks and the visible order", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-hints-navigation`);
+});
+
+test.each(["macos", "ctrl"])("Space arrows on %s leave the composer and open Bot in place and update Bot shortcuts", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-navigation`);
+});
+
+test("Bot shortcuts respect composition, menus, dialogs and controlled Screen focus", async () => {
+  await exerciseOnboarding("bot-sidebar-guards");
+});
+
+test("Bot shortcuts work with the narrow sidebar closed and dismiss the open sheet", async () => {
+  await exerciseOnboarding("bot-sidebar-narrow");
+});
+
+test.each(["macos", "ctrl", "old-peer"])("physical Bot shortcuts from the composer open the pending credential request on %s", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-digits`);
+});
+
+test("without a provider the plus menu creates a Space but both New Bot actions stay disabled", async () => {
+  await exerciseOnboarding("bot-sidebar-no-provider");
+});
+
+test("bot_list_changed refreshes a pending first list even when the stale reads finish last", async () => {
+  await exerciseOnboarding("bot-sidebar-pending");
+});
+
+test("deleting the open Bot falls back to pins, the current Space, the full list, then the first Bot prompt", async () => {
+  await exerciseOnboarding("bot-sidebar-space-delete");
+});
+
+test("notifications reveal an unpinned Bot’s Space once and keep the intended destination", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification");
+});
+
+test("a notification refetches a pending first Bot list that predates the target", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification-pending");
+});
+
+test("a notification follows a replacement list request started by catch-up", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification-replaced");
+});
+
+test("a notification waiting for a Bot expires on browsing or a completed refetch without it", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification-cancel");
+});
+
+test("Space dot menus create and rename without selecting on open and restore focus", async () => {
+  await exerciseOnboarding("bot-sidebar-space-menu");
+});
+
+test("deleting a Space confirms for hidden pins and focuses a neighbor or Settings", async () => {
+  await exerciseOnboarding("bot-sidebar-space-remove");
+});
+
+test("Space dots prioritize attention over unread and ignore pins and work alone", async () => {
+  await exerciseOnboarding("bot-sidebar-space-marks");
+});
+
+test("workspace refreshes reveal Bots when their Spaces arrive last and when Bots arrive last", async () => {
+  await exerciseOnboarding("bot-sidebar-space-sync");
+});
+
+test("the collapsed menu creates in the active Space and restores that Space after restart", async () => {
+  const storage = await exerciseOnboarding("bot-sidebar-spaces");
+  await exerciseOnboarding("bot-sidebar-spaces-restart", storage);
+});
+
+test("Move to creates and checks Spaces without switching the Conversation, current Space or pin", async () => {
+  await exerciseOnboarding("bot-sidebar-move");
+});
+
+test("a dot names its Space and accepts a pin without switching Spaces or opening a Bot", async () => {
+  await exerciseOnboarding("bot-sidebar-dot");
+});
+
+test("only a primary drag starts, survives a rename and ends when its Bot is deleted", async () => {
+  await exerciseOnboarding("bot-sidebar-cancel");
+});
+
+test("a failed Bot drop discards only the pending placement and refetches the latest list", async () => {
+  await exerciseOnboarding("bot-sidebar-drop");
+});
+
+test("pin and unpin keep the open Conversation and show one avatar with status in both sidebar widths", async () => {
+  await exerciseOnboarding("bot-sidebar-pins");
+});
+
+test("right-click and keyboard menus preserve the open Conversation and drawer and return focus", async () => {
+  await exerciseOnboarding("bot-sidebar-menu");
+});
+
+test("the sidebar confirms deletion, returns focus to a neighbor and keeps the current Bot open", async () => {
+  await exerciseOnboarding("bot-sidebar-delete");
+});
+
+test("inline sidebar rename cancels on blur, validates and retries with Enter on protocol 16", async () => {
+  await exerciseOnboarding("bot-sidebar-old-peer");
+});
+
+test("a remote move or deletion cancels inline editing without opening a dialog", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-remote");
+});
+
+test("the workspace finishes a pending rename while the mobile sidebar is closed", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-resize");
+});
+
+test("a submitted rename that fails while collapsed can be retried inline after expanding", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-collapse");
+});
+
+test("the collapsed Bot menu omits Rename for mouse and keyboard and restores it on expansion", async () => {
+  await exerciseOnboarding("bot-sidebar-collapsed-menu");
+});
+
+test("only Bot replies can be marked unread, and a closed Bot keeps the mark across restart", async () => {
+  const storage = await exerciseOnboarding("bot-sidebar-unread");
+  await exerciseOnboarding("bot-sidebar-restart", storage);
+});
+
+test("the open Bot keeps a manual unread mark until read, reopened or a newer message is visible", async () => {
+  await exerciseOnboarding("bot-sidebar-open");
+});
+
+test("marking read preserves credential, approval, answer and failure marks", async () => {
+  await exerciseOnboarding("bot-sidebar-attention");
+});
+
 test("Bot previews track unread replies, pending actions and collapsed indicators without opening background streams", async () => {
   await exerciseOnboarding("bot-previews");
 });

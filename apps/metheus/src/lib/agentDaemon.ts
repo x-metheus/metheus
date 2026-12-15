@@ -14,7 +14,7 @@ import type {
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
+  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
@@ -25,7 +25,7 @@ export type {
   CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
-  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
+  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, Space, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // Future items still have positions and settlement state for paging and caching.
@@ -35,7 +35,10 @@ export type WireConversationSnapshot = Omit<ConversationSnapshot, "items" | "uns
   unsettled: WireTimelineItem[];
 };
 
-export type BotUpdate = Partial<Pick<AgentBot, "name" | "avatar" | "allowAutonomousTaskCreation">>;
+export type BotUpdate = Partial<Pick<AgentBot, "name" | "avatar" | "allowAutonomousTaskCreation">> & {
+  pin?: { kind: "pin"; before?: string } | { kind: "unpin" };
+  space?: { kind: "home"; before?: string } | { kind: "space"; id: string; before?: string };
+};
 export type BotQuestion = Extract<ReplyCard, { kind: "question" }>;
 export type BotCardPart = Extract<ReplyCard, { kind: "bot_card" }>;
 export type BotCardValue = string | boolean | number | string[];
@@ -204,6 +207,7 @@ async function requestAttachment<T>(
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
+const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
@@ -223,6 +227,14 @@ export function supportsBotAvatars(scope: ConnectionScope) {
 
 function requireAvatarSupport(scope: ConnectionScope, avatar: AgentBot["avatar"]) {
   if (avatar && !supportsBotAvatars(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+}
+
+export function supportsBotPlacement(scope: ConnectionScope) {
+  return daemonSupportsProtocol(scope, 17);
+}
+
+function requireBotPlacement(scope: ConnectionScope) {
+  if (!supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
 }
 
 export function supportsBotCapabilities(scope: ConnectionScope) {
@@ -317,9 +329,25 @@ export const agentDaemon = {
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
-  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"]) {
+  async spaces(signal: AbortSignal, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    return json<Space[]>("/spaces", { signal }, scope);
+  },
+  async createSpace(name: string, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    return json<Space>("/spaces", { method: "POST", body: JSON.stringify({ name }) }, scope);
+  },
+  async renameSpace(id: string, name: string, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    return json<Space>(spacePath(id), { method: "PATCH", body: JSON.stringify({ name }) }, scope);
+  },
+  async deleteSpace(id: string, scope: ConnectionScope) {
+    requireBotPlacement(scope);
+    await request(spacePath(id), { method: "DELETE" }, scope);
+  },
+  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) {
     requireAvatarSupport(scope, avatar);
-    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar }) }, scope);
+    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space }) }, scope);
   },
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
     const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
@@ -330,6 +358,7 @@ export const agentDaemon = {
     json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
   async updateBot(id: string, update: BotUpdate, scope: ConnectionScope) {
     requireAvatarSupport(scope, update.avatar);
+    if (update.pin || update.space) requireBotPlacement(scope);
     return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
   },
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
@@ -474,6 +503,7 @@ export type ConversationSyncFrame =
   | { event: "device_notification"; data: DeviceNotification }
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" }
+  | { event: "bot_list_changed" }
   | { event: "bot_profile_changed"; data: string };
 
 export async function followConversation(
@@ -526,7 +556,7 @@ export async function followConversationSync(
   await followDaemonEvents(scope, { path: "/conversations/events", lastEventId: null }, signal, payload => {
     if (payload.kind !== "event" || payload.id) return;
     const { event, data } = payload;
-    if (event === "caught_up") received({ event });
+    if (event === "caught_up" || event === "bot_list_changed") received({ event });
     else if (event === "conversation_previews") received({ event, data: readEventData<ConversationPreview[]>(data) });
     else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });

@@ -31,6 +31,8 @@ mod bot_card_repair;
 mod bot_cards;
 #[path = "conversation/bot_computer.rs"]
 mod bot_computer;
+#[path = "conversation/bot_placement.rs"]
+mod bot_placement;
 #[path = "conversation/bot_questions.rs"]
 mod bot_questions;
 #[path = "conversation/card_functions.rs"]
