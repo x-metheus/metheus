@@ -71,8 +71,17 @@ def guard_daemon(binary):
     # Standalone evaluation may select another worktree's executable, even with a
     # CARGO_TARGET_DIR override. Cargo places the binary in a profile subdirectory.
     profile = binary.resolve().parent
-    target = profile.parent if profile.name in ('debug', 'release') else cargo_target()
-    return hold('eval-offline', target)
+    configured = cargo_target()
+    # Cargo inserts a target triple between the target root and profile for --target.
+    # Its cache marker also identifies a build from a different checkout or lane.
+    roots = (profile.parent, profile.parent.parent)
+    if configured in roots:
+        return hold('eval-offline', configured)
+    for root in roots:
+        if (root / 'CACHEDIR.TAG').is_file() or (root / '.metheus-verification.lock').is_file():
+            return hold('eval-offline', root)
+    cargo_profile = profile.name in ('debug', 'release', 'dev-debug')
+    return hold('eval-offline', profile.parent if cargo_profile else configured)
 
 
 if __name__ == '__main__':

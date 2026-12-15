@@ -44,6 +44,18 @@ class TargetLockTest(unittest.TestCase):
                                             capture_output=True, text=True)
                     self.assertIn('busy: building', result.stderr)
 
+    def test_target_triple_is_inside_the_build_lock(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / 'custom'
+            binary = target / 'x86_64-unknown-linux-gnu/debug/metheus-agent-daemon'
+            env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_TARGET='x86_64-unknown-linux-gnu')
+            env.pop(target_lock.TOKEN, None)
+            with target_lock.hold('building', target):
+                result = subprocess.run([sys.executable, '-B', str(Path(target_lock.__file__)), 'eval-offline',
+                                         '--daemon', str(binary), '--case', 'unknown'], cwd=target_lock.ROOT,
+                                        env=env, capture_output=True, text=True)
+                self.assertIn('busy: building', result.stderr)
+
     def test_exception_releases_lock_and_restores_outer_environment(self):
         with tempfile.TemporaryDirectory() as root:
             before = os.environ.get(target_lock.TOKEN)

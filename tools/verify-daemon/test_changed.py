@@ -73,6 +73,20 @@ class QuickChecksTest(unittest.TestCase):
         self.assertIn(['bun', 'test', '--cwd=packages/avatar', './test/appearance.test.ts', '--timeout', '30000'], selected)
         self.assertIn(['bun', '--cwd=apps/avatar-playground', 'run', 'build'], selected)
 
+    def test_extensionless_and_directory_imports_select_the_related_tests(self):
+        self.write('packages/avatar/test/voxel.test.ts', 'import { catalog } from "../src/catalog";')
+        self.write('packages/avatar/test/state.test.ts', 'import { state } from "../src";')
+        self.write('tools/release/tests/notices.test.ts', 'import { desktopNotices } from "../notices";')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'tests')
+        self.write('packages/avatar/src/catalog.ts')
+        self.write('packages/avatar/src/index.tsx')
+        self.write('tools/release/notices.ts')
+        selected = self.dry_run()
+        self.assertIn(['bun', 'test', '--cwd=packages/avatar', './test/state.test.ts', './test/voxel.test.ts',
+                       '--timeout', '30000'], selected)
+        self.assertIn(['bun', 'test', '--cwd=tools/release', './tests/notices.test.ts'], selected)
+
     def test_tooling_and_ci_use_existing_offline_checks_once(self):
         self.write("tools/product-eval/cases.py")
         self.write("tools/product-eval/test_cases.py")

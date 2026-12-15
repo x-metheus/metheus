@@ -29,13 +29,21 @@ def changes(base):
 
 
 def related_tests(package, paths, folder="tests"):
+    # Match direct module specifiers, including deleted files no longer on disk.
+    modules = set(paths)
+    for path in paths:
+        stem, extension = posixpath.splitext(path)
+        if extension in ('.ts', '.tsx'):
+            modules.update((stem, stem + '.js'))
+            if posixpath.basename(stem) == 'index':
+                modules.add(posixpath.dirname(stem))
     for test in sorted(Path(package, folder).rglob("*.test.ts*")):
         if test.suffix not in (".ts", ".tsx") or not test.is_file():
             continue
         imports = IMPORT.findall(test.read_text(encoding="utf-8"))
         sources = {posixpath.normpath(f"{test.parent.as_posix()}/{name}") if name.startswith(".")
                    else f"{package}/src/{name[2:]}" for name in imports}
-        if test.as_posix() in paths or sources & paths:
+        if test.as_posix() in paths or sources & modules:
             yield "./" + test.relative_to(package).as_posix()
 
 
