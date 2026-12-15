@@ -39,6 +39,7 @@
     "react-markdown": "^10.1.0",
     "react-resizable-panels": "^4.27.3",
     "remark-gfm": "^4.0.1",
+    "remend": "^1.5.2",
     "shadcn": "^4.23.1",
     "shiki": "^4.6.0",
     "svg-pathdata": "9.0.0",

@@ -15,6 +15,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
+import { ConversationPreviewMarkdown } from "./ConversationPreviewMarkdown.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { BotLists } from "./useBotLists.ts";
@@ -133,8 +134,9 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
   const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: { space: id ? { kind: "space", id } : { kind: "home" } } });
   const tile = pinned && !collapsed;
   const fallback = useLastMessage(preview || pinned ? undefined : feed);
-  const text = (preview?.text ?? fallback)?.replace(/\s+/gu, " ").trim();
-  const summary = text || (preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment"));
+  const text = preview?.text ?? fallback;
+  const summary = text?.trim() ? <ConversationPreviewMarkdown text={text} />
+    : preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment");
   const status = botStatus(preview, credentialRequested);
   const label = credentialRequested ? translate(locale, "conversation.nav.credentialRequested", { bot: bot.name }) : bot.name;
   const description = status === "working" ? translate(locale, "conversation.activityStatus.working")
