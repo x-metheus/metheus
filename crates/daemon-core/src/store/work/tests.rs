@@ -58,7 +58,7 @@ async fn conversation_preview_follows_work_without_changing_the_message_position
         .unwrap();
     let preview = store.conversation_previews().await.unwrap().pop().unwrap();
     assert_eq!(preview.text, "Review this");
-    assert!(!preview.incoming);
+    assert_eq!(preview.role, Some(Role::User));
     assert_eq!(preview.status, Some(PreviewStatus::Working));
     let consent = store.begin_desktop_consent(bot).unwrap();
     assert_eq!(
@@ -73,6 +73,70 @@ async fn conversation_preview_follows_work_without_changing_the_message_position
     let failed = store.conversation_previews().await.unwrap().pop().unwrap();
     assert_eq!(failed.position, preview.position);
     assert_eq!(failed.status, Some(PreviewStatus::Failed));
+}
+
+#[tokio::test]
+async fn conversation_preview_keeps_failed_answer_work_on_the_question() -> anyhow::Result<()> {
+    use crate::store::{Admission, History, MessageInput, PreviewStatus, Reply};
+
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    let settings = serde_json::from_value(json!({
+        "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
+    }))?;
+    store.update_settings(settings, Default::default()).await?;
+    let card = Uuid::new_v4();
+    let mut reply = Reply::from("");
+    reply.parts.cards.push(serde_json::from_value(json!({
+        "kind": "question", "id": card, "blocking": true, "question": {
+            "id": "draft", "prompt": "Which draft?", "kind": "single",
+            "options": [{"id": "first", "label": "First draft"}]
+        }
+    }))?);
+    let (_, question) = store
+        .commit_reply(bot, Uuid::new_v4(), reply, None, Settlement::default())
+        .await?;
+    let answer = MessageInput::Card(serde_json::from_value(json!({
+        "requestId": Uuid::new_v4(), "card": {"messageId": question, "cardId": card},
+        "selection": {"questionId": "draft", "optionId": "first"}
+    }))?);
+    let Admission::Accepted { message_id, .. } = store
+        .accept_message(bot, answer, None, History::Live)
+        .await?
+    else {
+        anyhow::bail!("expected an accepted answer");
+    };
+    let turn = Uuid::new_v4();
+    store
+        .start_work(
+            bot,
+            turn,
+            vec![UserMessageSource { bot, message_id }],
+            vec![],
+        )
+        .await?;
+    assert_eq!(
+        store.conversation_previews().await?[0].status,
+        Some(PreviewStatus::Working)
+    );
+    store
+        .fail_work(bot, turn, Settlement::default(), TurnFailure::BotFailed)
+        .await?;
+    let failed = store.conversation_previews().await?.pop().unwrap();
+    assert_eq!(failed.text, "Which draft?");
+    assert_eq!(failed.status, Some(PreviewStatus::Failed));
+    store
+        .commit_reply(
+            bot,
+            Uuid::new_v4(),
+            "New reply".into(),
+            None,
+            Settlement::default(),
+        )
+        .await?;
+    assert_eq!(store.conversation_previews().await?[0].status, None);
+    Ok(())
 }
 
 fn delegation() -> Report {

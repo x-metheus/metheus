@@ -25,7 +25,7 @@ function readPositions(origin: string, persist: boolean) {
       } catch { /* Session only. */ }
     }
     const last = seen.get(row.bot);
-    const unread = row.incoming && last !== undefined && BigInt(row.position) > BigInt(last);
+    const unread = row.role === "assistant" && last !== undefined && BigInt(row.position) > BigInt(last);
     if (!unread) mark(row);
     return { ...row, unread };
   }

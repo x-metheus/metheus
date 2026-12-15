@@ -197,7 +197,7 @@ export type Content = { kind: "message"; message: Message; work?: Work; cardStat
 export type ConversationPreview = {
 	bot: string,
 	position: string,
-	incoming: boolean,
+	role: Role | null,
 	text: string,
 	status: PreviewStatus | null,
 };

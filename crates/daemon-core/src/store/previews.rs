@@ -15,7 +15,7 @@ pub struct ConversationPreview {
     #[serde(serialize_with = "super::timeline::serialize_position")]
     #[cfg_attr(feature = "specta", specta(type = String))]
     pub position: i64,
-    pub incoming: bool,
+    pub role: Option<super::Role>,
     pub text: String,
     pub status: Option<PreviewStatus>,
 }
@@ -42,13 +42,16 @@ fn read(db: &Connection, live: &LiveReplies, configured: bool) -> Result<Vec<Con
     // Use the timeline index for the last visible message. Raw history can contain private
     // reports and card responses. Only inspect cards when they supply the visible text.
     let mut latest = db.prepare_cached(
-        "SELECT b.id, coalesce(t.position, 0), coalesce(m.role, 0),
+        "SELECT b.id, coalesce(t.position, 0), m.role,
                 substr(coalesce(nullif(ltrim(m.text, char(9,10,13,32)), ''),
                     CASE WHEN json_valid(c.cards) THEN coalesce(
                         json_extract(c.cards, '$[0].summary'), json_extract(c.cards, '$[0].question.prompt'),
                         json_extract(c.cards, '$[0].questions[0].prompt'), json_extract(c.cards, '$[0].reason')) END,
                     CASE WHEN json_valid(r.response) THEN json_extract(r.response, '$.botAuthored.label') END,
-                    ''), 1, 48), w.status
+                    ''), 1, 48),
+                coalesce(w.status = 'failed', 0) OR EXISTS (
+                    SELECT 1 FROM card_requests q JOIN conversation_work answer ON answer.message_id = q.response_id
+                    WHERE q.message_id = t.message_id AND q.group_id = '' AND answer.status = 'failed')
          FROM bots b LEFT JOIN conversation_timeline t ON t.position = (
             SELECT position FROM conversation_timeline WHERE bot_id = b.id AND kind = 'message'
             ORDER BY position DESC LIMIT 1)
@@ -71,7 +74,8 @@ fn read(db: &Connection, live: &LiveReplies, configured: bool) -> Result<Vec<Con
         let bot = Uuid::from_bytes(row.get(0)?);
         let mut approval = live.snapshot(bot).native_desktop_consent_pending;
         let mut input = false;
-        let mut failed = row.get::<_, Option<String>>(4)?.as_deref() == Some("failed");
+        // Terminal failures settle the latest message, including work owned by its questions.
+        let mut failed: bool = row.get(4)?;
         let mut working = false;
         let mut requests = pending.query([bot.as_bytes()])?;
         while let Some(request) = requests.next()? {
@@ -103,7 +107,7 @@ fn read(db: &Connection, live: &LiveReplies, configured: bool) -> Result<Vec<Con
         previews.push(ConversationPreview {
             bot,
             position: row.get(1)?,
-            incoming: matches!(row.get(2)?, super::Role::Assistant),
+            role: row.get(2)?,
             text: row.get(3)?,
             status,
         });

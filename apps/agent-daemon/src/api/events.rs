@@ -126,10 +126,7 @@ pub(super) async fn sync(
     device: Option<Extension<PairedDevice>>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    let previews = headers
-        .get(metheus_protocol::conversation::PREVIEWS_HEADER)
-        .is_some_and(|value| value == "1");
-    conversation_sync(daemon.store, device.is_some(), previews)
+    conversation_sync(daemon.store, device.is_some(), headers)
         .await
         .map_err(store_error)
 }
@@ -137,8 +134,11 @@ pub(super) async fn sync(
 async fn conversation_sync(
     store: Store,
     paired: bool,
-    previews: bool,
+    headers: HeaderMap,
 ) -> anyhow::Result<impl IntoResponse> {
+    let previews = headers
+        .get(metheus_protocol::conversation::PREVIEWS_HEADER)
+        .is_some_and(|value| value == "1");
     let changes = store.watch_events();
     let deletions = *changes.borrow();
     // Subscribe before capturing the boundary so commits after it wake the stream.
@@ -397,13 +397,22 @@ mod tests {
         );
     }
 
+    fn preview_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            metheus_protocol::conversation::PREVIEWS_HEADER,
+            "1".parse().unwrap(),
+        );
+        headers
+    }
+
     #[tokio::test]
     async fn paired_previews_send_initial_rows_then_only_changed_conversations() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let first = store.create_bot("First".into()).await.unwrap().id;
         store.create_bot("Second".into()).await.unwrap();
-        let mut stream = conversation_sync(store.clone(), true, true)
+        let mut stream = conversation_sync(store.clone(), true, preview_headers())
             .await
             .unwrap()
             .into_response()
@@ -447,7 +456,7 @@ mod tests {
         let changed = previews(next_frame(&mut stream).await);
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0]["bot"], json!(first));
-        assert_eq!(changed[0]["incoming"], true);
+        assert_eq!(changed[0]["role"], "assistant");
         assert_eq!(changed[0]["text"], "一".repeat(48));
         assert_ne!(changed[0]["position"], "0");
     }
@@ -467,11 +476,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let stream = |paired| {
+        let stream = |paired, headers| {
             let store = store.clone();
             async move {
-                // Even an explicit preview opt-in must not expose messages to an operator.
-                conversation_sync(store, paired, !paired)
+                conversation_sync(store, paired, headers)
                     .await
                     .unwrap()
                     .into_response()
@@ -479,8 +487,10 @@ mod tests {
                     .into_data_stream()
             }
         };
-        let (mut first, mut second, mut operator) =
-            (stream(true).await, stream(true).await, stream(false).await);
+        let mut first = stream(true, HeaderMap::new()).await;
+        let mut second = stream(true, HeaderMap::new()).await;
+        // Even an explicit preview opt-in must not expose messages to an operator.
+        let mut operator = stream(false, preview_headers()).await;
         let (send, _decision) = oneshot::channel();
         assert!(
             store
@@ -506,7 +516,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let mut returning = stream(true).await;
+        let mut returning = stream(true, HeaderMap::new()).await;
         let preview = store.conversation_previews().await.unwrap().pop().unwrap();
         assert_eq!(preview.text, "History");
         assert_eq!(preview.status, Some(crate::store::PreviewStatus::Approval));

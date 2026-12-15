@@ -26,7 +26,11 @@ function useLastMessage(feed: ConversationFeed | undefined) {
       const placement = feed.placements.get(message.id);
       if (!placement || placement.position <= position) continue;
       position = placement.position;
-      text = message.text || message.attachments?.[0]?.name;
+      const card = message.cards?.[0];
+      const answer = message.cardResponse?.botAuthored;
+      const cardText = card?.kind === "question" ? (card.question ?? card.questions?.[0])?.prompt
+        : card?.kind === "bot_card" ? card.summary : card?.reason;
+      text = message.text.trimStart() || cardText || (answer && "label" in answer ? answer.label : message.attachments?.[0]?.name);
     }
     return text && Array.from(text.trimStart().slice(0, 96)).slice(0, 48).join("");
   }, [feed]);

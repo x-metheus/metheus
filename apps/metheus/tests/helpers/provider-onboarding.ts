@@ -408,9 +408,21 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         connectionGeneration: "0", sequence: ++sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
       }));
       const update = (position: string, status: string | null, incoming = true) => send("conversation_previews", [{
-        bot: notifiedBot.id, text: "Daily report\n  is ready", position, status, incoming,
+        bot: notifiedBot.id, text: "Daily report\n  is ready", position, status, role: incoming ? "assistant" : "user",
       }]);
       const indicator = () => other.querySelector("[data-bot-status]")?.getAttribute("data-bot-status");
+      // A compatible older daemon supplies cards through the active Conversation only.
+      const active = await element('nav [aria-current="page"]');
+      const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
+      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
+        kind: "event", id: "1", event: "item", data: JSON.stringify({
+          kind: "message", position: "1", settled: false, message: { id: 1, role: "assistant", text: "", cards: [{
+            id: "draft-card", kind: "question", blocking: true,
+            question: { id: "draft", prompt: "Which draft is ready?", kind: "text", required: true },
+          }] },
+        }),
+      } }));
+      assert.ok(active.textContent.includes("Which draft is ready?"));
       await send("caught_up", null);
       await update("9007199254740992", null);
       assert.ok(other.textContent.includes("Daily report is ready"));
