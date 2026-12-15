@@ -278,6 +278,7 @@ async fn create_bot(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EditBot {
+    pin: Option<crate::store::PinPlacement>,
     name: Option<String>,
     avatar: Option<BotAvatar>,
     allow_autonomous_task_creation: Option<bool>,
@@ -294,6 +295,7 @@ async fn update_bot(
         .update_bot(
             bot,
             BotUpdate {
+                pin: input.pin,
                 name,
                 avatar: input.avatar,
                 allow_autonomous_task_creation: input.allow_autonomous_task_creation,

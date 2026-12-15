@@ -86,6 +86,7 @@ export type Bot = {
 	duties: string | null,
 	avatar?: BotAvatar,
 	allowAutonomousTaskCreation: boolean,
+	pinned?: true,
 };
 
 export type BotApproval = {

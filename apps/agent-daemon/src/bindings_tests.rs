@@ -117,6 +117,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             duties: None,
             avatar: None,
             allow_autonomous_task_creation: false,
+            pinned: false,
         },
         page: ConversationTimelinePage {
             items: vec![

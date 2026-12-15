@@ -82,6 +82,32 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
         assert_eq!(stream.expect("bot_profile_changed").await, existing["id"]);
     }
 
+    let pinned = writer
+        .patch(format!("{bots}/{}", bot_id(&created)))
+        .bearer_auth(&first)
+        .json(&json!({"pin": {"kind": "pin"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pinned.status(), StatusCode::OK);
+    let mut expected = created.clone();
+    expected["pinned"] = json!(true);
+    assert_eq!(pinned.json::<serde_json::Value>().await.unwrap(), expected);
+    for stream in [&mut plain, &mut previews] {
+        assert_eq!(stream.expect("bot_profile_changed").await, created["id"]);
+    }
+    let list = reader
+        .get(&bots)
+        .bearer_auth(&second)
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(list[0], expected);
+    assert_eq!(list[1]["name"], "Still open");
+
     let deleted = writer
         .delete(format!("{bots}/{}", bot_id(&existing)))
         .bearer_auth(&first)

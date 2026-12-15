@@ -84,6 +84,9 @@ pub struct Bot {
     pub avatar: Option<Box<BotAvatar>>,
     #[serde(rename = "allowAutonomousTaskCreation")]
     pub allow_autonomous_task_creation: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "specta", specta(type = JsonTrue))]
+    pub pinned: bool,
 }
 
 /// Resolved visual choices. Artwork and playback state belong to the client.
@@ -608,6 +611,7 @@ impl Store {
                 duties: None,
                 avatar: avatar.map(Box::new),
                 allow_autonomous_task_creation: true,
+                pinned: false,
             })
         })
         .await
@@ -621,7 +625,7 @@ impl Store {
     pub async fn list_bots(&self) -> Result<Vec<Bot>> {
         self.run(|db| {
             let mut statement = db.connection.prepare_cached(&format!(
-                "SELECT {BOT_COLUMNS} FROM bots ORDER BY position"
+                "SELECT {BOT_COLUMNS} FROM bots ORDER BY pin_position NULLS LAST, position"
             ))?;
             Ok(statement
                 .query_map([], read_bot)?
@@ -672,6 +676,10 @@ impl Store {
                     )?;
                 }
                 bot.allow_autonomous_task_creation = allowed;
+            }
+            if let Some(placement) = update.pin {
+                place_pin(&tx, id, placement)?;
+                bot.pinned = matches!(placement, PinPlacement::Pin { .. });
             }
             events::append(&tx, id, "bot", serde_json::to_string(&bot)?)?;
             tx.commit()?;
@@ -1118,14 +1126,53 @@ fn restore_conversation(
     Ok(bot.map(|bot| RestoredConversation { bot }))
 }
 
+/// A change to the pin order independent of the Bot's list position.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PinPlacement {
+    /// Insert before a current pin or append when the neighbor is absent.
+    Pin { before: Option<Uuid> },
+    /// Reveal the Bot at its stored list position.
+    Unpin {},
+}
+
+fn place_pin(tx: &Transaction<'_>, bot: Uuid, placement: PinPlacement) -> Result<()> {
+    let mut pins = tx
+        .prepare_cached(
+            "SELECT id FROM bots WHERE pin_position IS NOT NULL AND id != ?1 ORDER BY pin_position",
+        )?
+        .query_map([bot.as_bytes()], |row| Ok(Uuid::from_bytes(row.get(0)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match placement {
+        PinPlacement::Pin { before } => {
+            let index = before
+                .and_then(|neighbor| pins.iter().position(|id| *id == neighbor))
+                .unwrap_or(pins.len());
+            pins.insert(index, bot);
+        }
+        PinPlacement::Unpin {} => {
+            tx.execute(
+                "UPDATE bots SET pin_position = NULL WHERE id = ?1",
+                [bot.as_bytes()],
+            )?;
+        }
+    }
+    let mut update = tx.prepare_cached("UPDATE bots SET pin_position = ?2 WHERE id = ?1")?;
+    for (index, id) in pins.iter().enumerate() {
+        update.execute(params![id.as_bytes(), index + 1])?;
+    }
+    Ok(())
+}
+
 pub struct BotUpdate {
+    pub pin: Option<PinPlacement>,
     pub name: Option<String>,
     pub avatar: Option<BotAvatar>,
     pub allow_autonomous_task_creation: Option<bool>,
 }
 
 const BOT_COLUMNS: &str = "id, name, duties, NOT EXISTS (
-    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar";
+    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar, pin_position IS NOT NULL";
 
 fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     Ok(Bot {
@@ -1134,6 +1181,7 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         duties: row.get(2)?,
         allow_autonomous_task_creation: row.get(3)?,
         avatar: card_responses::read_json(row, 4)?,
+        pinned: row.get(5)?,
     })
 }
 
