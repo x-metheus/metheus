@@ -1046,8 +1046,8 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
   }, workspace());
 });
 
-test("the Bot trigger yields to the drawer, restores focus on close and matches the sidebar avatar across themes", async () => {
-  const { setAppearanceMode, setBotDrawerTab } = await import("../src/lib/appUiStore.ts");
+test("Bot details stay open outside, move independently of navigation and restore focus after closing", async () => {
+  const { closeBotDetails, setAppearanceMode } = await import("../src/lib/appUiStore.ts");
   const bot = { id: "planner", name: "Planner", duties: null, avatar: metheusAvatar };
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
@@ -1069,8 +1069,13 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     expect(colors).toContain(metheusAvatar.colors.flame);
     const selected = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
     expect(avatarColors(selected, 52)).toEqual(colors);
+    const details = browser.document.querySelector('[data-slot="sidebar"][data-side="right"]')!;
+    expect(details.getAttribute("data-collapsible")).toBe("offcanvas");
+    expect(details.querySelector("#scheduled-tasks")).toBeNull();
     await act(async () => toggle.click());
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
+    expect(details.getAttribute("data-state")).toBe("expanded");
+    expect(details.contains(drawer)).toBe(true);
     expect(avatarColors(drawer, 80)).toEqual(colors);
     expect(drawer.querySelector("[data-part][transform]")).toBeTruthy();
     expect(browser.document.querySelector(trigger)).toBeNull();
@@ -1091,7 +1096,7 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
       Object.defineProperty(panel, "offsetWidth", { value: 512 });
     }
     await act(async () => { divider.focus(); divider.click(); });
-    expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
+    expect(drawer.isConnected).toBe(true);
     expect(browser.document.activeElement).toBe(divider);
     await act(async () => {
       divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true }));
@@ -1108,18 +1113,31 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
     const expectRestored = () => {
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
       const restored = browser.document.querySelector<BrowserButton>(trigger)!;
-      expect(browser.document.activeElement).toBe(restored);
+      expect(browser.document.activeElement === restored).toBe(true);
       expect(avatarColors(restored, 32)).toEqual(colors);
       return restored;
     };
-    await act(async () => browser.document.querySelector<BrowserButton>(trigger)!.click());
-    await act(async () => browser.document.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!.click());
-    await act(async () => expectRestored().click());
+    expect(details.getAttribute("data-state")).toBe("expanded");
+    expect(drawer.isConnected).toBe(true);
+    // Happy DOM doesn't run CSS transitions. Keep the exit pending, then reverse it.
+    const exit = Promise.withResolvers<void>();
+    const popup = details.querySelector('[data-slot="sidebar-container"]')!;
+    Object.defineProperty(popup, "getAnimations", { configurable: true, value: () => [{ finished: exit.promise }] });
+    const close = drawer.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!;
+    await act(async () => { close.focus(); close.click(); });
+    expect(details.getAttribute("data-collapsible")).toBe("offcanvas");
+    expect(drawer.closest("[inert]")).toBeTruthy();
+    const reopen = browser.document.querySelector<BrowserButton>(trigger)!;
+    await act(async () => reopen.click());
+    await act(async () => exit.resolve());
+    Reflect.deleteProperty(popup, "getAnimations");
+    expect(drawer.isConnected).toBe(true);
+    expect(drawer.closest("[inert]")).toBeNull();
     await act(async () => {
       browser.document.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     await act(async () => expectRestored().click());
-    await act(async () => setBotDrawerTab(undefined));
+    await act(async () => closeBotDetails());
     expectRestored();
     await start(["en"]);
     const restored = await waitForSettingsElement(browser, 'nav [aria-current="page"][aria-label="Planner"]');
@@ -1129,7 +1147,7 @@ test("the Bot trigger yields to the drawer, restores focus on close and matches 
 });
 
 test("actionable notification destinations select the correct Bot and drawer", async () => {
-  const { queueNotificationTarget, setBotDrawerTab } = await import("../src/lib/appUiStore.ts");
+  const { closeBotDetails, openBotDetails, queueNotificationTarget } = await import("../src/lib/appUiStore.ts");
   const chat = { id: "chat", name: "Chat Bot", duties: null };
   const reports = { id: "reports", name: "Reports Bot", duties: null };
   const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
@@ -1156,7 +1174,7 @@ test("actionable notification destinations select the correct Bot and drawer", a
       const failure = await waitForSettingsElement(browser, "#scheduled-tasks h4");
       expect(failure.textContent).toBe("Build reports");
       expect(browser.document.querySelector("h1")?.textContent).toBe("Reports Bot");
-      await act(async () => setBotDrawerTab("settings"));
+      await act(async () => openBotDetails(reports.id, "settings"));
       expect(browser.document.querySelector("#bot-autonomous-tasks")).toBeTruthy();
       await act(async () => queueNotificationTarget(scope, activation));
       expect((await waitForSettingsElement(browser, "#scheduled-tasks h4")).textContent).toBe("Build reports");
@@ -1164,7 +1182,7 @@ test("actionable notification destinations select the correct Bot and drawer", a
       await waitForSettingsElement(browser, 'h1[title="Chat Bot"]');
       expect(browser.document.querySelector("#scheduled-tasks")).toBeNull();
     } finally {
-      await act(async () => setBotDrawerTab(undefined));
+      await act(async () => closeBotDetails());
     }
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
 });

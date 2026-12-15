@@ -5,7 +5,9 @@ import { Sidebar, SidebarInset, SidebarProvider, useSidebar } from "@/components
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 
-export function ConversationLayout({ sidebar, content, children }: { sidebar: ReactNode; content: ReactNode; children: ReactNode }) {
+export function ConversationLayout({ sidebar, content, details, children }: {
+  sidebar: ReactNode; content: ReactNode; details: ReactNode; children: ReactNode;
+}) {
   const panel = usePanelRef();
   const [open, setOpen] = useState(true);
 
@@ -20,7 +22,10 @@ export function ConversationLayout({ sidebar, content, children }: { sidebar: Re
     }}>
       <NavigationPanel panel={panel}>{sidebar}</NavigationPanel>
       <ResizablePanel>
-        <SidebarInset className="h-full min-w-0 flex-row overflow-hidden">{content}</SidebarInset>
+        <SidebarInset className="h-full min-w-0 flex-row overflow-hidden [--sidebar-width:clamp(23rem,30vw,32rem)]">
+          {content}
+          {details}
+        </SidebarInset>
       </ResizablePanel>
     </ResizablePanelGroup>
     {children}
