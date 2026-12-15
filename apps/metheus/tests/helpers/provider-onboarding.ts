@@ -830,9 +830,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           if (state === "user") await preview("user", "9007199254740992");
           const menu = await botMenu(notifiedBot.name);
           const items = [...menu.querySelectorAll('[role="menuitem"]')];
-          assert.deepEqual(items.map(item => item.textContent.trim()), ["Pin", "Mark as unread", "Rename Bot", "Delete"]);
+          assert.deepEqual(items.map(item => item.textContent.trim()), ["Pin", "Move to", "Mark as unread", "Rename Bot", "Delete"]);
           assert.ok(items.every(item => item.querySelector("svg")));
-          assert.equal(items[1]!.getAttribute("aria-disabled"), "true");
+          assert.equal(items[2]!.getAttribute("aria-disabled"), "true");
           await dismissBotMenu(menu);
         }
         await preview("assistant", "9007199254740993");
