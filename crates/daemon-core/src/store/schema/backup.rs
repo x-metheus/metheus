@@ -8,19 +8,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use chrono::{NaiveDateTime, Utc};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use tempfile::{Builder, TempPath};
-use uuid::{Uuid, Variant, Version};
 
-use crate::instance::{prepare_database_backups, tighten_database_backup_permissions};
+use crate::instance::{
+    database_backup_path, prepare_database_backups, tighten_database_backup_permissions,
+};
 
-const PREFIX: &str = "metheus.sqlite3.v";
-const TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%.9fZ";
 const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
-const RETAINED_BACKUPS: usize = 3;
 
 /// Static operation context that can be logged separately from the underlying error.
 #[derive(Debug)]
@@ -44,14 +41,25 @@ pub(super) fn tighten_existing_permissions(database: &Path) -> anyhow::Result<()
         .context(BackupOperation("tighten existing backup permissions"))
 }
 
-/// Publishes a synced snapshot beside an existing versioned database.
+/// Returns only a newly published snapshot. A prior upgrade's snapshot must
+/// survive even if this attempt rolls back.
 ///
 /// # Errors
 /// Returns an error if SQLite cannot copy the database or the snapshot cannot be persisted.
-pub(super) fn create(db: &Connection, database: &Path, version: i32) -> anyhow::Result<PathBuf> {
+pub(super) fn create(db: &Connection, database: &Path) -> anyhow::Result<Option<PathBuf>> {
     let parent = database_parent(database);
     let directory =
         prepare_database_backups(parent).context(BackupOperation("prepare backup directory"))?;
+    let path = database_backup_path(parent);
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => return Ok(None),
+        Ok(_) => {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists))
+                .context(BackupOperation("check existing backup"));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context(BackupOperation("check existing backup")),
+    }
     // Make the directory entry durable before publishing any snapshot inside it.
     sync_directory(parent).context(BackupOperation("sync database directory"))?;
     // Use normal file attributes so the published snapshot is never marked temporary on Windows.
@@ -73,11 +81,10 @@ pub(super) fn create(db: &Connection, database: &Path, version: i32) -> anyhow::
         return Err(error);
     }
 
-    let timestamp = Utc::now().format(TIMESTAMP_FORMAT);
-    let suffix = Uuid::new_v4().simple();
-    let path = directory.join(format!("{PREFIX}{version}-{timestamp}-{suffix}.bak"));
     publish(temp, &path, || sync_directory(&directory))?;
-    Ok(path)
+    // A process killed after commit cannot report a startup error.
+    tracing::info!(backup_path = %path.display(), "Database upgrade backup created");
+    Ok(Some(path))
 }
 
 fn write_snapshot(db: &Connection, file: &File, path: &Path) -> anyhow::Result<()> {
@@ -119,6 +126,30 @@ pub(super) fn publish(
     Ok(())
 }
 
+/// Discard the upgrade snapshot once the local API is serving. A failed removal
+/// leaves it in place for the next successful startup to retry.
+pub fn discard_upgrade_backup(home: &Path) {
+    remove(&database_backup_path(home));
+}
+
+pub(super) fn remove(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            log_cleanup_failure(
+                path,
+                "sync backup removal",
+                sync_directory(database_parent(path)),
+            );
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => {
+            log_cleanup_failure(path, "remove published backup", Err(error));
+            false
+        }
+    }
+}
+
 fn discard_temp(temp: TempPath) {
     let path = temp.to_path_buf();
     log_cleanup_failure(&path, "remove temporary backup", temp.close());
@@ -131,7 +162,7 @@ fn log_cleanup_failure(path: &Path, operation: &'static str, result: io::Result<
             operation,
             backup_path = %path.display(),
             io_kind = ?error.kind(),
-            "Could not clean up failed database backup"
+            "Could not clean up database backup"
         );
     }
 }
@@ -226,51 +257,4 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-/// Retains the three newest automatic snapshots, ordered by the UTC timestamp in their names.
-///
-/// # Errors
-/// Returns an error if a backup directory entry cannot be read or an old snapshot cannot be removed.
-pub(super) fn prune(directory: &Path) -> io::Result<()> {
-    let mut snapshots = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some(timestamp) = name.to_str().and_then(backup_timestamp)
-            && entry.file_type()?.is_file()
-        {
-            snapshots.push((timestamp, name));
-        }
-    }
-    snapshots.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, name) in snapshots.into_iter().skip(RETAINED_BACKUPS) {
-        fs::remove_file(directory.join(name))?;
-    }
-    Ok(())
-}
-
-fn backup_timestamp(name: &str) -> Option<NaiveDateTime> {
-    let (version, rest) = name
-        .strip_prefix(PREFIX)?
-        .strip_suffix(".bak")?
-        .split_once('-')?;
-    let (timestamp, suffix) = rest.split_once('-')?;
-    if version.starts_with('0')
-        || !version.bytes().all(|byte| byte.is_ascii_digit())
-        || version.parse::<i32>().ok()? <= 0
-        || timestamp.len() != 26
-        || suffix.len() != 32
-        || !suffix
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let suffix = Uuid::try_parse(suffix).ok()?;
-    if suffix.get_version() != Some(Version::Random) || suffix.get_variant() != Variant::RFC4122 {
-        return None;
-    }
-    let parsed = NaiveDateTime::parse_from_str(timestamp, TIMESTAMP_FORMAT).ok()?;
-    (parsed.format(TIMESTAMP_FORMAT).to_string() == timestamp).then_some(parsed)
 }

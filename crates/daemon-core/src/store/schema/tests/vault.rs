@@ -1,4 +1,4 @@
-use super::{MIGRATIONS, Migration, OpenError, backup_paths, initialize, open, pragma};
+use super::{MIGRATIONS, Migration, OpenError, initialize, open, pragma};
 use crate::store::Store;
 use crate::store::vault::{KeySource, ProtectionError, References};
 use rusqlite::{Connection, params};
@@ -87,15 +87,7 @@ async fn migration_snapshots_contain_only_ciphertext() {
     assert_eq!(ciphertext(&db, handle), envelope);
     drop(db);
 
-    let snapshot = backup_paths(&home.join("backups"))
-        .into_iter()
-        .find(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(&format!("metheus.sqlite3.v{current}-"))
-        })
-        .unwrap();
+    let snapshot = home.join("backups/metheus.sqlite3.bak");
     assert_secret_free(&fs::read(&snapshot).unwrap());
     let rollback_db = home.join("rollback.sqlite3");
     fs::copy(&snapshot, &rollback_db).unwrap();
