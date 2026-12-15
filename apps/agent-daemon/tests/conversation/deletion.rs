@@ -1,3 +1,4 @@
+use metheus_protocol::{Health, PROTOCOL_VERSION_HEADER};
 use reqwest::StatusCode;
 use tokio::time::timeout;
 
@@ -15,6 +16,18 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     let daemon = Daemon::start(&db, &provider).await;
     let writer = unauthenticated_client();
     let reader = unauthenticated_client();
+    let health: Health = reader
+        .get(format!("{}/health", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        health.protocol_version >= 17,
+        "Bot list sync requires protocol 17"
+    );
     let first = pair(&daemon, &writer, "Writer").await;
     let second = pair(&daemon, &reader, "Reader").await;
     let existing = daemon.create(&writer).await;
@@ -38,6 +51,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     let bots = format!("{}/bots", daemon.url);
     let created = writer
         .post(&bots)
+        .header(PROTOCOL_VERSION_HEADER, 16)
         .bearer_auth(&first)
         .json(&json!({"name": "New"}))
         .send()
@@ -56,6 +70,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
 
     let edited = writer
         .patch(format!("{bots}/{}", bot_id(&existing)))
+        .header(PROTOCOL_VERSION_HEADER, 16)
         .bearer_auth(&first)
         .json(&json!({"name": "Still open"}))
         .send()
