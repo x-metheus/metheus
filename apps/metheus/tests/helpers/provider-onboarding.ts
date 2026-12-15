@@ -7,6 +7,7 @@ import { act } from "react";
 import type { AgentBot, AgentSettings, BotUpdate, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
 import type { CredentialRequest } from "../../src/lib/credentialRequests.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
+import { checkDigits, checkFocusGuards, checkHints, checkNavigation, checkSwipes, sidebarShortcut } from "./sidebar-navigation.ts";
 import { avatarColors, metheusAvatar } from "./bot-avatar.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
@@ -49,7 +50,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
-    preferredLanguages: [customize ? "zh-Hant" : "en"], macos: false,
+    preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
     protocol: sidebar ? { version: 17, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
@@ -74,6 +75,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const bots: AgentBot[] = customize ? [{ ...otherBot, id: "sample" }]
     : scenario === "skip" || avatars || drawerScenario || sidebar ? [otherBot, notifiedBot]
     : providerRemoval || scenario === "provider-refetch-error" ? [otherBot] : [];
+  if (scenario.endsWith("-navigation")) {
+    spaces.push({ id: "work", name: "Work" }, { id: "empty", name: "Empty" });
+    bots[1] = { ...notifiedBot, pinned: true };
+    bots.push(...Array.from({ length: 9 }, (_, i) => ({ ...otherBot, id: `work-${i}`, name: `Work ${i}`, space: "work" })));
+  }
   if (scenario === "bot-sidebar-spaces-restart") {
     spaces.push({ id: "space-0", name: "Work" });
     bots.push({ ...otherBot, id: "created", name: "First Bot", space: "space-0" });
@@ -241,7 +247,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           await snapshot.promise;
         }
         if (bot) return reply({
-          bot, cursor: "0", hasEarlier: false, items: avatars && bot.id === request.bot ? [
+          bot, cursor: "0", hasEarlier: false, items: (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
             { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
           ] : [], unsettled: [], work: [], provisional: [],
           activityStatus: null, nativeDesktopConsentPending: false,
@@ -262,6 +268,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
   }, { shouldMockEvents: true });
 
+  if (scenario === "bot-sidebar-narrow") browser.happyDOM.setViewport({ width: 600, height: 800 });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
 
@@ -372,6 +379,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       connectionGeneration: "0", sequence: ++sequence, payload: { kind: "event", id: null, event, data: JSON.stringify(data) },
     }));
   }
+
+  const shortcut = sidebarShortcut(browser, current.macos);
 
   async function collapseSidebar() {
     for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
@@ -518,6 +527,66 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-swipe-navigation": {
+      await element('[aria-label="Work"][aria-pressed="false"]');
+      await checkSwipes(browser, collapseSidebar);
+      break;
+    }
+    case "bot-sidebar-macos-hints-navigation":
+    case "bot-sidebar-ctrl-hints-navigation": {
+      await element('h1[title="Notification Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      await send("conversation_previews", bots.slice(0, 2).map(({ id }) => ({
+        bot: id, role: "assistant", position: "1", status: "approval", text: "Daily report",
+      })));
+      await element('nav [data-bot-status="approval"]');
+      await checkHints(browser, shortcut, current.macos, collapseSidebar);
+      break;
+    }
+    case "bot-sidebar-macos-navigation":
+    case "bot-sidebar-ctrl-navigation": {
+      await element('h1[title="Notification Bot"]');
+      await element('[aria-label="Work"][aria-pressed="false"]');
+      await checkNavigation(browser, shortcut);
+      break;
+    }
+    case "bot-sidebar-guards": {
+      await element('h1[title="Other Bot"]');
+      await checkFocusGuards(browser, shortcut);
+      const menu = await addMenu();
+      assert.equal(await shortcut("Digit2"), false);
+      await chooseMenuItem(menu, "New Space…");
+      await element('[role="dialog"] input');
+      assert.equal(await shortcut("Digit2"), false);
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      break;
+    }
+    case "bot-sidebar-narrow": {
+      await element('h1[title="Other Bot"]');
+      const trigger = await element('[data-sidebar="trigger"]') as HTMLButtonElement;
+      assert.equal(await shortcut("Digit2"), true);
+      await element('h1[title="Notification Bot"]');
+      await act(async () => trigger.click());
+      const sheet = await element('[role="dialog"] nav');
+      assert.equal(await shortcut("Digit1"), true);
+      await element('h1[title="Other Bot"]');
+      await until(() => !sheet.isConnected, "closed sidebar sheet");
+      break;
+    }
+    case "bot-sidebar-macos-digits":
+    case "bot-sidebar-ctrl-digits":
+    case "bot-sidebar-old-peer-digits": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      await send("credential_request", request);
+      await element('nav [data-bot-status="credential"]');
+      await checkDigits(browser, shortcut, current.macos);
+      await until(() => document.activeElement?.id === "credential-request-capture", "focused credential request");
+      if (protocolVersion === 16) assert.equal(spaceRequests, 0);
       break;
     }
     case "bot-sidebar-no-provider": {

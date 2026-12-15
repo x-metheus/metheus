@@ -8,6 +8,11 @@
 @custom-variant motion-full (&:where([data-motion="full"] *));
 @custom-variant motion-limited (&:where([data-motion="reduced"] *, [data-motion="off"] *));
 
+/* Keep horizontal trackpad gestures in the desktop instead of navigating history. */
+:root {
+    overscroll-behavior-x: none;
+}
+
 /* Mirrors lib/motionTokens.ts. */
 :root {
     --motion-fast: 100ms;

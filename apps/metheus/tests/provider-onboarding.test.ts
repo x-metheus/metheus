@@ -50,6 +50,30 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("sideways swipes advance one Space per gesture across pins, lists and empty Spaces", async () => {
+  await exerciseOnboarding("bot-sidebar-swipe-navigation");
+});
+
+test.each(["macos", "ctrl"])("delayed Bot hints on %s track both widths, status marks and the visible order", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-hints-navigation`);
+});
+
+test.each(["macos", "ctrl"])("Space arrows on %s leave the composer and open Bot in place and update Bot shortcuts", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-navigation`);
+});
+
+test("Bot shortcuts respect composition, menus, dialogs and controlled Screen focus", async () => {
+  await exerciseOnboarding("bot-sidebar-guards");
+});
+
+test("Bot shortcuts work with the narrow sidebar closed and dismiss the open sheet", async () => {
+  await exerciseOnboarding("bot-sidebar-narrow");
+});
+
+test.each(["macos", "ctrl", "old-peer"])("physical Bot shortcuts from the composer open the pending credential request on %s", async platform => {
+  await exerciseOnboarding(`bot-sidebar-${platform}-digits`);
+});
+
 test("without a provider the plus menu creates a Space but both New Bot actions stay disabled", async () => {
   await exerciseOnboarding("bot-sidebar-no-provider");
 });

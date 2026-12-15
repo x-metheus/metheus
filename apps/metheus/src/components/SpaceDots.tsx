@@ -13,6 +13,7 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { useSidebarMenu } from "./useSidebarMenu.ts";
+import { useDotScroll } from "./useSpaceSwipe.ts";
 
 type Mark = "attention" | "unread";
 type FocusTarget = () => HTMLElement | null;
@@ -33,7 +34,7 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, 
   settingsButton: RefObject<HTMLButtonElement | null>;
 }) {
   const { locale } = useDisplayLanguage();
-  const group = useRef<HTMLDivElement>(null);
+  const row = useDotScroll(collapsed);
   const current = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const dot = current.current;
@@ -53,11 +54,11 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, 
     if (status && status !== "working") marks.set(bot.space, status === "unread" ? "unread" : "attention");
   }
   function neighbor(index: number) {
-    const dots = group.current?.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
+    const dots = row.current?.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
     return dots?.[index] ?? dots?.[index - 1] ?? settingsButton.current;
   }
   const home = { id: undefined, name: translate(locale, "conversation.nav.home") };
-  return <div ref={group} role="group" aria-label={translate(locale, "conversation.nav.spaces")}
+  return <div ref={row} role="group" aria-label={translate(locale, "conversation.nav.spaces")}
     className={collapsed ? "no-scrollbar flex max-h-[20vh] flex-col items-center overflow-y-auto" : "no-scrollbar flex overflow-x-auto"}>
     {[home, ...spaces].map(({ id, name }, index) => <SpaceDot key={id ?? "home"} id={id} name={name}
       current={id === currentSpace ? current : undefined} collapsed={collapsed} mark={marks.get(id)} occupied={!bots || occupied.has(id)}

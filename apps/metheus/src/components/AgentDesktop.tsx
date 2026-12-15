@@ -42,6 +42,7 @@ import { AgentBotNav, useBotPlacementSupport, visibleBots } from "./AgentBotNav.
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { BotShortcuts } from "./BotShortcuts.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
 import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
 import { NameDialog } from "./NameDialog.tsx";
@@ -62,9 +63,10 @@ function resolveDesktopPhase(paired: boolean, connectionReady: boolean, settings
 
 export type DaemonReadiness = { scope: ConnectionScope; managed: boolean };
 
-export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
+export function AgentDesktop({ daemon, macos = false, paired, baseUrl, connectionGeneration = "0", cacheAvailable = true,
   pairingError, pairingPending = false, menuProblem, notificationOpenProblem, daemonRecoveryStarts = 0, onDaemonReadiness, onWorkspaceChange }: {
   daemon: LocalDaemonInfo;
+  macos?: boolean;
   paired: boolean;
   baseUrl: string;
   connectionGeneration?: ConnectionGeneration;
@@ -180,7 +182,7 @@ export function AgentDesktop({ daemon, paired, baseUrl, connectionGeneration = "
 
   if (phase === "pairing") return <AddService local={local} baseUrl={baseUrl === daemon.baseUrl ? "" : baseUrl} connectionGeneration={connectionGeneration}
     pairingError={pairingError} pairingPending={pairingPending} shellProblems={shellProblems} />;
-  if (phase === "workspace") return <AgentWorkspace scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds}
+  if (phase === "workspace") return <AgentWorkspace macos={macos} scope={scope} cacheAvailable={cacheAvailable} local={local} feeds={feeds}
     unconfiguredSettings={settings.data !== undefined && settings.data.active === null ? settings.data : undefined}
     pairingProblem={pairingProblem} shellProblems={shellProblems} />;
 
@@ -220,7 +222,8 @@ function DisconnectService({ scope }: { scope: ConnectionScope }) {
   </ConfirmDialog>;
 }
 
-function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingProblem, shellProblems }: {
+function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfiguredSettings, pairingProblem, shellProblems }: {
+  macos: boolean;
   scope: ConnectionScope;
   cacheAvailable: boolean;
   local: LocalDaemonController;
@@ -260,6 +263,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const [syncProblem, setSyncProblem] = useState<DisplayProblem>();
   const settings = useSettingsDialog();
   const settingsButton = useRef<HTMLButtonElement>(null);
+  const [hints, showHints] = useState(false);
   const sidebarButton = useRef<HTMLButtonElement>(null);
   const firstBotButton = useRef<HTMLButtonElement>(null);
   const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
@@ -347,9 +351,9 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     return () => controller.abort();
   }, [feeds, queryClient, receivePreviews, refreshList, scope]);
 
-  const [navigation, setNavigation] = useState<NotificationTarget>();
+  const [pendingNotification, setPendingNotification] = useState<NotificationTarget>();
   const select = useCallback((id: string, messageId?: string) => {
-    setNavigation(undefined);
+    setPendingNotification(undefined);
     setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
     selectBot(baseUrl, id);
@@ -368,15 +372,15 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       void refreshList(daemonQueries.spaces(scope).queryKey);
     }
     void refreshList(daemonQueries.bots(scope).queryKey);
-    setNavigation(target);
+    setPendingNotification(target);
   }, [notificationTarget, bots.data, spaces.data, placementSupported, refreshList, scope]);
 
   useEffect(() => {
-    if (!navigation || notificationTarget || !isCurrentConnection(scope)) return;
-    const { bot, destination, requestId } = navigation;
+    if (!pendingNotification || notificationTarget || !isCurrentConnection(scope)) return;
+    const { bot, destination, requestId } = pendingNotification;
     const listed = bots.data?.find(item => item.id === bot);
     if (!listed && placementSupported) {
-      if (!bots.isFetching) setNavigation(undefined);
+      if (!bots.isFetching) setPendingNotification(undefined);
       return;
     }
     if (placementSupported && listed && !listed.pinned) {
@@ -391,7 +395,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       select(bot, requestId ? `credential-request-${requestId}` : undefined);
       setBotDrawerTab(undefined);
     }
-  }, [navigation, notificationTarget, scope, bots.data, bots.isFetching, placementSupported, spaces.data, spaces.isFetching, baseUrl, refreshTasks, select]);
+  }, [pendingNotification, notificationTarget, scope, bots.data, bots.isFetching, placementSupported, spaces.data, spaces.isFetching, baseUrl, refreshTasks, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -444,11 +448,18 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={visible} allBots={bots.data} placementSupported={placementSupported}
-      spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} createSpace={createSpace}
-      switchSpace={id => { setNavigation(undefined); switchSpace(baseUrl, id); }}
-      renameSpace={renameSpace} deleteSpace={deleteSpace} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
-      previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
+  const navigation = {
+    bots: visible, select, credentialRequests, currentSpace,
+    spaces: placementSupported ? spaces.data ?? [] : [],
+    switchSpace: (id: string | undefined) => {
+      setPendingNotification(undefined);
+      switchSpace(baseUrl, id);
+    },
+  };
+  return <ConversationLayout sidebar={<AgentBotNav {...navigation} hints={hints} placementSupported={placementSupported} allBots={bots.data}
+      createSpace={createSpace} renameSpace={renameSpace} deleteSpace={deleteSpace}
+      saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} avatarFrame={avatarFrame}
+      previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
       <div className="flex min-w-0 flex-1 flex-col">
@@ -482,6 +493,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       {bot && drawerOpen && <BotDrawer key={bot.id} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={() => void bots.refetch()}
         save={patch => saveBot(bot.id, patch)} />}
     </>}>
+    {/* The mobile sheet unmounts its contents between visits. */}
+    <BotShortcuts macos={macos} showHints={showHints} {...navigation} />
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
       title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
