@@ -133,14 +133,14 @@ async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::
     drop(store);
 
     let mut db = Connection::open(&path)?;
-    assert_eq!(pragma::<i32>(&db, "user_version"), 19);
+    assert_eq!(pragma::<i32>(&db, "user_version"), 20);
     let fresh = super::open_in_memory()?;
     assert_eq!(schema(&db), schema(&fresh));
     let before = fs::read(&path)?;
     assert!(matches!(
         initialize(&mut db, Some(&path), &MIGRATIONS[..13]),
         Err(OpenError::SchemaTooNew {
-            found_version: 19,
+            found_version: 20,
             supported_version: 13
         })
     ));
@@ -174,8 +174,39 @@ async fn upgrading_v18_preserves_name_order_and_appends_new_bots() -> anyhow::Re
         ["alpha", "ALPHA", "Beta", "Aardvark"]
     );
     for bot in bots {
-        assert!(serde_json::to_value(bot)?.get("pinned").is_none());
+        let profile = serde_json::to_value(bot)?;
+        assert!(profile.get("pinned").is_none());
+        assert!(profile.get("space").is_none());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrading_v19_keeps_pins_and_order_in_home() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.db");
+    let mut db = Connection::open(&path)?;
+    initialize(&mut db, None, &MIGRATIONS[..19])?;
+    db.execute_batch(
+        "INSERT INTO bots (id, name, position, pin_position) VALUES
+         (randomblob(16), 'A', 4, NULL), (randomblob(16), 'B', 1, 2),
+         (randomblob(16), 'C', 3, NULL), (randomblob(16), 'D', 2, 1);",
+    )?;
+    drop(db);
+
+    let store = crate::store::Store::open(&path)?;
+    let bots = store.list_bots().await?;
+    assert_eq!(
+        bots.iter()
+            .map(|b| (b.name.as_str(), b.pinned, b.space))
+            .collect::<Vec<_>>(),
+        [
+            ("D", true, None),
+            ("B", true, None),
+            ("C", false, None),
+            ("A", false, None)
+        ]
+    );
     Ok(())
 }
 

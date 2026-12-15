@@ -87,6 +87,8 @@ pub struct Bot {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "specta", specta(type = JsonTrue))]
     pub pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space: Option<Uuid>,
 }
 
 /// Resolved visual choices. Artwork and playback state belong to the client.
@@ -612,6 +614,7 @@ impl Store {
                 avatar: avatar.map(Box::new),
                 allow_autonomous_task_creation: true,
                 pinned: false,
+                space: None,
             })
         })
         .await
@@ -1172,7 +1175,7 @@ pub struct BotUpdate {
 }
 
 const BOT_COLUMNS: &str = "id, name, duties, NOT EXISTS (
-    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar, pin_position IS NOT NULL";
+    SELECT 1 FROM bot_autonomous_tasks_disabled WHERE bot_id = bots.id), avatar, pin_position IS NOT NULL, space";
 
 fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     Ok(Bot {
@@ -1182,6 +1185,7 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         allow_autonomous_task_creation: row.get(3)?,
         avatar: card_responses::read_json(row, 4)?,
         pinned: row.get(5)?,
+        space: row.get::<_, Option<_>>(6)?.map(Uuid::from_bytes),
     })
 }
 

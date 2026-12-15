@@ -195,6 +195,20 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx, _| {
+            tx.execute_batch(
+                "CREATE TABLE spaces (
+                     position INTEGER PRIMARY KEY,
+                     id BLOB NOT NULL UNIQUE,
+                     name TEXT NOT NULL
+                 );
+                 ALTER TABLE bots ADD COLUMN space BLOB REFERENCES spaces(id);",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]
