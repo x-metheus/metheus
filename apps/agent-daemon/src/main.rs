@@ -240,6 +240,11 @@ fn serve(
             },
         )
     });
+    let profiles = runtime.block_on(metheus_daemon_core::bot_computer::Profiles::recover(
+        &store,
+        home.path(),
+        executor.as_ref(),
+    ));
     let computer = metheus_daemon_core::bot_computer::BotComputer::new(
         executor.as_ref(),
         &store,
@@ -343,7 +348,11 @@ fn serve(
         agent.planner,
         commands,
         recall,
-        conversation_writer::ConversationStartup { workspace, runs },
+        conversation_writer::ConversationStartup {
+            workspace,
+            runs,
+            profiles: Some(profiles),
+        },
     ));
     let updates =
         checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));

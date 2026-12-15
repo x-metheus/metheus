@@ -710,6 +710,7 @@ impl WriterCtx<'_> {
 /// Scheduled Work to dispatch and the workspace to watch as the writer starts.
 #[derive(Default)]
 pub struct ConversationStartup {
+    pub profiles: Option<crate::bot_computer::Profiles>,
     pub workspace: Option<PathBuf>,
     pub runs: Vec<Run>,
 }
@@ -836,7 +837,22 @@ pub async fn run(
                 proposals.shutdown().await;
             }
             ConversationCommand::DeleteBot { bot, reply } => {
-                // The runtime owns the reply and calls back here to delete the Bot data.
+                // The runtime calls back into this writer to commit the deletion.
+                // Keep cleanup independent of both the HTTP caller and the writer loop.
+                let reply = if let Some(profiles) = startup.profiles.clone() {
+                    let (send, committed) = oneshot::channel();
+                    tokio::spawn(async move {
+                        if let Ok(result) = committed.await {
+                            if matches!(result, Ok(true)) {
+                                profiles.delete(bot).await;
+                            }
+                            let _ = reply.send(result);
+                        }
+                    });
+                    send
+                } else {
+                    reply
+                };
                 let _ = ctx.runtime.submit(RuntimeCommand::DeleteBot { bot, reply });
             }
             ConversationCommand::Message {

@@ -35,6 +35,8 @@ pub enum LeaseKind {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     Probe {},
+    /// The Bot was deleted. Revoke all leases and tear down any revision.
+    Delete {},
     Browser {
         revision: Uuid,
         action: browser::Action,
@@ -88,10 +90,10 @@ impl Operation {
         }
     }
 
-    /// Revision required at dispatch. Probes and request cancellation are unversioned.
+    /// Revision required at dispatch. Probes, deletion and cancellation are unversioned.
     pub fn revision(&self) -> Option<Uuid> {
         match *self {
-            Self::Probe {} | Self::Cancel { .. } => None,
+            Self::Probe {} | Self::Delete {} | Self::Cancel { .. } => None,
             Self::Browser { revision, .. }
             | Self::Open { revision }
             | Self::Close { revision }
@@ -251,6 +253,8 @@ impl StopEvidence {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
+    /// The session and its process group have been dropped.
+    Deleted {},
     Available {
         revision: Uuid,
         observation: Observation,
@@ -303,6 +307,7 @@ impl Reply {
             |revision: &Uuid| !revision.is_nil() && op.revision().is_none_or(|r| r == *revision);
         match (op, &self.state) {
             (Operation::Cancel { .. } | Operation::Release { .. }, _) => false,
+            (Operation::Delete {}, state) => matches!(state, State::Deleted {}),
             (_, State::TemporarilyUnavailable { .. }) => true,
             (Operation::Close { .. }, State::Pinned { revision }) => current(revision),
             (

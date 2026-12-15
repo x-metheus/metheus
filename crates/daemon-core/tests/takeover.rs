@@ -33,6 +33,68 @@ async fn status(
 }
 
 #[tokio::test]
+#[ignore = "requires the Linux graphical CI job's executor binary and Chromium"]
+async fn deleting_a_controlled_screen_reaps_chromium_and_preserves_other_profiles_and_downloads() {
+    use metheus_daemon_core::bot_computer::Profiles;
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir_in(dir.path()).unwrap();
+    let db = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let store = Store::open(db.path()).unwrap();
+    let binary = std::env::var_os("TEST_BOT_SCREEN_EXECUTOR").unwrap();
+    let executor = Executor::start(Path::new(&binary), dir.path(), workspace.path());
+    let computer = BotComputer::new(Some(&executor), &store, &Handle::current());
+    let profiles = Profiles::recover(&store, dir.path(), Some(&executor)).await;
+    let bot = store.create_bot("Ada".into()).await.unwrap().id;
+    let other = store.create_bot("Grace".into()).await.unwrap().id;
+    computer.open_screen(bot).await.unwrap();
+    computer.open_screen(other).await.unwrap();
+    let profile = dir.path().join(format!("chromium/{bot}"));
+    let lock = fs::read_link(profile.join("SingletonLock")).unwrap();
+    let (_, pid) = lock.to_str().unwrap().rsplit_once('-').unwrap();
+    let process = Path::new("/proc").join(pid);
+    assert!(process.exists());
+    let download = workspace.path().join(format!("Downloads/{bot}/saved"));
+    fs::write(&download, b"keep").unwrap();
+    let device = Uuid::new_v4();
+    let mut feed = Box::pin(computer.connect(bot, device).unwrap());
+    let (connection, revision) = status(feed.as_mut(), "running").await;
+    assert!(
+        computer
+            .change(bot, device, connection, revision, Action::Takeover)
+            .await
+            .is_ok()
+    );
+    let (_, grant) = status(feed.as_mut(), "controlled").await;
+    let (mut client, relay) = tokio::io::duplex(64);
+    let watch = computer.watch_screen(bot, device, Some((connection, grant)), relay);
+    let delete = async {
+        let mut greeting = [0; 12];
+        client.read_exact(&mut greeting).await.unwrap();
+        profiles.delete_bot(bot).await;
+        assert!(!process.exists());
+        assert!(!profile.exists());
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::join!(watch, delete)
+    })
+    .await
+    .unwrap();
+    assert!(computer.open_screen(bot).await.is_err());
+    assert!(!profile.exists());
+    assert_eq!(fs::read(download).unwrap(), b"keep");
+    assert!(
+        dir.path()
+            .join(format!("chromium/{other}/SingletonLock"))
+            .is_symlink()
+    );
+    assert!(computer.probe(other).await.is_ok());
+    executor.shutdown().await;
+}
+
+#[tokio::test]
 #[ignore = "requires the Linux graphical CI job's executor binary, Xtigervnc and Openbox"]
 async fn disconnect_and_executor_restart_preserve_pause_without_restoring_a_grant() {
     let dir = tempfile::tempdir().unwrap();
