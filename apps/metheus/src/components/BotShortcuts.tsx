@@ -1,8 +1,8 @@
 import { useEffect, useEffectEvent, type ComponentProps } from "react";
 import { useOpenBot, type AgentBotNav } from "./AgentBotNav.tsx";
-import { stepSpace, type SpaceNavigation } from "./spaceNavigation.ts";
+import { stepSpace } from "./spaceNavigation.ts";
 
-type Props = Pick<ComponentProps<typeof AgentBotNav>, "bots" | "select" | "credentialRequests"> & SpaceNavigation & {
+type Props = Pick<ComponentProps<typeof AgentBotNav>, "lists" | "switchSpace" | "select" | "credentialRequests"> & {
   macos: boolean;
   showHints: (visible: boolean) => void;
 };
@@ -14,13 +14,14 @@ function blocked() {
   );
 }
 
-export function BotShortcuts({ macos, bots, select, credentialRequests, showHints, ...navigation }: Props) {
+export function BotShortcuts({ macos, lists, select, credentialRequests, showHints, switchSpace }: Props) {
+  const { visible: bots, spaces, currentSpace } = lists;
   const openBot = useOpenBot(select, credentialRequests);
   const handleKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.altKey) {
-      if (navigation.spaces.length && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      if (spaces.length && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         event.preventDefault();
-        stepSpace(navigation, event.key === "ArrowLeft" ? -1 : 1);
+        stepSpace({ spaces, currentSpace, switchSpace }, event.key === "ArrowLeft" ? -1 : 1);
       }
       return;
     }

@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { AgentBot, Space } from "../lib/agentDaemon.ts";
+import type { BotLists } from "./useBotLists.ts";
 import { botStatus, type BotPreview } from "../lib/conversationPreviews.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -19,24 +19,19 @@ import { useDotScroll } from "./useSpaceSwipe.ts";
 
 type Mark = "attention" | "unread";
 type FocusTarget = () => HTMLElement | null;
-type SpaceActions = {
-  newSpace: (returnFocus: FocusTarget) => void;
-  renameSpace: (id: string, name: string) => Promise<void>;
-  deleteSpace: (id: string) => Promise<void>;
-};
+type NewSpace = (returnFocus: FocusTarget) => void;
 
-export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, placing, previews, credentialRequests, settingsButton, ...actions }: SpaceActions & {
-  spaces: Space[];
-  bots: AgentBot[] | undefined;
-  placing: boolean;
+export function SpaceDots({ lists, switchSpace, collapsed, previews, credentialRequests, settingsButton, newSpace }: {
+  lists: BotLists;
+  newSpace: NewSpace;
   previews: ReadonlyMap<string, BotPreview> | undefined;
   credentialRequests: ReadonlyMap<string, unknown>;
-  currentSpace: string | undefined;
   switchSpace: (id: string | undefined) => void;
   collapsed: boolean;
   settingsButton: RefObject<HTMLButtonElement | null>;
 }) {
   const { locale } = useDisplayLanguage();
+  const { spaces, currentSpace, bots, placed } = lists;
   const row = useDotScroll(collapsed);
   const current = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -49,9 +44,8 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, 
     return () => observer.disconnect();
   }, [currentSpace, collapsed, spaces]);
   const marks = new Map<string | undefined, Mark>();
-  const occupied = new Set<string | undefined>();
-  for (const bot of bots ?? []) {
-    occupied.add(bot.space);
+  const occupied = bots.data && new Set(bots.data.map(bot => bot.space));
+  for (const bot of placed) {
     if (bot.pinned || marks.get(bot.space) === "attention") continue;
     const status = botStatus(previews?.get(bot.id), credentialRequests.has(bot.id));
     if (status && status !== "working") marks.set(bot.space, status === "unread" ? "unread" : "attention");
@@ -64,12 +58,13 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed, bots, 
   return <div ref={row} role="group" aria-label={translate(locale, "conversation.nav.spaces")}
     className={collapsed ? "no-scrollbar flex max-h-[20vh] flex-col items-center overflow-y-auto" : "no-scrollbar flex overflow-x-auto"}>
     {[home, ...spaces].map(({ id, name }, index) => <SpaceDot key={id ?? "home"} id={id} name={name}
-      current={id === currentSpace ? current : undefined} collapsed={collapsed} mark={marks.get(id)} occupied={!bots || placing || occupied.has(id)}
-      switchSpace={() => switchSpace(id)} neighbor={() => neighbor(index)} {...actions} />)}
+      current={id === currentSpace ? current : undefined} collapsed={collapsed} mark={marks.get(id)} occupied={occupied?.has(id) ?? true}
+      switchSpace={() => switchSpace(id)} neighbor={() => neighbor(index)} newSpace={newSpace} renameSpace={lists.renameSpace} deleteSpace={lists.deleteSpace} />)}
   </div>;
 }
 
-function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, neighbor, newSpace, renameSpace, deleteSpace }: SpaceActions & {
+function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, neighbor, newSpace, renameSpace, deleteSpace }: Pick<BotLists, "renameSpace" | "deleteSpace"> & {
+  newSpace: NewSpace;
   id: string | undefined;
   name: string;
   current: RefObject<HTMLButtonElement | null> | undefined;

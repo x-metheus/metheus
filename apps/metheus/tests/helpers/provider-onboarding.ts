@@ -65,7 +65,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   let holdSpaces: Promise<void> | undefined;
   let holdEdit: Promise<void> | undefined;
   let failNextEdit = false;
-  let failSpaces = false;
+  let failLists = false;
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
@@ -165,14 +165,16 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         }
         if (path.endsWith("/messages") && !settings.active) return { connectionGeneration, status: 409,
           outcome: { kind: "problem", problem: { code: "provider_unconfigured", message: "Provider removed" } } };
+        if (failLists && method === "GET" && (path === "/bots" || path === "/spaces")) {
+          return { connectionGeneration, status: 503, outcome: { kind: "problem", problem: {
+            code: "shell_daemon_unreachable", message: "Offline fixture",
+          } } } satisfies JsonResponse;
+        }
         if (path === "/spaces") {
           spaceRequests++;
           if (method === "GET") {
             const list = [...spaces];
             if (holdSpaces) await holdSpaces;
-            if (failSpaces) return { connectionGeneration, status: 503, outcome: { kind: "problem", problem: {
-              code: "shell_daemon_unreachable", message: "Offline fixture",
-            } } } satisfies JsonResponse;
             return reply(list);
           }
           assert.equal(method, "POST");
@@ -811,13 +813,17 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Cancel");
       await until(() => document.activeElement === work, "focus on the retained dot");
       assert.equal(spaces.length, 2);
+      bots.push({ ...otherBot, id: "writer", name: "Writer", space: "work" });
+      await send("bot_list_changed", null);
+      await element('nav button[aria-label="Writer"]');
       await chooseMenuItem(await contextMenu(work), "Delete");
-      failSpaces = true;
+      failLists = true;
       await click("Delete Space");
       await element('[aria-label="Home"][aria-pressed="true"]');
       await until(() => document.activeElement === art, "focus on the adjacent dot");
       assert.equal(document.querySelector('[role="alertdialog"]'), null);
-      failSpaces = false;
+      await element('nav button[aria-label="Writer"]');
+      failLists = false;
       assert.ok(root.querySelector('nav [aria-label="Pinned Bots"] [aria-label="Notification Bot"]'));
       await chooseMenuItem(await contextMenu(art), "Delete");
       await until(() => !art.isConnected && document.activeElement === root.querySelector('[data-sidebar="footer"] button[aria-label="Settings"]'), "focus on Settings after deleting last Space");

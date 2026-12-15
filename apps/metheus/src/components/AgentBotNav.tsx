@@ -1,19 +1,17 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { useMutation } from "@tanstack/react-query";
 import { ArrowUpCircleIcon, CirclePlusIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { BotIcon, PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { supportsBotPlacement, type AgentBot, type BotUpdate, type Space } from "../lib/agentDaemon.ts";
+import type { AgentBot } from "../lib/agentDaemon.ts";
 import { setAboutOpen } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
-import { subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
-import type { ConnectionScope } from "../lib/generated/bindings.ts";
+import type { BotLists } from "./useBotLists.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
@@ -25,24 +23,6 @@ import { SpaceDots } from "./SpaceDots.tsx";
 import { useSpaceTransition } from "./spaceNavigation.ts";
 import { useSpaceSwipe } from "./useSpaceSwipe.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
-
-export function useBotPlacementSupport(scope: ConnectionScope) {
-  return useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotPlacement(scope));
-}
-
-export function useBotPlacement(saveBot: (id: string, patch: BotUpdate) => Promise<void>, reload: () => void) {
-  return useMutation({
-    networkMode: "always",
-    mutationFn: ({ bot, patch }: { bot: AgentBot; index: number; patch: BotUpdate }) => saveBot(bot.id, patch),
-    onError: reload,
-  });
-}
-
-export function visibleBots(bots: AgentBot[], currentSpace: string | undefined, placementSupported: boolean) {
-  if (!placementSupported) return bots;
-  // A saved profile can change membership before the ordered list refetch finishes.
-  return [...bots.filter(bot => bot.pinned), ...bots.filter(bot => !bot.pinned && bot.space === currentSpace)];
-}
 
 export function useOpenBot(select: (id: string, messageId?: string) => void, requests: ReadonlyMap<string, CredentialRequest>) {
   const { setOpenMobile } = useSidebar();
@@ -73,25 +53,16 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 }
 
 export function AgentBotNav({
-  hints, spaces, currentSpace, switchSpace, createSpace, renameSpace, deleteSpace, allBots, placementSupported, placement, bots, saveBot, reload, selected, select, avatarFrame,
+  hints, lists, switchSpace, selected, select, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
   hints: boolean;
-  spaces: Space[];
-  allBots: AgentBot[] | undefined;
-  renameSpace: (id: string, name: string) => Promise<void>;
-  deleteSpace: (id: string) => Promise<void>;
-  currentSpace: string | undefined;
+  lists: BotLists;
   switchSpace: (id: string | undefined) => void;
-  createSpace: (name: string) => Promise<Space | undefined>;
-  placementSupported: boolean;
-  placement: ReturnType<typeof useBotPlacement>;
-  saveBot: (id: string, patch: BotUpdate) => Promise<void>;
-  reload: () => void;
   setUnread: (row: BotPreview, unread: boolean) => void;
   previews: ReadonlyMap<string, BotPreview> | undefined;
   feeds: ReadonlyMap<string, ConversationFeed>;
-  bots: AgentBot[]; selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
+  selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
   avatarFrame: AvatarFrame | undefined;
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
   settingsButton: RefObject<HTMLButtonElement | null>; settingsOpen: boolean; showSettings: () => void;
@@ -105,10 +76,7 @@ export function AgentBotNav({
   const addButton = useRef<HTMLButtonElement>(null);
   const collapsed = !isMobile && state === "collapsed";
   const openBot = useOpenBot(select, credentialRequests);
-  const firstRow = placementSupported ? bots.findIndex(bot => !bot.pinned) : 0;
-  const pinCount = firstRow === -1 ? bots.length : firstRow;
-  const pins = bots.slice(0, pinCount);
-  const rows = bots.slice(pinCount);
+  const { spaces, currentSpace, supported: placementSupported, placement, pins, rows, visible: bots, createSpace, saveBot, reload } = lists;
   const spaceList = useSpaceTransition(spaces, currentSpace);
   const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
   const list = useRef<HTMLElement>(null);
@@ -202,17 +170,16 @@ export function AgentBotNav({
             {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
             <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
               title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
-          </div> : <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pinCount + index))}</BotList>}
+          </div> : <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pins.length + index))}</BotList>}
         </div>
       </nav>
     </SidebarContent>
     <SidebarFooter className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-2 group-data-[collapsible=icon]:pb-3">
       <SidebarMenu className={spaces.length && !collapsed ? "flex-row items-center" : "group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1"}>
         {spaces.length > 0 && <SidebarMenuItem className={collapsed ? "" : "min-w-0 flex-1"}>
-          <SpaceDots spaces={spaces} currentSpace={currentSpace} switchSpace={switchSpace} collapsed={collapsed}
-            bots={allBots} placing={placement.isPending} previews={previews} credentialRequests={credentialRequests} settingsButton={settingsButton}
-            newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: switchSpace })}
-            renameSpace={renameSpace} deleteSpace={deleteSpace} />
+          <SpaceDots lists={lists} switchSpace={switchSpace} collapsed={collapsed}
+            previews={previews} credentialRequests={credentialRequests} settingsButton={settingsButton}
+            newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: switchSpace })} />
         </SidebarMenuItem>}
         {collapsed && <SidebarMenuItem>{addMenu}</SidebarMenuItem>}
         <SidebarMenuItem>
