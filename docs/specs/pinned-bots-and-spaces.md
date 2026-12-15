@@ -13,10 +13,10 @@ The sidebar lists every **Bot** in one column sorted by name. As the number of *
 - **Pinned Bots.** I can pin any number of **Bots**. They appear as a grid of larger avatars fixed at the top of the sidebar, whichever **Space** I am looking at.
 - **Spaces.** I can divide the other **Bots** into named **Spaces** and look at one at a time, switching with dots at the bottom of the sidebar, a horizontal swipe or a shortcut. A **Space** only organizes the list. It isolates nothing.
 - **My order.** I can drag **Bots** into any order, into and out of the pinned area, and onto another **Space**.
-- **Context menu.** Right-clicking a **Bot** offers Pin, Move to, Rename and Delete.
+- **Context menu.** Right-clicking a **Bot** offers Pin, Move to, Mark as unread, Rename and Delete.
 - **Shortcuts.** ⌘1 to ⌘9 open the first nine visible **Bots**. Holding ⌘ shows each number.
 
-Pins, **Spaces** and order belong to the **Agent Daemon**, so every paired desktop shows the same arrangement.
+Pins, **Spaces** and order belong to the **Agent Daemon**, so every paired desktop shows the same arrangement. Read state stays on each desktop, as it does today.
 
 ## User Stories
 
@@ -55,15 +55,16 @@ Pins, **Spaces** and order belong to the **Agent Daemon**, so every paired deskt
 
 23. As a **Bot** user, I want to right-click a **Bot** without opening its **Conversation**.
 24. As a **Bot** user, I want to rename a **Bot** in place in the sidebar.
-25. As a **Bot** user, I want Delete last in the menu, in the destructive color, with the existing confirmation.
-26. As a **Bot** user, I want ⌘1 to ⌘9 to open **Bots** in the order I see them, **Pinned Bots** first, so that a pinned **Bot** keeps its number in every **Space**.
-27. As a **Bot** user, I want to hold ⌘ and see each **Bot**'s number, in both the expanded and the collapsed sidebar.
+25. As a **Bot** user, I want to mark a **Bot** as unread after reading its message, so that I remember to come back to it, and mark it as read without opening it.
+26. As a **Bot** user, I want Delete last in the menu, in the destructive color, with the existing confirmation.
+27. As a **Bot** user, I want ⌘1 to ⌘9 to open **Bots** in the order I see them, **Pinned Bots** first, so that a pinned **Bot** keeps its number in every **Space**.
+28. As a **Bot** user, I want to hold ⌘ and see each **Bot**'s number, in both the expanded and the collapsed sidebar.
 
 ### Collapsed sidebar and several devices
 
-28. As a **Bot** user, I want the collapsed sidebar to show **Pinned Bots**, a divider, the current **Space**'s **Bots**, and the dots stacked vertically.
-29. As a **Bot** user with two desktops, I want a pin, move or rename on one to appear on the other.
-30. As a **Bot** user connected to an older **Agent Daemon**, I want to be told that pins and **Spaces** need an update instead of seeing them fail.
+29. As a **Bot** user, I want the collapsed sidebar to show **Pinned Bots**, a divider, the current **Space**'s **Bots**, and the dots stacked vertically.
+30. As a **Bot** user with two desktops, I want a pin, move or rename on one to appear on the other.
+31. As a **Bot** user connected to an older **Agent Daemon**, I want to be told that pins and **Spaces** need an update instead of seeing them fail.
 
 ## Implementation Decisions
 
@@ -105,8 +106,12 @@ Ticket 1 owns the wire contract, generated bindings and fixtures. Ticket 2 split
 
 ### Context menu (ticket 2, Move to in ticket 3)
 
-- Items in order, each with an icon: Pin or Unpin; Move to ▸; Rename Bot; a separator; Delete, destructive.
+- Items in order, each with an icon: Pin or Unpin; Move to ▸; Mark as read or Mark as unread; a separator; Rename Bot; a separator; Delete, destructive.
 - Move to lists Home and every **Space**, checks the **Bot**'s own, then a separator and New Space…. Moving appends to the target **Space**. It never changes the pin or the **Space** on screen.
+- Mark as read shows when the **Bot** has an unread message, otherwise Mark as unread. Both change only the local read position the previews already keep, so the choice stays on this desktop and needs no daemon change.
+  - Mark as unread moves the read position to just before the latest message. It is disabled when that message is not from the **Bot**, or when the **Agent Daemon** sends no preview.
+  - Opening a **Bot** marks it as read, as today. If the user marks the open **Bot** as unread, the mark stays until they leave and open it again, or until a new message arrives while it is visible.
+  - Mark as read clears the unread mark only. Marks for credentials, approvals, answers and failures stay until the user acts on them.
 - A **Pinned Bot**'s menu has no Rename Bot. Its name can still be changed in the drawer.
 - Opening the menu does not select the **Bot**. Delete uses the existing confirmation. The drawer keeps its own Delete.
 - Rename edits the name in the row with the drawer's rules: Enter or blur saves, Escape cancels, and a failed save stays editable. The collapsed sidebar has no name to edit, so it opens a small name dialog. Creating and renaming **Spaces** use the same dialog.
@@ -165,6 +170,7 @@ Test what the user or a paired desktop can observe, at seams that already exist.
 - **Migration** (the existing schema upgrade tests): a database from the previous version keeps its **Bots** in name order, all in Home and unpinned.
 - **Desktop** (the onboarding harness that drives the `bot-previews` and `bot-avatars` scenarios):
   - the menu pins, moves, renames and deletes without changing the open **Conversation**;
+  - Mark as unread on a **Bot** that is not open survives a restart. On the open **Bot** it holds until it is opened again. Mark as read leaves an approval mark in place;
   - a **Pinned Bot** appears once and has no Rename;
   - **Space** switching, the local preference, its fallback to Home, and a notification that reveals another **Space**;
   - dot marks follow credential, approval, input, failure and unread state;
@@ -175,7 +181,8 @@ Test what the user or a paired desktop can observe, at seams that already exist.
 
 ## Out of Scope
 
-- Mark as read or unread, New window, Copy conversation ID and Hide from sidebar in the menu.
+- New window, Copy conversation ID and Hide from sidebar in the menu.
+- Sharing read state between paired desktops.
 - **Space** icons, colors and reordering.
 - Dragging or hovering to switch **Spaces**, and dragging a dot.
 - Reordering **Bots** by keyboard. Pinning and moving are available from the menu.
