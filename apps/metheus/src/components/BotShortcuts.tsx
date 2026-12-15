@@ -35,11 +35,11 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
 
   useEffect(() => {
     let composing = false;
-    let pendingHints: ReturnType<typeof setTimeout> | undefined;
+    let hints: ReturnType<typeof setTimeout> | "visible" | undefined;
     const hide = () => {
-      clearTimeout(pendingHints);
-      pendingHints = undefined;
-      showHints(false);
+      if (hints === "visible") showHints(false);
+      else if (hints !== undefined) clearTimeout(hints);
+      hints = undefined;
     };
     const modifier = macos ? "Meta" : "Control";
     const keydown = (event: KeyboardEvent) => {
@@ -49,9 +49,9 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
       if (event.metaKey !== macos || event.ctrlKey === macos || event.shiftKey || event.defaultPrevented
         || event.isComposing || composing || shortcutsBlocked()) return;
       if (event.key === modifier && !event.altKey) {
-        pendingHints = setTimeout(() => {
-          pendingHints = undefined;
-          if (!shortcutsBlocked()) showHints(true);
+        hints = setTimeout(() => {
+          hints = shortcutsBlocked() ? undefined : "visible";
+          if (hints === "visible") showHints(true);
         }, hintDelayMs);
       } else {
         handleKey(event);
@@ -73,7 +73,7 @@ export function BotShortcuts({ macos, lists, select, credentialRequests, showHin
     window.addEventListener("focusin", () => { if (shortcutsBlocked()) hide(); }, { signal });
     return () => {
       controller.abort();
-      clearTimeout(pendingHints);
+      hide();
     };
   }, [macos, showHints]);
   return null;
