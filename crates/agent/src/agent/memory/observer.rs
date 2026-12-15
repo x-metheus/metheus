@@ -96,8 +96,8 @@ impl Work {
                     };
                     writeln!(
                         transcript,
-                        "Committed {role} message {}:\n{}\n",
-                        message.id, message.text
+                        "Committed {role} message {} at {}:\n{}\n",
+                        message.id, message.created_at, message.text
                     )?;
                 }
                 let text = summarize_transcript(

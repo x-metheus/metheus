@@ -202,7 +202,7 @@ fn serve(
     let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
-    let connection = schema::open_with_key(&instance.database, &key_source)?;
+    let connection = schema::open(&instance.database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(

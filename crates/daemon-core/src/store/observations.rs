@@ -18,6 +18,7 @@ pub struct Observation {
 #[derive(Clone)]
 pub struct HistoricalMessage {
     pub id: i64,
+    pub created_at: String,
     pub previous_id: i64,
     pub role: Role,
     pub text: String,
@@ -142,6 +143,7 @@ impl Store {
         let observations = observations(&tx, bot)?;
         let reflection = staged_reflection(&tx, bot, &observations)?;
         let messages = {
+            let zone = self.message_time_zone();
             let mut query = tx.prepare_cached(
                 // The model receives a question answer as user input with its structured provenance.
                 "SELECT m.id, CASE WHEN m.role = ?3 THEN ?4 ELSE m.role END,
@@ -151,7 +153,8 @@ impl Store {
                     w.status IS NULL OR w.status NOT IN ('queued', 'running', 'waiting', 'interrupted'),
                     w.status IS NULL OR w.status NOT IN ('queued', 'interrupted'),
                     coalesce((SELECT max(p.id) FROM messages p WHERE p.bot_id = m.bot_id AND p.id < m.id), 0),
-                    CASE WHEN r.message_id IS NULL AND report.message_id IS NULL THEN parts.cards END
+                    CASE WHEN r.message_id IS NULL AND report.message_id IS NULL THEN parts.cards END,
+                    m.created_at
                  FROM messages m
                  LEFT JOIN conversation_work w ON w.message_id = m.id
                  LEFT JOIN memory_superseded_reports r ON r.message_id = m.id
@@ -187,6 +190,7 @@ impl Store {
                     }
                     Ok(HistoricalMessage {
                         id,
+                        created_at: super::local_time(super::message_time(row, 7)?, zone),
                         role: row.get(1)?,
                         text,
                         settled: row.get(3)?,

@@ -109,7 +109,7 @@ mod database_tests {
         let path = crate::instance::database_path(home.path());
         let wal = path.with_file_name("metheus.sqlite3-wal");
         fs::File::create(&path).unwrap();
-        let db = schema::open_with_key(&path, &KeySource::Unavailable).unwrap();
+        let db = schema::open(&path).unwrap();
         db.pragma_update(None, "journal_mode", "WAL").unwrap();
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
             .unwrap();

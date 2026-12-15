@@ -260,7 +260,7 @@ mod tests {
             )
             .unwrap();
             db.execute(
-                "INSERT INTO messages (id, bot_id, role, text) VALUES (1, ?1, 0, ?2), (2, ?1, 0, ?3)",
+                "INSERT INTO messages (id, bot_id, role, text, created_at) VALUES (1, ?1, 0, ?2, 1719835200000), (2, ?1, 0, ?3, 1704110400000)",
                 params![bot.as_bytes(), old, clear],
             ).unwrap();
             let memory = CurrentMemory::load(&db).unwrap();

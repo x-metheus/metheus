@@ -17,8 +17,8 @@ mod https;
 mod pair_device;
 
 const DEADLINE: Duration = Duration::from_secs(10);
-const METHEUS_APP_ID: i32 = 0x4D54_4853;
-const CURRENT_SCHEMA_VERSION: i32 = 20;
+const METHEUS_APP_ID: i32 = 0x4D54_4832;
+const CURRENT_SCHEMA_VERSION: i32 = 1;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
@@ -587,7 +587,7 @@ async fn occupied_port_leaves_running_conversation_work_for_the_next_start() {
     );
     db.execute_batch(
         "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-         INSERT INTO messages (id, bot_id, role, text) VALUES (1, zeroblob(16), 0, 'Started work');
+         INSERT INTO messages (id, bot_id, role, text, created_at) VALUES (1, zeroblob(16), 0, 'Started work', 1704110400000);
          INSERT INTO conversation_timeline (bot_id, kind, message_id, settled)
          VALUES (zeroblob(16), 'message', 1, 0);
          INSERT INTO conversation_work (message_id, status) VALUES (1, 'running');",
@@ -626,6 +626,8 @@ async fn invalid_database_markers_and_versions_are_refused_before_binding() {
         (METHEUS_APP_ID, 0),
         (METHEUS_APP_ID, -1),
         (1234, 2),
+        (0x4D54_4853, 1),
+        (0x4D54_4853, 20),
     ] {
         let profile = tempfile::tempdir().unwrap();
         let home = configured_home(profile.path());

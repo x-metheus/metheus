@@ -98,23 +98,24 @@ impl Store {
         revision: Option<u32>,
         purpose: CardRead,
     ) -> Result<Option<CardEvidence>> {
+        let zone = self.message_time_zone();
         self.with_connection(move |db| {
             let bot = scope.bot_id.as_bytes();
             let found = db
                 .prepare_cached(
                     "WITH source AS (
-                    SELECT s.message_id, s.card_id, s.reread_required FROM bot_card_sources s
+                    SELECT s.message_id, s.card_id, s.reread_required, m.created_at FROM bot_card_sources s
                     JOIN conversation_messages m ON m.id = s.message_id
                     WHERE s.card_id = ?1 AND m.bot_id = ?2 AND m.id <= ?3 AND m.role = ?4
                  )
                  SELECT s.message_id, c.value, coalesce((
                      SELECT actions FROM bot_card_actions WHERE message_id = s.message_id
                          AND card_key = replace(s.card_id, '-', '')
-                 ), '[]'), s.reread_required FROM source s JOIN message_cards m ON s.message_id = m.message_id,
+                 ), '[]'), s.reread_required, s.created_at FROM source s JOIN message_cards m ON s.message_id = m.message_id,
                      json_each(m.cards) c
                  WHERE c.value ->> 'id' = s.card_id AND (?5 IS NULL OR c.value ->> 'revision' = ?5)
                  UNION ALL
-                 SELECT s.message_id, r.card, r.actions, 0 FROM source s
+                 SELECT s.message_id, r.card, r.actions, 0, s.created_at FROM source s
                  JOIN bot_card_revisions r ON r.card_id = s.card_id WHERE r.revision = ?5",
                 )?
                 .query_row(
@@ -131,11 +132,12 @@ impl Store {
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
                             row.get::<_, bool>(3)?,
+                            super::message_time(row, 4)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((message_id, content, actions, reread_required)) = found else {
+            let Some((message_id, content, actions, reread_required, created_at)) = found else {
                 return Ok(None);
             };
             let card: CardPart = serde_json::from_str(&content)?;
@@ -223,6 +225,7 @@ impl Store {
                 reread_required: reread_required && matches!(purpose, CardRead::Refresh),
                 bot_id: scope.bot_id,
                 message_id,
+                created_at: super::local_time(created_at, zone),
                 card,
                 actions: evidence,
             }))

@@ -4,7 +4,6 @@ mod capture;
 mod cipher;
 mod hosts;
 mod key;
-mod migration;
 mod protection_error;
 mod runtime_key;
 mod tool_reads;
@@ -20,14 +19,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub(in crate::store) use self::cipher::FieldCipher;
+use self::cipher::FieldCipher;
 pub use self::key::KeySource;
 use self::key::KeyUse;
 #[cfg(any(target_os = "macos", windows))]
 pub use self::key::export_native_key;
-pub(in crate::store) use self::migration::{
-    encrypt_legacy_values, finish_legacy_wal_cleanup, load_legacy_cipher,
-};
 pub use self::protection_error::ProtectionError;
 use self::runtime_key::RuntimeKey;
 use crate::ephemeral_credentials::SecretValue;

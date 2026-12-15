@@ -42,6 +42,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Local, Utc};
+use chrono_tz::Tz;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -429,8 +431,7 @@ impl Store {
     #[cfg(any(test, feature = "test-util"))]
     pub fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
         let key = vault::KeySource::Fixture;
-        Self::recover_on_startup(schema::open_with_key(path, &key)?, key)
-            .map_err(schema::OpenError::OpenFailed)
+        Self::recover_on_startup(schema::open(path)?, key).map_err(schema::OpenError::OpenFailed)
     }
 
     /// Recovers persisted runtime state from a schema-checked connection.
@@ -1108,6 +1109,10 @@ impl Store {
             .map(|(event, _, _)| event)
     }
 
+    pub(crate) fn message_time_zone(&self) -> Option<Tz> {
+        self.user_memory.time_zone()?.parse().ok()
+    }
+
     pub fn user_memory(&self) -> &CurrentMemory {
         &self.user_memory
     }
@@ -1449,6 +1454,19 @@ fn settle_reply(
     Ok(Some((event, id)))
 }
 
+fn message_time(row: &Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
+    let millis = row.get(index)?;
+    DateTime::from_timestamp_millis(millis)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(index, millis))
+}
+
+pub(crate) fn local_time(time: DateTime<Utc>, zone: Option<Tz>) -> String {
+    match zone {
+        Some(zone) => time.with_timezone(&zone).to_rfc3339(),
+        None => time.with_timezone(&Local).to_rfc3339(),
+    }
+}
+
 fn insert_message(
     connection: &Connection,
     bot: Uuid,
@@ -1458,7 +1476,7 @@ fn insert_message(
     insert_input(connection, bot, role as i64, text)
 }
 
-// Internal inbox entry, deliberately outside the public chat Role enum (schema v18).
+// Internal inbox entry, deliberately outside the public chat Role enum.
 const QUESTION_INPUT: i64 = 2;
 
 fn insert_input(
@@ -1468,10 +1486,15 @@ fn insert_input(
     text: &str,
 ) -> rusqlite::Result<i64> {
     connection.query_row(
-        "INSERT INTO messages (id, bot_id, role, text)
-         VALUES ((SELECT high_water + 1 FROM message_order WHERE one = 1), ?1, ?2, ?3)
+        "INSERT INTO messages (id, bot_id, role, text, created_at)
+         VALUES ((SELECT high_water + 1 FROM message_order WHERE one = 1), ?1, ?2, ?3, ?4)
          RETURNING id",
-        params![bot.as_bytes().as_slice(), kind, text],
+        params![
+            bot.as_bytes().as_slice(),
+            kind,
+            text,
+            Utc::now().timestamp_millis()
+        ],
         |row| row.get(0),
     )
 }
