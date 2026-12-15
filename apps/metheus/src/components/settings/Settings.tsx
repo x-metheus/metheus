@@ -26,7 +26,7 @@ type SettingsSection = {
   id: SettingsSectionId;
   titleKey: PlainMessageKey;
   Icon: ComponentType;
-  View: ComponentType<SettingsProps>;
+  View: ComponentType<SettingsProps & { initialConnectorId?: string | undefined }>;
   items: readonly SettingsItem[];
 };
 type SettingsMatch = { section: SettingsSection; item: SettingsItem; sectionTitle: string; itemTitle: string };
@@ -207,6 +207,7 @@ export function SettingsDialog({ scope, local, settings, returnFocus }: Settings
       className={cn(
         "h-dvh max-w-none grid-cols-[3.5rem_minmax(0,1fr)] grid-rows-1 gap-0 overflow-hidden p-0",
         "max-sm:inset-0 max-sm:translate-none max-sm:rounded-none max-sm:ring-0",
+        "max-sm:titlebar-overlay:pt-10 sm:titlebar-overlay:h-[min(46rem,calc(100dvh-5.5rem))]",
         "sm:h-[min(46rem,calc(100dvh-2rem))] sm:w-[calc(100%-2rem)] sm:max-w-5xl",
         "min-[900px]:grid-cols-[clamp(10rem,24%,13.5rem)_minmax(0,1fr)]",
       )}
@@ -286,7 +287,7 @@ export function SettingsDialog({ scope, local, settings, returnFocus }: Settings
         <div ref={content} key={section.id} role="region" aria-label={translate(locale, section.titleKey)} tabIndex={-1}
           className="min-h-0 min-w-0 overflow-y-auto overscroll-contain outline-none">
           <div className="mx-auto max-w-3xl px-4 pt-2 pb-6 sm:px-6 min-[900px]:px-8">
-            <View scope={scope} local={local} />
+            <View scope={scope} local={local} initialConnectorId={settings.connectorId} />
           </div>
         </div>
       </div>

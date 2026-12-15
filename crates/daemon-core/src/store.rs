@@ -17,6 +17,7 @@ mod recall_index;
 pub mod recovery;
 pub mod scheduled_tasks;
 pub mod schema;
+mod search;
 mod subagents;
 pub mod timeline;
 pub mod vault;
@@ -34,6 +35,7 @@ pub use events::{
 };
 pub use notifications::LiveEvent;
 pub use previews::{ConversationPreview, PreviewStatus};
+pub use search::{MessageMatch, MessageSearchPage};
 pub use subagents::SubagentFailure;
 pub use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 

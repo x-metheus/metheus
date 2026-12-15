@@ -391,18 +391,20 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       switchSpace(baseUrl, id);
     },
   };
-  return <ConversationLayout sidebar={<AgentBotNav {...navigation} hints={hints} selected={botId} avatarFrame={avatarFrame}
+  return <ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} hints={hints} selected={botId} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
       <div className="flex min-w-0 flex-1 flex-col">
-        {pairingProblem}
-        {shellProblems}
-        {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
-        {rename && <SidebarRenameStatus rename={rename} />}
-        {missingBot && <ProblemDisplay problem={missingBot} />}
-        {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
-        {syncProblem && <ProblemDisplay problem={syncProblem} />}
+        <div className="flex flex-col empty:hidden max-md:titlebar-overlay:pt-12">
+          {pairingProblem}
+          {shellProblems}
+          {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
+          {rename && <SidebarRenameStatus rename={rename} />}
+          {missingBot && <ProblemDisplay problem={missingBot} />}
+          {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
+          {syncProblem && <ProblemDisplay problem={syncProblem} />}
+        </div>
         <div className="relative min-h-0 flex-1">
           <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} />
           {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}

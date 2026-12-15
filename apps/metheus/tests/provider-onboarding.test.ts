@@ -50,6 +50,10 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("global search groups Bots, connectors and links before scrollable history across Spaces", async () => {
+  await exerciseOnboarding("bot-sidebar-search-navigation");
+});
+
 test("sideways swipes advance one Space per gesture across pins, lists and empty Spaces", async () => {
   await exerciseOnboarding("bot-sidebar-swipe-navigation");
 });

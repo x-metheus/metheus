@@ -7,8 +7,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentBot } from "../lib/agentDaemon.ts";
-import { setAboutOpen, type ReturnFocus } from "../lib/appUiStore.ts";
+import { openSettings, setAboutOpen, type ReturnFocus } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import type { BotLists } from "./useBotLists.ts";
@@ -17,9 +18,11 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
 import { BotDrag, PinTarget } from "./BotDrag.tsx";
 import { BotNavItem, InlineRename, type useSidebarRename } from "./BotNavItem.tsx";
+import { GlobalSearch } from "./GlobalSearch.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
+import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
 import { useSpaceTransition, type SpaceNavigation } from "./spaceNavigation.ts";
 import { useSidebarMenu } from "./useSidebarMenu.ts";
 import { useSpaceSwipe } from "./useSpaceSwipe.ts";
@@ -54,9 +57,10 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 }
 
 export function AgentBotNav({
-  hints, lists, switchSpace, rename, selected, select, avatarFrame,
+  scope, hints, lists, switchSpace, rename, selected, select, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
+  scope: ConnectionScope;
   hints: boolean;
   lists: BotLists;
   switchSpace: SpaceNavigation["switchSpace"];
@@ -102,10 +106,16 @@ export function AgentBotNav({
   const add = translate(locale, "conversation.nav.add");
   const newSpace = translate(locale, "conversation.nav.newSpace");
   const createSpaceLabel = translate(locale, "conversation.nav.createSpace");
+  const search = <GlobalSearch scope={scope} bots={lists.placed} collapsed={collapsed}
+    onConnector={connectorId => navigate(() => openSettings({ connectorId }, null))}
+    onSelect={(bot, messageId) => navigate(() => {
+      if (!bot.pinned) switchSpace(bot.space);
+      select(bot.id, messageId);
+    })} />;
   const addMenu = <DropdownMenu>
     <Tooltip>
       <TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={addButton} variant={collapsed ? "ghost" : "outline"}
-        size="icon" className={collapsed ? "size-11" : undefined} aria-label={add} />} />}>
+        size="icon" className={collapsed ? "size-11" : "relative"} aria-label={add} />} />}>
         <PlusIcon />
       </TooltipTrigger>
       <TooltipContent side="right" hidden={isMobile}>{add}</TooltipContent>
@@ -129,14 +139,13 @@ export function AgentBotNav({
         const space = await createSpace(name);
         if (space) addingSpace.onCreated(space.id);
       }} close={() => setAddingSpace(undefined)} returnFocus={addingSpace.returnFocus} />}
-    <SidebarHeader className="relative @container group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-4 group-data-[collapsible=icon]:pb-2">
-      <div className="flex min-w-0 items-center gap-1 p-1 @min-[12rem]:gap-2 @min-[12rem]:px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0">
-        <div className="flex shrink-0 items-center justify-center group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl group-data-[collapsible=icon]:bg-muted">
-          <MetheusLogo className="size-11" />
-        </div>
-        <p className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight @min-[12rem]:text-xl group-data-[collapsible=icon]:hidden">Metheus</p>
-        {!collapsed && addMenu}
-      </div>
+    <SidebarHeader className="relative h-13 shrink-0 flex-row items-center gap-1 pl-4 titlebar-overlay:pl-20">
+      <TitlebarDragRegion className="h-full" />
+      {!collapsed && <>
+        <MetheusLogo className="mr-auto size-6" />
+        {search}
+        {addMenu}
+      </>}
       {!pins.length && <PinTarget />}
     </SidebarHeader>
     <SidebarContent ref={swipeArea} className="overflow-x-hidden">
@@ -161,6 +170,7 @@ export function AgentBotNav({
             previews={previews} credentialRequests={credentialRequests} settingsButton={settingsButton}
             newSpace={addSpace} />
         </SidebarMenuItem>}
+        {collapsed && <SidebarMenuItem>{search}</SidebarMenuItem>}
         {collapsed && <SidebarMenuItem>{addMenu}</SidebarMenuItem>}
         <SidebarMenuItem>
           <SidebarMenuButton ref={settingsButton} type="button"

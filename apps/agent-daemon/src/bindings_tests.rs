@@ -71,6 +71,7 @@ fn daemon_api_matches_the_checked_in_typescript() {
     let types = crate::api::register_response_types(Types::default())
         .register::<ConversationSnapshot>()
         .register::<crate::store::ConversationPreview>()
+        .register::<crate::store::MessageSearchPage>()
         .register::<ConversationTimelinePage>()
         .register::<crate::store::Receipt>()
         .register::<metheus_daemon_instance::ManagedProcess>()

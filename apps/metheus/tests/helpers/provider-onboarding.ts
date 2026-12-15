@@ -43,7 +43,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   const sidebar = scenario.startsWith("bot-sidebar-");
-  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 17)
+  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 18)
     : scenario === "bot-old-peer" ? 13 : 14;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
@@ -51,7 +51,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
-    protocol: sidebar ? { version: 17, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
+    protocol: sidebar ? { version: 18, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -170,6 +170,20 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
             code: "shell_daemon_unreachable", message: "Offline fixture",
           } } } satisfies JsonResponse;
         }
+        if (path === "/settings/mcp" || path === "/settings/mcp/docs") {
+          const docs = { id: "docs", name: "Team Docs", description: "Budget reports", endpoint: "https://docs.example/mcp",
+            account: null, authentication: "none", permission: "requires_approval", status: "connected", hasCredential: false, connectionCount: 1, tools: [] };
+          return reply(path === "/settings/mcp" ? [docs] : docs);
+        }
+        if (path === "/conversations/search") {
+          assert.equal(method, "POST");
+          const { query, before, linksOnly } = JSON.parse(body!);
+          if (query !== "budget") return reply({ items: [], nextBefore: null });
+          if (linksOnly) return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
+          if (before === null) return reply({ items: [{ bot: "other", messageId: 88, snippet: "May budget" }], nextBefore: "9007199254740993" });
+          assert.equal(before, "9007199254740993");
+          return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "April budget" }], nextBefore: null });
+        }
         if (path === "/spaces") {
           spaceRequests++;
           if (method === "GET") {
@@ -258,7 +272,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           await snapshot.promise;
         }
         if (bot) return reply({
-          bot, cursor: "0", hasEarlier: false, items: (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
+          bot, cursor: "0", hasEarlier: false, items: scenario === "bot-sidebar-search-navigation" && bot.id === "work-1" ? [
+            { kind: "message", position: "8", settled: true, message: { id: 42, role: "user", text: "April budget" } },
+          ] : (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
             { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
           ] : [], unsettled: [], work: [], provisional: [],
           activityStatus: null, nativeDesktopConsentPending: false,
@@ -292,7 +308,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     throw new Error(`Missing ${description}. Visible text: ${browser.document.body.textContent}`);
   }
   const element = (selector: string) => until(() => browser.document.querySelector(selector), selector);
-  async function click(label: string, container = browser.document.body) {
+  async function click(label: string, container: Awaited<ReturnType<typeof element>> = browser.document.body) {
     const button = await until(() => [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find(button => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label), label);
     await act(async () => button.click());
@@ -549,6 +565,48 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-search-navigation": {
+      const search = 'button[aria-label="Global search"]';
+      const input = '[role="dialog"] input[type="search"]';
+      await element('[aria-label="Work"][aria-pressed="false"]');
+      await element(`[data-sidebar="header"] ${search} + ${addButton}`);
+      assert.ok(!root.querySelector('[data-sidebar="header"]')?.textContent?.includes("Metheus"));
+      await click("Global search");
+      await fill(input, "oThEr");
+      await click("Other Bot", await element('[role="dialog"]'));
+      await element('h1[title="Other Bot"]');
+      await collapseSidebar();
+      assert.equal(root.querySelector('[data-sidebar="header"] svg'), null);
+      const footer = await element('[data-sidebar="footer"]');
+      assert.deepEqual([...footer.querySelectorAll("button")].slice(-3).map(button => button.getAttribute("aria-label")),
+        ["Global search", "Add", "Settings"]);
+      await click("Global search");
+      assert.equal((await element(input) as HTMLInputElement).value, "");
+      await fill(input, "  budget ");
+      const resultFor = (text: string) => until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find(button => button.textContent?.includes(text)), text);
+      await resultFor("https://example.org/budget");
+      const latest = await resultFor("May budget");
+      const results = latest.parentElement!;
+      assert.deepEqual([...results.querySelectorAll("h3")].map(heading => heading.textContent), ["Connectors", "Links", "Message history"]);
+      assert.equal(results.querySelector('[role="tab"]'), null);
+      assert.ok(!results.textContent.includes("April budget"));
+      await act(async () => results.dispatchEvent(new browser.Event("scroll")));
+      const result = await resultFor("April budget");
+      assert.ok(results.textContent.includes("May budget"));
+      await act(async () => result.click());
+      await element('h1[title="Work 1"]');
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      const message = await element('[data-message-id="42"]');
+      await until(() => document.activeElement === message, "focus on the matched message");
+      assertInline();
+      await click("Global search");
+      await fill(input, "budget");
+      const connector = await resultFor("Team Docs");
+      await act(async () => connector.click());
+      await until(() => document.querySelector("#mcp-page-title")?.textContent === "Team Docs", "Connector details");
       break;
     }
     case "bot-sidebar-swipe-navigation": {

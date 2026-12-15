@@ -181,6 +181,7 @@ impl Api {
         );
         routes.both(Conversation, "/bots/{bot}/events", get(events::read));
         routes.both(Conversation, "/conversations/events", get(events::sync));
+        routes.both(Conversation, "/conversations/search", post(search_messages));
         routes.both(
             Conversation,
             "/bots/{bot}/attachments/{id}",
@@ -414,6 +415,53 @@ async fn read_bot(
         .map_err(store_error)?
         .map(Json)
         .ok_or(BOT_NOT_FOUND)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageSearch {
+    query: String,
+    before: Option<String>,
+    #[serde(default)]
+    links_only: bool,
+}
+
+async fn search_messages(
+    State(daemon): State<Daemon>,
+    RequestJson(input): RequestJson<MessageSearch>,
+) -> Result<Json<crate::store::MessageSearchPage>, ApiError> {
+    let query = input.query.trim();
+    if query.is_empty() || query.chars().count() > 128 {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::RequestInvalid,
+            "Search requires 1 to 128 characters",
+            "query",
+        ));
+    }
+    let before = input
+        .before
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|&position| position > 0)
+                .ok_or_else(|| {
+                    ApiError::field(
+                        StatusCode::BAD_REQUEST,
+                        DaemonProblem::RequestInvalid,
+                        "Invalid timeline position",
+                        "before",
+                    )
+                })
+        })
+        .transpose()?;
+    daemon
+        .store
+        .search_messages(query.to_owned(), before, input.links_only)
+        .await
+        .map(Json)
+        .map_err(store_error)
 }
 
 #[derive(Deserialize)]

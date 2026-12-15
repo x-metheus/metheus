@@ -1720,6 +1720,22 @@ test("Conversation history skips future item and card kinds while paging through
   });
 });
 
+test("a search result loads older pages only until its message is visible", async () => {
+  const requested: string[] = [];
+  await withConversationSession(async open => {
+    const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
+      target: { messageId: "31" },
+      timelinePage: async (_botId, before) => {
+        requested.push(before);
+        if (before !== "91" && before !== "61") throw new Error("Paged past the search result");
+        return { items: [timelineMessage(Number(before) - 30)], hasEarlier: true };
+      },
+    });
+    expect(requested).toEqual(["91", "61"]);
+    expect(session().targetAnchor).toBe("31");
+  });
+});
+
 test("a Credential Request target pages past the gap into cached history and stops at the request", async () => {
   const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
   const request: CredentialRequest = {

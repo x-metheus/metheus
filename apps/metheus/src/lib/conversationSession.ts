@@ -646,7 +646,8 @@ export function useConversationSession(
   useLayoutEffect(() => { activity?.arrivals.clear(); });
   const pending = selectConversationTimeline(feed, "pending");
   const targetAnchor = target && [...timeline, ...pending].some(part =>
-    part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId)
+    (part.kind === "message" && String(part.message.id) === target.messageId) ||
+    (part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId))
     ? target.messageId : undefined;
   const { before, timelineError, timelineRequest } = feed;
   useEffect(() => {

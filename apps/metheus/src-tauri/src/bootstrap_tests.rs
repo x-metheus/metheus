@@ -801,6 +801,8 @@ fn main_capability_matches_all_tauri_commands() {
         .chain([
             "core:event:allow-listen".into(),
             "core:event:allow-unlisten".into(),
+            "core:window:allow-start-dragging".into(),
+            "core:window:allow-internal-toggle-maximize".into(),
         ])
         .collect();
 

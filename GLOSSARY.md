@@ -130,6 +130,14 @@ _Avoid_: streamed reply, typing out
 
 The ordered record of original messages in a **Conversation**, shared by the clients paired with its **Agent Daemon**.
 
+**Global Search**
+
+A search across the **Bots**, **Message History**, **Shared Links**, and **Connectors** of the current **Agent Daemon**, including **Bots** in other **Spaces**.
+
+**Shared Link**
+
+A web address shared by the user or a **Bot** in a **Conversation**, together with any link text. The same address shared in two messages has two distinct places in **Message History**.
+
 **Conversation Timeline**
 
 The durable, ordered record of messages, approvals, **Credential Requests**, and **Computer Help Requests** in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.

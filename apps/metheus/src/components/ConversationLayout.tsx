@@ -37,7 +37,7 @@ function NavigationPanel({ panel, children }: { panel: ReturnType<typeof usePane
 
   return <>
     <ResizablePanel id="bot-navigation" panelRef={panel} defaultSize="16rem" minSize="11.5rem" maxSize="24rem"
-      groupResizeBehavior="preserve-pixel-size" collapsible collapsedSize="5.5rem" collapsedThreshold="2.5rem">
+      groupResizeBehavior="preserve-pixel-size" collapsible collapsedSize={88} collapsedThreshold="2.5rem">
       <Sidebar collapsible="none" className="group w-full" data-collapsible={open ? "" : "icon"}>
         {children}
       </Sidebar>
