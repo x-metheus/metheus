@@ -64,6 +64,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   let spaceRequests = 0;
   let holdSpaces: Promise<void> | undefined;
   let holdEdit: Promise<void> | undefined;
+  let failNextEdit = false;
   let failSpaces = false;
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
@@ -212,7 +213,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           return reply(created);
         }
         if (path === "/bots") {
-          const list = [...bots];
+          // The daemon lists pins first and retains each Bot's hidden position on unpin.
+          const list = [...bots].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
           if (holdList) {
             const waiting = holdList;
             holdList = undefined;
@@ -232,7 +234,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
-          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-sidebar-old-peer" || scenario === "bot-sidebar-dialog" || scenario === "bot-sidebar-drop") && edits.length === 1) {
+          if (failNextEdit) {
+            failNextEdit = false;
             await writeResponse.promise;
             return { connectionGeneration, status: 503,
               outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
@@ -980,6 +983,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-sidebar-drop": {
+      failNextEdit = true;
       const send = await workspaceEvents();
       await send("caught_up", null);
       const order = () => [...root.querySelectorAll("nav [data-bot-id]")].map(item => item.getAttribute("data-bot-id"));
@@ -991,7 +995,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await pointer(row, "pointerdown", 100);
       await pointer(row, "pointermove", 10);
       await until(() => root.textContent.includes("Drop to pin"), "pin target");
-      assert.ok(row.closest("li")!.classList.contains("opacity-50"));
+      assert.ok(row.isConnected, "the drag preview leaves the source in its list");
+      assert.ok(browser.document.body.hasPointerCapture(1));
       await pointer(row, "pointerup", 10);
       await until(() => order()[0] === "notified", "pending placement");
       assert.deepEqual(edits, [{ space: { kind: "home", before: "other" } }]);
@@ -1170,6 +1175,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-sidebar-old-peer": {
+      failNextEdit = true;
       const drawer = await openDrawer();
       const row = await element('nav button[aria-label="Notification Bot"]');
       await pointer(row, "pointerdown", 100);
@@ -1227,6 +1233,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-sidebar-dialog": {
+      failNextEdit = true;
       await element('nav button[aria-label="Notification Bot"]');
       await collapseSidebar();
       await chooseBotAction(notifiedBot.name, "Rename Bot");
@@ -1506,6 +1513,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-avatar-drawer": {
+      failNextEdit = true;
       const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
       const original = avatarColors(selected, 52);
       const drawer = await openDrawer();
@@ -1551,6 +1559,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-avatar-edit": {
+      failNextEdit = true;
       const selected = await element('nav [aria-current="page"][aria-label="Other Bot"]');
       const drawer = await openDrawer();
       const original = avatarColors(drawer, 80);
