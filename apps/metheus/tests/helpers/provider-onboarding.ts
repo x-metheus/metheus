@@ -1478,7 +1478,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const other = await element('nav button[aria-label="Notification Bot"]');
       const send = await workspaceEvents();
       const update = (position: string, status: string | null, incoming = true) => send("conversation_previews", [{
-        bot: notifiedBot.id, text: "Daily report\n  is ready", position, status, role: incoming ? "assistant" : "user",
+        bot: notifiedBot.id, text: "Daily **report**\n  is ready", position, status, role: incoming ? "assistant" : "user",
       }]);
       const indicator = () => other.querySelector("[data-bot-status]")?.getAttribute("data-bot-status");
       // A compatible older daemon supplies cards through the active Conversation only.
@@ -1496,6 +1496,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await send("caught_up", null);
       await update("9007199254740992", null);
       assert.ok(other.textContent.includes("Daily report is ready"));
+      assert.equal(other.querySelector("strong")?.textContent, "report");
       assert.equal(indicator(), undefined);
       await update("9007199254740993", "working");
       assert.equal(indicator(), "unread");
