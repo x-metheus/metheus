@@ -74,11 +74,9 @@ def guard_daemon(binary):
     configured = cargo_target()
     # Cargo inserts a target triple between the target root and profile for --target.
     # Its cache marker also identifies a build from a different checkout or lane.
-    roots = (profile.parent, profile.parent.parent)
-    if configured in roots:
-        return hold('eval-offline', configured)
-    for root in roots:
-        if (root / 'CACHEDIR.TAG').is_file() or (root / '.metheus-verification.lock').is_file():
+    # A nested Cargo target has its own marker. Prefer it to the enclosing target.
+    for root in (profile.parent, profile.parent.parent):
+        if root == configured or (root / 'CACHEDIR.TAG').is_file() or (root / '.metheus-verification.lock').is_file():
             return hold('eval-offline', root)
     cargo_profile = profile.name in ('debug', 'release', 'dev-debug')
     return hold('eval-offline', profile.parent if cargo_profile else configured)

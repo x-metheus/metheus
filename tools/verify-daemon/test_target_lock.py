@@ -44,17 +44,19 @@ class TargetLockTest(unittest.TestCase):
                                             capture_output=True, text=True)
                     self.assertIn('busy: building', result.stderr)
 
-    def test_target_triple_is_inside_the_build_lock(self):
+    def test_distinguishes_target_triples_from_nested_cargo_roots(self):
         with tempfile.TemporaryDirectory() as folder:
-            target = Path(folder).resolve() / 'custom'
-            binary = target / 'x86_64-unknown-linux-gnu/debug/metheus-agent-daemon'
-            env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_TARGET='x86_64-unknown-linux-gnu')
+            target = Path(folder).resolve() / 'target'
+            triple = 'x86_64-unknown-linux-gnu'
+            env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_TARGET=triple)
             env.pop(target_lock.TOKEN, None)
-            with target_lock.hold('building', target):
-                result = subprocess.run([sys.executable, '-B', str(Path(target_lock.__file__)), 'eval-offline',
-                                         '--daemon', str(binary), '--case', 'unknown'], cwd=target_lock.ROOT,
-                                        env=env, capture_output=True, text=True)
-                self.assertIn('busy: building', result.stderr)
+            for owner, profile in [(target, f'{triple}/debug'), (target / 'alternate', 'dev-debug')]:
+                binary = owner / profile / 'metheus-agent-daemon'
+                with self.subTest(profile=profile), target_lock.hold('building', owner):
+                    result = subprocess.run([sys.executable, '-B', str(Path(target_lock.__file__)), 'eval-offline',
+                                             '--daemon', str(binary), '--case', 'unknown'], cwd=target_lock.ROOT,
+                                            env=env, capture_output=True, text=True)
+                    self.assertIn('busy: building', result.stderr)
 
     def test_exception_releases_lock_and_restores_outer_environment(self):
         with tempfile.TemporaryDirectory() as root:
