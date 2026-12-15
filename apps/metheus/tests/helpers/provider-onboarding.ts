@@ -88,7 +88,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   let holdSnapshot = scenario === "bot-avatar-races";
   let readingSnapshot = false;
   const initialList = Promise.withResolvers<void>();
-  let holdList = scenario === "bot-avatar-sync" || scenario === "bot-sidebar-pending" ? initialList.promise : undefined;
+  let holdList = ["bot-avatar-sync", "bot-sidebar-pending", "bot-sidebar-space-notification-pending"].includes(scenario) ? initialList.promise : undefined;
   let pollSettings: (() => void) | undefined;
   if (scenario === "provider-removal-poll") {
     const { timeoutManager } = await import("@tanstack/react-query");
@@ -359,6 +359,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     });
   }
 
+  function notifyBot(bot: string, destination = "conversation") {
+    return act(async () => emit("device-notification-opened", {
+      scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot, requestId: null, destination,
+    }));
+  }
+
   async function workspaceEvents() {
     const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
     let sequence = 0;
@@ -573,6 +579,84 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Delete Bot permanently");
       await element('main [data-slot="empty-title"]');
       assert.equal(bots.length, 0);
+      break;
+    }
+    case "bot-sidebar-space-notification": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      bots[1] = { ...notifiedBot, space: "work" };
+      bots.unshift({ ...otherBot, id: "pinned", name: "Pinned", space: "work", pinned: true });
+      await send("caught_up", null);
+      const work = await element('button[aria-label="Work"]');
+      await notifyBot(notifiedBot.id, "scheduled_tasks");
+      await element('#scheduled-tasks h1[title="Notification Bot"]');
+      assert.equal(work.getAttribute("aria-pressed"), "true");
+      await click("Home");
+      await send("bot_list_changed", null);
+      await notifyBot("pinned");
+      await element('h1[title="Pinned"]');
+      assert.equal(work.getAttribute("aria-pressed"), "false");
+      assert.ok(!root.querySelector("#scheduled-tasks"));
+      await notifyBot(notifiedBot.id);
+      await element('nav [aria-label="Notification Bot"][aria-current="page"]');
+      await notifyBot(otherBot.id);
+      await element('nav [aria-label="Other Bot"][aria-current="page"]');
+
+      holdList = initialList.promise;
+      spaces.push({ id: "art", name: "Art" });
+      bots.push({ ...otherBot, id: "late", name: "Artist", space: "art" });
+      await notifyBot("late");
+      await until(() => !holdList, "notification refetch");
+      assert.ok(root.querySelector('button[aria-label="Home"][aria-pressed="true"]'));
+      await act(async () => initialList.resolve());
+      await element('nav [aria-label="Artist"][aria-current="page"]');
+      await click("Work");
+      bots[2] = { ...notifiedBot, space: "work", name: "Refreshed" };
+      await send("bot_list_changed", null);
+      await element('nav [aria-label="Refreshed"]');
+      assert.equal(work.getAttribute("aria-pressed"), "true");
+      assert.ok(root.querySelector('h1[title="Artist"]'));
+      break;
+    }
+    case "bot-sidebar-space-notification-pending": {
+      await until(() => !holdList, "initial list read");
+      spaces.push({ id: "work", name: "Work" });
+      bots.push({ ...otherBot, id: "new", name: "Writer", space: "work" });
+      await notifyBot("new");
+      const row = await element('nav [aria-label="Writer"][aria-current="page"]');
+      await act(async () => initialList.resolve());
+      assert.ok(row.isConnected);
+      break;
+    }
+    case "bot-sidebar-space-notification-cancel": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" }, { id: "art", name: "Art" });
+      await send("caught_up", null);
+      const art = await element('button[aria-label="Art"]');
+      for (const action of ["switch", "select", "missing"]) {
+        const target = { ...otherBot, id: action, name: "Artist", space: "art" };
+        const refreshed = `Updated ${action}`;
+        const waiting = Promise.withResolvers<void>();
+        holdList = waiting.promise;
+        if (action !== "missing") bots.push(target);
+        bots.push({ ...otherBot, id: refreshed, name: refreshed, ...(action === "switch" && { space: "work" }) });
+        await notifyBot(action);
+        await until(() => !holdList, "notification refetch");
+        if (action === "switch") await click("Work");
+        if (action === "select") await click("Notification Bot");
+        await act(async () => waiting.resolve());
+        await element(`nav [aria-label="${refreshed}"]`);
+        if (action === "switch") await click("Home");
+        if (action === "missing") {
+          bots.push(target, { ...otherBot, id: "later", name: "Next refresh" });
+          await send("bot_list_changed", null);
+          await element('nav [aria-label="Next refresh"]');
+        }
+        assert.equal(art.getAttribute("aria-pressed"), "false");
+        assert.ok(root.querySelector(`h1[title="${action === "switch" ? otherBot.name : notifiedBot.name}"]`));
+      }
       break;
     }
     case "bot-sidebar-space-menu": {

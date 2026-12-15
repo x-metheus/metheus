@@ -62,6 +62,18 @@ test("deleting the open Bot falls back to pins, the current Space, the full list
   await exerciseOnboarding("bot-sidebar-space-delete");
 });
 
+test("notifications reveal an unpinned Bot’s Space once and keep the intended destination", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification");
+});
+
+test("a notification refetches a pending first Bot list that predates the target", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification-pending");
+});
+
+test("a notification waiting for a Bot expires on browsing or a completed refetch without it", async () => {
+  await exerciseOnboarding("bot-sidebar-space-notification-cancel");
+});
+
 test("Space dot menus create and rename without selecting on open and restore focus", async () => {
   await exerciseOnboarding("bot-sidebar-space-menu");
 });

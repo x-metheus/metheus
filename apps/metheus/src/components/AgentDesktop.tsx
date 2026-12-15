@@ -24,7 +24,7 @@ import { daemonQueries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonUpdateConnection } from "../lib/daemonUpdates.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
-import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
+import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo, type NotificationTarget } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -302,6 +302,12 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     void queryClient.invalidateQueries({ queryKey });
   }, [scope, queryClient]);
 
+  const refreshList = useCallback((queryKey: readonly string[]) => {
+    // Invalidation alone reuses a pending first load, which may predate the event.
+    if (!queryClient.getQueryData(queryKey)) void queryClient.cancelQueries({ queryKey });
+    return queryClient.invalidateQueries({ queryKey });
+  }, [queryClient]);
+
   const showNotification = useEffectEvent((notification: DeviceNotification) => {
     if (!isCurrentConnection(scope)) return;
     const { title, body, target } = composeDeviceNotification(notification, locale);
@@ -320,13 +326,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         previews: receivePreviews,
         refreshBots: event => {
           if (!isCurrentConnection(scope)) return;
-          function refresh(queryKey: readonly string[]) {
-            // Invalidation alone reuses a pending first load, which may predate caught_up.
-            if (!queryClient.getQueryData(queryKey)) void queryClient.cancelQueries({ queryKey });
-            void queryClient.invalidateQueries({ queryKey });
-          }
-          refresh(daemonQueries.bots(scope).queryKey);
-          if (event !== "bot_profile_changed") refresh(daemonQueries.spaces(scope).queryKey);
+          void refreshList(daemonQueries.bots(scope).queryKey);
+          if (event !== "bot_profile_changed") void refreshList(daemonQueries.spaces(scope).queryKey);
         },
         onProblem: setSyncProblem,
         credentials: {
@@ -344,9 +345,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       },
     );
     return () => controller.abort();
-  }, [feeds, queryClient, receivePreviews, scope]);
+  }, [feeds, queryClient, receivePreviews, refreshList, scope]);
 
+  const [navigation, setNavigation] = useState<NotificationTarget>();
   const select = useCallback((id: string, messageId?: string) => {
+    setNavigation(undefined);
     setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
     selectBot(baseUrl, id);
@@ -359,7 +362,27 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    const { bot, destination, requestId } = notificationTarget.target;
+    const { target } = notificationTarget;
+    const listed = bots.data?.find(item => item.id === target.bot);
+    if (placementSupported && (!listed || (listed.space && !listed.pinned && !spaces.data?.some(item => item.id === listed.space)))) {
+      void refreshList(daemonQueries.spaces(scope).queryKey);
+    }
+    void refreshList(daemonQueries.bots(scope).queryKey);
+    setNavigation(target);
+  }, [notificationTarget, bots.data, spaces.data, placementSupported, refreshList, scope]);
+
+  useEffect(() => {
+    if (!navigation || notificationTarget || !isCurrentConnection(scope)) return;
+    const { bot, destination, requestId } = navigation;
+    const listed = bots.data?.find(item => item.id === bot);
+    if (!listed && placementSupported) {
+      if (!bots.isFetching) setNavigation(undefined);
+      return;
+    }
+    if (placementSupported && listed && !listed.pinned) {
+      if (!listed.space || spaces.data?.some(item => item.id === listed.space)) switchSpace(baseUrl, listed.space);
+      else if (spaces.isFetching) return;
+    }
     if (destination === "scheduled_tasks") {
       select(bot);
       setBotDrawerTab("overview");
@@ -368,8 +391,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       select(bot, requestId ? `credential-request-${requestId}` : undefined);
       setBotDrawerTab(undefined);
     }
-    void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
-  }, [notificationTarget, queryClient, refreshTasks, scope, select]);
+  }, [navigation, notificationTarget, scope, bots.data, bots.isFetching, placementSupported, spaces.data, spaces.isFetching, baseUrl, refreshTasks, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -407,14 +429,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   async function renameSpace(id: string, name: string) {
     await agentDaemon.renameSpace(id, name, scope);
-    if (isCurrentConnection(scope)) await queryClient.invalidateQueries({ queryKey: daemonQueries.spaces(scope).queryKey });
+    if (isCurrentConnection(scope)) await refreshList(daemonQueries.spaces(scope).queryKey);
   }
 
   async function deleteSpace(id: string) {
     await agentDaemon.deleteSpace(id, scope);
     if (!isCurrentConnection(scope)) return;
-    await Promise.all([daemonQueries.spaces(scope), daemonQueries.bots(scope)].map(({ queryKey }) =>
-      queryClient.invalidateQueries({ queryKey })));
+    await Promise.all([refreshList(daemonQueries.spaces(scope).queryKey), refreshList(daemonQueries.bots(scope).queryKey)]);
   }
 
   async function saveBot(id: string, patch: BotUpdate) {
@@ -424,7 +445,8 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <ConversationLayout sidebar={<AgentBotNav bots={visible} allBots={bots.data} placementSupported={placementSupported}
-      spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} switchSpace={id => switchSpace(baseUrl, id)} createSpace={createSpace}
+      spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} createSpace={createSpace}
+      switchSpace={id => { setNavigation(undefined); switchSpace(baseUrl, id); }}
       renameSpace={renameSpace} deleteSpace={deleteSpace} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
