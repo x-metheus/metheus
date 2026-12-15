@@ -189,6 +189,26 @@ class History(unittest.TestCase):
         with self.assertRaises(ValueError):
             profiles.observe(contradictory, "A", metadata(actual=IDENTITY, arm="A", report_sha256=evidence.digest(contradictory)))
 
+    def test_actual_identity_must_agree_with_evidence_for_the_selected_arm_and_role(self):
+        saved = report()
+        saved["observations"] = {}
+        for row in saved["requests"].values():
+            row.update(role="main", snapshot="a17")
+        grounded = metadata(arm="A", report_sha256=evidence.digest(saved))
+        for change in (dict(provider="other"), dict(role="grader"), dict(snapshot="a18")):
+            identity = IDENTITY | change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                profiles.observe(saved, "A", grounded | dict(role=identity["role"], actual=identity))
+        # Deployment was never observed. An independent supplement can identify it.
+        entry = profiles.observe(saved, "A", grounded | dict(actual=IDENTITY))
+        self.assertEqual(entry["observation"]["identity"], IDENTITY)
+        worker = saved["requests"][saved["full"]["A"]["cost"]["request_ids"][0]]
+        worker.update(role="observation", provider="anthropic", snapshot="b1")
+        composition = dict(role="notebook-v2", provider="mixed", deployment="local", snapshot="pair-v2")
+        for identity in (IDENTITY, composition):
+            meta = metadata(role=identity["role"], actual=identity, arm="A", report_sha256=evidence.digest(saved))
+            self.assertEqual(profiles.observe(saved, "A", meta)["observation"]["identity"], identity)
+
     def test_plan_backed_report_survives_catalog_drift_and_uses_only_measured_identity(self):
         plan = test_comparison.study()
         trials, scores = test_comparison.observations(plan)

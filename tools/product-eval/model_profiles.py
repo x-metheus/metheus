@@ -10,7 +10,7 @@ import sys
 
 import catalog
 import evidence
-from plan import read_json
+from plan import ROLES, read_json
 import timing
 import usage
 
@@ -154,6 +154,26 @@ def _cells(report, arm, metadata):
     return list(cells.values())
 
 
+def _verify_identity(report, arm, identity):
+    # Only actual receipts constrain a supplement. A requested model alias is not a snapshot.
+    full = report["full"][arm]
+    trials = set(full["trial_ids"])
+    ids = set(full["cost"]["request_ids"])
+    receipts = [row for key, row in report["requests"].items()
+                if key in ids or row.get("trial_id") in trials]
+    roles = {row.get("role", "main") for row in receipts}
+    role = identity["role"]
+    if roles and role not in roles:
+        # A versioned composition describes several peers, not one of their individual identities.
+        if role not in ROLES and (len(roles) > 1 or role in report["observations"].get(arm, {})):
+            return
+        raise ValueError("role conflicts with saved requests")
+    for row in receipts:
+        if row.get("role", "main") == role and any(
+                row.get(k) is not None and row[k] != identity[k] for k in IDENTITY):
+            raise ValueError("identity conflicts with saved requests")
+
+
 def observe(report, arm, metadata):
     """Project one full arm. Keep report-wide provenance outside the standalone record."""
     _version(report)
@@ -179,6 +199,9 @@ def observe(report, arm, metadata):
     if (identity["snapshot"].casefold() in ("ambiguous", "unknown", "latest", "unresolved", "alias")
             or measured.get("ambiguous") or measured.get("resolved") is False):
         raise ValueError("ambiguous snapshot")
+    if measured.get("role", role) != role:
+        raise ValueError("role conflicts with saved observation")
+    _verify_identity(report, arm, dict(identity, role=role))
     observation = dict(metadata, identity=dict(identity, role=role), full=_summary(report["full"][arm]),
                        synthetic=report["synthetic"], disclosure="private", run_id=report["run_id"], arm=arm)
     observation["cells"] = _cells(report, arm, metadata)
