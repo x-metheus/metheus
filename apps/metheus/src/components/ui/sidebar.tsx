@@ -367,7 +367,7 @@ function SidebarSeparator({
     <Separator
       data-slot="sidebar-separator"
       data-sidebar="separator"
-      className={cn("mx-2 w-auto bg-sidebar-border", className)}
+      className={cn("mx-2 bg-sidebar-border data-horizontal:w-auto group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:data-horizontal:w-10", className)}
       {...props}
     />
   )

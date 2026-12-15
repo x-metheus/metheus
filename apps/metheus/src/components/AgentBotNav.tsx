@@ -62,7 +62,7 @@ function PinnedBots({ collapsed, children }: { collapsed: boolean; children: Rea
       : "no-scrollbar grid max-h-47 shrink-0 auto-rows-22 grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1 overflow-y-auto px-2 py-1"}>
       {children}
     </SidebarMenu>
-    {collapsed && <SidebarSeparator className="mx-auto my-1 data-horizontal:w-10" />}
+    {collapsed && <SidebarSeparator className="my-1" />}
   </>;
 }
 
