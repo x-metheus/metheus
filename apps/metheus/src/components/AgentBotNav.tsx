@@ -15,7 +15,7 @@ import type { BotLists } from "./useBotLists.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
-import { BotDrag, PinTarget } from "./BotDrag.tsx";
+import { BotDrag, BotDropItems, BotDropSlot, PinTarget } from "./BotDrag.tsx";
 import { BotNavItem, InlineRename, type useSidebarRename } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
@@ -144,13 +144,18 @@ export function AgentBotNav({
         retry: () => placement.mutate(placement.variables), reload: () => { placement.reset(); reload(); },
       }} />}
       <nav aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "flex grow shrink-0 flex-col" : "flex min-h-0 flex-1 flex-col"}>
-        {pins.length > 0 && <PinnedBots collapsed={collapsed}>{pins.map(item)}</PinnedBots>}
+        {pins.length > 0 && <PinnedBots collapsed={collapsed}>
+          <BotDropItems area="pins" items={pins} variant={collapsed ? "icon" : "tile"} render={item} />
+        </PinnedBots>}
         <div ref={spaceList} className="flex min-h-0 flex-1 flex-col">
           {(spaces.length > 0 || pins.length > 0) && !rows.length ? <div data-bot-drop="rows" className="flex flex-1 flex-col items-center gap-2 p-2 text-center">
+            <BotDropSlot area="rows" variant={collapsed ? "icon" : "row"} />
             {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
             <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
               title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
-          </div> : <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pins.length + index))}</BotList>}
+          </div> : <BotList collapsed={collapsed}>
+            <BotDropItems area="rows" items={rows} variant={collapsed ? "icon" : "row"} render={(bot, index) => item(bot, pins.length + index)} />
+          </BotList>}
         </div>
       </nav>
     </SidebarContent>
