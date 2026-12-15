@@ -1,0 +1,45 @@
+name: rust-desktop
+on:
+  pull_request:
+    paths:
+      - 'apps/metheus/src-tauri/**'
+      - 'apps/metheus/src/lib/generated/bindings.ts'
+      # Include new crates by default. The desktop does not depend on these three.
+      - 'crates/**'
+      - '!crates/agent/**'
+      - '!crates/daemon-core/**'
+      - '!crates/bot-screen-protocol/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'clippy.toml'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/ci-desktop.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust-desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: python3 -B tools/repo-invariants/check.py
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked -p metheus --all-targets -- -D warnings
+      - name: Check desktop rustdoc
+        if: github.event_name != 'pull_request'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps -p metheus
+      - run: cargo test --locked -p metheus -p metheus-credential-redaction -p metheus-logging -p metheus-private-fs

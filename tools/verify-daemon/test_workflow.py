@@ -19,7 +19,7 @@ class WorkflowTest(unittest.TestCase):
         events, paths = pr.split("    paths:\n")
         for event in ("opened", "synchronize", "reopened", "ready_for_review", "converted_to_draft"):
             self.assertIn(f"      - {event}\n", events)
-        self.assertNotIn("if:", self.workflow)
+        self.assertNotRegex(self.workflow, r"(?m)^[\s-]*if:")
         self.assertNotIn("needs:", self.workflow)
         # This workflow uses only literal paths and recursive directory globs.
         patterns = {line.strip().removeprefix("- ").strip("'") for line in paths.splitlines()}
@@ -33,14 +33,15 @@ class WorkflowTest(unittest.TestCase):
             "tools/product-eval/catalog/conversation.feeling/rubric-v1.json",
             "tools/product-eval/cases_conversation.py", "tools/memory-eval/evaluate.py",
             "tools/verify-daemon/test_workflow.py", "apps/agent-daemon/src/api/events.rs",
-            "crates/agent/src/agent/tool_discovery/search.rs", "apps/metheus/src/lib/generated/daemonApi.ts",
-            "apps/metheus/tests/helpers/conversation-snapshot-wire.ts", "Cargo.toml", "Cargo.lock",
-            "clippy.toml", "rust-toolchain.toml", "mise.toml", ".github/workflows/ci-product-eval.yml",
-            ".github/workflows/ci-rust.yml", ".github/workflows/ci-docs-tools.yml",
+            "crates/agent/src/agent/tool_discovery/search.rs", "crates/agent/Cargo.toml", "Cargo.toml",
+            "crates/daemon-core/src/store.rs", "crates/protocol/src/conversation.rs",
+            ".github/workflows/ci-product-eval.yml",
         ):
             with self.subTest(path=path):
                 self.assertTrue(selected(path))
-        for path in ("docs/agents/workflow.md", "apps/metheus/src/App.tsx", "packages/avatar/index.ts"):
+        for path in ("docs/agents/workflow.md", "apps/metheus/src/App.tsx", "packages/avatar/index.ts",
+                     "apps/metheus/src/lib/generated/daemonApi.ts", "Cargo.lock", "clippy.toml", "mise.toml",
+                     "apps/agent-daemon/tests/conversation.rs"):
             with self.subTest(path=path):
                 self.assertFalse(selected(path))
 

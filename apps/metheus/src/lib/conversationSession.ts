@@ -645,8 +645,10 @@ export function useConversationSession(
   // Keep first deliveries through batched updates, even when work settles immediately.
   useLayoutEffect(() => { activity?.arrivals.clear(); });
   const pending = selectConversationTimeline(feed, "pending");
+  // A revisited Bot may still have the target in its old feed until the snapshot replaces it.
   const targetAnchor = target && [...timeline, ...pending].some(part =>
-    part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId)
+    (connection === "connected" && part.kind === "message" && String(part.message.id) === target.messageId) ||
+    (part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId))
     ? target.messageId : undefined;
   const { before, timelineError, timelineRequest } = feed;
   useEffect(() => {

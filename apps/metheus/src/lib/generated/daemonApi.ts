@@ -447,6 +447,17 @@ export type Message = {
 	cardResponse?: CardResponse,
 };
 
+export type MessageMatch = {
+	bot: string,
+	messageId: number,
+	snippet: string,
+};
+
+export type MessageSearchPage = {
+	items: MessageMatch[],
+	nextBefore: string | null,
+};
+
 export type Metadata = {
 	id: string,
 	name: string,

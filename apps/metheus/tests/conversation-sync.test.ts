@@ -806,6 +806,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
 });
 
 type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send" | "follow" | "retry">> & {
+  feed?: ConversationFeed;
   scope?: typeof daemonScope;
   cache?: CachedConversationTimeline;
   target?: { messageId: string };
@@ -849,7 +850,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   }
 
   try {
-    await run(async (snapshot, { scope = daemonScope, cache, target, onBotChanged, timelinePage = unexpected, send = unexpected, retry = unexpected, follow } = {}) => {
+    await run(async (snapshot, { feed = createConversationFeed(), scope = daemonScope, cache, target, onBotChanged, timelinePage = unexpected, send = unexpected, retry = unexpected, follow } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => snapshot,
@@ -866,7 +867,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
         },
       };
       await act(async () => root.render(createElement(Conversation, {
-        botId: snapshot.bot.id, scope, feed: createConversationFeed(), transport, cache, target, onBotChanged,
+        botId: snapshot.bot.id, scope, feed, transport, cache, target, onBotChanged,
       })));
       expect(current.connection).toBe("connected");
       return {
@@ -1717,6 +1718,36 @@ test("Conversation history skips future item and card kinds while paging through
     expect(visibleMessages(reopened.session()).map(({ id }) => id)).toEqual([2, 10, 12]);
     expect(reopened.session().error).toBeUndefined();
     expect(requested).toEqual(["9", "6"]);
+  });
+});
+
+test("revisiting a Bot waits for its fresh snapshot before consuming a search target", async () => {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, timelineSnapshot([timelineMessage(31)], false));
+  const anchors: Session["targetAnchor"][] = [];
+  await withConversationSession(async open => {
+    const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
+      feed, target: { messageId: "31" },
+      timelinePage: async () => ({ items: [timelineMessage(31)], hasEarlier: false }),
+    });
+    expect(anchors[0]).toBeUndefined();
+    expect(session().targetAnchor).toBe("31");
+  }, session => { anchors.push(session.targetAnchor); return null; });
+});
+
+test("a search result loads older pages only until its message is visible", async () => {
+  const requested: string[] = [];
+  await withConversationSession(async open => {
+    const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
+      target: { messageId: "31" },
+      timelinePage: async (_botId, before) => {
+        requested.push(before);
+        if (before !== "91" && before !== "61") throw new Error("Paged past the search result");
+        return { items: [timelineMessage(Number(before) - 30)], hasEarlier: true };
+      },
+    });
+    expect(requested).toEqual(["91", "61"]);
+    expect(session().targetAnchor).toBe("31");
   });
 });
 

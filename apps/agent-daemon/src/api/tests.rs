@@ -156,6 +156,46 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn message_search_accepts_only_bounded_queries_from_paired_devices() {
+    let fixture = Fixture::start().await;
+    let device = fixture.pair("Search desktop").await;
+    let search = |body: Value| {
+        fixture
+            .client
+            .post(format!("{}/conversations/search", fixture.remote))
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .json(&body)
+    };
+    assert_eq!(
+        search(json!({"query":"hello"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let token = device["token"].as_str().unwrap();
+    for invalid in [
+        json!({"query":"  "}),
+        json!({"query":"文".repeat(129)}),
+        json!({"query":"hello", "before":"0"}),
+    ] {
+        let response = search(invalid).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    let response = search(json!({"query":"hello", "kind":"links", "before":"9007199254740993"}))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"items":[],"nextBefore":null})
+    );
+}
+
+#[tokio::test]
 async fn remote_audience_excludes_administration_and_operator_authority() {
     const GET: reqwest::Method = reqwest::Method::GET;
     const POST: reqwest::Method = reqwest::Method::POST;

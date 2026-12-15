@@ -1,0 +1,55 @@
+name: native-vault
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - 'apps/agent-daemon/src/startup.rs'
+      - 'apps/agent-daemon/src/api/vault.rs'
+      - 'apps/agent-daemon/tests/conversation/vault*'
+      - 'apps/agent-daemon/tests/conversation/vault*/**'
+      - 'crates/daemon-core/src/store/vault.rs'
+      - 'crates/daemon-core/src/store/vault/**'
+      - 'crates/daemon-instance/**'
+      - 'crates/private-fs/**'
+      - '.github/workflows/ci-native-vault.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-native-vault-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows-vault:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: windows-latest
+    env:
+      METHEUS_TEST_NATIVE_VAULT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-vault
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p metheus-daemon-core --no-default-features vault -- --include-ignored
+      - run: cargo test --locked -p metheus-agent-daemon --no-default-features --bins --test conversation vault -- --include-ignored --test-threads=1 --show-output
+
+  macos-vault:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: macos-15
+    env:
+      METHEUS_TEST_NATIVE_VAULT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-vault
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Exercise native key transfer with the standalone debug daemon.
+      - run: cargo test --locked -p metheus-agent-daemon --no-default-features --test conversation native_vault_survives_replacement_and_restores_from_export -- --ignored

@@ -43,7 +43,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   const sidebar = scenario.startsWith("bot-sidebar-");
-  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 17)
+  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 18)
     : scenario === "bot-old-peer" ? 13 : 14;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
@@ -51,7 +51,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
-    protocol: sidebar ? { version: 17, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
+    protocol: sidebar ? { version: 18, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -62,7 +62,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   if (scenario === "bot-sidebar-no-provider") settings = emptySettings;
   const spaces: { id: string; name: string }[] = [];
   let spaceRequests = 0;
-  let holdSpaces: Promise<void> | undefined;
+  const delayedSearch = scenario === "bot-sidebar-search-pending-navigation";
+  const searchSpaces = Promise.withResolvers<void>();
+  const searchApps = Promise.withResolvers<void>();
+  const searchLinks = Promise.withResolvers<void>();
+  let historyRequests = 0;
+  let holdSpaces = delayedSearch ? searchSpaces.promise : undefined;
   let holdEdit: Promise<void> | undefined;
   let failNextEdit = false;
   let failLists = false;
@@ -170,6 +175,25 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
             code: "shell_daemon_unreachable", message: "Offline fixture",
           } } } satisfies JsonResponse;
         }
+        if (path === "/settings/mcp" || path === "/settings/mcp/docs") {
+          if (delayedSearch) await searchApps.promise;
+          const docs = { id: "docs", name: "Team Docs", description: "Budget reports", endpoint: "https://docs.example/mcp",
+            account: null, authentication: "none", permission: "requires_approval", status: "connected", hasCredential: false, connectionCount: 1, tools: [] };
+          return reply(path === "/settings/mcp" ? [docs] : docs);
+        }
+        if (path === "/conversations/search") {
+          assert.equal(method, "POST");
+          const { query, before, kind } = JSON.parse(body!);
+          if (query !== "budget") return reply({ items: [], nextBefore: null });
+          if (kind === "links") {
+            if (delayedSearch) await searchLinks.promise;
+            return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
+          }
+          historyRequests++;
+          if (before === null) return reply({ items: [{ bot: "other", messageId: 88, snippet: "May budget" }], nextBefore: "9007199254740993" });
+          assert.equal(before, "9007199254740993");
+          return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "April budget" }], nextBefore: null });
+        }
         if (path === "/spaces") {
           spaceRequests++;
           if (method === "GET") {
@@ -258,7 +282,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           await snapshot.promise;
         }
         if (bot) return reply({
-          bot, cursor: "0", hasEarlier: false, items: (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
+          bot, cursor: "0", hasEarlier: false, items: scenario === "bot-sidebar-search-navigation" && bot.id === "work-1" ? [
+            { kind: "message", position: "8", settled: true, message: { id: 42, role: "user", text: "April budget" } },
+          ] : (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
             { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
           ] : [], unsettled: [], work: [], provisional: [],
           activityStatus: null, nativeDesktopConsentPending: false,
@@ -292,7 +318,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     throw new Error(`Missing ${description}. Visible text: ${browser.document.body.textContent}`);
   }
   const element = (selector: string) => until(() => browser.document.querySelector(selector), selector);
-  async function click(label: string, container = browser.document.body) {
+  async function click(label: string, container: Awaited<ReturnType<typeof element>> = browser.document.body) {
     const button = await until(() => [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find(button => (button.getAttribute("aria-label") ?? button.textContent?.trim()) === label), label);
     await act(async () => button.click());
@@ -549,6 +575,71 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-search-pending-navigation": {
+      await click("Global search");
+      await fill('[role="dialog"] input[type="search"]', "budget");
+      const dialog = await element('[role="dialog"]');
+      await until(() => historyRequests === 1, "first history page");
+      await act(async () => searchApps.resolve());
+      await until(() => dialog.textContent.includes("Team Docs"), "connector results");
+      assert.ok(!dialog.textContent.includes("May budget"), "history must wait for links above it");
+      await act(async () => searchLinks.resolve());
+      await until(() => dialog.textContent.includes("May budget"), "ordered results");
+      await fill('[role="dialog"] input[type="search"]', "Work 1");
+      await click("Work 1", dialog);
+      await element('h1[title="Work 1"]');
+      await act(async () => searchSpaces.resolve());
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      await element('nav [aria-label="Work 1"][aria-current="page"]');
+      break;
+    }
+    case "bot-sidebar-search-navigation": {
+      const search = 'button[aria-label="Global search"]';
+      const input = '[role="dialog"] input[type="search"]';
+      await element('[aria-label="Work"][aria-pressed="false"]');
+      await element(`[data-sidebar="header"] ${search} + ${addButton}`);
+      assert.ok(!root.querySelector('[data-sidebar="header"]')?.textContent?.includes("Metheus"));
+      await click("Global search");
+      await fill(input, "oThEr");
+      await click("Other Bot", await element('[role="dialog"]'));
+      await element('h1[title="Other Bot"]');
+      await collapseSidebar();
+      assert.equal(root.querySelector('[data-sidebar="header"] svg'), null);
+      const footer = await element('[data-sidebar="footer"]');
+      assert.deepEqual([...footer.querySelectorAll("button")].slice(-3).map(button => button.getAttribute("aria-label")),
+        ["Global search", "Add", "Settings"]);
+      await click("Global search");
+      assert.equal((await element(input) as HTMLInputElement).value, "");
+      await fill(input, "  budget ");
+      const resultFor = (text: string) => until(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find(button => button.textContent?.includes(text)), text);
+      await resultFor("https://example.org/budget");
+      const latest = await resultFor("May budget");
+      const results = latest.parentElement!;
+      assert.deepEqual([...results.querySelectorAll("h3")].map(heading => heading.textContent), ["Connectors", "Links", "Message history"]);
+      assert.equal(results.querySelector('[role="tab"]'), null);
+      assert.ok(!results.textContent.includes("April budget"));
+      Object.defineProperties(results, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } });
+      await act(async () => results.dispatchEvent(new browser.Event("scroll")));
+      assert.equal(historyRequests, 1, "scrolling at the top must not load another page");
+      results.scrollTop = 780;
+      await act(async () => results.dispatchEvent(new browser.Event("scroll")));
+      const result = await resultFor("April budget");
+      assert.equal(historyRequests, 2);
+      assert.ok(results.textContent.includes("May budget"));
+      await act(async () => result.click());
+      await element('h1[title="Work 1"]');
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      const message = await element('[data-message-id="42"]');
+      await until(() => document.activeElement === message, "focus on the matched message");
+      assertInline();
+      await click("Global search");
+      await fill(input, "budget");
+      const connector = await resultFor("Team Docs");
+      await act(async () => connector.click());
+      await until(() => document.querySelector("#mcp-page-title")?.textContent === "Team Docs", "Connector details");
       break;
     }
     case "bot-sidebar-swipe-navigation": {
@@ -1208,7 +1299,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const send = await workspaceEvents();
       await send("caught_up", null);
       await send("conversation_previews", [{
-        bot: notifiedBot.id, role: "assistant", position: "1", status: "approval", text: "Daily report",
+        bot: notifiedBot.id, role: "assistant", position: "1", status: "approval", text: "Daily **report**",
       }]);
       const area = 'nav [aria-label="Pinned Bots"]';
       const target = 'button[aria-label="Notification Bot"]';
@@ -1222,9 +1313,24 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(pinned.textContent, notifiedBot.name);
       assert.ok(pinned.querySelector('[data-bot-status="approval"]'));
       assert.deepEqual(avatarColors(pinned, 60), colors);
+      async function previewOf(button: typeof pinned) {
+        await act(async () => button.dispatchEvent(new browser.MouseEvent("mouseenter")));
+        return element('[data-slot="tooltip-content"]:not([hidden])');
+      }
+      const preview = await previewOf(pinned);
+      assert.ok(preview.textContent.includes(`${notifiedBot.name} · Approval required`));
+      assert.equal(pinned.hasAttribute("title"), false);
+      assert.deepEqual(avatarColors(preview, 16), colors);
+      assert.equal(preview.querySelector("strong")?.textContent, "report");
+      await send("conversation_previews", [{
+        bot: notifiedBot.id, role: "assistant", position: "2", status: "approval", text: "Updated report",
+      }]);
+      assert.ok(preview.textContent.includes("Updated report"));
+      await act(async () => pinned.dispatchEvent(new browser.MouseEvent("mouseleave")));
+      await until(() => !preview.isConnected, "dismissed pin preview");
       const menu = await botMenu(notifiedBot.name, "ContextMenu");
       const items = [...menu.querySelectorAll('[role="menuitem"]')];
-      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Move to", "Mark as unread", "Delete"]);
+      assert.deepEqual(items.map(item => item.textContent.trim()), ["Unpin", "Move to", "Mark as read", "Delete"]);
       assert.ok(items.every(item => item.querySelector("svg")));
       await dismissBotMenu(menu);
       await collapseSidebar();
@@ -1232,6 +1338,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.deepEqual(avatarColors(collapsed, 48), colors);
       assert.ok(collapsed.querySelector('[data-bot-status="approval"]'));
       assert.ok(root.querySelector('nav [data-sidebar="separator"]'));
+      assert.ok((await previewOf(collapsed)).textContent.includes("Updated report"));
       await chooseBotAction(notifiedBot.name, "Unpin");
       await until(() => !root.querySelector(area), "no pins left");
       await until(() => document.activeElement === root.querySelector(`nav ${target}`), "focus on the restored row");
@@ -1303,6 +1410,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-sidebar-old-peer": {
+      await click("Global search");
+      const upgrade = await element('[role="dialog"]');
+      assert.ok(upgrade.textContent.includes("Update the Agent Daemon"));
+      assert.equal(upgrade.querySelector("input"), null);
+      await click("Close", upgrade);
       failNextEdit = true;
       const drawer = await openDrawer();
       const row = await element('nav button[aria-label="Notification Bot"]');

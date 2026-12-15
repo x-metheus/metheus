@@ -390,13 +390,22 @@ fn run_desktop(
                 app.state::<desktop_tools::DesktopTools>()
                     .start(app.handle().clone(), connection);
             }
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title(app.package_info().name.as_str())
-                .inner_size(1200.0, 800.0)
-                .min_inner_size(480.0, 480.0)
-                .disable_drag_drop_handler()
-                .on_navigation(|url| allows_app_navigation(url, cfg!(dev)))
-                .build()?;
+            let window =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title(app.package_info().name.as_str())
+                    .inner_size(1200.0, 800.0)
+                    .min_inner_size(480.0, 480.0)
+                    .disable_drag_drop_handler()
+                    .on_navigation(|url| allows_app_navigation(url, cfg!(dev)));
+            // The WebView fills the title bar and the system window buttons float above it.
+            // index.css reserves their space wherever this attribute is set.
+            #[cfg(target_os = "macos")]
+            let window = window
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(14.0, 28.0))
+                .initialization_script("document.documentElement.dataset.titlebar = 'overlay';");
+            window.build()?;
             #[cfg(target_os = "linux")]
             if let Err(error) = app.deep_link().register_all() {
                 tracing::warn!(?error, "Could not register the metheus URL scheme");
