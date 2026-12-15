@@ -10,7 +10,7 @@ I told my **Bots** my delivery address three months ago and it changed today. Sa
 
 **Bot Duties** are rewritten as a whole on every change, so changing one rule can lose another, and I can never remove the last one.
 
-When I delete a **Bot**, the app says it is gone permanently, but its messages stay in unused pages of the database, and the confirmation doesn't mention automatic backups that may still hold them.
+When I delete a **Bot**, the app says it is gone permanently, but its messages stay in unused pages of the database and in up to three automatic backups. Those backups exist for failed upgrades, but a failed upgrade still leaves the database between versions, where my previous version of the app can't open it.
 
 ## Solution
 
@@ -18,7 +18,8 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 - **Always in view.** Every **Bot** request includes all of **UserMemory**. When it is full, the fact I have gone longest without restating is dropped, and the **Bot** tells me.
 - **Rules change one at a time.** Changing one of the **Bot Duties** leaves the others word for word.
 - **Dated history.** **Recall** results and the source of **Observational Memory** show when each message was written.
-- **Deletion that holds.** Deleting a **Bot** overwrites its content in the database. The confirmation says that automatic backups may still contain a copy.
+- **Deletion that holds.** Deleting a **Bot** overwrites its content in the database, and no automatic backup keeps a copy.
+- **Upgrades that undo themselves.** If a database upgrade fails, the database is exactly as it was. One temporary backup covers a new version that can't start, and it is deleted as soon as that version runs.
 
 ## User Stories
 
@@ -37,6 +38,8 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 13. As a user, I want a **Bot** to say roughly when something was discussed, so that I can judge whether it still applies.
 14. As a user, I want a deleted **Bot**'s messages gone from the database, not just hidden.
 15. As a user, I want the confirmation to say what outlives the deletion before I confirm.
+16. As a user, I want a failed upgrade to leave my data untouched, so that I can keep using the previous version.
+17. As a user, I want to go back if a new version upgrades my data and then can't start.
 
 ## Implementation Decisions
 
@@ -62,30 +65,46 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 
 ### Message time
 
-- Add a required creation time to messages, written by the daemon when it commits the message. A fresh database runs every existing schema script, and a later one rebuilds the messages table and its view. Change both the original definition and that rebuild. Add no migration step.
+- Add a required creation time to messages, written by the daemon when it commits the message. Put it in the new schema baseline below.
 - **Recall** returns the time of every message found by a query, and of the message holding a card that is read by ID, along with the current time, and its description says that a higher message ID is newer. The **Observational Memory** source transcript also carries each message's time. Show times in the saved time zone, or the daemon host's time zone if none is saved, with the offset.
 - Time is for display. Ranking, filtering, expiry and **UserMemory** order don't use it.
 
 ### Deletion
 
 - Turn on SQLite `secure_delete` for every connection the daemon opens, before any other work.
-- Leave automatic backups as they are: up to three, pruned after a migration. They have no age limit, so a deleted **Bot** can remain in one indefinitely.
-- Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Existing automatic backups may still contain a copy. Facts and preferences shared by your Bots are kept.”
+- Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Facts and preferences shared by your Bots are kept.”
 - The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain.
 
-### Existing data
+### Schema baseline and existing data
 
-There is no migration, conversion or compatibility code, as decided by the owner on 2026-12-15. An existing development database lacks the message time and is no longer supported. It may still open, then fail when messages are read or saved. Its owner sets the old database aside and starts fresh. The daemon and the implementing agents never delete it. Say this in the PR description. No desktop protocol change is needed.
+- Replace all existing migration steps with one script that creates the current schema, including the message time. Remove the code and tests that only serve the old steps, including the legacy Vault conversion and the check for private Bot Computer schemas. Keep the Vault encryption itself.
+- Keep the migration runner. Schema changes after this baseline are added as steps again.
+- Give the baseline a new database marker and version 1. A development database from before it carries the old marker, so startup refuses it with the existing unsupported database error and leaves it unchanged. With the old marker, its version numbers would later be mistaken for new ones.
+- There is no conversion or compatibility code, as decided by the owner on 2026-12-15. The owner of an old database sets it and its `backups` directory aside and starts fresh. The daemon and the implementing agents never delete them. Say this in the PR description.
+- If `main` gains a migration before this branch merges, fold it into the baseline.
+- No desktop protocol change is needed.
+
+### Upgrades and the temporary backup
+
+- Run all pending migration steps in one transaction, with the version change. Any failure rolls everything back, including steps that had succeeded. If a step needs foreign keys off, turn them off before the transaction and check all of them before it commits.
+- Before upgrading an existing database, write one backup under a fixed name in `backups`, with the existing private permissions, temporary file and sync. If the backup can't be written, don't upgrade.
+- If the upgrade fails, delete the backup, because the database is unchanged.
+- If the upgrade succeeds, keep the backup until the daemon is serving its local API, then delete it. If the daemon stops before that, the backup stays. It is the only way back, since the previous version refuses the upgraded database.
+- If that backup already exists before an upgrade, keep it and don't write another. No version has started successfully since it was made.
+- A failed deletion is logged and tried again at the next successful start. It doesn't stop the daemon. Other files in `backups` are never touched.
+- Restoring stays manual, together with the `.old` files from [ADR 0030](../agents/adr/0030-agent-daemon-self-update.md). Put the backup's path in the startup log when an upgraded daemon can't start.
+- Remove the timestamped names, the limit of three and its pruning.
 
 ## Testing Decisions
 
-Test what a user or the model provider can observe. Use the existing daemon integration suite with a scripted provider and a real database. It is the only seam needed, apart from database file content, which belongs with the store tests. A scripted model proves what the daemon accepts, stores and sends. It doesn't prove that a live model judges meaning correctly, so report that as unmeasured.
+Test what a user or the model provider can observe. Use the existing daemon integration suite with a scripted provider and a real database. It is the only seam needed, apart from database file content and upgrades, which belong with the store and schema tests. A scripted model proves what the daemon accepts, stores and sends. It doesn't prove that a live model judges meaning correctly, so report that as unmeasured.
 
 - **UserMemory suite.** In Chinese: save address A, correct it to B and see only B in another **Bot**'s request, with A still in the **Conversation**. Forget, then restate. Reject evidence that isn't in the latest message. Keep the source order, restart and delayed write tests, including forgetting a key that has no value. Fill the values to exactly 8192 bytes and beyond, with multi-byte and escaped characters. Check that the oldest facts go, the fixed preferences stay, restating a fact protects it, a late older save drops itself, and the result names everything dropped.
 - Remove assertions that require English phrasing or reject it by keyword. This includes the limited reply language cases, whose meaning the model now judges.
 - **Duties suite.** Change one duty among several and compare the rest byte for byte. Cover removing the last duty before and after a restart, a missing, repeated or overlapping passage, and a full duties text. In the existing autonomous task tests, remove a duty while its planning is pending and while it is running, then chat again. No **Scheduled Task** appears.
 - **Observational Memory suite.** The observer transcript carries times, before and after a restart. Test the times in **Recall** results where they don't need the embedding model, because the end-to-end **Recall** tests need a local model and are skipped by default. Report whether those were run.
 - **Store tests.** After deleting a **Bot**, text that only its own records contain is absent from the database file. A fact it saved to **UserMemory** remains.
+- **Schema tests.** A failure in a later step restores the original version, schema and rows. The backup is gone after a failed upgrade and after a successful start, stays when startup fails after the upgrade, and isn't overwritten by a retry. Other files in `backups` stay. A database with the old marker is refused unchanged.
 
 ### Product evaluation cases
 
@@ -99,17 +118,19 @@ Test what a user or the model provider can observe. Use the existing daemon inte
 - Faster **Recall** search. Start when one **Bot** nears 100,000 messages or a lookup takes more than a second.
 - An evaluation of repeated Reflection.
 - A vector layer for extracted facts, similarity merging, time decay, removal of cold vectors, vector caps and background tidying.
-- An age limit for automatic backups, dropped by the owner on 2026-12-15.
-- `VACUUM`, WAL truncation and a different backup method. A database that has used `secure_delete` from the start has nothing for them to clean.
+- Keeping backups after a successful upgrade. A data error noticed days later can't be undone from one, as it would also lose everything since.
+- Automatic rollback to the previous version of the daemon.
+- `VACUUM` and WAL truncation. A database that has used `secure_delete` from the start has nothing for them to clean.
 - Copies made by the user's own system backups, and content already sent to model providers.
 
 ## Delivery
 
-Memory first: UserMemory, Bot Duties and message time, which don't depend on one another. Deletion follows. Run the affected offline cases on the integrated branch before the PR.
+Memory first: UserMemory, Bot Duties and message time, which don't depend on one another. Upgrades follow message time, because both change the schema code. Deletion comes last, because its confirmation is only true once old backups are gone. Run the affected offline cases on the integrated branch before the PR.
 
 | Ticket | Sole owner of |
 | --- | --- |
 | UserMemory | Evidence checks, source order, the size limit, the UserMemory prompt section, and the evaluation cases and their scoring |
 | Bot Duties | Duty changes, duty revisions and their effect on planning |
-| Message time | The schema, every test fixture that inserts messages directly, and times in **Recall** and the observer transcript |
+| Message time | The schema baseline and marker, every test fixture that inserts messages directly, and times in **Recall** and the observer transcript |
+| Upgrades | The migration transaction and the temporary backup |
 | Deletion | `secure_delete` and the confirmation text |
