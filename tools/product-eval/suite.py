@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from io import BytesIO
 import json
 import os
@@ -240,7 +241,7 @@ def run(args):
     return summary
 
 
-def main():
+def main(argv=None, *, guard=None):
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--case", action="append", help="current Core case ID, repeatable")
@@ -251,9 +252,10 @@ def main():
     parser.add_argument("--base", default=default_base())
     parser.add_argument("--issue", type=int, default=os.environ.get("METHEUS_EVAL_ISSUE", "491"))
     parser.add_argument("--require-clean", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
-        summary = run(args)
+        with guard(args.daemon) if guard else nullcontext():
+            summary = run(args)
     except SelectionError as error:
         parser.error(str(error))
     except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as error:

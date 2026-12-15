@@ -67,8 +67,20 @@ def hold(task, target=None):
                 os.environ[TOKEN] = previous
 
 
+def guard_daemon(binary):
+    # Standalone evaluation may select another worktree's executable, even with a
+    # CARGO_TARGET_DIR override. Cargo places the binary in a profile subdirectory.
+    profile = binary.resolve().parent
+    target = profile.parent if profile.name in ('debug', 'release') else cargo_target()
+    return hold('eval-offline', target)
+
+
 if __name__ == '__main__':
     name, *command = sys.argv[1:]
+    if name == 'eval-offline':
+        sys.path.insert(0, str(ROOT / 'tools/product-eval'))
+        import suite
+        sys.exit(suite.main(command, guard=guard_daemon))
     if command[0].endswith('.py'):
         command = [sys.executable, '-B', *command]
     with hold(name):

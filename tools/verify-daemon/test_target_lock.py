@@ -30,6 +30,20 @@ class TargetLockTest(unittest.TestCase):
                 self.assertEqual(run(CARGO_TARGET_DIR=str(target.parent / 'other')).returncode, 0)
             self.assertEqual(run().stdout.strip(), 'started')
 
+    def test_replay_locks_the_selected_daemon_even_with_another_cargo_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'selected'
+            daemon = target / 'debug/metheus-agent-daemon'
+            wrapper = [sys.executable, '-B', str(Path(target_lock.__file__)), 'eval-offline',
+                       '--case', 'unknown']
+            env = dict(os.environ, CARGO_TARGET_DIR=str(target.parent / 'other'))
+            env.pop(target_lock.TOKEN, None)
+            with target_lock.hold('building', target):
+                for args, override in [(['--daemon', str(daemon)], {}), ([], {'METHEUS_EVAL_DAEMON': str(daemon)})]:
+                    result = subprocess.run(wrapper + args, cwd=target_lock.ROOT, env={**env, **override},
+                                            capture_output=True, text=True)
+                    self.assertIn('busy: building', result.stderr)
+
     def test_exception_releases_lock_and_restores_outer_environment(self):
         with tempfile.TemporaryDirectory() as root:
             before = os.environ.get(target_lock.TOKEN)

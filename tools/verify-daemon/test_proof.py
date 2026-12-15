@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -24,7 +25,12 @@ class ProofTest(unittest.TestCase):
     def test_seal_requires_replay_and_detects_changes_before_replay(self):
         with patch.object(proof, 'audit', return_value={'revision': 'abc'}) as audit:
             digest = proof.seal(self.directory, studies=False)
+            if os.name == 'posix':
+                for path in (self.directory, self.log, self.directory / 'evidence.json'):
+                    self.assertEqual(path.stat().st_mode & 0o277, 0)
             self.assertEqual(proof.check(self.directory, digest), {'revision': 'abc'})
+            self.directory.chmod(0o700)
+            self.log.chmod(0o600)
             self.assertEqual(audit.call_count, 2)
             with self.assertRaises(ValueError):
                 proof.check(self.directory, '0' * 64)

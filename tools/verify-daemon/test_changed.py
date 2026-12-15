@@ -62,6 +62,17 @@ class QuickChecksTest(unittest.TestCase):
         ])
         self.assertNotIn("verify-pr", sum(commands, []))
 
+    def test_non_desktop_typescript_uses_owning_package_checks(self):
+        self.write('tools/release/tests/build-config.test.ts')
+        self.write('packages/avatar/test/appearance.test.ts')
+        self.write('apps/avatar-playground/src/Example.tsx')
+        selected = self.dry_run()
+        self.assertIn(['bun', '--cwd=tools/release', 'run', 'typecheck'], selected)
+        self.assertIn(['bun', 'test', '--cwd=tools/release', './tests/build-config.test.ts'], selected)
+        self.assertIn(['bun', '--cwd=packages/avatar', 'run', 'build'], selected)
+        self.assertIn(['bun', 'test', '--cwd=packages/avatar', './test/appearance.test.ts', '--timeout', '30000'], selected)
+        self.assertIn(['bun', '--cwd=apps/avatar-playground', 'run', 'build'], selected)
+
     def test_tooling_and_ci_use_existing_offline_checks_once(self):
         self.write("tools/product-eval/cases.py")
         self.write("tools/product-eval/test_cases.py")

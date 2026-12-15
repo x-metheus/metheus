@@ -40,8 +40,8 @@ run = "python3 -B tools/verify-daemon/target_lock.py test-daemon-recovery bash t
 
 [tasks.verify-daemon]
 description = "Verify the Agent Daemon and save per-run logs and summary.json under target/verify-daemon"
-run = "python3 tools/verify-daemon/verify.py"
-run_windows = "python tools/verify-daemon/verify.py"
+run = "python3 -B tools/verify-daemon/verify.py"
+run_windows = "python -B tools/verify-daemon/verify.py"
 
 [tasks.test-rig-acl]
 description = "Check the Rig/Bevy dependency graphs and the metheus-agent public API"
@@ -91,8 +91,8 @@ run_windows = "python -B -m unittest discover -s tools/product-eval"
 
 [tasks.eval-offline]
 description = "Replay supported Core cases against a local Agent Daemon with scripted responses"
-run = "python3 -B tools/verify-daemon/target_lock.py eval-offline tools/product-eval/suite.py"
-run_windows = "python -B tools/verify-daemon/target_lock.py eval-offline tools/product-eval/suite.py"
+run = "python3 -B tools/verify-daemon/target_lock.py eval-offline"
+run_windows = "python -B tools/verify-daemon/target_lock.py eval-offline"
 
 [tasks.eval-rescore]
 description = "Reassess a saved offline case with a compatible rubric"

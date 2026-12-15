@@ -120,8 +120,13 @@ def seal(root, studies):
     index = root / 'evidence.json'
     files = inventory(root)
     summary = audit(root, studies)
+    if files != inventory(root):
+        raise ValueError('Evidence changed during replay')
     with index.open('x', encoding='utf-8') as output:
         json.dump(dict(version=1, files=files, summary=summary), output, indent=2, sort_keys=True)
+    for path in root.rglob('*'):
+        path.chmod(0o500 if path.is_dir() else 0o400)
+    root.chmod(0o500)
     return digest(index)
 
 

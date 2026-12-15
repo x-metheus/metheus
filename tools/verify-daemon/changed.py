@@ -28,8 +28,8 @@ def changes(base):
     return paths
 
 
-def related_tests(package, paths):
-    for test in sorted(Path(package, "tests").rglob("*.test.ts*")):
+def related_tests(package, paths, folder="tests"):
+    for test in sorted(Path(package, folder).rglob("*.test.ts*")):
         if test.suffix not in (".ts", ".tsx") or not test.is_file():
             continue
         imports = IMPORT.findall(test.read_text(encoding="utf-8"))
@@ -86,12 +86,25 @@ def checks(paths):
             if not any(package in cmd and ("--bins" in cmd or "--tests" in cmd) for cmd in rust):
                 yield ["cargo", "test", "--locked", "-p", package, "--bins", test]
         yield ["git", "diff", "--exit-code", "HEAD", "--", *GENERATED]
-    if any(path.startswith(f"{DESKTOP}/") and not path.startswith(f"{DESKTOP}/src-tauri/")
-           for path in paths):
-        yield ["bun", f"--cwd={DESKTOP}", "run", "typecheck"]
-        tests = list(related_tests(DESKTOP, paths))
+    avatar = any(path.startswith(("packages/avatar/", "apps/metheus-avatars/")) for path in paths)
+    if avatar:
+        yield ["bun", "--cwd=packages/avatar", "run", "build"]
+        tests = list(related_tests("packages/avatar", paths, "test"))
         if tests:
-            yield ["bun", "test", f"--cwd={DESKTOP}", *tests]
+            yield ["bun", "test", "--cwd=packages/avatar", *tests, "--timeout", "30000"]
+    playground = "apps/avatar-playground/"
+    if any(path.startswith(playground) for path in paths):
+        # Playwright builds the playground before launching its test server.
+        specs = sorted(path.removeprefix(playground) for path in paths
+                       if path.startswith(playground) and path.endswith(".spec.ts") and Path(path).is_file())
+        yield ["bun", "--cwd=apps/avatar-playground", "run", *(["test", *specs] if specs else ["build"])]
+    for package in (DESKTOP, "tools/release"):
+        if (avatar and package == DESKTOP) or any(
+                path.startswith(f"{package}/") and not path.startswith(f"{DESKTOP}/src-tauri/") for path in paths):
+            yield ["bun", f"--cwd={package}", "run", "typecheck"]
+            tests = list(related_tests(package, paths))
+            if tests:
+                yield ["bun", "test", f"--cwd={package}", *tests]
 
 
 def main():

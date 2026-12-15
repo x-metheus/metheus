@@ -14,6 +14,16 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def verify_sessions(sessions, saved):
+    if sessions != saved or len({row['home'] for row in sessions}) != len(sessions):
+        raise ValueError('Session inventory differs from the saved ledger or contains duplicates')
+
+
+def peer_price(arrival):
+    # The independent peer tariff bills per started four bytes in billionths of a dollar.
+    return 1000 * ((arrival['input_bytes'] + 3) // 4) + 4000 * ((arrival['output_bytes'] + 3) // 4)
+
+
 def charges(name, summary, peer, attempts, seen):
     ledger = {row['attempt_id']: row for row in attempts}
     if (summary['missing_attempt_evidence'] or set(summary['received']) != ledger.keys()
@@ -32,8 +42,7 @@ def charges(name, summary, peer, attempts, seen):
                 raise ValueError(f'{name}: expected one retained reservation')
             held += attempt['spend_nanos']
         else:
-            # The independent peer tariff bills per started four bytes in billionths of a dollar.
-            price = 1000 * ((arrival['input_bytes'] + 3) // 4) + 4000 * ((arrival['output_bytes'] + 3) // 4)
+            price = peer_price(arrival)
             if attempt['status'] != 'settled' or attempt['charge_nanos'] != price:
                 raise ValueError(f'{name}: settlement mismatch for {key}')
             paid += price
@@ -63,16 +72,22 @@ def reconcile(root, revision, daemon):
                     or db.execute('SELECT manifest_sha256 FROM study').fetchall() != [(sha,)]):
                 raise ValueError(f'{name}: invalid study ledger')
             attempts = [json.loads(row) for row, in db.execute('SELECT record FROM attempts ORDER BY rowid')]
-            for row, in db.execute('SELECT record FROM sessions'):
-                session = json.loads(row)
-                if session['cleanup'] != 'reclaimed' or (folder / session['home']).exists():
-                    raise ValueError(f'{name}: incomplete session cleanup')
-                reclaimed += 1
+            sessions = [json.loads(row) for row, in db.execute('SELECT record FROM sessions ORDER BY rowid')]
+        for session in sessions:
+            if session['cleanup'] != 'reclaimed' or (folder / session['home']).exists():
+                raise ValueError(f'{name}: incomplete session cleanup')
+            reclaimed += 1
         summary = read(folder / 'summary.json')
-        if name != 'grader':
+        if name == 'grader':
+            ledger = read(folder / 'acceptance-ledger.json')
+        else:
             inputs = study_report.load_inputs(folder / 'study.json')
-            if inputs['manifest'] != manifest or inputs['ledger']['attempts'] != attempts or inputs['summary'] != summary:
-                raise ValueError(f'{name}: saved report differs from ledger or plan')
+            ledger = inputs['ledger']
+            if inputs['manifest'] != manifest or inputs['summary'] != summary:
+                raise ValueError(f'{name}: saved report differs from summary or plan')
+        verify_sessions(sessions, ledger['sessions'])
+        if ledger['attempts'] != attempts or ledger['manifest_sha256'] != sha:
+            raise ValueError(f'{name}: saved ledger differs from database')
         settled, reserved = charges(name, summary, read(root / f'{name}-peer.json'), attempts, seen)
         paid += settled
         held += reserved
