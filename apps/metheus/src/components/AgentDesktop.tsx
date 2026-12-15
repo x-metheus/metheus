@@ -352,7 +352,8 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
 
   const selectAcrossSpaces = useCallback((bot: AgentBot, messageId?: string) => {
     const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
-    if (!bot.pinned && (!bot.space || spaces?.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
+    // useBotLists validates the selected Space when the first list arrives.
+    if (!bot.pinned && (!bot.space || !spaces || spaces.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
     select(bot.id, messageId);
   }, [baseUrl, queryClient, scope, select]);
 

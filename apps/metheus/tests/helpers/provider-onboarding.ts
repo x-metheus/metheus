@@ -62,7 +62,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   if (scenario === "bot-sidebar-no-provider") settings = emptySettings;
   const spaces: { id: string; name: string }[] = [];
   let spaceRequests = 0;
-  let holdSpaces: Promise<void> | undefined;
+  const delayedSearch = scenario === "bot-sidebar-search-pending-navigation";
+  const searchSpaces = Promise.withResolvers<void>();
+  const searchApps = Promise.withResolvers<void>();
+  const searchLinks = Promise.withResolvers<void>();
+  let historyRequests = 0;
+  let holdSpaces = delayedSearch ? searchSpaces.promise : undefined;
   let holdEdit: Promise<void> | undefined;
   let failNextEdit = false;
   let failLists = false;
@@ -171,6 +176,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           } } } satisfies JsonResponse;
         }
         if (path === "/settings/mcp" || path === "/settings/mcp/docs") {
+          if (delayedSearch) await searchApps.promise;
           const docs = { id: "docs", name: "Team Docs", description: "Budget reports", endpoint: "https://docs.example/mcp",
             account: null, authentication: "none", permission: "requires_approval", status: "connected", hasCredential: false, connectionCount: 1, tools: [] };
           return reply(path === "/settings/mcp" ? [docs] : docs);
@@ -179,7 +185,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           assert.equal(method, "POST");
           const { query, before, kind } = JSON.parse(body!);
           if (query !== "budget") return reply({ items: [], nextBefore: null });
-          if (kind === "links") return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
+          if (kind === "links") {
+            if (delayedSearch) await searchLinks.promise;
+            return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
+          }
+          historyRequests++;
           if (before === null) return reply({ items: [{ bot: "other", messageId: 88, snippet: "May budget" }], nextBefore: "9007199254740993" });
           assert.equal(before, "9007199254740993");
           return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "April budget" }], nextBefore: null });
@@ -567,6 +577,24 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-sidebar-search-pending-navigation": {
+      await click("Global search");
+      await fill('[role="dialog"] input[type="search"]', "budget");
+      const dialog = await element('[role="dialog"]');
+      await until(() => historyRequests === 1, "first history page");
+      await act(async () => searchApps.resolve());
+      await until(() => dialog.textContent.includes("Team Docs"), "connector results");
+      assert.ok(!dialog.textContent.includes("May budget"), "history must wait for links above it");
+      await act(async () => searchLinks.resolve());
+      await until(() => dialog.textContent.includes("May budget"), "ordered results");
+      await fill('[role="dialog"] input[type="search"]', "Work 1");
+      await click("Work 1", dialog);
+      await element('h1[title="Work 1"]');
+      await act(async () => searchSpaces.resolve());
+      await element('[aria-label="Work"][aria-pressed="true"]');
+      await element('nav [aria-label="Work 1"][aria-current="page"]');
+      break;
+    }
     case "bot-sidebar-search-navigation": {
       const search = 'button[aria-label="Global search"]';
       const input = '[role="dialog"] input[type="search"]';
@@ -593,8 +621,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.deepEqual([...results.querySelectorAll("h3")].map(heading => heading.textContent), ["Connectors", "Links", "Message history"]);
       assert.equal(results.querySelector('[role="tab"]'), null);
       assert.ok(!results.textContent.includes("April budget"));
+      Object.defineProperties(results, { scrollHeight: { value: 1200 }, clientHeight: { value: 400 } });
+      await act(async () => results.dispatchEvent(new browser.Event("scroll")));
+      assert.equal(historyRequests, 1, "scrolling at the top must not load another page");
+      results.scrollTop = 780;
       await act(async () => results.dispatchEvent(new browser.Event("scroll")));
       const result = await resultFor("April budget");
+      assert.equal(historyRequests, 2);
       assert.ok(results.textContent.includes("May budget"));
       await act(async () => result.click());
       await element('h1[title="Work 1"]');

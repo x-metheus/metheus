@@ -75,6 +75,9 @@ function SearchResults({ scope, bots, onSelect, onConnector }: SearchProps) {
   const connectors = query ? filterMcpApps(apps.data ?? [], query, false, "", locale) : [];
   const links = useHistory(scope, query, "links");
   const history = useHistory(scope, query, "messages");
+  // Fetch in parallel, but don't insert a late group above clickable results.
+  const showLinks = !apps.isPending;
+  const showHistory = showLinks && !links.isPending;
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   const heading = "px-2 py-1 text-xs font-medium text-muted-foreground";
   const title = translate(locale, "conversation.search.title");
@@ -114,7 +117,7 @@ function SearchResults({ scope, bots, onSelect, onConnector }: SearchProps) {
       value={value} onChange={event => setValue(event.target.value)} />
     <div key={query} className="flex h-[min(24rem,50dvh)] flex-col gap-1 overflow-y-auto overscroll-contain" onScroll={event => {
       const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-      if (scrollHeight - scrollTop - clientHeight < 96 && history.hasNextPage && !history.isFetching && !history.isError) {
+      if (showHistory && scrollHeight - scrollTop - clientHeight < 96 && history.hasNextPage && !history.isFetching && !history.isError) {
         void history.fetchNextPage({ cancelRefetch: false });
       }
     }}>
@@ -127,8 +130,8 @@ function SearchResults({ scope, bots, onSelect, onConnector }: SearchProps) {
         <McpAppLogo app={app} size="small" /><span className="truncate">{app.name}</span>
       </Button>)}
       {apps.isError && query && <ProblemDisplay problem={problemFromError(apps.error)} actions={{ retry: () => void apps.refetch() }} />}
-      {messageGroup(links, "links")}
-      {messageGroup(history, "messages")}
+      {showLinks && messageGroup(links, "links")}
+      {showHistory && messageGroup(history, "messages")}
       {(history.isLoading || links.isLoading || apps.isLoading) && <p role="status" className="flex items-center gap-2 p-2 text-muted-foreground">
         <Spinner />{translate(locale, "conversation.activityStatus.searching")}
       </p>}
