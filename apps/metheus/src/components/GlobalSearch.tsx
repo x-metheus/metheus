@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { LinkIcon, MessageSquareIcon, SearchIcon } from "lucide-react";
+import { LinkIcon, MessageSquareIcon } from "lucide-react";
 import { useRef, useState, useSyncExternalStore } from "react";
+import { SearchIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ import { filterMcpApps } from "../lib/mcpApps.ts";
 import { problemFromError } from "../lib/problems.ts";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { SidebarActionButton } from "./SidebarActionButton.tsx";
 import { McpAppLogo } from "./settings/McpAppLogo.tsx";
 
 type SearchProps = {
@@ -25,13 +27,12 @@ type SearchProps = {
   onConnector: (id: string) => void;
 };
 
-export function GlobalSearch({ collapsed, scope, bots, onSelect, onConnector }: SearchProps & { collapsed: boolean }) {
+export function GlobalSearch({ scope, bots, onSelect, onConnector }: SearchProps) {
   const { locale } = useDisplayLanguage();
   const [open, setOpen] = useState(false);
   const label = translate(locale, "conversation.search.title");
   return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger render={<Button variant="ghost" size="icon" className={collapsed ? "size-11" : "relative"}
-      aria-label={label} title={label} />}><SearchIcon /></DialogTrigger>
+    <DialogTrigger render={<SidebarActionButton label={label} />}><SearchIcon /></DialogTrigger>
     {open && <SearchContent bots={bots} scope={scope}
       onSelect={(bot, messageId) => { setOpen(false); onSelect(bot, messageId); }}
       onConnector={id => { setOpen(false); onConnector(id); }} />}
