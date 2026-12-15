@@ -7,7 +7,7 @@ import { act } from "react";
 import type { AgentBot, AgentSettings, BotUpdate, ConversationSnapshot, ProviderConfiguration } from "../../src/lib/agentDaemon.ts";
 import type { CredentialRequest } from "../../src/lib/credentialRequests.ts";
 import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, JsonRequest, JsonResponse, StreamFrame } from "../../src/lib/generated/bindings.ts";
-import { checkHints, checkNavigation } from "./sidebar-navigation.ts";
+import { checkDigits, checkFocusGuards, checkHints, checkNavigation, checkSwipes, sidebarShortcut } from "./sidebar-navigation.ts";
 import { avatarColors, metheusAvatar } from "./bot-avatar.ts";
 import { fixtureDaemonInstanceId, nativeDefaults } from "./native-defaults.ts";
 
@@ -350,12 +350,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }));
   }
 
-  const modifier = current.macos ? { metaKey: true } : { ctrlKey: true };
-  async function shortcut(code: string, options: KeyboardEventInit = {}, type = "keydown") {
-    const event = new browser.KeyboardEvent(type, { bubbles: true, cancelable: true, key: code, code, ...modifier, ...options });
-    await act(async () => document.activeElement!.dispatchEvent(event));
-    return event.defaultPrevented;
-  }
+  const shortcut = sidebarShortcut(browser, current.macos);
 
   async function collapseSidebar() {
     for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
@@ -504,6 +499,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-sidebar-swipe-navigation": {
+      await element('[aria-label="Work"][aria-pressed="false"]');
+      await checkSwipes(browser, collapseSidebar);
+      break;
+    }
     case "bot-sidebar-macos-hints-navigation":
     case "bot-sidebar-ctrl-hints-navigation": {
       await element('h1[title="Notification Bot"]');
@@ -525,22 +525,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
     case "bot-sidebar-guards": {
       await element('h1[title="Other Bot"]');
-      const composer = await element('textarea[aria-label="Message"]') as HTMLTextAreaElement;
-      composer.focus();
-      assert.equal(await shortcut("Digit2", { isComposing: true }), false);
-      composer.dispatchEvent(new browser.Event("compositionstart", { bubbles: true }));
-      assert.equal(await shortcut("Digit2"), false);
-      composer.dispatchEvent(new browser.Event("compositionend", { bubbles: true }));
-      // noVNC owns a focusable canvas inside the controlled Screen's application region.
-      const screen = document.createElement("div");
-      screen.role = "application";
-      const canvas = document.createElement("canvas");
-      canvas.tabIndex = 0;
-      screen.append(canvas);
-      document.body.append(screen);
-      canvas.focus();
-      assert.equal(await shortcut("Digit2"), false);
-      screen.remove();
+      await checkFocusGuards(browser, shortcut);
       const menu = await addMenu();
       assert.equal(await shortcut("Digit2"), false);
       await chooseMenuItem(menu, "New Space…");
@@ -569,17 +554,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await send("caught_up", null);
       await send("credential_request", request);
       await element('nav [data-bot-status="credential"]');
-      (await element('textarea[aria-label="Message"]') as HTMLTextAreaElement).focus();
-      assert.equal(await shortcut("Digit2", { ctrlKey: current.macos, metaKey: !current.macos }), false);
-      assert.equal(await shortcut("Digit2", { shiftKey: true }), false);
-      assert.equal(await shortcut("Digit2", { altKey: true }), false);
-      assert.equal(await shortcut("Digit2", { ctrlKey: true, metaKey: true }), false);
-      assert.equal(await shortcut("Numpad2", { key: "2" }), false);
-      assert.equal(await shortcut("Digit0"), false);
-      assert.equal(await shortcut("Digit9"), false);
-      assert.equal(await shortcut("ArrowRight", { altKey: true }), false);
-      assert.ok(root.querySelector('h1[title="Other Bot"]'));
-      assert.equal(await shortcut("Digit2", { key: "é" }), true);
+      await checkDigits(browser, shortcut, current.macos);
       await until(() => document.activeElement?.id === "credential-request-capture", "focused credential request");
       if (protocolVersion === 16) assert.equal(spaceRequests, 0);
       break;

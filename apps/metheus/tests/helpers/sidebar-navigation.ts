@@ -1,8 +1,103 @@
 import assert from "node:assert/strict";
-import type { HTMLButtonElement, HTMLTextAreaElement, Window } from "happy-dom";
+import type { HTMLButtonElement, HTMLTextAreaElement, IKeyboardEventInit, Window } from "happy-dom";
 import { act } from "react";
 
-type Shortcut = (code: string, options?: KeyboardEventInit, type?: string) => Promise<boolean>;
+export function sidebarShortcut(browser: Window, macos: boolean) {
+  const modifier = macos ? { metaKey: true } : { ctrlKey: true };
+  return async (code: string, options: IKeyboardEventInit = {}, type = "keydown") => {
+    const event = new browser.KeyboardEvent(type, { bubbles: true, cancelable: true, key: code, code, ...modifier, ...options });
+    await act(async () => browser.document.activeElement!.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+}
+
+type Shortcut = ReturnType<typeof sidebarShortcut>;
+
+export async function checkDigits(browser: Window, shortcut: Shortcut, macos: boolean) {
+  const { document } = browser;
+  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!.focus();
+  assert.equal(await shortcut("Digit2", { ctrlKey: macos, metaKey: !macos }), false);
+  assert.equal(await shortcut("Digit2", { shiftKey: true }), false);
+  assert.equal(await shortcut("Digit2", { altKey: true }), false);
+  assert.equal(await shortcut("Digit2", { ctrlKey: true, metaKey: true }), false);
+  assert.equal(await shortcut("Numpad2", { key: "2" }), false);
+  assert.equal(await shortcut("Digit0"), false);
+  assert.equal(await shortcut("Digit9"), false);
+  assert.equal(await shortcut("ArrowRight", { altKey: true }), false);
+  const list = document.querySelector('[data-sidebar="content"]')!;
+  await act(async () => list.dispatchEvent(new browser.WheelEvent("wheel", { deltaX: 120, bubbles: true, cancelable: true })));
+  assert.ok(document.querySelector('h1[title="Other Bot"]'));
+  assert.ok(document.querySelector('nav [data-bot-id="notified"]'));
+  assert.equal(await shortcut("Digit2", { key: "é" }), true);
+}
+
+export async function checkFocusGuards(browser: Window, shortcut: Shortcut) {
+  const { document } = browser;
+  const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+  composer.focus();
+  assert.equal(await shortcut("Digit2", { isComposing: true }), false);
+  composer.dispatchEvent(new browser.Event("compositionstart", { bubbles: true }));
+  assert.equal(await shortcut("Digit2"), false);
+  composer.dispatchEvent(new browser.Event("compositionend", { bubbles: true }));
+  // noVNC owns a focusable canvas inside the controlled Screen's application region.
+  const screen = document.createElement("div");
+  screen.role = "application";
+  const canvas = document.createElement("canvas");
+  canvas.tabIndex = 0;
+  screen.append(canvas);
+  document.body.append(screen);
+  canvas.focus();
+  assert.equal(await shortcut("Digit2"), false);
+  screen.remove();
+  composer.focus();
+  assert.equal(await shortcut("Digit1"), true);
+}
+
+export async function checkSwipes(browser: Window, collapse: () => Promise<void>) {
+  const { document } = browser;
+  const space = () => document.querySelector('[data-sidebar="footer"] [aria-pressed="true"]')?.getAttribute("aria-label");
+  const list = '[data-sidebar="content"]';
+  const pin = 'nav [data-bot-id="notified"]';
+  let time = 1000;
+  async function wheel(deltaX: number, deltaY = 0, target = list, gap = 16, deltaMode = 0) {
+    const event = new browser.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX, deltaY, deltaMode });
+    Object.defineProperty(event, "timeStamp", { value: time += gap });
+    await act(async () => document.querySelector(target)!.dispatchEvent(event));
+    return event.defaultPrevented;
+  }
+  for (let n = 0; n < 10; n++) assert.equal(await wheel(15, 36), false);
+  assert.equal(space(), "Home");
+  assert.equal(await wheel(-120, 0, pin, 300), true);
+  assert.equal(space(), "Home");
+  await wheel(15, 2, pin, 300);
+  assert.equal(space(), "Home");
+  for (const delta of [23, 35, 43, 48, 32, 22, 15, 16, 12, 9, 7, 6, 4, 3, 2, 1]) {
+    assert.equal(await wheel(delta, 2, pin), true);
+  }
+  for (let n = 0; n < 100; n++) await wheel(1);
+  assert.equal(space(), "Work");
+  assert.equal(document.querySelectorAll("nav [data-bot-id]").length, 10);
+  for (const delta of [3, 12, 24, 38]) await wheel(delta, 0, 'nav [data-bot-id="work-0"]');
+  await wheel(40);
+  assert.equal(space(), "Empty");
+  await wheel(120, 0, list, 300);
+  assert.equal(space(), "Empty");
+  for (const delta of [65, 42, 23, 15, 11, 5, 2, 1, -3, -7, -14, -22, -30]) await wheel(delta);
+  assert.equal(space(), "Work");
+  await wheel(120, 0, list, 300);
+  assert.equal(await wheel(-6, 0, 'nav button[aria-label="New Bot"]', 300, 1), true);
+  assert.equal(space(), "Work");
+  await wheel(-1, 0, list, 300, 2);
+  assert.equal(space(), "Home");
+  const dots = '[data-sidebar="footer"] [role="group"]';
+  assert.equal(await wheel(90, 0, dots), true);
+  assert.equal(document.querySelector(dots)!.scrollLeft, 90);
+  await collapse();
+  assert.equal(await wheel(80, 0, dots), true);
+  assert.equal(document.querySelector(dots)!.scrollTop, 80);
+  assert.equal(space(), "Home");
+  assert.ok(document.querySelector('h1[title="Notification Bot"]'));
+}
 
 export async function checkHints(browser: Window, shortcut: Shortcut, macos: boolean, collapse: () => Promise<void>) {
   const { document } = browser;

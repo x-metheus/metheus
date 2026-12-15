@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useDotScroll } from "./useSpaceSwipe.ts";
 import type { Space } from "../lib/agentDaemon.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
@@ -11,6 +12,7 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed }: {
   collapsed: boolean;
 }) {
   const { locale } = useDisplayLanguage();
+  const row = useDotScroll(collapsed);
   const current = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const dot = current.current;
@@ -22,7 +24,7 @@ export function SpaceDots({ spaces, currentSpace, switchSpace, collapsed }: {
     return () => observer.disconnect();
   }, [currentSpace, collapsed, spaces]);
   const home = { id: undefined, name: translate(locale, "conversation.nav.home") };
-  return <div role="group" aria-label={translate(locale, "conversation.nav.spaces")}
+  return <div ref={row} role="group" aria-label={translate(locale, "conversation.nav.spaces")}
     className={collapsed ? "no-scrollbar flex max-h-[20vh] flex-col items-center overflow-y-auto" : "no-scrollbar flex overflow-x-auto"}>
     {[home, ...spaces].map(({ id, name }) => <Tooltip key={id ?? "home"}>
       <TooltipTrigger render={<button type="button" ref={id === currentSpace ? current : undefined} aria-label={name}

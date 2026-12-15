@@ -50,6 +50,10 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("sideways swipes advance one Space per gesture across pins, lists and empty Spaces", async () => {
+  await exerciseOnboarding("bot-sidebar-swipe-navigation");
+});
+
 test.each(["macos", "ctrl"])("delayed Bot hints on %s track both widths, status marks and the visible order", async platform => {
   await exerciseOnboarding(`bot-sidebar-${platform}-hints-navigation`);
 });

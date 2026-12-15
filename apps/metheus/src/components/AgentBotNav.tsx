@@ -21,6 +21,8 @@ import { BotNavItem } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
+import { useSpaceTransition } from "./spaceNavigation.ts";
+import { useSpaceSwipe } from "./useSpaceSwipe.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotPlacementSupport(scope: ConnectionScope) {
@@ -98,6 +100,8 @@ export function AgentBotNav({
     networkMode: "always",
     mutationFn: ({ bot, patch }: { bot: AgentBot; index: number; patch: BotUpdate }) => saveBot(bot.id, patch),
   });
+  const spaceList = useSpaceTransition(spaces, currentSpace);
+  const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
   const list = useRef<HTMLElement>(null);
   const { isSuccess, variables: previous, reset } = placement;
   useLayoutEffect(() => {
@@ -176,17 +180,19 @@ export function AgentBotNav({
         {!collapsed && addMenu}
       </div>
     </SidebarHeader>
-    <SidebarContent>
+    <SidebarContent ref={swipeArea} className="overflow-x-hidden">
       {placement.isError && <ProblemDisplay problem={problemFromError(placement.error)} actions={{
         retry: () => placement.mutate(placement.variables), reload: () => { placement.reset(); reload(); },
       }} />}
       <nav ref={list} aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "shrink-0" : "flex min-h-0 flex-1 flex-col"}>
         {pins.length > 0 && <PinnedBots collapsed={collapsed}>{pins.map(item)}</PinnedBots>}
-        {spaces.length > 0 && !rows.length ? <div className="flex flex-col items-center gap-2 p-2 text-center">
-          {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
-          <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
-            title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
-        </div> : <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pinCount + index))}</BotList>}
+        <div ref={spaceList} className="flex min-h-0 flex-1 flex-col">
+          {spaces.length > 0 && !rows.length ? <div className="flex flex-col items-center gap-2 p-2 text-center">
+            {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
+            <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
+              title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
+          </div> : <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pinCount + index))}</BotList>}
+        </div>
       </nav>
     </SidebarContent>
     <SidebarFooter className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-2 group-data-[collapsible=icon]:pb-3">
