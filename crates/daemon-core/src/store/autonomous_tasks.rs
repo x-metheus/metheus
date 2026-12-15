@@ -61,7 +61,10 @@ pub(super) fn save_duties(db: &Connection, bot: Uuid, update: duties::Update) ->
     };
     db.execute(
         "INSERT INTO bot_duty_revisions (message_id, bot_id, evidence, planning_state)
-         VALUES (?1, ?2, ?3, ?4)",
+         VALUES (?1, ?2, ?3, ?4)
+         -- Resumed work keeps the same source message as its interrupted Turn.
+         ON CONFLICT(message_id) DO UPDATE SET
+             evidence = excluded.evidence, planning_state = excluded.planning_state",
         params![
             update.source.message_id,
             bot.as_bytes(),

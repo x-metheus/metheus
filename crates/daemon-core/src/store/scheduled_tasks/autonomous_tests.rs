@@ -157,6 +157,61 @@ async fn removing_a_duty_supersedes_pending_and_running_plans_even_after_later_c
 }
 
 #[tokio::test]
+async fn resumed_work_can_change_duties_again_from_the_same_message() {
+    let (_file, store, bot) = setup().await;
+    let text = "Watch the feed and tag releases. Actually, drop both.";
+    let message_id = save_duties(&store, bot, text, "Watch the feed and tag releases")
+        .await
+        .unwrap();
+    let change = |changes, evidence: &str| duties::Update {
+        source: UserMessageSource { bot, message_id },
+        changes,
+        evidence: evidence.to_owned(),
+    };
+    for update in [
+        change(
+            vec![duties::Change::Add {
+                text: "Tag releases.".into(),
+            }],
+            "tag releases",
+        ),
+        change(
+            vec![
+                duties::Change::Remove {
+                    passage: SUMMARY.into(),
+                },
+                duties::Change::Remove {
+                    passage: "Tag releases.".into(),
+                },
+            ],
+            "drop both",
+        ),
+    ] {
+        let settlement = Settlement::default();
+        store
+            .commit_reply(
+                bot,
+                Uuid::new_v4(),
+                "Saved.".into(),
+                Some(update),
+                settlement,
+            )
+            .await
+            .unwrap();
+    }
+    // Only the line break between the removed duties was left.
+    let bots = store.list_bots().await.unwrap();
+    assert_eq!(bots.iter().find(|row| row.id == bot).unwrap().duties, None);
+    assert!(
+        store
+            .claim_autonomous_planning(bot)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_claimed_duty_cannot_create_a_task_after_shutdown_begins() {
     let (_file, store, bot) = setup().await;
     let instruction = "Check the release feed each day.";

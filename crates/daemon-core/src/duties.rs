@@ -69,6 +69,10 @@ impl Update {
         if duties.len() > MAX_DUTIES_BYTES {
             return Err("Duties would exceed 8192 bytes. Ask the user what to remove.");
         }
+        // Separators left after removing the last duty are not a duty.
+        if duties.trim().is_empty() {
+            duties.clear();
+        }
         Ok(duties)
     }
 }
