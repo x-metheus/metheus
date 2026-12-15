@@ -43,17 +43,18 @@ def serving(provider):
 
 @contextmanager
 def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
-            endpoint=None, vault=False):
+            endpoint=None, vault=False, signals=None):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     with fixture(daemon, record, respond, metadata=metadata, policy=policy,
-                 observe_request=observe_request, observe_stream=observe_stream, endpoint=endpoint, vault=vault) as (start, _):
+                 observe_request=observe_request, observe_stream=observe_stream, endpoint=endpoint, vault=vault,
+                 signals=signals) as (start, _):
         with start() as running:
             yield running
 
 
 @contextmanager
 def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
-            endpoint=None, workspace=False, restart=False, vault=False):
+            endpoint=None, workspace=False, restart=False, vault=False, signals=None):
     """Keep the same disposable Home and loopback peer across serial Daemon starts."""
     if workspace and endpoint is not None:
         raise ValueError("controlled endpoint does not support host tools")
@@ -105,6 +106,8 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
                          if hasattr(provider, "process_factory") else offline_home(vault=vault))
             with directory as (tmp, process_factory):
                 options = {"process_factory": process_factory}
+                if signals is not None:
+                    options["memory_wait_port"] = signals.port
                 home = Path(tmp).resolve()
                 yield start, switch
     finally:

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::ops::Range;
+use std::sync::Arc;
 
 use rig_core::completion::{Message, Section};
 use rig_core::conversation::Entry;
@@ -29,6 +31,7 @@ pub(super) struct Memory {
     reflection_tokens: Option<u64>,
     batch_tokens: Option<u64>,
     retain_tokens: Option<u64>,
+    wait_events: Option<Arc<UdpSocket>>,
 }
 
 impl Memory {
@@ -39,8 +42,18 @@ impl Memory {
             reflection_tokens: positive_setting("METHEUS_AGENT_REFLECTION_OBSERVATION_TOKENS"),
             batch_tokens: positive_setting("METHEUS_AGENT_OBSERVATION_BATCH_TOKENS"),
             retain_tokens: positive_setting("METHEUS_AGENT_OBSERVATION_RETAIN_TOKENS"),
+            wait_events: wait_events().map(Arc::new),
         }
     }
+}
+
+// Optional, local-only telemetry. A missing or slow receiver must never hold a model call.
+fn wait_events() -> Option<UdpSocket> {
+    let port = u16::try_from(positive_setting("METHEUS_AGENT_MEMORY_WAIT_PORT")?).ok()?;
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+    socket.connect((Ipv4Addr::LOCALHOST, port)).ok()?;
+    socket.set_nonblocking(true).ok()?;
+    Some(socket)
 }
 
 fn positive_setting(name: &str) -> Option<u64> {
@@ -366,8 +379,15 @@ impl Memory {
                 reflection: (reflect_now && reflection_active).then_some(reflection_urgency),
             };
             if waiting.any() {
-                tracing::debug!(target: "metheus_agent_daemon::memory_eval",
-                    observer = waiting.observation, reflector = waiting.reflection.is_some(), "memory_wait");
+                if let Some(events) = &self.wait_events {
+                    let event = serde_json::json!({
+                        "bot": bot,
+                        "turn": turn.saturating_add(1), // Rig indexes turns from zero.
+                        "observer": waiting.observation,
+                        "reflector": waiting.reflection.is_some(),
+                    });
+                    let _ = events.send(event.to_string().as_bytes());
+                }
                 return Preparation::Waiting(waiting);
             }
         }
@@ -600,6 +620,7 @@ mod tests {
             reflection_tokens: None,
             batch_tokens: None,
             retain_tokens: None,
+            wait_events: None,
         }
     }
 

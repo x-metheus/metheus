@@ -179,9 +179,12 @@ def offline_result(report, log, artifact):
         result = {"report": str(report), "sha256": suite.file_digest(report), "log_sha256": suite.file_digest(log),
                   "artifact": artifact,
                   **{key: summary[key] for key in keys}}
-        if (suite.file_digest(Path(artifact["path"])) != artifact["sha256"]
-                or not suite.verified(report.parent, summary, daemon=artifact["sha256"])):
-            result.update(status="failed", reason="Incomplete, failed or stale offline evidence",
+        if suite.file_digest(Path(artifact["path"])) != artifact["sha256"]:
+            reason = "Daemon digest mismatch"
+        else:
+            reason = suite.verification_failure(report.parent, summary, daemon=artifact["sha256"])
+        if reason is not None:
+            result.update(status="failed", reason=f"Offline evidence rejected ({reason})",
                           problems=offline_problems(summary))
         return result
     finally:

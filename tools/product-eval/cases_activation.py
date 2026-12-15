@@ -6,7 +6,7 @@ import time
 
 from evidence import digest
 from memory_observations import (MemoryRequests, boundary_configurations, committed_history, measurements,
-                                 model_budget, observation_snapshot, wait_for_backstop, wait_prepared)
+                                 model_budget, observation_snapshot, wait_prepared, wait_signals)
 from offline import create_bot, session
 from runner import finding
 from workload import LIMITS, memory_fixture
@@ -77,7 +77,6 @@ def ledger(packet, daemon, record, trial, scenario, policy):
         probe += " ledger" * 160
     delayed = scenario in ("slow", "failed")
     started = threading.Event()
-    submitted = threading.Event()
     budgets = []
     if delayed:
         prompts = [oldest, recent + "detail " * 150, probe]
@@ -88,24 +87,22 @@ def ledger(packet, daemon, record, trial, scenario, policy):
         if kind == "main":
             budgets.append(model_budget(metadata, request.get("max_completion_tokens")))
         if delayed and kind == "observer":
-            started.set()
-            if not submitted.wait(timeout=5):
-                raise ValueError("pressure turn missing")
-            wait_for_backstop(root, kind, record)
+            if not started.is_set():
+                started.set()
+                requests.hold(signals, bot, len(prompts), kind)
             if scenario == "failed":
                 raise ValueError("scripted Observer failure")
         messages = request["messages"]
         transcript = [api.text(m.get("content")) for m in messages]
         return api.script_reply(transcript, kind, api.active_marker(messages), None)
 
-    with session(daemon, record, respond, policy=policy, metadata={"scripted-model": metadata},
-                 observe_request=requests) as (api, base, key, root):
+    with (wait_signals(delayed) as signals,
+          session(daemon, record, respond, policy=policy, metadata={"scripted-model": metadata},
+                  observe_request=requests, signals=signals) as (api, base, key, root)):
         bot = create_bot(packet, api, base, key)
         record("process", "configuration", overrides=policy, metadata=metadata)
         for index, text in enumerate(prompts, 1):
             record("process", "submit", turn=f"{index:03d}", started_s=time.monotonic() - requests.origin)
-            if index == 3:
-                submitted.set()
             send(api, base, key, bot, f"OMFIX-U-{index:03d} {text}", trial, record)
             if index == 2:
                 if delayed:

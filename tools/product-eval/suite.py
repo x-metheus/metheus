@@ -133,14 +133,24 @@ def historical_cases(selected):
 
 def verified(out, summary, *, daemon, baseline=None, issue=None):
     """Reconcile a PR report against retained evidence and the current full matrix."""
+    return verification_failure(out, summary, daemon=daemon, baseline=baseline, issue=issue) is None
+
+
+def verification_failure(out, summary, *, daemon, baseline=None, issue=None):
+    """Return the first failed gate, without exposing private evidence or paths."""
     revision, dirty = checkout()
-    baseline = resolve_base(default_base() if baseline is None else baseline)
-    issue = default_issue() if issue is None else issue
-    if (dirty or summary["dirty"] is not False or summary["end_dirty"] is not False
-            or summary["version"] != 1 or summary["revision"] != revision or summary["end_revision"] != revision
-            or summary["complete"] is not True or summary["failed"] is not False
-            or summary["issue"] != issue or summary["baseline"] != baseline):
-        return False
+    if dirty or summary.get("dirty") is not False or summary.get("end_dirty") is not False:
+        return "dirty checkout or missing cleanliness evidence"
+    if summary["version"] != 1:
+        return "unsupported report version"
+    if summary["revision"] != revision or summary["end_revision"] != revision:
+        return "checkout revision mismatch"
+    if summary["complete"] is not True or summary["failed"] is not False:
+        return "incomplete or failed suite"
+    if summary["issue"] != (default_issue() if issue is None else issue):
+        return "issue mismatch"
+    if summary["baseline"] != resolve_base(default_base() if baseline is None else baseline):
+        return "baseline mismatch"
     selected, excluded, impact = selection()
     if (excluded or not isinstance(summary["cases"], dict) or summary["cases"].keys() != selected.keys()
             or not isinstance(summary.get("delegation"), dict) or len(summary["delegation"]) != 4
@@ -149,12 +159,12 @@ def verified(out, summary, *, daemon, baseline=None, issue=None):
             or summary["impact"] != impact or summary["planned"] != len(selected)
             or summary["observed"] != len(selected) or summary["failed_checks"] != 0
             or summary["catalog_history"] != validate_history(summary["baseline"])):
-        return False
+        return "Core selection, catalog history or control inventory mismatch"
     history = historical_cases(selected)
     if (summary.get("merge_blocked") is not False or summary.get("owner_disposition") is not None
             or summary.get("undispatched") != {}
             or set(summary["historical"]) != set(history)):
-        return False
+        return "blocked merge, undispatched cases or historical inventory mismatch"
     registry = catalog.executors()
     for key, (name, version) in {**{name: (name, v) for name, v in selected.items()}, **history}.items():
         row = case_result(out / key)
@@ -163,13 +173,16 @@ def verified(out, summary, *, daemon, baseline=None, issue=None):
                 or row["case_id"] != name or row["revision"] != version
                 or not row["complete"] or row["failed"] or row["unmeasured"] != module.UNMEASURED
                 or row["inputs"] != runner.input_digests(module, daemon)):
-            return False
+            return f"case evidence or inputs mismatch for {key}"
     for scenario in delegation.SCENARIOS:
         row = delegation_result(out / ("cross.delegation." + scenario), scenario)
         if (not row["matched"] or row != summary["delegation"][scenario]
                 or row["unmeasured"] != delegation.UNMEASURED or row["inputs"] != runner.input_digests(delegation, daemon)):
-            return False
-    return all(summary.get(key) == value for key, value in coverage(summary["cases"]).items())
+            return f"Delegation evidence or inputs mismatch for {scenario}"
+    for key, value in coverage(summary["cases"]).items():
+        if summary.get(key) != value:
+            return f"coverage mismatch for {key}"
+    return None
 
 
 def run(args):

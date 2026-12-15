@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -162,6 +163,26 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         for detail in ("private", "partial"):
             self.assertNotIn(detail, errors)
 
+    def test_offline_diagnostic_explains_non_case_failures_without_printing_private_logs(self):
+        daemon = self.directory / "daemon"
+        daemon.write_bytes(b"original")
+        log = self.directory / "offline.log"
+        log.write_text("private trial detail")
+        report = self.directory / "offline.json"
+        report.write_text(json.dumps(dict(planned=36, observed=36, covered=36, criteria=170,
+            expected_checks=243, checks=243, failed_checks=0, complete=True, failed=False, merge_blocked=False,
+            live={}, owner_disposition=None, revision="abc", baseline="base", issue=491, historical={},
+            version=1, dirty=True, end_dirty=True)))
+        artifact = {"path": str(daemon), "sha256": hashlib.sha256(daemon.read_bytes()).hexdigest()}
+        for expected in ("dirty", "Daemon digest mismatch"):
+            result = verify.offline_result(report, log, artifact)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["problems"], {})
+            diagnostic = verify.offline_diagnostic(result)
+            self.assertIn(expected, diagnostic)
+            self.assertNotIn("private trial detail", diagnostic)
+            daemon.write_bytes(b"changed")
+
     def test_offline_diagnostic_includes_missing_history_and_unmatched_controls(self):
         missing = {"missing_checks": {"original rule": 1}, "unavailable": ["workspace"]}
         unexpected = {"verdicts": ["pass"]}
@@ -212,6 +233,31 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         }))
         self.assertFalse(verify.resume_checks(report, "abc", False))
 
+    def test_mandatory_loopback_also_requires_the_delayed_submission_regression(self):
+        import loopback
+
+        artifact = self.directory / "custom" / "debug" / "daemon"
+
+        def run(case):
+            if isinstance(case, VerificationTest):
+                case.daemon = artifact
+
+        with (patch.dict(os.environ, CARGO_TARGET_DIR=str(self.directory)),
+              patch.object(loopback, "run_required", side_effect=run) as required):
+            loopback.run()
+        self.assertEqual(required.call_count, 2)
+        delayed = required.call_args_list[1].args[0]
+        self.assertEqual(type(delayed).__name__, "BackstopTest")
+        self.assertEqual(delayed.daemon, artifact)
+
+    def test_required_regression_rejects_skips_and_empty_suites(self):
+        import loopback
+
+        with redirect_stderr(io.StringIO()):
+            for test in (unittest.TestSuite(), unittest.FunctionTestCase(lambda: self.skipTest("no binary"))):
+                with self.assertRaises(ValueError):
+                    loopback.run_required(test)
+
     def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
         if not self.require_loopback and not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
             self.skipTest("requires a local Cargo Daemon build")
@@ -236,6 +282,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         diagnostic = verify.offline_diagnostic(result) if "problems" in result else output.getvalue()[-4000:]
         self.assertEqual(code, 0, diagnostic)
         self.assertEqual(result["artifact"], checks["build-eval-daemon"]["artifact"])
+        self.daemon = Path(result["artifact"]["path"])
         self.assertFalse(result["merge_blocked"])
         self.assertIsNone(result["owner_disposition"])
         self.assertEqual(len(result["historical"]), 2)
@@ -255,12 +302,16 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         # Recompute verification from each modified report, independently of the outer digest.
         path.chmod(0o600)
         original = path.read_bytes()
-        for key, replacement in [("delegation", {}), ("cases", {}), ("historical", {}), ("checks", 0),
-                                 ("end_revision", "stale"),
-                                 ("covered", 35), ("expected_checks", 242), ("end_dirty", True)]:
+        for key, replacement, reason in [("delegation", {}, "inventory"), ("cases", {}, "inventory"),
+                                         ("historical", {}, "historical"), ("checks", 0, "coverage"),
+                                         ("end_revision", "stale", "revision"), ("baseline", "stale", "baseline"),
+                                         ("covered", 35, "coverage"), ("expected_checks", 242, "coverage"),
+                                         ("issue", -1, "issue"), ("end_dirty", True, "dirty")]:
             with self.subTest(key=key):
                 path.write_text(json.dumps({**proof, key: replacement}))
-                self.assertEqual(verify.offline_result(path, log, result["artifact"]).get("status"), "failed")
+                rejected = verify.offline_result(path, log, result["artifact"])
+                self.assertEqual(rejected["status"], "failed")
+                self.assertIn(reason, rejected["reason"])
         path.write_bytes(original)
         saved_log = log.read_bytes()
         log.write_text("truncated")

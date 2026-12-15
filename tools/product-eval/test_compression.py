@@ -1,7 +1,9 @@
 """Repeated compression through the offline case CLI and its saved evidence."""
 
 from copy import deepcopy
+import json
 from pathlib import Path
+import socket
 import tempfile
 import time
 import unittest
@@ -10,6 +12,7 @@ from unittest.mock import patch
 import catalog
 import cases_activation
 import cases_compression
+import memory_observations
 import runner
 from evidence import read_run
 from runner import adjudicate, executor
@@ -19,12 +22,38 @@ REPEATED = "compression.repeated"
 SMALLER = "compression.smaller-context"
 
 
-@unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
+class WaitSignalTest(unittest.TestCase):
+    def test_only_the_matching_bot_turn_and_worker_can_release_the_hold(self):
+        with memory_observations.wait_signals() as signals, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            destination = ("127.0.0.1", signals.port)
+            sender.sendto(b"invalid", destination)
+            expected = dict(bot="bot-a", turn=7, observer=False, reflector=True)
+            for wrong in [dict(bot="bot-b"), dict(turn=6), dict(observer=True, reflector=False)]:
+                sender.sendto(json.dumps(expected | wrong).encode(), destination)
+            with self.assertRaises(TimeoutError):
+                signals.wait("bot-a", 7, "reflector", timeout=0.05)
+            sender.sendto(json.dumps(expected).encode(), destination)
+            signals.wait("bot-a", 7, "reflector", timeout=1)
+
+    def test_missing_wait_is_a_runner_error_even_when_the_script_expects_provider_failure(self):
+        observed = []
+        requests = memory_observations.MemoryRequests(lambda _, kind, **fields: observed.append(kind))
+        with memory_observations.wait_signals() as signals, patch.object(signals, "wait", side_effect=TimeoutError):
+            requests.hold(signals, "bot-a", 7, "reflector")
+        with self.assertRaises(TimeoutError):
+            requests.finish()
+        self.assertEqual(observed, ["wait_timeout"])
+
+
 class BackstopTest(unittest.TestCase):
+    daemon = DAEMON
+
     def test_slow_submission_keeps_the_worker_in_flight_until_the_daemon_waits(self):
+        if not self.daemon.is_file():
+            self.skipTest("build metheus-agent-daemon to exercise loopback")
         # Preempt the client between recording submission and posting the pressure turn.
-        for module, case, marker in ((cases_activation, "compression.activation", "OMFIX-U-003"),
-                                     (cases_compression, REPEATED, "OMFIX-U-007")):
+        for module, case, turn, role in ((cases_activation, "compression.activation", 3, "observer"),
+                                         (cases_compression, REPEATED, 7, "reflector")):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 send = module.send
                 probe = catalog.load_case(case).bot_input()["text"]
@@ -32,18 +61,20 @@ class BackstopTest(unittest.TestCase):
 
                 def delayed(api, base, key, bot, prompt, trial, record):
                     nonlocal pauses
-                    if prompt.startswith(marker) and probe in prompt:
+                    if prompt.startswith(f"OMFIX-U-{turn:03d} ") and probe in prompt:
                         pauses += 1
                         time.sleep(0.45)
                     send(api, base, key, bot, prompt, trial, record)
 
                 out = Path(tmp) / "run"
                 with patch.object(module, "send", delayed):
-                    runner.run(case, 1, DAEMON, out)
+                    runner.run(case, 1, self.daemon, out)
                 self.assertEqual(pauses, 2)
                 _, _, (score,), events = read_run(out)
                 self.assertEqual(score["verdict"], "pass", score["failures"])
                 self.assertFalse([e for e in events if e["kind"] == "wait_timeout"])
+                waits = [(e["scenario"], e["role"], e["turn"]) for e in events if e["kind"] == "memory_wait"]
+                self.assertEqual(waits, [(name, role, turn) for name in ("slow", "failed")])
                 for scenario in ("slow", "failed"):
                     ledger, = [e for e in events if e["kind"] == "ledger" and e["scenario"] == scenario]
                     self.assertTrue(ledger["runtime"][-1]["waited"])
