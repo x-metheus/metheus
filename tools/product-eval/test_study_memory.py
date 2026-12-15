@@ -1,6 +1,8 @@
 """Synthetic notebook studies through explicit activation and saved evidence."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+from threading import Event
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +11,7 @@ import unittest
 
 import budget
 import evidence
+from memory_observations import MemoryRequests
 import plan
 import runner
 import study
@@ -32,6 +35,37 @@ class MemoryStudy(unittest.TestCase):
         return study.run(manifest, approved=profile, request_sha256=evidence.digest(manifest),
                          expires_at=int(time.time()) + 1800, daemon=DAEMON,
                          daemon_sha256=file_digest(DAEMON) if LINUX_DAEMON else None, out=self.out)
+
+    def test_overlapping_worker_callbacks_keep_their_own_finish(self):
+        first, second = Event(), Event()
+
+        class Overlap(list):
+            def append(self, call):
+                super().append(call)
+                if call["kind"] == "observer":
+                    first.set()
+                    second.wait(0.25)
+                else:
+                    second.set()
+
+        events = []
+        requests = MemoryRequests(lambda channel, kind, **row: events.append((kind, row)))
+        requests.calls = Overlap()
+        call = dict(turn=None, model="scripted-model", started=requests.origin, observation_ranges=[],
+                    raw={}, observations={}, raw_history_bytes=0, observation_section_bytes=0,
+                    wire_input_tokens_estimate=10)
+        with ThreadPoolExecutor(2) as pool:
+            observer = pool.submit(requests, "request", dict(call, kind="observer", attempt_id="a",
+                                                            finished=requests.origin + 3))
+            self.assertTrue(first.wait(2))
+            main = pool.submit(requests, "request", dict(call, kind="main", attempt_id="b",
+                                                        finished=requests.origin + 1))
+            main.result()
+            observer.result()
+        requests.finish()
+        finishes = {e["request_id"]: (e["role"], e["finished_s"]) for k, e in events if k == "provider_finish"}
+        self.assertEqual({e["attempt_id"]: finishes[e["request_id"]] for k, e in events if k == "memory_request"},
+                         {"a": ("observer", 3), "b": ("main", 1)})
 
     def test_worker_roles_are_explicit_and_cannot_be_combined_with_other_treatments(self):
         for change in ("reflection", "observation", "permission", "alias", "user", "capability", "sampling"):

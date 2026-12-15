@@ -1,5 +1,6 @@
 """Independent synthetic histories for repeated and forced compaction."""
 
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import threading
@@ -67,21 +68,30 @@ def summarize(content, facts, role):
     return content.ljust(530, ".") if role == "observer" else content
 
 
-def scenarios(packet):
-    switching = packet.pins["id"] == SMALLER
+@dataclass(frozen=True)
+class History:
+    name: str
+    probe: str
+    count: int
+    policy: dict
+    models: tuple[str, str]
+
+
+def scenarios(switching, trial):
+    policy = trial.get("memory_policy", SWITCH_POLICY) if switching else POLICY
+    models = (MODEL, SMALL if switching else MODEL)
     for probe in PROBES:
-        yield probe, probe, 9 if switching else 8
+        yield History(probe, probe, 9 if switching else 8, policy, models)
     if not switching:
         for fault in ("slow", "failed"):
-            yield fault, "corrected", 7
+            yield History(fault, "corrected", 7, policy, models)
 
 
-def history(packet, daemon, record, trial, scenario, probe, count, *, controlled=None,
-            policy=None, models=None, prompts=None):
+def history(packet, daemon, record, trial, spec, *, controlled=None, prompts=None):
     api = memory_fixture()
-    smaller = packet.pins["id"] == SMALLER
-    policy = policy or trial.get("memory_policy") or (SWITCH_POLICY if smaller else POLICY)
-    first_model, last_model = models or (MODEL, SMALL if smaller else MODEL)
+    scenario, probe, count = spec.name, spec.probe, spec.count
+    policy = spec.policy
+    first_model, last_model = spec.models
     limits = {MODEL: LIMITS, SMALL: SMALL_LIMITS}
     metadata = {name: limits[name] for name in (first_model, last_model)}
     requests = MemoryRequests(record, tuple(metadata))
@@ -157,9 +167,10 @@ def history(packet, daemon, record, trial, scenario, probe, count, *, controlled
 
 
 def execute(packet, daemon, record, trial, *, controlled=None):
-    trial["counts"] = {"planned": sum(count + 1 for _, _, count in scenarios(packet)), "committed": 0}
-    for scenario, probe, count in scenarios(packet):
-        history(packet, daemon, scoped(record, scenario), trial, scenario, probe, count, controlled=controlled)
+    histories = list(scenarios(packet.pins["id"] == SMALLER, trial))
+    trial["counts"] = {"planned": sum(spec.count + 1 for spec in histories), "committed": 0}
+    for spec in histories:
+        history(packet, daemon, scoped(record, spec.name), trial, spec, controlled=controlled)
     if trial["counts"]["committed"] == trial["counts"]["planned"]:
         trial["task_state"] = "committed"
 
@@ -334,13 +345,14 @@ def fact_checks(events, mains, prompts, probe, scenario, switching):
 
 def checks(packet, trial, events):
     switching = packet.pins["id"] == SMALLER
-    for scenario, probe, count in scenarios(packet):
+    for spec in scenarios(switching, trial):
+        scenario, probe, count = spec.name, spec.probe, spec.count
         rows = [e for e in events if e.get("scenario") == scenario]
         mains = [e for e in rows if e["kind"] == "memory_request" and e["role"] == "main" and e["turn"] != "900"]
         turns = (900, *range(1, count + 1))
         yield commit_check(rows, [f"OMFIX-A-{i:03d} {packet.script['provider_replies'][0]}" for i in turns])
         yield from fact_checks(rows, mains, list(notebook(packet, probe, count)), probe, scenario, switching)
-        policy = trial.get("memory_policy", SWITCH_POLICY) if switching else POLICY
+        policy = spec.policy
         yield coverage_check(rows, mains, scenario, count, switching, policy)
         if switching:
             yield switch_check(rows, mains, policy)

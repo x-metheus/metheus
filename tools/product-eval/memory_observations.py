@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import closing
 import re
 import sqlite3
+from threading import Lock
 import time
 from uuid import UUID
 
@@ -105,13 +106,19 @@ class MemoryRequests:
         self.record = record
         self.models = models
         self.calls = []
+        self._lock = Lock()
         self.origin = time.monotonic()
 
     def __call__(self, kind, call):
         if kind != "request":
             raise ValueError("unexpected Provider event")
-        self.calls.append(call)
-        self.record("process", "memory_request", request_id=len(self.calls), role=call["kind"],
+        # Controlled peers can overlap. Finish enumerates this same order after dispatch drains.
+        with self._lock:
+            self.calls.append(call)
+            self._publish(len(self.calls), call)
+
+    def _publish(self, request_id, call):
+        self.record("process", "memory_request", request_id=request_id, role=call["kind"],
                     turn=call["turn"], model=call["model"] if call["model"] in self.models else None,
                     started_s=call["started"] - self.origin,
                     ranges=call["observation_ranges"], raw=call["raw"], observations=call["observations"],
