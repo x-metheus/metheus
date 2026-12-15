@@ -347,7 +347,7 @@ export const agentDaemon = {
   },
   async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) {
     requireAvatarSupport(scope, avatar);
-    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space: supportsBotPlacement(scope) ? space : undefined }) }, scope);
+    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space }) }, scope);
   },
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
     const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
