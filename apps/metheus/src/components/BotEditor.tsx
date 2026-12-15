@@ -40,7 +40,7 @@ export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: 
     retry: () => { if (update.variables) commit(update.variables); },
     reload: () => { closeEditor(); reload(); },
   }} />;
-  return { busy, error, notice, commit, dismiss, closeEditor, reset: update.reset };
+  return { busy, error, failedName: error && update.variables?.name, notice, commit, dismiss, closeEditor, reset: update.reset };
 }
 
 export function InlineBotName({ bot, editor, id, className }: {
@@ -52,8 +52,11 @@ export function InlineBotName({ bot, editor, id, className }: {
   const { locale } = useDisplayLanguage();
   const [originalName] = useState(bot.name);
   const [name, setName] = useState(originalName);
-  const { busy, error, closeEditor, commit, notice, reset } = editor;
-  const nameProblem = problemField(error, "name", id);
+  const { busy, closeEditor, commit, reset } = editor;
+  // A blur can precede the mutation reset notification. Only suppress a retry
+  // when the input still contains the name that failed.
+  const failed = editor.failedName === name.trim();
+  const nameProblem = problemField(failed ? editor.error : undefined, "name", id);
   function save() {
     const trimmed = name.trim();
     // An untouched input must not undo a rename received while it was open.
@@ -65,7 +68,7 @@ export function InlineBotName({ bot, editor, id, className }: {
     <Input id={id} aria-label={translate(locale, "conversation.nav.botName")} autoFocus required
       className={className} value={name} readOnly={busy} {...nameProblem.control} onFocus={event => event.currentTarget.select()}
       onChange={event => { reset(); setName(event.target.value); }}
-      onBlur={() => { if (!error && !busy) save(); }}
+      onBlur={() => { if (!failed && !busy) save(); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
@@ -76,6 +79,6 @@ export function InlineBotName({ bot, editor, id, className }: {
           save();
         }
       }} />
-    {nameProblem.error ? <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} /> : notice}
+    {nameProblem.error ? <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} /> : failed && editor.notice}
   </Field>;
 }

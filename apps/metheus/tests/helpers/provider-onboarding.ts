@@ -42,7 +42,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   const sidebar = scenario.startsWith("bot-sidebar-");
-  const protocolVersion = sidebar ? (scenario === "bot-sidebar-old-peer" ? 16 : 17) : scenario === "bot-old-peer" ? 13 : 14;
+  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 17)
+    : scenario === "bot-old-peer" ? 13 : 14;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
     appVersion: "0.1.0",
@@ -273,6 +274,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     return element('[role="menu"]');
   }
 
+  async function dismissBotMenu(menu: Awaited<ReturnType<typeof botMenu>>) {
+    await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await until(() => !menu.isConnected, "closed menu");
+  }
+
   async function chooseBotAction(name: string, label: string) {
     const menu = await botMenu(name);
     const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent.trim() === label);
@@ -452,8 +458,8 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         assert.equal(last.textContent.trim(), "Delete");
         assert.equal(last.getAttribute("data-variant"), "destructive");
         assert.ok(last.querySelector("svg"));
-        await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-        await until(() => !menu.isConnected && document.activeElement === button, "focus back on the Bot");
+        await dismissBotMenu(menu);
+        await until(() => document.activeElement === button, "focus back on the Bot");
         assert.ok(drawer.isConnected);
         assert.equal(button.hasAttribute("aria-current"), false);
         assert.equal(streams.has("/bots/notified/events"), false);
@@ -474,6 +480,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await chooseBotAction(notifiedBot.name, "Delete");
       const dialog = await element('[role="alertdialog"]');
       assert.ok(dialog.textContent.includes(notifiedBot.name));
+      await until(() => document.activeElement?.textContent.trim() === "Cancel", "safe initial focus in deletion confirmation");
       await click("Cancel");
       await until(() => document.activeElement === button, "focus after cancel");
       assert.equal(bots.length, 2);
@@ -555,8 +562,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
           assert.deepEqual(items.map(item => item.textContent.trim()), ["Mark as unread", "Rename Bot", "Delete"]);
           assert.ok(items.every(item => item.querySelector("svg")));
           assert.equal(items[0]!.getAttribute("aria-disabled"), "true");
-          await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-          await until(() => !menu.isConnected, "closed menu");
+          await dismissBotMenu(menu);
         }
         await preview("assistant", "9007199254740993");
         await chooseBotAction(notifiedBot.name, "Mark as read");
@@ -625,8 +631,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         assert.ok(button.querySelector(`[data-bot-status="${status}"]`));
         const menu = await botMenu(button.getAttribute("aria-label")!);
         assert.ok(menu.textContent.includes("Mark as unread"));
-        await act(async () => menu.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-        await until(() => !menu.isConnected, "closed menu");
+        await dismissBotMenu(menu);
       }
       break;
     }
