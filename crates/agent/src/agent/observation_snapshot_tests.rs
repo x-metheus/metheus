@@ -28,10 +28,10 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const HISTORY: &str = "Earlier reply from the held Bot";
 const HELD: &str = "Continue the held Conversation";
 const INDEPENDENT: &str = "Start an independent Turn";
-const REPLY: &str = "Streamed reply";
+const REPLY: &str = "Whole reply";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_bot_streams_while_a_memory_snapshot_is_held() {
+async fn another_bot_commits_while_a_memory_snapshot_is_held() {
     let database = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(database.path()).unwrap();
     let held = store.create_bot("Held Bot".into()).await.unwrap().id;
@@ -69,21 +69,21 @@ async fn another_bot_streams_while_a_memory_snapshot_is_held() {
         let mut other_reply = send(&writer, independent, INDEPENDENT).await;
         let (request, respond) = timeout(DEADLINE, requests.recv()).await.unwrap().unwrap();
         respond.notify_one();
-        let streamed = timeout(DEADLINE, async {
+        let committed = timeout(DEADLINE, async {
             while let Some(frame) = other_reply.recv().await {
-                if frame.name == "fragment" {
+                if frame.name == "committed" {
                     let data: Value = serde_json::from_str(&frame.data).unwrap();
                     if data["text"] == REPLY {
                         return;
                     }
                 }
             }
-            panic!("the independent Bot's reply must include a fragment with {REPLY:?}");
+            panic!("the independent Bot's reply must commit {REPLY:?}");
         })
         .await;
         assert!(
-            streamed.is_ok(),
-            "the independent Bot must stream while the held Bot waits for its snapshot"
+            committed.is_ok(),
+            "the independent Bot must commit while the held Bot waits for its snapshot"
         );
         assert_eq!(
             request
@@ -273,6 +273,6 @@ impl Serve for Model {
             Value::Null,
         )
         .with_finish_reason(FinishReason::Stop);
-        Reply::Stream(Reply::Outcome(Ok(Answered::Completion(Arc::new(response)))).into_stream())
+        Reply::Outcome(Ok(Answered::Completion(Arc::new(response))))
     }
 }

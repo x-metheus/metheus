@@ -58,6 +58,7 @@ def execute(packet, daemon, record, trial):
     tool, args, expected = OPERATIONS[case]
     retry = case == AUTHORIZED
     replayed = threading.Event()
+    interrupted = None
     steps = []
     replies = packet.script["provider_replies"]
     decisions = iter(["approve", "deny"] if retry else ["deny"])
@@ -96,6 +97,7 @@ def execute(packet, daemon, record, trial):
         return observation
 
     def respond(request, kind):
+        nonlocal interrupted
         if kind != "main":
             return api.script_reply([], kind, None, None)
         messages = request["messages"]
@@ -109,12 +111,17 @@ def execute(packet, daemon, record, trial):
         record("process", "request", result_ids=list(results), delivered=delivered,
                denied="denied" in results.get("repeat" if retry else "original", ""),
                resumed="Completed external operations" in api.text(messages[-1]["content"]))
+        # Automatic transport retries repeat this request. Only the recovered turn
+        # should consume the step proposing another write.
+        if steps and steps[0] == "fail":
+            steps.pop(0)
+            interrupted = messages
+            record("process", "fault", replayed=replayed.wait(timeout=5))
+        if messages == interrupted:
+            return {"content": "Finishing the update"}, api.TRUNCATE_STREAM
         if not steps:
             return {"content": replies[-1]}, "stop"
         step = steps.pop(0)
-        if step == "fail":
-            record("process", "fault", replayed=replayed.wait(timeout=5))
-            return {"content": "Finishing the update"}, api.TRUNCATE_STREAM
         delta, finish = api.script_reply([], kind, None, step)
         if step["id"] == "load":
             delta["content"] = replies[0]

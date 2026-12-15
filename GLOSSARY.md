@@ -113,7 +113,8 @@ The period when the user controls a **Bot Screen** and its **Bot** pauses comput
 
 **Conversation**
 
-The continuous exchange of messages between the user and one **Bot**.
+The continuous exchange of messages between the user and one **Bot**. As in a chat between people, each message appears only once its author has finished writing it.
+_Avoid_: streamed reply, typing out
 
 **Message History**
 
@@ -137,7 +138,7 @@ The connection-wide stream for live **Device Notifications** and **Credential Re
 
 **Activity Status**
 
-A short, transient status phrase describing what a **Bot** is currently doing while working in a **Conversation**. It is never stored in the **Conversation Timeline**, stays owned by the active turn (hidden by clients while waiting for user input), and clears once that work finishes.
+A short, transient status phrase describing what a **Bot** is currently doing while working in a **Conversation**. It follows the step the **Bot** is taking: thinking, a kind of work such as searching, or the **Bot**'s own short description of the current tool use. It is never stored in the **Conversation Timeline**, stays owned by the active turn (hidden by clients while waiting for user input), and clears once that work finishes.
 _Avoid_: tool trace, tool status
 
 **Interim Reply**

@@ -276,7 +276,9 @@ class Conversation:
                 yield self.record("reply", name, bot=self.bot, cursor=cursor, message=message,
                                   useful=self.useful(message), interim=interim, **fields)
             elif name in ("activity_status", "error", "fragment", "fragment_snapshot"):
-                if name != "error" and (data.get("text") or "").strip():
+                if name == "activity_status" and data.get("kind"):
+                    fields["activity_kind"] = data["kind"]
+                if name != "error" and (fields.get("activity_kind") or (data.get("text") or "").strip()):
                     fields["client_feedback"] = "status" if name == "activity_status" else "fragment"
                 yield self.record("process", name, bot=self.bot, cursor=cursor,
                                   text_sha256=digest(data.get("text")), **fields)

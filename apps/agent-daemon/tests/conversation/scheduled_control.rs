@@ -44,14 +44,13 @@ async fn disabling_cancels_the_active_run_and_clears_its_overlap_before_handback
             StatusCode::NO_CONTENT
         );
     }
-    timeout(DEADLINE, active.frames.closed()).await.unwrap();
+    timeout(DEADLINE, active.response.closed()).await.unwrap();
     hook.accept(&daemon, &client, &json!(3)).await;
     let mut events = daemon.events(&client, id, 0).await;
     control.handback(&mut executor, id).await;
     let run = provider.next().await;
     assert_eq!(brief_data(&run), json!([3]));
     run.text("New delivery only.").await;
-    run.finish().await;
     scheduled_result(&mut events).await;
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     assert!(provider.calls.try_recv().is_err());
@@ -136,7 +135,6 @@ async fn only_an_accepted_uncancelled_one_time_trigger_survives_downtime() {
     let call = provider.next().await;
     assert!(call.last_message().to_string().contains("parcel Alder"));
     call.text("Alder checked.").await;
-    call.finish().await;
     scheduled_result(&mut events).await;
     assert!(plans(&daemon, &client, id).await.is_empty());
     assert!(provider.calls.try_recv().is_err());
@@ -209,7 +207,6 @@ async fn resource_overlap(revoke: RevokeAt) {
     let call = provider.next().await;
     assert_eq!(brief_data(&call)["kind"], "mcp_resource");
     call.text("Stock changed.").await;
-    call.finish().await;
     scheduled_result(&mut events).await;
     let path = format!("/{}", connection["id"].as_str().unwrap());
     if matches!(revoke, RevokeAt::Approval) {
@@ -243,7 +240,6 @@ async fn resource_overlap(revoke: RevokeAt) {
         };
         assert!(denied.last_message().to_string().contains("denied"));
         denied.text("No browser access.").await;
-        denied.finish().await;
         scheduled_result(&mut events).await;
         assert!(executor.incoming.try_recv().is_err());
         assert!(provider.calls.try_recv().is_err());
@@ -292,7 +288,6 @@ async fn resource_overlap(revoke: RevokeAt) {
         1
     );
     run.text("Webhook received.").await;
-    run.finish().await;
     scheduled_result(&mut events).await;
     assert!(executor.incoming.try_recv().is_err());
     assert!(provider.calls.try_recv().is_err());
@@ -354,7 +349,6 @@ async fn file_events_keep_only_the_latest_change_through_a_paused_restart() {
         let call = provider.next().await;
         assert_eq!(brief_data(&call)["change"], change);
         call.text(change).await;
-        call.finish().await;
         assert_eq!(scheduled_result(&mut events).await["text"], change);
         assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     }
@@ -374,7 +368,6 @@ async fn file_events_keep_only_the_latest_change_through_a_paused_restart() {
         json!({"kind":"file_change","path":"report.txt","change":"removed"})
     );
     call.text("Removed.").await;
-    call.finish().await;
     scheduled_result(&mut events).await;
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     assert!(provider.calls.try_recv().is_err());
@@ -529,7 +522,6 @@ async fn submission(acknowledged: bool) {
     decide(&daemon, id, &repeat, "deny").await;
     let call = provider.next().await;
     call.text("No repeat.").await;
-    call.finish().await;
     assert_eq!(scheduled_result(&mut events).await["text"], "No repeat.");
     assert_eq!(executor.submissions.lock().unwrap().len(), 1);
     assert!(executor.incoming.try_recv().is_err());
@@ -587,7 +579,6 @@ async fn handback_cannot_use_a_superseded_authorization_or_a_late_browser_observ
         call.last_message()
     );
     call.text("Stopped at the previous target.").await;
-    call.finish().await;
     scheduled_result(&mut events).await;
     assert!(executor.incoming.try_recv().is_err());
     daemon.stop().await;
@@ -652,10 +643,8 @@ async fn handback_preserves_one_time_intent_and_only_the_latest_periodic_occurre
     assert!(once.last_message().to_string().contains("parcel once."));
     assert_eq!(brief_data(&periodic), time_trigger(latest));
     once.text("Checked once.").await;
-    once.finish().await;
     assert_eq!(scheduled_result(&mut events).await["text"], "Checked once.");
     periodic.text("Latest check.").await;
-    periodic.finish().await;
     assert_eq!(scheduled_result(&mut events).await["text"], "Latest check.");
     assert_eq!(plans(&daemon, &client, id).await.len(), 1);
     assert!(provider.calls.try_recv().is_err());
@@ -712,8 +701,7 @@ async fn first_click_after_handback(attempt: ActionAttempt) {
     let active = match attempt {
         ActionAttempt::Original => active,
         ActionAttempt::Retry => {
-            active.text("Partial Action output").await;
-            drop(active);
+            active.exhaust_retries(&mut provider).await;
             let retry = provider.next().await;
             assert!(
                 retry
@@ -732,7 +720,6 @@ async fn first_click_after_handback(attempt: ActionAttempt) {
     };
     assert!(call.last_message().to_string().contains("Inspect"));
     call.text("Waiting for inspection.").await;
-    call.finish().await;
     scheduled_result(&mut events).await;
     assert!(executor.incoming.try_recv().is_err());
     daemon.stop().await;
@@ -783,7 +770,6 @@ async fn handback_retries_a_failed_admission_without_another_notification() {
     let run = provider.next().await;
     assert_eq!(brief_data(&run), json!([42]));
     run.text("Recovered.").await;
-    run.finish().await;
 }
 
 #[tokio::test]
@@ -830,7 +816,6 @@ async fn restarting_before_writer_admission_preserves_handback_for_idle_and_inte
             };
             assert!(inspected.last_message().to_string().contains("Inspect"));
             inspected.text("Checked.").await;
-            inspected.finish().await;
             scheduled_result(&mut events).await;
         }
     }
@@ -895,7 +880,6 @@ async fn webhook_overlap(outcome: Rerun) {
     match outcome {
         Rerun::Complete => {
             rerun.text("First recovered.").await;
-            rerun.finish().await;
             assert_eq!(
                 scheduled_result(&mut events).await["text"],
                 "First recovered."
@@ -923,7 +907,6 @@ async fn webhook_overlap(outcome: Rerun) {
     // A new overlap accepted only after handback does not inherit the old batch's restriction.
     hook.accept(&daemon, &client, &json!(5)).await;
     batch.text("Batch finished.").await;
-    batch.finish().await;
     assert_eq!(
         scheduled_result(&mut events).await["text"],
         "Batch finished."
@@ -936,7 +919,6 @@ async fn webhook_overlap(outcome: Rerun) {
     decide(&daemon, id, &approval, "deny").await;
     let refused = provider.next().await;
     refused.text("No submission.").await;
-    refused.finish().await;
     scheduled_result(&mut events).await;
     assert!(executor.incoming.try_recv().is_err());
     assert!(provider.calls.try_recv().is_err());
@@ -979,7 +961,6 @@ async fn reopening_without_an_executor_preserves_the_bot_and_holds_runs_until_ha
     let run = provider.next().await;
     assert_eq!(brief_data(&run), json!([{"build":42}]));
     run.text("Resumed.").await;
-    run.finish().await;
     scheduled_result(&mut events).await;
     daemon.stop().await;
 }
@@ -1012,7 +993,6 @@ async fn paused_webhooks_share_one_bounded_batch_and_other_bots_keep_running() {
     let run = provider.next().await;
     assert!(run.last_message().to_string().contains("build"));
     run.text("B finished.").await;
-    run.finish().await;
     assert_eq!(scheduled_result(&mut events).await["text"], "B finished.");
     assert!(provider.calls.try_recv().is_err());
     assert!(executor.incoming.try_recv().is_err());
@@ -1021,7 +1001,6 @@ async fn paused_webhooks_share_one_bounded_batch_and_other_bots_keep_running() {
     let run = provider.next().await;
     assert_eq!(brief_data(&run), json!(batch));
     run.text("A finished.").await;
-    run.finish().await;
     assert_eq!(scheduled_result(&mut events).await["text"], "A finished.");
     assert_eq!(plans(&daemon, &client, id).await[0]["running"], false);
     assert!(provider.calls.try_recv().is_err());

@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use bevy_ecs::message::Messages;
 use rig_core::completion::CompletionRequest;
 use rig_core::error::{ErrorKind, ErrorReport};
 use rig_core::message::Message;
@@ -15,7 +14,7 @@ use super::host_tools::WorkspaceRoot;
 use metheus_daemon_core::conversation_writer;
 use metheus_daemon_core::store::Store;
 
-fn model_call_frame_fixture(scratch: &Path, event: StreamEvent) -> (App, Entity) {
+fn model_call_fixture(scratch: &Path) -> (App, Entity) {
     let database = scratch.join("metheus.sqlite3");
     std::fs::File::create_new(&database).expect("create fixture database");
     let store = Store::open(&database).expect("open fixture store");
@@ -37,26 +36,14 @@ fn model_call_frame_fixture(scratch: &Path, event: StreamEvent) -> (App, Entity)
             },
         ))
         .id();
-    // Let the kernel reach a quiet pass before injecting any stream events.
     app.update();
-    let mut delta = Some(StreamDelta {
-        effect,
-        agent: Some(agent),
-        event,
-    });
-    app.add_systems(
-        AgentPass,
-        (move |mut deltas: MessageWriter<StreamDelta>| {
-            if let Some(delta) = delta.take() {
-                deltas.write(delta);
-            }
-        })
-        .in_set(Stage::Arrive),
-    );
     (app, effect)
 }
 
-fn fail_and_assert_no_retry(app: &mut App, effect: Entity) {
+#[tokio::test]
+async fn a_retryable_model_call_is_scheduled_for_retry() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (mut app, effect) = model_call_fixture(scratch.path());
     let report = ErrorReport::new(ErrorKind::Provider, "fixture failure").with_retryable(true);
     app.world_mut()
         .entity_mut(effect)
@@ -65,53 +52,14 @@ fn fail_and_assert_no_retry(app: &mut App, effect: Entity) {
 
     let verdict = app.world().get::<RetryVerdict>(effect);
     assert!(
-        matches!(verdict, Some(RetryVerdict(Verdict::GaveUp(_)))),
-        "a call that streamed should give up after a retryable failure, got {verdict:?}"
+        matches!(verdict, Some(RetryVerdict(Verdict::Retry(_)))),
+        "expected a retry for a transient failure, got {verdict:?}"
     );
     assert!(
-        app.world().get::<Holds>(effect).is_none(),
-        "Commit should not schedule a retry after the call streamed"
+        app.world().get::<Holds>(effect).is_some(),
+        "Commit should schedule a retry"
     );
 }
-
-#[tokio::test]
-async fn model_call_gives_up_when_a_delta_and_failure_arrive_together() {
-    let scratch = tempfile::tempdir().expect("create fixture directory");
-    let (mut app, effect) = model_call_frame_fixture(
-        scratch.path(),
-        StreamEvent::Text {
-            part: Part::new(0),
-            text: "Partial reply".into(),
-        },
-    );
-    // Arrive sees the failure and emits the delta on this update.
-    fail_and_assert_no_retry(&mut app, effect);
-}
-
-#[tokio::test]
-async fn model_call_gives_up_after_a_stream_only_frame_and_expired_delta() {
-    let scratch = tempfile::tempdir().expect("create fixture directory");
-    let (mut app, effect) = model_call_frame_fixture(
-        scratch.path(),
-        StreamEvent::Arguments {
-            part: Part::new(0),
-            json: "{".into(),
-        },
-    );
-    app.update();
-    assert_eq!(app.world().resource::<Messages<StreamDelta>>().len(), 1);
-
-    // Age the delta out independently of the clock that drives Bevy's fixed updates.
-    let mut deltas = app.world_mut().resource_mut::<Messages<StreamDelta>>();
-    deltas.update();
-    deltas.update();
-    assert!(
-        deltas.is_empty(),
-        "the stream-only frame's delta should have expired before the failure"
-    );
-    fail_and_assert_no_retry(&mut app, effect);
-}
-
 #[test]
 fn scheduling_tool_schema_exposes_script_and_legacy_prechecks() {
     let schema =

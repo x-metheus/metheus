@@ -52,7 +52,7 @@ export function BotQuestionCard({ question: { card, messageId, outcome }, disabl
     </div>
   </Field>;
   return <Card size="sm" role="group" aria-labelledby={promptId} aria-describedby={skipped ? undefined : noticeId}
-    data-skipped={skipped ? "" : undefined} className="w-fit max-w-full data-[skipped]:opacity-60">
+    data-skipped={skipped ? "" : undefined} className="w-fit max-w-full">
     <CardHeader>
       <CardTitle id={promptId} className="wrap-anywhere">{question.prompt}</CardTitle>
       {skipped && <Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge>}
@@ -139,7 +139,7 @@ function QuestionForm({ questions, disabled, skipped, noticeId, retry, feedback,
   const questionId = fieldMatch && feedback?.input.answers?.[Number(fieldMatch[1])]?.questionId;
   const hasField = questionId && prompts.some(({ question }) => question.id === questionId);
 
-  return <Card size="sm" className="w-full max-w-lg data-[skipped]:opacity-60" data-skipped={skipped ? "" : undefined}>
+  return <Card size="sm" className="w-full max-w-lg" data-skipped={skipped ? "" : undefined}>
     {skipped && <CardHeader><Badge variant="secondary">{translate(locale, "conversation.card.skipped")}</Badge></CardHeader>}
     <form aria-label={translate(locale, "conversation.question.title")} aria-describedby={skipped ? undefined : noticeId} className="flex flex-col gap-4"
       onSubmit={event => {

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, Message, ReplyFragment, Store,
-    events::{ActivityStatus, LiveReplies},
+    events::{ActivityStatus, ActivityStep, LiveReplies},
     restore_conversation,
 };
 use crate::cards::{CardPart, CardResponse};
@@ -38,6 +38,8 @@ pub struct ConversationSnapshot {
     pub work: Vec<Work>,
     pub provisional: Vec<ReplyFragment>,
     pub activity_status: Option<ActivityStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_step: Option<ActivityStep>,
     pub native_desktop_consent_pending: bool,
     pub cursor: String,
 }
@@ -541,13 +543,37 @@ fn load(
         .prepare_cached("SELECT coalesce(max(id), 0) FROM conversation_events WHERE bot_id = ?1")?
         .query_row([id.as_bytes()], |row| row.get(0))?;
     let snapshot = live.snapshot(id);
+    let (activity_status, activity_step) = match snapshot.current_activity {
+        Some(status) => match status.text {
+            Some(text) => (
+                Some(ActivityStatus {
+                    turn_id: status.turn_id,
+                    text,
+                    kind: status.kind,
+                    app: status.app,
+                }),
+                None,
+            ),
+            None => (
+                None,
+                status.kind.map(|kind| ActivityStep {
+                    turn_id: status.turn_id,
+                    kind,
+                    app: status.app,
+                }),
+            ),
+        },
+        None => (None, None),
+    };
     Ok(Some(ConversationSnapshot {
         bot: restored.bot,
         page,
         unsettled,
         work,
-        provisional: snapshot.provisional,
-        activity_status: snapshot.activity_status,
+        // Protocol 15 requires this field even when no reply is pending.
+        provisional: Vec::new(),
+        activity_status,
+        activity_step,
         native_desktop_consent_pending: snapshot.native_desktop_consent_pending,
         cursor: cursor.to_string(),
     }))

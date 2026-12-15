@@ -1,5 +1,6 @@
 //! Text-only Chromium actions. Approvals and execution use the same validated request.
 
+use super::super::activity_status::WithPurpose;
 use super::super::effect_owners::EffectOwners;
 use super::*;
 use metheus_daemon_core::bot_computer::browser::{
@@ -160,8 +161,10 @@ impl Inspections {
         }
         if let Some(page) = function.arguments.get("page").and_then(|v| v.as_str()) {
             self.0.remove(page);
-            if let Ok(read) = serde_json::from_value::<Read>(function.arguments.clone().into()) {
-                self.0.insert(page.to_owned(), read);
+            if let Ok(read) =
+                serde_json::from_value::<WithPurpose<Read>>(function.arguments.clone().into())
+            {
+                self.0.insert(page.to_owned(), read.operation);
             }
         }
     }
@@ -291,7 +294,7 @@ fn browser_approval_rejects_control_characters_before_dispatch() {
 }
 
 fn called<T: Operation>(
-    called: On<ToolCalled<T>>,
+    called: On<ToolCalled<WithPurpose<T>>>,
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
@@ -307,7 +310,7 @@ fn called<T: Operation>(
             return;
         }
     };
-    let Some(action) = called.args.clone().prepare(access.bot) else {
+    let Some(action) = called.args.operation.clone().prepare(access.bot) else {
         call.insert(Outcome::refused(
             "Invalid browser request. Check this Bot's page, account, element and file.",
         ));

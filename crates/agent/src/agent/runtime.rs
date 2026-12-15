@@ -6,12 +6,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use bevy_ecs::entity::EntityHashSet;
 use bevy_log::LogPlugin;
 use futures::future::BoxFuture;
 use rig_basics::subagents::SubagentsPlugin;
 use rig_core::catalog::{Catalog, Connector};
-use rig_ecs::retry::{RetryPolicy, Verdict};
+use rig_ecs::retry::RetryPolicy;
 use rig_harness::host::{launcher::LauncherPlugin, session::SessionPlugin};
 use rig_harness::prelude::*;
 use tokio::runtime::Handle;
@@ -148,15 +147,6 @@ pub(super) fn headless_app(
             max_asked_wait: Duration::from_secs(30),
             ..RetryPolicy::DEFAULT
         })
-        // Review sees deltas and verdicts from the same Arrive pass before Commit can retry.
-        .add_systems(
-            AgentPass,
-            (mark_streamed_model_calls, give_up_after_streaming)
-                .chain()
-                .in_set(ReviewSystems::Edit),
-        )
-        // Rig can skip Review on stream-only passes. Record their deltas before they expire.
-        .add_systems(PostUpdate, mark_streamed_model_calls)
         // Subagents inherit the parent's BYOK connection. There is no second catalog login.
         .insert_resource(Models(Connector::new(Catalog::default())));
     rig_harness::load::<SubagentsPlugin>(&mut app, "rig-basics", "");
@@ -184,35 +174,6 @@ pub(super) fn headless_app(
     http_request::register_list(&mut app);
     bot_cards::register(&mut app);
     app
-}
-
-#[derive(Component)]
-pub(super) struct StreamedModelCall;
-
-fn mark_streamed_model_calls(
-    mut deltas: MessageReader<StreamDelta>,
-    unmarked: Query<(), (Without<StreamedModelCall>, Without<Settled>)>,
-    mut commands: Commands,
-) {
-    let streamed: EntityHashSet = deltas
-        .read()
-        .map(|delta| delta.effect)
-        .filter(|&effect| unmarked.contains(effect))
-        .collect();
-    for effect in streamed {
-        commands.entity(effect).try_insert(StreamedModelCall);
-    }
-}
-
-fn give_up_after_streaming(
-    mut failures: Query<&mut RetryVerdict, (With<StreamedModelCall>, Without<Settled>)>,
-) {
-    for mut verdict in &mut failures {
-        if matches!(verdict.0, Verdict::Retry(_)) {
-            // Rig uses GaveUp for transient failures when the retry budget is zero.
-            verdict.0 = Verdict::GaveUp("the model call already streamed output".into());
-        }
-    }
 }
 
 pub(super) struct RuntimeControl {

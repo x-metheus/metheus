@@ -182,7 +182,7 @@ async fn webhook_and_cancellation(
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
-    tokio::time::timeout(super::DEADLINE, call.frames.closed())
+    tokio::time::timeout(super::DEADLINE, call.response.closed())
         .await
         .expect("deleting the Bot cancels the in-flight Run");
 }
@@ -552,10 +552,6 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
     );
     let call = provider.next().await;
     while conversation.until("item").await["work"]["status"] != "running" {}
-    call.text("The reference").await;
-    let fragment = reply.expect("fragment").await;
-    assert_eq!(fragment["text"], "The reference");
-    assert_eq!(conversation.expect_reply("fragment").await, fragment);
     let snapshot: Value = client
         .get(&url)
         .bearer_auth(token)
@@ -595,7 +591,7 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
             .await
             .unwrap(),
     );
-    assert_eq!(conversation.expect("fragment_snapshot").await, fragment);
+    assert_eq!(snapshot["provisional"], json!([]));
 
     let revoke = format!("{}/api/devices/paired/{id}/revoke", daemon.url);
     assert_eq!(
@@ -634,13 +630,7 @@ async fn paired_client_contract(transport: Transport<'_>, screen: Screen) {
             .await
             .unwrap(),
     );
-    assert_eq!(operator.expect("fragment_snapshot").await, fragment);
-    call.text(" is amber.").await;
-    assert_eq!(
-        operator.expect_reply("fragment").await["text"],
-        " is amber."
-    );
-    call.finish().await;
+    call.text("The reference is amber.").await;
     assert_eq!(
         operator.expect_reply("committed").await["text"],
         "The reference is amber."

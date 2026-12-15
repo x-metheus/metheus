@@ -42,7 +42,7 @@ async function exercise(entry: Entry) {
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, NodeFilter: browser.NodeFilter,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-    ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
+    DOMRect: browser.DOMRect, ResizeObserver: browser.ResizeObserver, MutationObserver: browser.MutationObserver,
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
   });

@@ -119,7 +119,10 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
         interactive["card"].clone(),
     ));
     call.tools(&calls).await;
-    let call = provider.next().await;
+    let call = tokio::select! {
+        call = provider.next() => call,
+        event = stream.next() => panic!("expected the card tool results before settlement, got {event:?}"),
+    };
     assert!(call.chat_messages().iter().any(|message| {
         message["tool_call_id"] == "second_interactive"
             && message["content"]
@@ -659,7 +662,6 @@ async fn response_scopes_reject_cross_form_bindings_and_ambiguous_fields_before_
         expect_tool_result(&call, key, "fieldIds");
     }
     call.text("Please specify the project.").await;
-    call.finish().await;
     let reply = stream.until("committed").await;
     assert!(reply.get("cards").is_none());
     daemon.stop().await;
@@ -873,12 +875,10 @@ async fn bot_cards_from_a_failed_or_interrupted_reply_do_not_commit() {
         .await;
     let call = provider.next().await;
     expect_tool_result(&call, "stage", "staged");
-    call.text("Unfinished").await;
-    assert_eq!(stream.expect("fragment").await["text"], "Unfinished");
-    drop(call);
+    call.exhaust_retries(&mut provider).await;
     assert_eq!(
         stream.expect("error").await["code"],
-        "turn_stream_truncated"
+        "turn_provider_unavailable"
     );
     assert!(stream.next().await.is_none());
 

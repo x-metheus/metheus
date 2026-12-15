@@ -14,7 +14,7 @@ use super::conversation::{BotAgent, owning_bot, reply_entry_id};
 use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
-use super::model_failure::{StreamProgress, classify_model_error};
+use super::model_failure::classify_model_error;
 use super::recovery::{Delegations, Journal, ResolvedDelegations};
 use super::scheduled_tasks::{self, ScheduledRun};
 use super::staged_reply::{self, StagedReply};
@@ -291,28 +291,24 @@ fn on_model_failure(
 
 impl ModelFailure {
     fn classify(turn_index: u64, error: &ErrorReport) -> Self {
-        // Subagent output is private until the Run publishes a result. A streamed call
-        // can exhaust Rig retries without truncating a user-visible Bot reply.
-        let (action_problem, transient) =
-            match classify_model_error(error, StreamProgress::BeforeOutput) {
-                TurnFailure::ProviderAuthentication => {
-                    (Problem::ScheduledActionProviderSetupRequired, false)
-                }
-                TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
-                TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
-                TurnFailure::StreamTruncated => (Problem::TurnStreamTruncated, true),
-                _ if error.kind == ErrorKind::Denied
-                    && error.code.as_deref() == Some(BUDGET_EXHAUSTED_CODE) =>
-                {
-                    (Problem::ScheduledActionBudgetExceeded, false)
-                }
-                _ if error.kind == ErrorKind::Denied
-                    && error.code.as_deref() == Some(super::memory::AFTER_TOOLS_CODE) =>
-                {
-                    (Problem::TurnContextAfterTools, false)
-                }
-                _ => (Problem::ScheduledActionFailed, false),
-            };
+        let (action_problem, transient) = match classify_model_error(error) {
+            TurnFailure::ProviderAuthentication => {
+                (Problem::ScheduledActionProviderSetupRequired, false)
+            }
+            TurnFailure::ProviderRateLimit => (Problem::TurnProviderRateLimited, true),
+            TurnFailure::ProviderUnavailable => (Problem::TurnProviderUnavailable, true),
+            _ if error.kind == ErrorKind::Denied
+                && error.code.as_deref() == Some(BUDGET_EXHAUSTED_CODE) =>
+            {
+                (Problem::ScheduledActionBudgetExceeded, false)
+            }
+            _ if error.kind == ErrorKind::Denied
+                && error.code.as_deref() == Some(super::memory::AFTER_TOOLS_CODE) =>
+            {
+                (Problem::TurnContextAfterTools, false)
+            }
+            _ => (Problem::ScheduledActionFailed, false),
+        };
         let reason = model_failure_reason(error, &action_problem);
         Self {
             turn_index,

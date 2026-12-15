@@ -75,6 +75,54 @@ pub(crate) async fn override_model(
 }
 
 #[tokio::test]
+async fn a_whole_completion_preserves_usage_and_the_token_limit_stop() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let completion = post(|Json(request): Json<serde_json::Value>| async move {
+        assert_ne!(request["stream"], true);
+        Json(json!({
+            "object": "chat.completion", "id": "chatcmpl-usage", "model": request["model"], "created": 1,
+            "choices": [{
+                "index": 0, "finish_reason": "length",
+                "message": {"role": "assistant", "content": "A short answer"}
+            }],
+            "usage": {"prompt_tokens": 17, "completion_tokens": 3, "total_tokens": 20}
+        }))
+    });
+    let router = Router::new().route("/v1/chat/completions", completion);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let connection = super::connect_builtin(
+        Provider::OpenAi,
+        "gpt-4.1-mini",
+        Some(&endpoint),
+        &String::from("fixture-key").into(),
+        ModelTokenLimits::default(),
+    );
+    let reply = connection
+        .handler
+        .0
+        .handle(
+            EffectKind::Completion {
+                request: CompletionRequest::new("Hello").into(),
+                stream: true,
+            },
+            Dispatch::new(EffectId::from_raw(1), true),
+        )
+        .await
+        .into_outcome()
+        .await
+        .unwrap();
+    server.abort();
+    let rig_core::effect::Answered::Completion(response) = reply else {
+        panic!("expected a completion");
+    };
+    assert_eq!(response.usage.input_tokens, Some(17));
+    assert_eq!(response.usage.output_tokens, Some(3));
+    assert_eq!(response.usage.total_tokens, Some(20));
+    assert_eq!(response.stop(), rig_core::message::StopReason::Length);
+}
+
+#[tokio::test]
 async fn an_admitted_turn_uses_its_original_key_on_a_cache_miss_after_rotation() {
     const MODEL: &str = "test-rotation";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

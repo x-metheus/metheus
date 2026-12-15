@@ -876,7 +876,6 @@ impl Store {
         entry: ReplyEntryId,
         text: String,
     ) -> Result<(ConversationEvent, i64)> {
-        let live = self.live.clone();
         let committed = self
             .run(move |db| {
                 let tx = db
@@ -916,8 +915,6 @@ impl Store {
                 )?
                 .context("interim reply has no text")?;
                 tx.commit()?;
-                // Match the database-first lock order used by Conversation Snapshot reads.
-                live.commit_segment(bot, position);
                 Ok(committed)
             })
             .await?;
@@ -975,10 +972,7 @@ impl Store {
                 };
                 let finished = finish_chat_work(&transaction, bot, turn_id, duties, work)?;
                 transaction.commit()?;
-                Ok((
-                    (event, id),
-                    events::ActivitySettlement::WorkFinished(finished),
-                ))
+                Ok(((event, id), finished))
             })
             .await?;
         self.events_changed();
@@ -1041,9 +1035,7 @@ impl Store {
         &self,
         bot: Uuid,
         turn_id: Uuid,
-        operation: impl FnOnce(&mut Database) -> Result<(T, events::ActivitySettlement)>
-        + Send
-        + 'static,
+        operation: impl FnOnce(&mut Database) -> Result<(T, Vec<i64>)> + Send + 'static,
     ) -> Result<T> {
         let live = self.live.clone();
         self.run(move |db| {

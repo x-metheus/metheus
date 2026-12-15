@@ -58,6 +58,19 @@ fn shell_problem_serializes_as_a_flat_body_with_typed_params_and_detail() {
 }
 
 #[test]
+fn stored_stream_truncation_notices_still_decode() {
+    let stored = json!({
+        "code": "turn_stream_truncated",
+        "message": "The model provider's stream ended before the reply finished"
+    });
+    let problem: ProblemBody = serde_json::from_value(stored).unwrap();
+    assert_eq!(
+        problem.problem,
+        metheus_protocol::ProblemKind::Daemon(Problem::TurnStreamTruncated)
+    );
+}
+
+#[test]
 fn the_daemon_problem_body_keeps_its_wire_shape() {
     let problem = ProblemBody::new(Problem::BotNotFound, "Bot not found".into());
     let wire: serde_json::Value =

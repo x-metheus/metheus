@@ -41,24 +41,77 @@ impl ReplySegment {
     pub const DISCARDED_NAME: &str = "fragment_discarded";
 }
 
+/// Localizable description of an interactive root's current step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Thinking,
+    Searching,
+    Reading,
+    Writing,
+    RunningCommand,
+    UsingComputer,
+    UsingApp,
+    ContactingService,
+    Delegating,
+}
+
+/// A snapshot step without a custom phrase. Protocol 15 requires text on ActivityStatus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityStep {
+    pub turn_id: Uuid,
+    pub kind: ActivityKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
 /// The custom phrase currently displayed for an interactive turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityStatus {
     pub turn_id: Uuid,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ActivityKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
-/// A live phrase or a clear addressed to the turn that owned it.
+/// A live step, or a turn-addressed clear when both kind and text are absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityStatusUpdate {
     pub turn_id: Uuid,
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ActivityKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 impl ActivityStatusUpdate {
     pub const NAME: &str = "activity_status";
+}
+
+#[test]
+fn kind_only_status_keeps_protocol_15_null_text_and_clear_address() {
+    let turn_id = Uuid::nil();
+    let mut update = ActivityStatusUpdate {
+        turn_id,
+        text: None,
+        kind: Some(ActivityKind::RunningCommand),
+        app: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&update).unwrap(),
+        serde_json::json!({"turnId":turn_id,"text":null,"kind":"running_command"})
+    );
+    update.kind = None;
+    assert_eq!(
+        serde_json::to_value(update).unwrap(),
+        serde_json::json!({"turnId":turn_id,"text":null})
+    );
 }
 
 /// Why the Bot received the message without this attachment.

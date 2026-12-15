@@ -18,21 +18,12 @@ const FIRST_REQUEST: &str = "Your ongoing job is to classify new color samples b
 const NUMBERING_REQUEST: &str = "From now on, number every sample.";
 
 async fn propose_duties(call: ProviderCall, duties: &str, evidence: &str) {
-    call.chunk(
-        json!({"role": "assistant", "tool_calls": [{
-            "index": 0,
-            "id": "call_fixture_duties",
-            "type": "function",
-            "function": {
-                "name": "set_bot_duties",
-                "arguments": json!({"duties": duties, "evidence": evidence}).to_string()
-            }
-        }]}),
-        None,
-    )
+    call.tools(&[(
+        "call_fixture_duties",
+        "set_bot_duties",
+        json!({"duties": duties, "evidence": evidence}),
+    )])
     .await;
-    call.chunk(json!({}), Some("tool_calls")).await;
-    call.frame("[DONE]").await;
 }
 
 fn system_prompt(call: &ProviderCall) -> &str {
@@ -57,7 +48,6 @@ async fn decline_autonomous_plan(provider: &mut Provider, evidence: &str) {
     .expect("parse the autonomous planning input");
     assert_eq!(input["saved_user_instruction"], evidence);
     call.text("null").await;
-    call.finish().await;
 }
 
 async fn establish_duties(daemon: &Daemon, client: &Client, provider: &mut Provider, id: &str) {
@@ -277,8 +267,16 @@ async fn duties_completion(
 ) -> Response {
     let fail = is_numbering_continuation(&body);
     // Record the request before substituting the failure so capture runs keep the trace.
-    let response = captured_completion(state, uri, headers, body.to_string().into()).await;
-    if fail { retry_now_response() } else { response }
+    let bytes = body.to_string().into();
+    if fail {
+        drop(
+            super::capture_request(state, uri, headers, bytes)
+                .await
+                .unwrap(),
+        );
+        return retry_now_response();
+    }
+    captured_completion(state, uri, headers, bytes).await
 }
 
 async fn start_provider_with_incomplete_duties_reply() -> Provider {
