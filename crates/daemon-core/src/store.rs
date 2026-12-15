@@ -429,8 +429,7 @@ impl Store {
     #[cfg(any(test, feature = "test-util"))]
     pub fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
         let key = vault::KeySource::Fixture;
-        Self::recover_on_startup(schema::open_with_key(path, &key)?, key)
-            .map_err(schema::OpenError::OpenFailed)
+        Self::recover_on_startup(schema::open(path)?, key).map_err(schema::OpenError::OpenFailed)
     }
 
     /// Recovers persisted runtime state from a schema-checked connection.
@@ -1459,7 +1458,7 @@ fn insert_message(
     insert_input(connection, bot, role as i64, text)
 }
 
-// Internal inbox entry, deliberately outside the public chat Role enum (schema v18).
+// Internal inbox entry, deliberately outside the public chat Role enum.
 const QUESTION_INPUT: i64 = 2;
 
 fn insert_input(

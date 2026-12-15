@@ -245,3 +245,111 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
     );
     assert_eq!(payloads[3]["credentialRequest"], payloads[2]);
 }
+
+#[tokio::test]
+async fn pending_card_and_computer_help_share_the_timeline_across_restart() -> anyhow::Result<()> {
+    use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.db");
+    std::fs::File::create(&path)?;
+    let db = super::schema::open(&path)?;
+    let bot = Uuid::nil();
+    let id = Uuid::new_v4();
+    let cards = json!([{
+        "kind": "bot_card", "id": id, "summary": "Approve draft",
+        "responses": [{"componentId": "root", "groupId": "confirm", "blocking": true, "lifetime": "single_use"}],
+        "catalogVersion": crate::cards::catalog_version(), "revision": 1, "messages": [
+            {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
+                {"id": "root", "component": "Button", "child": "label", "action": {"event": {"name": "confirm"}}},
+                {"id": "label", "component": "Text", "text": "Confirm"}
+            ]}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": id, "path": "/", "value": {}}}
+        ]
+    }]);
+    db.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
+         INSERT INTO messages VALUES (1, zeroblob(16), 0, 'Review this');
+         INSERT INTO messages VALUES (2, zeroblob(16), 1, 'Ready');
+         INSERT INTO conversation_timeline (position, bot_id, kind, message_id, settled)
+         VALUES (4, zeroblob(16), 'message', 1, 1), (7, zeroblob(16), 'message', 2, 0);
+         INSERT INTO conversation_timeline (position, bot_id, kind, item_id, data, settled)
+         VALUES (12, zeroblob(16), 'approval', 'deleted', '{}', 1);
+         DELETE FROM conversation_timeline WHERE position = 12;",
+    )?;
+    db.execute(
+        "INSERT INTO message_cards VALUES (2, ?1)",
+        [cards.to_string()],
+    )?;
+    db.execute(
+        "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
+         VALUES (2, ?1, 'confirm', '', 1, 0)",
+        [id.as_bytes()],
+    )?;
+    drop(db);
+
+    let store = Store::open(&path)?;
+    store
+        .computer_help(
+            bot,
+            ComputerHelp {
+                id: Uuid::new_v4(),
+                reason: HelpReason::Verification,
+                status: HelpStatus::Pending,
+            },
+        )
+        .await?;
+    let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
+    assert!(snapshot["bot"].get("avatar").is_none());
+    let items = &snapshot["items"];
+    assert_eq!(items[0]["position"], "4");
+    assert_eq!(items[0]["message"]["text"], "Review this");
+    assert_eq!(items[1]["position"], "7");
+    assert_eq!(items[1]["message"]["cards"][0]["id"], json!(id));
+    assert_eq!(items[1]["cardStates"][0]["outcome"], "pending");
+    assert_eq!(items[1]["settled"], false);
+    assert_eq!(items[2]["position"], "13");
+    assert_eq!(items[2]["kind"], "computer_help");
+    assert_eq!(items[2]["help"]["status"], "pending");
+    drop(store);
+
+    let store = Store::open(&path)?;
+    let recovered = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
+    assert_eq!(recovered["items"][1], items[1]);
+    assert_eq!(recovered["items"][2]["help"]["status"], "stale");
+    assert_eq!(recovered["items"][2]["settled"], true);
+    drop(store);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reopening_keeps_pins_and_appends_new_bots_in_home() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("daemon.db");
+    std::fs::File::create(&path)?;
+    let db = super::schema::open(&path)?;
+    db.execute_batch(
+        "INSERT INTO bots (id, name, position, pin_position) VALUES
+         (randomblob(16), 'A', 4, NULL), (randomblob(16), 'B', 1, 2),
+         (randomblob(16), 'C', 3, NULL), (randomblob(16), 'D', 2, 1);",
+    )?;
+    drop(db);
+
+    let store = Store::open(&path)?;
+    store.create_bot("Aardvark".into()).await?;
+    let bots = store.list_bots().await?;
+    assert_eq!(
+        bots.iter()
+            .map(|b| (b.name.as_str(), b.pinned, b.space))
+            .collect::<Vec<_>>(),
+        [
+            ("D", true, None),
+            ("B", true, None),
+            ("C", false, None),
+            ("A", false, None),
+            ("Aardvark", false, None)
+        ]
+    );
+    Ok(())
+}

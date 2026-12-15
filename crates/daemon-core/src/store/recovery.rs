@@ -177,7 +177,7 @@ pub(crate) struct EffectGuard {
     pub(crate) state: GuardState,
 }
 
-/// Find every unresolved attempt for this effect, including possible duplicates from v3.
+/// Find every unresolved attempt for this effect.
 pub(crate) fn guards_for(db: &Connection, effect: &EffectKey) -> Result<Vec<EffectGuard>> {
     let mut select = db.prepare_cached(
         "SELECT bot_id, call_id, state = 'outcome_unknown' FROM external_effect_guards

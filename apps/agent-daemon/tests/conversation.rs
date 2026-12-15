@@ -1831,7 +1831,7 @@ async fn a_failed_settlement_reaches_the_live_conversation_subscriber() {
 }
 
 #[tokio::test]
-async fn conversation_history_preserves_text_written_by_the_previous_schema() {
+async fn conversation_history_preserves_saved_text_and_errors_on_startup() {
     let provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let path = directory
@@ -1842,14 +1842,8 @@ async fn conversation_history_preserves_text_written_by_the_previous_schema() {
     let text = "An older message with its original wording.";
     let problem = json!({"code": "turn_failed", "message": "Original failure explanation", "turnId": uuid::Uuid::new_v4()});
     {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(include_str!(
-            "../../../crates/daemon-core/src/store/schema/v1.sql"
-        ))
-        .unwrap();
-        db.pragma_update(None, "application_id", 0x4D54_4853i32)
-            .unwrap();
-        db.pragma_update(None, "user_version", 1).unwrap();
+        std::fs::File::create(&path).unwrap();
+        let db = metheus_daemon_core::store::schema::open(&path).unwrap();
         db.execute(
             "INSERT INTO bots (id, name) VALUES (?1, 'Lumen')",
             [bot.as_bytes()],

@@ -112,35 +112,6 @@ pub(super) fn resource_authorized(db: &Connection, authorization: &Authorization
         .is_some_and(|(entry, credential)| authorization.matches(&entry, credential)))
 }
 
-pub(super) fn migrate_directory(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch(
-        "CREATE TABLE mcp_directory (
-        id BLOB PRIMARY KEY NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
-        summary TEXT NOT NULL,
-        has_credential INTEGER NOT NULL,
-        authorization BLOB NOT NULL DEFAULT (randomblob(16)),
-        tools TEXT
-    )",
-    )?;
-    let mut query = tx.prepare(&format!("SELECT {COLUMNS} FROM mcp_connections"))?;
-    for raw in query.query_map([], row)? {
-        let entry = entry(raw?)?;
-        reset_summary(tx, &entry)?;
-        // Before v9 a resource subscription could rotate a grant without changing
-        // either revision or the cached App Store details. Only a new discovery
-        // can bind those tools to the current OAuth authorization.
-        if entry.configuration.authentication == Authentication::OAuth {
-            continue;
-        }
-        if entry.metadata.status == Status::Connected
-            || (entry.metadata.status == Status::Unavailable && !entry.metadata.tools.is_empty())
-        {
-            index_tools(tx, &entry, &ReadReviews::default())?;
-        }
-    }
-    Ok(())
-}
-
 // Never derive a scope from credentials. A fresh random value also prevents a
 // previously indexed result from reappearing after a permission is restored.
 fn reset_summary(tx: &Transaction<'_>, entry: &Entry) -> Result<()> {
@@ -212,17 +183,8 @@ pub(crate) fn current_scope(
     }))
 }
 
-/// Resolve a v3 binding to its same-account scope while preserving earlier account revisions.
-pub(super) fn legacy_account_revision(db: &Connection, binding: Binding) -> Result<i64> {
-    Ok(find(db, binding.connection)?
-        .filter(|entry| {
-            (entry.retry_scope_start()..=entry.binding.connection_revision)
-                .contains(&binding.connection_revision)
-        })
-        .map_or(binding.connection_revision, |entry| {
-            entry.retry_scope_start()
-        }))
-}
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(super) struct IndexState {
