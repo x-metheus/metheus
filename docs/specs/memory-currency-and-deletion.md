@@ -51,7 +51,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 - Send all values with every request that can carry **UserMemory** today. Remove keyword selection and its limit. Observation, Reflection, approval review and planning from duties build their own input and still don't receive it. The tool tells the model to reuse an existing key for the same fact.
 - “I've moved” with no new address uses **Forgetting** on the address, and the **Bot** asks. The tool description must allow this, since it now requires an explicit request to forget. Once the call succeeds, requests prepared afterwards for any **Bot** no longer contain the old value. The next statement restores the key through the normal source order.
 - The values are limited to 8192 bytes, measured on the serialized, escaped data that the model receives. The fixed instructions around it don't count. A save that would exceed the limit drops `facts.*` entries in the same transaction until the rest fits: oldest source order first, then key order. The entry being saved takes part, so a late save from an older message can't push out newer facts. The five fixed preferences are never dropped.
-- Dropping a value adds no forgotten key, so its message remains usable history and the user can state it again. The save result names every dropped fact, and the **Bot** mentions them.
+- Dropping a value adds no forgotten key, so its message remains usable history and the user can state it again. The daemon keeps the dropped value's source order, because without it a delayed save from an older message would bring back the value it replaced. The save result names every dropped fact, and the **Bot** mentions them.
 - Forgotten keys stay in the database permanently, because they block delayed writes. In a request they use only the space the values leave within the limit, newest first.
 
 ### Bot Duties
@@ -59,7 +59,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 - The duties tool takes a list of changes instead of the full text, because one message can ask for several. Each change adds a duty on its own line, replaces an exact existing passage or removes one. Passages are located in the text as it was before the call. Each must be nonempty, occur exactly once and not overlap another. If any change fails, none applies.
 - The daemon applies the changes to the stored text and preserves everything else byte for byte, without trimming it. Duties can become empty. The running **Bot** then stops following the old duties from its next request, not only after a restart. The 8192-byte limit stays. Over the limit, the tool refuses and the **Bot** asks what to remove.
 - Keep the evidence check, one duties update per turn and saving together with the completed reply.
-- Every update records a new duty revision, so that a proposal pending or running for an earlier revision can no longer create a **Scheduled Task**. An update that only removes duties records its revision as already planned. Not recording one would leave the removed duty's revision open to planning on a later turn.
+- Every update records a new duty revision, numbered in the order updates are saved. Message order isn't enough: a retried older message can change duties after a newer one. Revisions never change once saved, and a **Scheduled Task** created from duties keeps the revision that authorized it. So a proposal pending or running for an earlier revision can no longer create a **Scheduled Task**, and later updates can't alter what authorized an existing one. An update that only removes duties records its revision as already planned. Not recording one would leave the removed duty's revision open to planning on a later turn.
 - When a call also adds or replaces a duty, its evidence quotes the user's instruction for the new text, because that quote authorizes later work.
 - Tasks already created from duties keep their own lifecycle.
 
@@ -73,7 +73,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 
 - Turn on SQLite `secure_delete` for the daemon's database connection, before any other work.
 - Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Facts and preferences shared by your Bots are kept.”
-- The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain.
+- The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain. Files outside the database, such as the Workspace and a Linux **Bot Screen**'s browser profile, are out of scope.
 
 ### Schema baseline and existing data
 
@@ -91,7 +91,7 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 - If the upgrade fails, delete the backup, because the database is unchanged.
 - If the upgrade succeeds, keep the backup until the daemon is serving its local API, then delete it. If the daemon stops before that, the backup stays. It is the only way back, since the previous version refuses the upgraded database.
 - If that backup already exists before an upgrade, keep it and don't write another. No version has started successfully since it was made.
-- A failed deletion is logged and tried again at the next successful start. It doesn't stop the daemon. Other files in `backups` are never touched.
+- A failed deletion is logged and tried again at the next successful start. It doesn't stop the daemon. Other files in `backups` are never deleted or overwritten. Their permissions are still tightened to the owner at startup, as today, because a database copy holds credentials ([ADR 0021](../agents/adr/0021-simplify-daemon-home-and-startup.md)).
 - Restoring stays manual, together with the `.old` files from [ADR 0030](../agents/adr/0030-agent-daemon-self-update.md). Put the backup's path in the startup log when an upgraded daemon can't start.
 - Remove the timestamped names, the limit of three and its pruning.
 
