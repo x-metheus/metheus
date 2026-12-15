@@ -40,7 +40,8 @@ async fn deleting_a_controlled_screen_reaps_chromium_and_preserves_other_profile
 
     let dir = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir_in(dir.path()).unwrap();
-    let store = Store::open(&dir.path().join("db")).unwrap();
+    let db = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let store = Store::open(db.path()).unwrap();
     let binary = std::env::var_os("TEST_BOT_SCREEN_EXECUTOR").unwrap();
     let executor = Executor::start(Path::new(&binary), dir.path(), workspace.path());
     let computer = BotComputer::new(Some(&executor), &store, &Handle::current());
