@@ -333,13 +333,21 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     return () => controller.abort();
   }, [feeds, queryClient, receivePreviews, refresh, scope]);
 
-  const [pendingNotification, setPendingNotification] = useState<NotificationTarget>();
+  const { mutate: openNotification, reset: cancelNotification } = useMutation({
+    networkMode: "always",
+    mutationFn: async ({ bot }: NotificationTarget) => {
+      const loading = refresh();
+      if (!placementSupported) return;
+      await loading;
+      return queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(item => item.id === bot);
+    },
+  });
   const select = useCallback((id: string, messageId?: string) => {
-    setPendingNotification(undefined);
+    cancelNotification();
     setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
     selectBot(baseUrl, id);
-  }, [baseUrl]);
+  }, [baseUrl, cancelNotification]);
 
   const targetReached = useCallback((reached: { messageId: string }) => {
     setTarget(current => current === reached ? undefined : current);
@@ -348,32 +356,17 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    void refresh();
-    setPendingNotification(notificationTarget.target);
-  }, [notificationTarget, refresh, scope]);
-
-  useEffect(() => {
-    if (!pendingNotification || notificationTarget || !isCurrentConnection(scope)) return;
-    const { bot, destination, requestId } = pendingNotification;
-    if (placementSupported) {
-      // Another desktop can move or create the Bot just before its notification opens.
-      if (bots.isFetching || spaces.isFetching) return;
-      const listed = bots.data?.find(item => item.id === bot);
-      if (!listed) {
-        setPendingNotification(undefined);
-        return;
-      }
-      if (!listed.pinned && (!listed.space || spaces.data?.some(item => item.id === listed.space))) switchSpace(baseUrl, listed.space);
-    }
-    if (destination === "scheduled_tasks") {
-      select(bot);
-      setBotDrawerTab("overview");
-      refreshTasks(bot);
-    } else {
-      select(bot, requestId ? `credential-request-${requestId}` : undefined);
-      setBotDrawerTab(undefined);
-    }
-  }, [pendingNotification, notificationTarget, scope, bots.data, bots.isFetching, placementSupported, spaces.data, spaces.isFetching, baseUrl, refreshTasks, select]);
+    // A new navigation or reset detaches this call's completion handler.
+    openNotification(notificationTarget.target, { onSuccess: (listed, { bot, destination, requestId }) => {
+      if (!isCurrentConnection(scope) || (placementSupported && !listed)) return;
+      const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
+      if (listed && !listed.pinned && (!listed.space || spaces?.some(space => space.id === listed.space))) switchSpace(baseUrl, listed.space);
+      const tasks = destination === "scheduled_tasks";
+      select(bot, !tasks && requestId ? `credential-request-${requestId}` : undefined);
+      setBotDrawerTab(tasks ? "overview" : undefined);
+      if (tasks) refreshTasks(bot);
+    } });
+  }, [notificationTarget, scope, openNotification, placementSupported, queryClient, baseUrl, refreshTasks, select]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -393,7 +386,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const navigation = {
     lists, select, credentialRequests,
     switchSpace: (id: string | undefined) => {
-      setPendingNotification(undefined);
+      cancelNotification();
       switchSpace(baseUrl, id);
     },
   };
