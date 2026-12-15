@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import type { ReturnFocus } from "../lib/appUiStore.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemField, problemFromError } from "../lib/problems.ts";
@@ -18,7 +19,7 @@ export function NameDialog({ title, label, submitLabel, initialName, save, close
   initialName: string;
   save: (name: string) => Promise<void>;
   close: () => void;
-  returnFocus: () => HTMLElement | null;
+  returnFocus: ReturnFocus;
 }) {
   const { locale } = useDisplayLanguage();
   const id = useId();

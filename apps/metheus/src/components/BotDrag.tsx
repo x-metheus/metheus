@@ -82,7 +82,7 @@ function Preview({ bot, space, setDot }: {
 }
 
 export function BotDrag({ bots, space, place, children }: {
-  bots: AgentBot[]; space: string | undefined; place: (bot: AgentBot, index: number, patch: BotUpdate) => void; children: ReactNode;
+  bots: AgentBot[]; space: string | undefined; place: (move: { id: string; patch: BotUpdate }) => void; children: ReactNode;
 }) {
   const [dragging, setDragging] = useState<string>();
   const [dot, setDot] = useState<string>();
@@ -92,12 +92,11 @@ export function BotDrag({ bots, space, place, children }: {
       setDragging(undefined);
       setDot(undefined);
       if (canceled || !operation.source) return;
-      const index = bots.findIndex(bot => bot.id === operation.source?.id);
-      const bot = bots[index];
+      const id = String(operation.source.id);
       const hit = hitTest(nativeEvent instanceof window.PointerEvent
         ? { x: nativeEvent.clientX, y: nativeEvent.clientY } : operation.position.current, space);
-      const patch = bot && hit && botDrop(bots, bot.id, hit.target);
-      if (bot && patch) place(bot, index, patch);
+      const patch = hit && botDrop(bots, id, hit.target);
+      if (patch) place({ id, patch });
     }}>
     <Dragging.Provider value={!!dragging}><OverDot.Provider value={dot}>{children}</OverDot.Provider></Dragging.Provider>
     {dragging && <Preview bot={bots.find(bot => bot.id === dragging)} space={space} setDot={setDot} />}

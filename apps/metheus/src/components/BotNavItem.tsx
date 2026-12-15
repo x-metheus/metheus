@@ -2,7 +2,7 @@ import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
@@ -15,7 +15,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { InlineBotName, useBotUpdate } from "./BotEditor.tsx";
-import { useSidebarMenu } from "./useSidebarMenu.ts";
+import type { SidebarMenuTarget } from "./useSidebarMenu.ts";
 
 // Older daemons don't publish workspace previews. Use already-opened Conversations
 // without starting a stream or loading history for each Bot in the sidebar.
@@ -78,14 +78,14 @@ function RenameRow({ bot, collapsed, save, reload, close }: {
   </SidebarMenuItem>;
 }
 
-export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, neighbor, save, reload, onClick }: {
+export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, save, reload, onClick }: {
   save: (patch: BotUpdate) => Promise<void>;
   reload: () => void;
   bot: AgentBot;
   hint: number | undefined;
   spaces: Space[];
   moveTo: (id: string | undefined) => void;
-  newSpace: (returnFocus: () => HTMLElement | null) => void;
+  newSpace: (returnFocus: SidebarMenuTarget["returnFocus"]) => void;
   placementSupported: boolean;
   placing: boolean;
   togglePin: () => void;
@@ -96,20 +96,12 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
   setUnread: (row: BotPreview, unread: boolean) => void;
   feed: ConversationFeed | undefined;
   credentialRequested: boolean;
-  neighbor: () => HTMLElement | null;
+  menu: SidebarMenuTarget;
   onClick: () => void;
 }) {
   const { locale } = useDisplayLanguage();
-  const { button, returnFocus, openMenu } = useSidebarMenu(neighbor);
+  const { returnFocus } = menu;
   const [renaming, setRenaming] = useState(false);
-  const editing = useRef(false);
-  const pinning = useRef(false);
-  useLayoutEffect(() => {
-    if (!renaming && editing.current) {
-      editing.current = false;
-      if (document.activeElement === document.body) button.current?.focus();
-    }
-  }, [renaming]);
   const pinned = placementSupported && bot.pinned;
   const tile = pinned && !collapsed;
   const fallback = useLastMessage(preview || pinned ? undefined : feed);
@@ -122,20 +114,20 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
   const tooltip = description ? `${label} · ${description}` : label;
 
   const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing || renaming });
-  if (renaming) return <RenameRow bot={bot} collapsed={collapsed} save={save} reload={reload} close={() => setRenaming(false)} />;
+  if (renaming) return <RenameRow bot={bot} collapsed={collapsed} save={save} reload={reload} close={() => { setRenaming(false); returnFocus(); }} />;
 
   const number = hint && <kbd aria-hidden="true" className={cn(
     "grid size-4 shrink-0 place-items-center rounded-sm bg-primary font-sans text-xs font-medium text-primary-foreground",
     (collapsed || tile) && "absolute top-0 right-0 ring-2 ring-sidebar",
   )}>{hint}</kbd>;
   return <SidebarMenuItem ref={drag.ref} className={drag.isDragSource ? "opacity-50" : undefined}><ContextMenu>
-    <SidebarMenuButton ref={button} data-bot-id={bot.id} className={cn(
+    <SidebarMenuButton ref={menu.ref} data-bot-id={bot.id} className={cn(
       "relative data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl",
       tile ? "h-full flex-col gap-1 p-0.5" : "h-16 gap-2 pl-1.5",
     )}
       render={<ContextMenuTrigger render={<button type="button" />} />} isActive={selected} aria-current={selected ? "page" : undefined}
       aria-label={label} aria-description={description} title={status ? tooltip : undefined} tooltip={tooltip} onClick={onClick}
-      onKeyDown={openMenu}>
+      onKeyDown={menu.onKeyDown}>
       <span className="relative flex shrink-0">
         <BotAvatar botId={bot.id} avatar={bot.avatar} size={collapsed ? 48 : tile ? 60 : 52} interactive frame={frame} />
         {(collapsed || tile) && number}
@@ -149,15 +141,9 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
         {!collapsed && (number ?? (status && <BotStatusMark status={status} overlay={false} />))}
       </>}
     </SidebarMenuButton>
-    <ContextMenuContent finalFocus={() => {
-      // The replacement row may mount after this menu unmounts. The placement
-      // handler will focus it once React has committed both lists.
-      const defer = editing.current || (pinning.current && !button.current);
-      pinning.current = false;
-      return defer ? false : returnFocus();
-    }}>
+    <ContextMenuContent finalFocus={returnFocus}>
       <ContextMenuGroup>
-        <ContextMenuItem disabled={!placementSupported || placing} onClick={() => { pinning.current = true; togglePin(); }}>
+        <ContextMenuItem disabled={!placementSupported || placing} onClick={togglePin}>
           {pinned ? <PinOffIcon /> : <PinIcon />}
           {translate(locale, pinned ? "conversation.nav.unpin" : "conversation.nav.pin")}
         </ContextMenuItem>
@@ -189,7 +175,6 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
         <ContextMenuGroup>
           <ContextMenuItem onClick={() => {
             if (collapsed) return setBotAction({ kind: "rename", bot, returnFocus });
-            editing.current = true;
             setRenaming(true);
           }}>
             <PencilIcon />{translate(locale, "conversation.nav.rename")}

@@ -4,7 +4,7 @@ import type { ConnectionGeneration, ConnectionScope, NotificationTarget } from "
 import { savedMotion, type MotionLevel } from "./motion.ts";
 
 export type SettingsSectionId = "general" | "providers" | "connect-apps" | "credential-vault" | "bot" | "about";
-type ReturnFocus = () => HTMLElement | null;
+export type ReturnFocus = () => HTMLElement | null | false;
 
 type SettingsState = {
   open: boolean;

@@ -1,13 +1,13 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { ArrowUpCircleIcon, CirclePlusIcon } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { BotIcon, PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentBot } from "../lib/agentDaemon.ts";
-import { setAboutOpen } from "../lib/appUiStore.ts";
+import { setAboutOpen, type ReturnFocus } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -21,6 +21,7 @@ import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
 import { useSpaceTransition } from "./spaceNavigation.ts";
+import { useSidebarMenu } from "./useSidebarMenu.ts";
 import { useSpaceSwipe } from "./useSpaceSwipe.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
@@ -70,7 +71,7 @@ export function AgentBotNav({
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
   const [addingSpace, setAddingSpace] = useState<{
-    returnFocus: () => HTMLElement | null;
+    returnFocus: ReturnFocus;
     onCreated: (id: string) => void;
   }>();
   const addButton = useRef<HTMLButtonElement>(null);
@@ -79,27 +80,7 @@ export function AgentBotNav({
   const { spaces, currentSpace, supported: placementSupported, placement, pins, rows, visible: bots, createSpace, saveBot, reload } = lists;
   const spaceList = useSpaceTransition(spaces, currentSpace);
   const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
-  const list = useRef<HTMLElement>(null);
-  const { isSuccess, variables: previous, reset } = placement;
-  useLayoutEffect(() => {
-    // Moving between the two lists replaces the menu's original focus target.
-    if (!isSuccess) return;
-    reset();
-    const { bot, index } = previous;
-    const current = bots.find(candidate => candidate.id === bot.id);
-    if (current && current.pinned === bot.pinned && current.space === bot.space) return;
-    if (document.activeElement === document.body) {
-      (botButtons().find(button => button.dataset.botId === bot.id) ?? neighbor(bot.id, index))?.focus();
-    }
-  }, [bots, isSuccess, previous, reset]);
-  function botButtons() {
-    return Array.from(list.current?.querySelectorAll<HTMLButtonElement>("[data-bot-id]") ?? []);
-  }
-  function neighbor(id: string, index: number) {
-    // The menu can unmount before React removes its row from the DOM.
-    const buttons = botButtons().filter(button => button.dataset.botId !== id);
-    return buttons[index] ?? buttons.at(-1) ?? settingsButton.current;
-  }
+  const menu = useSidebarMenu(bots, settingsButton);
   const newBot = translate(locale, "conversation.nav.newBot");
   const settingsLabel = translate(locale, "settings.title");
   function navigate(action: () => void) {
@@ -107,14 +88,14 @@ export function AgentBotNav({
     action();
   }
   function item(bot: AgentBot, index: number) {
-    const moveTo = (id: string | undefined) => placement.mutate({ bot, index, patch: {
+    const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: {
       space: id ? { kind: "space", id } : { kind: "home" },
     } });
-    return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
+    return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
       spaces={spaces} moveTo={moveTo} newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: moveTo })}
       placementSupported={placementSupported} placing={placement.isPending}
-      togglePin={() => placement.mutate({ bot, index, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}
+      togglePin={() => placement.mutate({ id: bot.id, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}
       save={patch => saveBot(bot.id, patch)} reload={reload}
       frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
       credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
@@ -143,7 +124,7 @@ export function AgentBotNav({
       </DropdownMenuGroup>
     </DropdownMenuContent>
   </DropdownMenu>;
-  return <BotDrag bots={bots} space={currentSpace} place={(bot, index, patch) => placement.mutate({ bot, index, patch })}>
+  return <BotDrag bots={bots} space={currentSpace} place={placement.mutate}>
     {addingSpace && <NameDialog title={createSpaceLabel} submitLabel={createSpaceLabel} label={translate(locale, "conversation.nav.spaceName")} initialName=""
       save={async name => {
         const space = await createSpace(name);
@@ -163,7 +144,7 @@ export function AgentBotNav({
       {placement.isError && <ProblemDisplay problem={problemFromError(placement.error)} actions={{
         retry: () => placement.mutate(placement.variables), reload: () => { placement.reset(); reload(); },
       }} />}
-      <nav ref={list} aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "flex grow shrink-0 flex-col" : "flex min-h-0 flex-1 flex-col"}>
+      <nav aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "flex grow shrink-0 flex-col" : "flex min-h-0 flex-1 flex-col"}>
         {pins.length > 0 && <PinnedBots collapsed={collapsed}>{pins.map(item)}</PinnedBots>}
         <div ref={spaceList} className="flex min-h-0 flex-1 flex-col">
           {(spaces.length > 0 || pins.length > 0) && !rows.length ? <div data-bot-drop="rows" className="flex flex-1 flex-col items-center gap-2 p-2 text-center">

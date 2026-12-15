@@ -79,12 +79,12 @@ export function useBotLists(scope: ConnectionScope, onLoaded: (bots: AgentBot[])
   const reload = () => void bots.refetch();
   const placement = useMutation({
     networkMode: "always",
-    mutationFn: ({ bot, patch }: { bot: AgentBot; index: number; patch: BotUpdate }) => saveBot(bot.id, patch),
+    mutationFn: ({ id, patch }: { id: string; patch: BotUpdate }) => saveBot(id, patch),
     onError: reload,
   });
   const pending = placement.isPending && placement.variables;
   const confirmed = bots.data ?? [];
-  const placed = pending ? placeBot(confirmed, pending.bot.id, pending.patch) : confirmed;
+  const placed = pending ? placeBot(confirmed, pending.id, pending.patch) : confirmed;
   const pins = supported ? placed.filter(bot => bot.pinned) : [];
   const rows = supported ? placed.filter(bot => !bot.pinned && bot.space === currentSpace) : placed;
   return { bots, spaceQuery, spaces, currentSpace, supported, refresh, reload, placement, placed, pins, rows, visible: pins.concat(rows),

@@ -14,12 +14,11 @@ import { useBotOverDot } from "./BotDrag.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
-import { useSidebarMenu } from "./useSidebarMenu.ts";
+import { useSidebarMenu, type SidebarMenuTarget } from "./useSidebarMenu.ts";
 import { useDotScroll } from "./useSpaceSwipe.ts";
 
 type Mark = "attention" | "unread";
-type FocusTarget = () => HTMLElement | null;
-type NewSpace = (returnFocus: FocusTarget) => void;
+type NewSpace = (returnFocus: SidebarMenuTarget["returnFocus"]) => void;
 
 export function SpaceDots({ lists, switchSpace, collapsed, previews, credentialRequests, settingsButton, newSpace }: {
   lists: BotLists;
@@ -50,20 +49,17 @@ export function SpaceDots({ lists, switchSpace, collapsed, previews, credentialR
     const status = botStatus(previews?.get(bot.id), credentialRequests.has(bot.id));
     if (status && status !== "working") marks.set(bot.space, status === "unread" ? "unread" : "attention");
   }
-  function neighbor(index: number) {
-    const dots = row.current?.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
-    return dots?.[index] ?? dots?.[index - 1] ?? settingsButton.current;
-  }
-  const home = { id: undefined, name: translate(locale, "conversation.nav.home") };
+  const dots = [{ id: undefined, name: translate(locale, "conversation.nav.home") }, ...spaces];
+  const menu = useSidebarMenu(dots, settingsButton);
   return <div ref={row} role="group" aria-label={translate(locale, "conversation.nav.spaces")}
     className={collapsed ? "no-scrollbar flex max-h-[20vh] flex-col items-center overflow-y-auto" : "no-scrollbar flex overflow-x-auto"}>
-    {[home, ...spaces].map(({ id, name }, index) => <SpaceDot key={id ?? "home"} id={id} name={name}
+    {dots.map(({ id, name }, index) => <SpaceDot key={id ?? "home"} id={id} name={name}
       current={id === currentSpace ? current : undefined} collapsed={collapsed} mark={marks.get(id)} occupied={occupied?.has(id) ?? true}
-      switchSpace={() => switchSpace(id)} neighbor={() => neighbor(index)} newSpace={newSpace} renameSpace={lists.renameSpace} deleteSpace={lists.deleteSpace} />)}
+      switchSpace={() => switchSpace(id)} menu={menu(index)} newSpace={newSpace} renameSpace={lists.renameSpace} deleteSpace={lists.deleteSpace} />)}
   </div>;
 }
 
-function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, neighbor, newSpace, renameSpace, deleteSpace }: Pick<BotLists, "renameSpace" | "deleteSpace"> & {
+function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, menu, newSpace, renameSpace, deleteSpace }: Pick<BotLists, "renameSpace" | "deleteSpace"> & {
   newSpace: NewSpace;
   id: string | undefined;
   name: string;
@@ -72,28 +68,19 @@ function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, n
   mark: Mark | undefined;
   occupied: boolean;
   switchSpace: () => void;
-  neighbor: FocusTarget;
+  menu: SidebarMenuTarget;
 }) {
   const { locale } = useDisplayLanguage();
-  const { button, returnFocus, openMenu } = useSidebarMenu(neighbor);
+  const { returnFocus } = menu;
   const over = useBotOverDot() === (id ?? "");
   const [dialog, setDialog] = useState<"rename" | "delete">();
   const remove = useMutation({ networkMode: "always", mutationFn: deleteSpace });
-  useLayoutEffect(() => {
-    const dot = button.current;
-    return () => {
-      // The menu may already have restored focus when a refetch removes this dot.
-      if (dot && dot === document.activeElement) queueMicrotask(() => {
-        if (!dot.isConnected && document.activeElement === document.body) neighbor()?.focus();
-      });
-    };
-  }, [button, neighbor]);
   return <>
     <ContextMenu>
       <Tooltip>
-        <TooltipTrigger ref={current} render={<ContextMenuTrigger render={<button ref={button} type="button" />} />}
+        <TooltipTrigger ref={current} render={<ContextMenuTrigger render={<button ref={menu.ref} type="button" />} />}
           aria-label={name} aria-description={mark && translate(locale, mark === "attention" ? "conversation.nav.spaceAttention" : "conversation.nav.unread")}
-          data-bot-drop="dot" data-space={id} aria-pressed={!!current} onClick={switchSpace} onKeyDown={openMenu}
+          data-bot-drop="dot" data-space={id} aria-pressed={!!current} onClick={switchSpace} onKeyDown={menu.onKeyDown}
           className={cn("group/dot relative grid size-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset motion-full:transition-[width,height] motion-full:duration-(--motion-fast)",
             over && "bg-sidebar-accent", over && (collapsed ? "h-11" : "w-11"))}>
           <span aria-hidden="true" className={cn("size-2 rounded-full border border-current group-aria-pressed/dot:bg-current motion-full:transition-[width,height] motion-full:duration-(--motion-fast)", over && "size-3")} />

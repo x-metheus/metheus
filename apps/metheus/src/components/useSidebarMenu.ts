@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useRef, type KeyboardEvent, type RefObject } from "react";
 
 function openMenu(event: KeyboardEvent<HTMLElement>) {
   if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -9,8 +9,36 @@ function openMenu(event: KeyboardEvent<HTMLElement>) {
   }));
 }
 
-export function useSidebarMenu(neighbor: () => HTMLElement | null) {
-  const button = useRef<HTMLButtonElement>(null);
-  const returnFocus = () => button.current ?? neighbor();
-  return { button, returnFocus, openMenu };
+export type SidebarMenuTarget = {
+  ref: (button: HTMLButtonElement | null) => void;
+  returnFocus: () => false;
+  onKeyDown: typeof openMenu;
+};
+
+export function useSidebarMenu(items: { id: string | undefined }[], fallback: RefObject<HTMLButtonElement | null>) {
+  const buttons = useRef(new Map<string | undefined, HTMLButtonElement>());
+  return function target(index: number): SidebarMenuTarget {
+    const id = items[index]!.id;
+    function returnFocus() {
+      // Resolve after React has attached replacement buttons. Respect focus taken by an editor or dialog.
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const candidates = [...items.slice(index), ...items.slice(0, index).reverse()];
+        for (const item of candidates) {
+          const button = buttons.current.get(item.id);
+          if (button) return button.focus({ preventScroll: true });
+        }
+        fallback.current?.focus({ preventScroll: true });
+      });
+      return false as const;
+    }
+    function ref(button: HTMLButtonElement | null) {
+      if (button) buttons.current.set(id, button);
+      else {
+        if (buttons.current.get(id) === document.activeElement) returnFocus();
+        buttons.current.delete(id);
+      }
+    }
+    return { ref, returnFocus, onKeyDown: openMenu };
+  };
 }
