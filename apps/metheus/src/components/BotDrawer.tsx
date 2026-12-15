@@ -64,7 +64,7 @@ export function BotDrawer({ scope, bot, avatarFrame, save, reload }: {
   const { busy, notice, commit, closeEditor, reset } = editor;
 
   function dismiss() {
-    editor.dismiss(() => setBotDrawerTab(undefined));
+    editor.dismiss(() => { if (drawer.current) setBotDrawerTab(undefined); });
   }
 
   function rename() {

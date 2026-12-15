@@ -2,7 +2,7 @@ import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useEffectEvent, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useSyncExternalStore } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
@@ -15,7 +15,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { useBotName, useBotUpdate } from "./BotEditor.tsx";
-import { NameDialogForm } from "./NameDialog.tsx";
+import { nameDraft, NameDialogForm } from "./NameDialog.tsx";
 import type { BotLists } from "./useBotLists.ts";
 import type { SidebarMenuTarget } from "./useSidebarMenu.ts";
 
@@ -65,25 +65,32 @@ function BotStatusMark({ status, overlay }: { status: keyof typeof indicators; o
   </span>;
 }
 
-export function RenameBot({ bot, action, lists, collapsed, children }: {
-  bot: AgentBot; action: Extract<BotAction, { kind: "rename" }>; lists: BotLists; collapsed: boolean; children: ReactNode;
-}) {
+export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> | undefined, lists: BotLists, collapsed: boolean) {
   const { locale } = useDisplayLanguage();
-  const editor = useBotUpdate(patch => lists.saveBot(bot.id, patch), lists.reload, () => {
+  const bot = action && lists.rows.find(row => row.id === action.bot.id);
+  const editor = useBotUpdate(async patch => {
+    if (action) await lists.saveBot(action.bot.id, patch);
+  }, lists.reload, () => {
+    if (!action) return;
     setBotAction(undefined, action);
     action.returnFocus();
   });
-  const { draft, field, save, leave } = useBotName(bot, editor, `sidebar-name-${bot.id}`);
-  const leaveRow = useEffectEvent(() => { if (!draft.unchanged) leave(); });
+  const draft = action && nameDraft(action.bot.name, action.name, name => {
+    editor.reset();
+    setBotAction({ ...action, name }, action);
+  }, bot?.name);
+  const name = useBotName(draft, editor, `sidebar-name-${action?.bot.id}`);
+  const leaveRow = useEffectEvent(() => { if (name && !name.draft.unchanged) name.leave(); });
   useLayoutEffect(() => { if (collapsed) leaveRow(); }, [collapsed]);
-  if (collapsed) return <>{children}<NameDialogForm title={translate(locale, "conversation.nav.rename")}
+  if (!action || !name) return;
+  if (collapsed || !bot) return { dialog: <NameDialogForm title={translate(locale, "conversation.nav.rename")}
     label={translate(locale, "conversation.nav.botName")} submitLabel={translate(locale, "conversation.nav.saveChanges")}
-    draft={draft} submit={save} busy={editor.busy} error={editor.error} returnFocus={action.returnFocus}
-    close={() => { if (!editor.busy) editor.closeEditor(); }} /></>;
-  return <SidebarMenuItem className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
+    draft={name.draft} submit={name.save} busy={editor.busy} error={editor.error} returnFocus={action.returnFocus}
+    close={() => { if (!editor.busy) editor.closeEditor(); }} /> };
+  return { bot, row: <SidebarMenuItem key={bot.id} className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
     <span className="flex shrink-0"><BotAvatar botId={bot.id} avatar={bot.avatar} size={52} /></span>
-    {field}
-  </SidebarMenuItem>;
+    {name.field}
+  </SidebarMenuItem> };
 }
 
 export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSupported, placing, togglePin, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
@@ -177,7 +184,7 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
       {!pinned && <>
         <ContextMenuSeparator />
         <ContextMenuGroup>
-          <ContextMenuItem onClick={() => setBotAction({ kind: "rename", bot, returnFocus })}>
+          <ContextMenuItem onClick={() => setBotAction({ kind: "rename", bot, name: bot.name, returnFocus })}>
             <PencilIcon />{translate(locale, "conversation.nav.rename")}
           </ContextMenuItem>
         </ContextMenuGroup>

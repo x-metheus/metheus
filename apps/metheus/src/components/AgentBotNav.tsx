@@ -16,7 +16,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
 import { BotDrag, PinTarget } from "./BotDrag.tsx";
-import { BotNavItem, RenameBot } from "./BotNavItem.tsx";
+import { BotNavItem, useSidebarRename } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { SpaceDots } from "./SpaceDots.tsx";
@@ -82,6 +82,7 @@ export function AgentBotNav({
   const spaceList = useSpaceTransition(spaces, currentSpace);
   const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace, rename });
   const menu = useSidebarMenu(bots, settingsButton);
+  const editor = useSidebarRename(rename, lists, collapsed);
   const newBot = translate(locale, "conversation.nav.newBot");
   const settingsLabel = translate(locale, "settings.title");
   function navigate(action: () => void) {
@@ -89,18 +90,17 @@ export function AgentBotNav({
     action();
   }
   function item(bot: AgentBot, index: number) {
+    if (editor?.bot === bot) return editor.row;
     const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: {
       space: id ? { kind: "space", id } : { kind: "home" },
     } });
-    const button = <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
+    return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
       spaces={spaces} moveTo={moveTo} newSpace={returnFocus => setAddingSpace({ returnFocus, onCreated: moveTo })}
       placementSupported={placementSupported} placing={placement.isPending}
       togglePin={() => placement.mutate({ id: bot.id, patch: { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } } })}
       frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
       credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
-    return rename?.bot.id === bot.id
-      ? <RenameBot key={bot.id} bot={bot} action={rename} lists={lists} collapsed={collapsed}>{button}</RenameBot> : button;
   }
   const add = translate(locale, "conversation.nav.add");
   const newSpace = translate(locale, "conversation.nav.newSpace");
@@ -127,6 +127,7 @@ export function AgentBotNav({
     </DropdownMenuContent>
   </DropdownMenu>;
   return <BotDrag bots={bots} space={currentSpace} place={placement.mutate}>
+    {editor?.dialog}
     {addingSpace && <NameDialog title={createSpaceLabel} submitLabel={createSpaceLabel} label={translate(locale, "conversation.nav.spaceName")} initialName=""
       save={async name => {
         const space = await createSpace(name);

@@ -17,10 +17,13 @@ type DialogProps = { title: string; label: string; submitLabel: string; close: (
 export function useNameDraft(initialName: string, reset: () => void) {
   const [original] = useState(initialName);
   const [name, setName] = useState(original);
+  return nameDraft(original, name, next => { reset(); setName(next); }, initialName);
+}
+
+export function nameDraft(original: string, name: string, change: (next: string) => void, latest?: string) {
   const value = name.trim();
   // An untouched draft must not undo another desktop's rename.
-  const unchanged = !!value && (value === original || value === initialName);
-  return { name, value, unchanged, change: (next: string) => { reset(); setName(next); } };
+  return { name, value, change, unchanged: !!value && (value === original || value === latest) };
 }
 
 export function NameDialog({ initialName, save, close, ...props }: DialogProps & {

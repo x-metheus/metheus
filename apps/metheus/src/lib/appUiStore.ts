@@ -15,7 +15,7 @@ type SettingsState = {
 export type ColorMode = "system" | "light" | "dark";
 type OnboardingConnectionTab = "local" | "remote";
 export type BotAction = { kind: "create" }
-  | { kind: "rename"; bot: AgentBot; returnFocus: ReturnFocus }
+  | { kind: "rename"; bot: AgentBot; name: string; returnFocus: ReturnFocus }
   | { kind: "delete"; bot: AgentBot; returnFocus?: ReturnFocus };
 type BotDrawerTab = "overview" | "settings";
 
