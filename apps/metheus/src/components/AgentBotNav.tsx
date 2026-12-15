@@ -1,11 +1,14 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { useMutation } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { PlusIcon, SettingsIcon } from "@/components/icons";
+import { ArrowUpCircleIcon, CirclePlusIcon } from "lucide-react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { BotIcon, PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { supportsBotPlacement, type AgentBot, type BotUpdate } from "../lib/agentDaemon.ts";
+import { supportsBotPlacement, type AgentBot, type BotUpdate, type Space } from "../lib/agentDaemon.ts";
+import { setAboutOpen } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConversationFeed } from "../lib/conversationSession.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
@@ -16,10 +19,18 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
 import { BotNavItem } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
+import { NameDialog } from "./NameDialog.tsx";
+import { SpaceDots } from "./SpaceDots.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotPlacementSupport(scope: ConnectionScope) {
   return useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotPlacement(scope));
+}
+
+export function visibleBots(bots: AgentBot[], currentSpace: string | undefined, placementSupported: boolean) {
+  if (!placementSupported) return bots;
+  // A saved profile can change membership before the ordered list refetch finishes.
+  return [...bots.filter(bot => bot.pinned), ...bots.filter(bot => !bot.pinned && bot.space === currentSpace)];
 }
 
 function PinnedBots({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
@@ -41,8 +52,12 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
   </SidebarMenu>;
 }
 
-export function AgentBotNav({ scope, bots, saveBot, reload, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds }: {
-  scope: ConnectionScope;
+export function AgentBotNav({ spaces, currentSpace, switchSpace, createSpace, placementSupported, bots, saveBot, reload, selected, select, avatarFrame, create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds }: {
+  spaces: Space[];
+  currentSpace: string | undefined;
+  switchSpace: (id: string | undefined) => void;
+  createSpace: (name: string) => Promise<void>;
+  placementSupported: boolean;
   saveBot: (id: string, patch: BotUpdate) => Promise<void>;
   reload: () => void;
   setUnread: (row: BotPreview, unread: boolean) => void;
@@ -55,10 +70,12 @@ export function AgentBotNav({ scope, bots, saveBot, reload, selected, select, av
 }) {
   const { locale } = useDisplayLanguage();
   const { isMobile, setOpenMobile, state } = useSidebar();
-  const placementSupported = useBotPlacementSupport(scope);
+  const [addingSpace, setAddingSpace] = useState(false);
+  const addButton = useRef<HTMLButtonElement>(null);
   const collapsed = !isMobile && state === "collapsed";
-  const pins = placementSupported ? bots.filter(bot => bot.pinned) : [];
-  const rows = placementSupported ? bots.filter(bot => !bot.pinned) : bots;
+  const pinCount = placementSupported ? bots.filter(bot => bot.pinned).length : 0;
+  const pins = bots.slice(0, pinCount);
+  const rows = bots.slice(pinCount);
   const placement = useMutation({
     networkMode: "always",
     mutationFn: (bot: AgentBot) => saveBot(bot.id, { pin: bot.pinned ? { kind: "unpin" } : { kind: "pin" } }),
@@ -88,28 +105,47 @@ export function AgentBotNav({ scope, bots, saveBot, reload, selected, select, av
     setOpenMobile(false);
     action();
   }
+  function openBot(id: string) {
+    const request = credentialRequests.get(id);
+    navigate(() => select(id, request && `credential-request-${request.id}`));
+  }
   function item(bot: AgentBot, index: number) {
-    const request = credentialRequests.get(bot.id);
     return <BotNavItem key={bot.id} bot={bot} neighbor={() => neighbor(bot.id, index)} selected={bot.id === selected} collapsed={collapsed}
       placementSupported={placementSupported} placing={placement.isPending} togglePin={() => placement.mutate(bot)}
       save={patch => saveBot(bot.id, patch)} reload={reload}
       frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
-      credentialRequested={!!request} onClick={() => navigate(() => select(bot.id, request && `credential-request-${request.id}`))} />;
+      credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
   }
+  const add = translate(locale, "conversation.nav.add");
+  const newSpace = translate(locale, "conversation.nav.newSpace");
+  const addMenu = <DropdownMenu>
+    <Tooltip>
+      <TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={addButton} variant={collapsed ? "ghost" : "outline"}
+        size="icon" className={collapsed ? "size-11" : undefined} aria-label={add} />} />}>
+        <PlusIcon />
+      </TooltipTrigger>
+      <TooltipContent side="right" hidden={isMobile}>{add}</TooltipContent>
+    </Tooltip>
+    <DropdownMenuContent side={collapsed ? "right" : "bottom"} align="end">
+      <DropdownMenuGroup>
+        <DropdownMenuItem disabled={createDisabled} onClick={() => navigate(create)}><BotIcon />{newBot}</DropdownMenuItem>
+        <DropdownMenuItem disabled={!placementSupported} onClick={() => setAddingSpace(true)}><CirclePlusIcon />{newSpace}</DropdownMenuItem>
+        {!placementSupported && <DropdownMenuItem onClick={() => setAboutOpen(true)}>
+          <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
+        </DropdownMenuItem>}
+      </DropdownMenuGroup>
+    </DropdownMenuContent>
+  </DropdownMenu>;
   return <>
+    {addingSpace && <NameDialog title={newSpace} label={translate(locale, "conversation.nav.spaceName")} initialName=""
+      save={createSpace} close={() => setAddingSpace(false)} returnFocus={() => addButton.current} />}
     <SidebarHeader className="@container group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-4 group-data-[collapsible=icon]:pb-2">
       <div className="flex min-w-0 items-center gap-1 p-1 @min-[12rem]:gap-2 @min-[12rem]:px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0">
         <div className="flex shrink-0 items-center justify-center group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl group-data-[collapsible=icon]:bg-muted">
           <MetheusLogo className="size-11" />
         </div>
         <p className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight @min-[12rem]:text-xl group-data-[collapsible=icon]:hidden">Metheus</p>
-        {!collapsed && <Tooltip>
-          <TooltipTrigger render={<Button variant="outline" size="icon" aria-label={newBot} disabled={createDisabled}
-            onClick={() => navigate(create)} />}>
-            <PlusIcon />
-          </TooltipTrigger>
-          <TooltipContent side="right" hidden={isMobile}>{newBot}</TooltipContent>
-        </Tooltip>}
+        {!collapsed && addMenu}
       </div>
     </SidebarHeader>
     <SidebarContent>
@@ -118,23 +154,25 @@ export function AgentBotNav({ scope, bots, saveBot, reload, selected, select, av
       }} />}
       <nav ref={list} aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "shrink-0" : "flex min-h-0 flex-1 flex-col"}>
         {pins.length > 0 && <PinnedBots collapsed={collapsed}>{pins.map(item)}</PinnedBots>}
-        <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pins.length + index))}</BotList>
+        {spaces.length > 0 && !rows.length ? <div className="flex flex-col items-center gap-2 p-2 text-center">
+          {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
+          <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
+            title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
+        </div> : <BotList collapsed={collapsed}>{rows.map((bot, index) => item(bot, pinCount + index))}</BotList>}
       </nav>
     </SidebarContent>
     <SidebarFooter className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-2 group-data-[collapsible=icon]:pb-3">
-      <SidebarMenu className="group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1">
-        {collapsed && <SidebarMenuItem>
-          <SidebarMenuButton type="button" className="group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:[&_svg]:size-5"
-            aria-label={newBot} tooltip={newBot} disabled={createDisabled} onClick={() => navigate(create)}>
-            <PlusIcon />
-          </SidebarMenuButton>
+      <SidebarMenu className={spaces.length && !collapsed ? "flex-row items-center" : "group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:gap-1"}>
+        {spaces.length > 0 && <SidebarMenuItem className={collapsed ? "" : "min-w-0 flex-1"}>
+          <SpaceDots spaces={spaces} currentSpace={currentSpace} switchSpace={switchSpace} collapsed={collapsed} />
         </SidebarMenuItem>}
+        {collapsed && <SidebarMenuItem>{addMenu}</SidebarMenuItem>}
         <SidebarMenuItem>
           <SidebarMenuButton ref={settingsButton} type="button"
-            className="group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:[&_svg]:size-5"
+            className={spaces.length && !collapsed ? "size-9 justify-center" : "group-data-[collapsible=icon]:size-11 group-data-[collapsible=icon]:[&_svg]:size-5"}
             isActive={settingsOpen} aria-haspopup="dialog" aria-expanded={settingsOpen}
             aria-label="Settings" tooltip="Settings" onClick={() => navigate(showSettings)}>
-            <SettingsIcon /><span className="group-data-[collapsible=icon]:hidden">Settings</span>
+            <SettingsIcon />{!spaces.length && <span className="group-data-[collapsible=icon]:hidden">Settings</span>}
           </SidebarMenuButton>
         </SidebarMenuItem>
       </SidebarMenu>

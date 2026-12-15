@@ -14,7 +14,7 @@ import type {
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, VaultCredential, WebhookSetup, Work as AgentWork,
+  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
@@ -25,7 +25,7 @@ export type {
   CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
-  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
+  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, Space, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // Future items still have positions and settlement state for paging and caching.
@@ -323,9 +323,14 @@ export const agentDaemon = {
     });
   },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
-  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"]) {
+  spaces: (signal: AbortSignal, scope: ConnectionScope) => json<Space[]>("/spaces", { signal }, scope),
+  async createSpace(name: string, scope: ConnectionScope) {
+    if (!supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
+    return json<Space>("/spaces", { method: "POST", body: JSON.stringify({ name }) }, scope);
+  },
+  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) {
     requireAvatarSupport(scope, avatar);
-    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar }) }, scope);
+    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space: supportsBotPlacement(scope) ? space : undefined }) }, scope);
   },
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
     const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);

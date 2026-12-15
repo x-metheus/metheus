@@ -30,6 +30,7 @@ type AppUiState = {
   dismissedUpdateVersion: string | null;
   dismissedDaemonUpdateVersions: Readonly<Record<string, string | undefined>>;
   dismissedCombinedUpdates: Readonly<Record<string, string | undefined>>;
+  currentSpaces: Readonly<Record<string, string | undefined>>;
   selectedBots: Readonly<Record<string, string | undefined>>;
   connectionGeneration?: ConnectionGeneration;
   providerStepSkipped: boolean;
@@ -45,12 +46,13 @@ const automaticUpdateChecksKey = "metheus.automaticUpdateChecks";
 const dismissedUpdateVersionKey = "metheus.dismissedUpdateVersion";
 const dismissedDaemonUpdateKey = (origin: string) => `metheus.dismissedDaemonUpdateVersion:${origin}`;
 const dismissedCombinedUpdateKey = (origin: string) => `metheus.dismissedCombinedUpdate:${origin}`;
+const currentSpaceKey = (baseUrl: string) => `metheus.agent-space:${baseUrl}`;
 const selectedBotKey = (baseUrl: string) => `metheus.agent-bot:${baseUrl}`;
 const closedSettings: SettingsState = { open: false, section: "general" };
 const appUiStore = createStore<AppUiState>({
   settings: closedSettings, aboutOpen: false, appearanceMode: "system", motion: "full",
   automaticUpdateChecks: true, dismissedUpdateVersion: null,
-  dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, providerStepSkipped: false,
+  dismissedDaemonUpdateVersions: {}, dismissedCombinedUpdates: {}, selectedBots: {}, currentSpaces: {}, providerStepSkipped: false,
   onboardingConnectionTab: "local", notificationTargets: [], botDrawerTab: undefined, botAction: undefined,
 });
 
@@ -179,6 +181,18 @@ export function dismissCombinedUpdate(origin: string, appVersion: string, daemon
   const pair = JSON.stringify([appVersion, daemonVersion]);
   writePreference(dismissedCombinedUpdateKey(origin), pair);
   appUiStore.setState(state => ({ ...state, dismissedCombinedUpdates: { ...state.dismissedCombinedUpdates, [origin]: pair } }));
+}
+
+export function restoreCurrentSpace(baseUrl: string) {
+  if (Object.hasOwn(appUiStore.get().currentSpaces, baseUrl)) return;
+  const space = readPreference(currentSpaceKey(baseUrl)) || undefined;
+  appUiStore.setState(state => ({ ...state, currentSpaces: { ...state.currentSpaces, [baseUrl]: space } }));
+}
+
+export function switchSpace(baseUrl: string, space: string | undefined) {
+  if (appUiStore.get().currentSpaces[baseUrl] === space) return;
+  writePreference(currentSpaceKey(baseUrl), space ?? "");
+  appUiStore.setState(state => ({ ...state, currentSpaces: { ...state.currentSpaces, [baseUrl]: space } }));
 }
 
 export function restoreSelectedBot(baseUrl: string) {

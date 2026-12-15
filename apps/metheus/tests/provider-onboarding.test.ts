@@ -50,6 +50,10 @@ test("an older compatible daemon offers an update and still accepts name-only cr
   await exerciseOnboarding("bot-old-peer");
 });
 
+test("without a provider the plus menu creates a Space but both New Bot actions stay disabled", async () => {
+  await exerciseOnboarding("bot-sidebar-no-provider");
+});
+
 test("bot_list_changed refreshes a pending first list even when the stale reads finish last", async () => {
   await exerciseOnboarding("bot-sidebar-pending");
 });

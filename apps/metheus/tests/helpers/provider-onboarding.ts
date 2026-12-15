@@ -58,6 +58,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   if (avatars) browser.happyDOM.settings.device.prefersReducedMotion = "reduce";
   let settings = scenario === "auto-skip" ? { ...savedSettings, active: { ...savedSettings.active!, source: "environment" as const } }
     : providerRemoval || loginAutostartRetry || scenario.startsWith("bot-") ? savedSettings : { ...emptySettings, writable: scenario !== "read-only" };
+  if (scenario === "bot-sidebar-no-provider") settings = emptySettings;
+  const spaces: { id: string; name: string }[] = [];
+  let spaceRequests = 0;
   const initialSettings = Promise.withResolvers<void>();
   let settingsReads = 0;
   let settingsFailed = scenario === "retry" || scenario === "error-disconnect";
@@ -148,6 +151,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         }
         if (path.endsWith("/messages") && !settings.active) return { connectionGeneration, status: 409,
           outcome: { kind: "problem", problem: { code: "provider_unconfigured", message: "Provider removed" } } };
+        if (path === "/spaces") {
+          spaceRequests++;
+          if (method === "GET") return reply([...spaces]);
+          assert.equal(method, "POST");
+          const space = { id: `space-${spaces.length}`, name: JSON.parse(body!).name };
+          spaces.push(space);
+          return reply(space);
+        }
         if (path === "/bots" && method === "POST") {
           assert.ok(settings.active);
           const input = JSON.parse(body!);
@@ -246,7 +257,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   }
 
   const { document } = browser;
-  const newBot = 'button[aria-label="New Bot"]';
+  const addButton = 'button[aria-label="Add"]';
   const providerTitle = "Set up a Provider Configuration";
   const step = () => root.querySelector("#onboarding-title")?.textContent;
   const text = () => root.textContent ?? "";
@@ -282,12 +293,28 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     await until(() => !menu.isConnected, "closed menu");
   }
 
-  async function chooseBotAction(name: string, label: string) {
-    const menu = await botMenu(name);
+  async function addMenu() {
+    await click("Add");
+    return element('[role="menu"]');
+  }
+
+  async function checkNewBotGuard(disabled: boolean) {
+    const menu = await addMenu();
+    const item = menu.querySelector('[role="menuitem"]');
+    assert.equal(item?.textContent.trim(), "New Bot");
+    assert.equal(item?.getAttribute("aria-disabled") === "true", disabled);
+    await dismissBotMenu(menu);
+  }
+
+  async function chooseMenuItem(menu: Awaited<ReturnType<typeof botMenu>>, label: string) {
     const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent.trim() === label);
     assert.ok(item, `Missing ${label} in ${menu.textContent}`);
     await act(async () => item.click());
     await until(() => !menu.isConnected, "closed menu");
+  }
+
+  async function chooseBotAction(name: string, label: string) {
+    await chooseMenuItem(await botMenu(name), label);
   }
 
   function savedStorage() {
@@ -359,7 +386,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await submitTwice("#builtin-model");
       assert.equal(saved.length, 1, "number of PUT /settings requests");
       await act(async () => writeResponse.resolve());
-      await element(`${newBot}:not([disabled])`);
+      await checkNewBotGuard(false);
       break;
     }
     case "bot-avatar-races": {
@@ -450,6 +477,25 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => avatarColors(other, 52).includes(metheusAvatar.colors.flame), "missed avatar edit");
       assert.equal(streams.get("/bots/other/events"), conversation);
       assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-no-provider": {
+      await click("Skip for now");
+      await element('h1[title="Other Bot"]');
+      assert.ok(!root.querySelector('[aria-label="Home"]'));
+      const menu = await addMenu();
+      const first = menu.querySelector('[role="menuitem"]');
+      assert.equal(first?.textContent.trim(), "New Bot");
+      assert.equal(first?.getAttribute("aria-disabled"), "true");
+      await chooseMenuItem(menu, "New Space…");
+      await fill('[role="dialog"] input', "  Work  ");
+      await click("Save changes");
+      await element('button[aria-label="Work"][aria-pressed="true"]');
+      assert.deepEqual(spaces, [{ id: "space-0", name: "Work" }]);
+      assert.ok(root.querySelector('h1[title="Other Bot"]'));
+      const empty = await element('nav button[disabled]');
+      assert.equal(empty.textContent.trim(), "New Bot");
+      assert.equal(creations.length, 0);
       break;
     }
     case "bot-sidebar-pending": {
@@ -1084,8 +1130,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-double-submit": {
-      const create = await element(`${newBot}:not([disabled])`) as HTMLButtonElement;
-      await act(async () => create.click());
+      await chooseMenuItem(await addMenu(), "New Bot");
       const dialog = await element('[role="dialog"]');
       const preview = avatarColors(dialog, 96);
       await fill("#bot-name", "First Bot");
@@ -1113,8 +1158,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await fill("#builtin-model", "fixture-model");
       await fill("#builtin-key", "fixture-key");
       await click("Save daemon Settings");
-      const create = await element(`${newBot}:not([disabled])`);
-      await act(async () => (create as HTMLButtonElement).click());
+      await chooseMenuItem(await addMenu(), "New Bot");
       await fill("#bot-name", "First Bot");
       await click("Create Bot");
       await checkCreatedBot();
@@ -1172,7 +1216,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assertInline();
       await act(async () => (model as HTMLButtonElement).click());
       await click("Save Provider Configuration");
-      await element(`${newBot}:not([disabled])`);
+      await checkNewBotGuard(false);
       assert.equal(step(), undefined);
       assert.deepEqual(saved, [{ baseUrl, authentication: "none", name: "Custom fixture", model: "discovered-model" }]);
       break;
@@ -1186,7 +1230,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await until(() => settingsReads > reads, "fresh settings request");
       assert.equal(step(), providerTitle);
       await click("Continue");
-      await element(`${newBot}[disabled]`);
+      await checkNewBotGuard(true);
       await until(() => text().includes(operatorNotice), "read-only workspace guard");
       assert.equal(step(), undefined);
       break;
@@ -1196,7 +1240,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await act(async () => emit("device-notification-opened", { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: notifiedBot.id, requestId: "request", destination: "conversation" }));
       assert.equal(root.querySelector("nav"), null);
       await click("Skip for now");
-      await element(`${newBot}[disabled]`);
+      await checkNewBotGuard(true);
       const selected = await element('nav [aria-current="page"]');
       assert.equal(selected.textContent, notifiedBot.name);
       assert.equal(step(), undefined);
@@ -1209,7 +1253,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const obsolete = { scope: { expectedOrigin: current.baseUrl, connectionGeneration: "0" }, bot: otherBot.id, requestId: "old", destination: "conversation" };
       await act(async () => emit("device-notification-opened", obsolete));
       await click("Skip for now");
-      await element(`${newBot}[disabled]`);
+      await checkNewBotGuard(true);
       assert.equal((await element('nav [aria-current="page"]')).textContent, notifiedBot.name);
       await act(async () => emit("device-notification-opened", obsolete));
       assert.equal((await element('nav [aria-current="page"]')).textContent, notifiedBot.name);
@@ -1220,7 +1264,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(step(), providerTitle);
       break;
     case "auto-skip":
-      await element(`${newBot}:not([disabled])`);
+      await checkNewBotGuard(false);
       assert.equal(step(), undefined);
       assert.equal(settingsReads, 1);
       break;
@@ -1257,7 +1301,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       const message = 'textarea[aria-label="Message"]';
       await element("#builtin-model");
       await click("Skip for now");
-      await element(`${newBot}[disabled]`);
+      await checkNewBotGuard(true);
       await element(`${message}[disabled]`);
       // Observe the refetch's final error through the shared query in Providers settings.
       const { openSettings } = await import("../../src/lib/appUiStore.ts");
@@ -1270,13 +1314,14 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       try { await act(async () => browser.dispatchEvent(new browser.Event("visibilitychange"))); }
       finally { Date.now = now; }
       await until(() => document.querySelector('[role="dialog"]')?.textContent?.includes("Could not reach the Agent Daemon."), "failed background settings refetch");
-      assert.equal(root.querySelector(`${newBot}[disabled]`) !== null, true, "Bot creation must remain blocked");
+      await click("Close Settings");
+      await checkNewBotGuard(true);
       assert.equal(root.querySelector(`${message}[disabled]`) !== null, true, "the composer must remain blocked");
       assert.match(text(), /Set up a Provider Configuration before sending messages/);
       break;
     }
     case "login-autostart-retry": {
-      const create = await element(`${newBot}:not([disabled])`);
+      const create = await element(addButton);
       const warning = "Could not update whether the local Agent Daemon starts when you sign in.";
       assert.ok(text().includes(warning));
       await click("Try again");
@@ -1284,7 +1329,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Try again");
       await until(() => !text().includes(warning), "the successful retry clears the warning");
       assert.equal(loginRetries, 2);
-      assert.equal(root.querySelector(newBot), create, "the retry keeps the current workspace mounted");
+      assert.equal(root.querySelector(addButton), create, "the retry keeps the current workspace mounted");
       break;
     }
     default: throw new Error(`Unknown onboarding scenario ${scenario}`);

@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type BotUpdate, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
-  consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, setBotDrawerTab, useAppUi, useNotificationTarget,
+  consumeNotificationTarget, openSettings, restoreCurrentSpace, restoreSelectedBot, selectBot, setBotAction, setBotDrawerTab, switchSpace, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
@@ -38,7 +38,7 @@ import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
-import { AgentBotNav } from "./AgentBotNav.tsx";
+import { AgentBotNav, useBotPlacementSupport, visibleBots } from "./AgentBotNav.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -241,8 +241,20 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
       });
     }
   }));
+  const placementSupported = useBotPlacementSupport(scope);
+  const spaces = useQuery({ ...daemonQueries.spaces(scope), enabled: placementSupported });
   const selected = useAppUi(state => state.selectedBots[baseUrl]);
-  useLayoutEffect(() => restoreSelectedBot(baseUrl), [baseUrl]);
+  const savedSpace = useAppUi(state => state.currentSpaces[baseUrl]);
+  useLayoutEffect(() => {
+    restoreSelectedBot(baseUrl);
+    restoreCurrentSpace(baseUrl);
+  }, [baseUrl]);
+  const currentSpace = placementSupported && (!spaces.data || spaces.data.some(space => space.id === savedSpace))
+    ? savedSpace : undefined;
+  useEffect(() => {
+    if (placementSupported && savedSpace && !currentSpace && isCurrentConnection(scope)) switchSpace(baseUrl, undefined);
+  }, [baseUrl, scope, placementSupported, savedSpace, currentSpace]);
+  const visible = visibleBots(bots.data ?? [], currentSpace, placementSupported);
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
   const [missingBot, setMissingBot] = useState<DisplayProblem>();
   const [syncProblem, setSyncProblem] = useState<DisplayProblem>();
@@ -261,7 +273,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   // A profile refresh can reorder the list before the user explicitly selects a Bot.
   const [fallback, setFallback] = useState<string>();
   const bot = bots.data?.find(candidate => candidate.id === selected)
-    ?? bots.data?.find(candidate => candidate.id === fallback) ?? bots.data?.[0];
+    ?? bots.data?.find(candidate => candidate.id === fallback) ?? visible[0] ?? bots.data?.[0];
   const botId = bot?.id;
   const activeBotId = useRef(botId);
   useLayoutEffect(() => {
@@ -308,10 +320,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         previews: receivePreviews,
         refreshBots: () => {
           if (!isCurrentConnection(scope)) return;
-          const queryKey = daemonQueries.bots(scope).queryKey;
-          // Invalidation alone reuses a pending first load, which may predate caught_up.
-          if (!queryClient.getQueryData(queryKey)) void queryClient.cancelQueries({ queryKey });
-          void queryClient.invalidateQueries({ queryKey });
+          for (const queryKey of [daemonQueries.bots(scope).queryKey, daemonQueries.spaces(scope).queryKey]) {
+            // Invalidation alone reuses a pending first load, which may predate caught_up.
+            if (!queryClient.getQueryData(queryKey)) void queryClient.cancelQueries({ queryKey });
+            void queryClient.invalidateQueries({ queryKey });
+          }
         },
         onProblem: setSyncProblem,
         credentials: {
@@ -380,13 +393,25 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     void queryClient.invalidateQueries({ queryKey });
   }
 
+  async function createSpace(name: string) {
+    const space = await agentDaemon.createSpace(name, scope);
+    const queryKey = daemonQueries.spaces(scope).queryKey;
+    await queryClient.cancelQueries({ queryKey });
+    if (!isCurrentConnection(scope)) return;
+    queryClient.setQueryData(queryKey, current => current?.some(item => item.id === space.id) ? current : [...(current ?? []), space]);
+    void queryClient.invalidateQueries({ queryKey });
+    switchSpace(baseUrl, space.id);
+  }
+
   async function saveBot(id: string, patch: BotUpdate) {
     if (patch.name === "") throw new ProblemError({ code: "bot_name_required", field: "name" });
     await cacheSavedBot(await agentDaemon.updateBot(id, patch, scope));
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav scope={scope} bots={bots.data ?? []} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
+  return <ConversationLayout sidebar={<AgentBotNav bots={visible} placementSupported={placementSupported}
+      spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} switchSpace={id => switchSpace(baseUrl, id)} createSpace={createSpace}
+      saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>
@@ -395,6 +420,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         {shellProblems}
         {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
         {missingBot && <ProblemDisplay problem={missingBot} />}
+        {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
         {syncProblem && <ProblemDisplay problem={syncProblem} />}
         <div className="relative min-h-0 flex-1">
           <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} />
@@ -438,7 +464,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         if (activeBotId.current === action.bot.id) setBotDrawerTab(undefined);
         forget(action.bot.id);
       } else {
-        await cacheSavedBot(await agentDaemon.create(name, scope, avatar), true);
+        await cacheSavedBot(await agentDaemon.create(name, scope, avatar, currentSpace), true);
       }
       setBotAction(undefined, action);
     }} />}
