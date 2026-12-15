@@ -26,7 +26,7 @@ def observations(manifest):
     trials = [{**row, "run_id": run, "manifest_sha256": source, "status": "completed", "cleanup": "verified"}
               for row in manifest["planned"]]
     scores = [{"run_id": run, "trial_id": row["trial_id"], "verdict": "pass",
-               "evidence_sha256": evidence.digest(row)} for row in trials]
+               "rubric": "test-v1", "scorer": "test-v1", "evidence_sha256": evidence.digest(row)} for row in trials]
     return trials, scores
 
 
@@ -231,6 +231,22 @@ class Comparison(unittest.TestCase):
         self.assertIsNone(cells[b, "ja"]["delta_pp"])
         self.assertEqual(len(link["omitted"]), 11)
         self.assertTrue(any(set(row["reasons"]) == {"A", "B"} for row in link["omitted"]))
+
+    def test_both_missing_or_blank_versions_do_not_establish_compatibility(self):
+        for field in ("rubric", "scorer"):
+            for value in (None, "  ", {}, {"version": "", "sha256": "x"}, False):
+                with self.subTest(field=field, value=value):
+                    manifest, trials, scores = report_fixtures.population(gap=False)
+                    for score in scores:
+                        if value is None:
+                            del score[field]
+                        else:
+                            score[field] = value
+                    result = comparison.compare(manifest, trials, scores)
+                    link, = result["comparisons"]
+                    self.assertEqual((link["paired"], link["delta_pp"]), (0, None))
+                    self.assertEqual(len(link["omitted"]), 12)
+                    self.assertEqual(result["full"]["A"]["passes"], 9)
 
     def test_incompatible_assessment_versions_withhold_pairs_without_erasing_observations(self):
         for field in ("rubric", "scorer"):

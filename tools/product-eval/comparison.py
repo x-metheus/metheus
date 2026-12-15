@@ -120,6 +120,14 @@ def _estimate(pairs, omitted, seed):
             "partial": bool(omitted), "cells": cells, "case_deltas_pp": changes, "interval_95": _interval(changes, seed)}
 
 
+def _versioned(field, value):
+    # Core assessments pin a rubric by revision and digest. Other scorers use named versions.
+    if field == "rubric" and isinstance(value, dict):
+        version, digest = value.get("version"), value.get("sha256")
+        return type(version) is int and version > 0 and isinstance(digest, str) and bool(digest.strip())
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _comparison(arms, control, candidate, seed):
     if control == candidate or control not in arms or candidate not in arms:
         raise ValueError("expected distinct planned arms")
@@ -145,6 +153,9 @@ def _comparison(arms, control, candidate, seed):
                 reasons[arm] = reason
         if not reasons:
             for field in ("rubric", "scorer"):
+                if not all(_versioned(field, row[field]) for row in slot.values()):
+                    reasons = {arm: f"missing or invalid {field} version" for arm in matched}
+                    break
                 if slot[control][field] != slot[candidate][field]:
                     reasons = {arm: f"{field} mismatch" for arm in matched}
                     break
