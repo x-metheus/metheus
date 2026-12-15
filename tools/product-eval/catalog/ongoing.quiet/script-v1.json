@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Planner",
+  "conditional_replies": [],
+  "provider_replies": [
+    "The release check is ready."
+  ]
+}

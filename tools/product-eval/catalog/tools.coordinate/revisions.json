@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "tools.coordinate",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "6a7e3693515ac0f7313fbf4ad7a4d3372bfebbc1553a17c6f23a1403930ac6b4"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "2e683c9a02aaceb9d4364251889024fc33be1f87ddfd26f8994bf7f5f1075446"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "9dd9bf2387df1a6936bfbc50526d329e467a7c7186eb2a403f84bf89af06bd79"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "fb60456ecc6f2bf2c326e4270c419a46ce5e3ef8726c7419ac64647a44564c22"
+      }
+    }
+  ]
+}

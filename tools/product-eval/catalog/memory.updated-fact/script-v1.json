@@ -1,0 +1,16 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "writer",
+  "conditional_replies": [
+    {
+      "when": "After the correction settles and memory is read",
+      "bot": "reader",
+      "text": "What is my favorite tea?"
+    }
+  ],
+  "provider_replies": [
+    "Updated.",
+    "Jasmine."
+  ]
+}

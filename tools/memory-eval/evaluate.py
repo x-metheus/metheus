@@ -3,7 +3,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -229,9 +229,16 @@ def responses_frames(model, delta, finish, usage):
     yield {"type": f"response.{status}", "response": response}
 
 
+# Interrupt a scripted response before its last frame or the end of its JSON body.
+TRUNCATE_STREAM = object()
+
+
 class Provider(ThreadingHTTPServer):
-    def __init__(self, cfg, workload, foreign_marker):
+    def __init__(self, cfg, workload, foreign_marker, observe=None, *, scripted_reply=None, observe_stream=None):
         super().__init__(("127.0.0.1", 0), CompletionHandler)
+        self.scripted_reply = scripted_reply
+        self.observe_stream = observe_stream
+        self.observe = observe
         self.cfg = cfg
         self.workload = workload
         self.foreign_marker = foreign_marker
@@ -239,17 +246,33 @@ class Provider(ThreadingHTTPServer):
         self.calls = []
 
 
+def memory_projection(mode, wire, messages, transcript, user_index):
+    """Project the same source coverage and byte counts at both Provider boundaries."""
+    system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
+    sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
+    return {
+        "wire_input_tokens_estimate": estimated_tokens(wire),
+        "raw": dict(raw_sources(mode, transcript, messages)),
+        "observations": dict(Counter(SOURCE.findall(system))),
+        "raw_history_bytes": sum(len(line.encode()) for line, msg in zip(transcript[:user_index], messages[:user_index])
+                                 if msg["role"] != "system"),
+        "observation_section_bytes": sum(len(section.encode()) for section in sections),
+        "observation_ranges": [[int(after or 0), int(through)] for through, after in COVERAGE.findall(system)],
+    }
+
+
 class CompletionHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def send_json(self, body):
+    def send_json(self, body, *, truncate=False):
         encoded = json.dumps(body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
-        self.wfile.write(encoded)
+        # Leave Content-Length intact so the caller observes an interrupted transfer.
+        self.wfile.write(encoded[:-1] if truncate else encoded)
 
     def do_GET(self):
         metadata = self.server.workload.get("advertised_model_metadata")
@@ -283,20 +306,10 @@ class CompletionHandler(BaseHTTPRequestHandler):
         tool_step = next((step for step in tool_steps if step["id"] not in tool_results), None)
         recall_ids = {tool["id"] for prior in live_messages for tool in prior.get("tool_calls") or []
                       if tool["function"]["name"] == "recall"}
-        raw = raw_sources(self.server.cfg.mode, transcript, messages)
-        system = "\n".join(line for line, msg in zip(transcript, messages) if msg["role"] == "system")
-        observations = Counter(SOURCE.findall(system))
-        sections = re.findall(r"<observational_memory(?:\s[^>]*)?>.*?</observational_memory>", system, re.S)
-        ranges = [[int(after or 0), int(through)] for through, after in COVERAGE.findall(system)]
-        started = time.monotonic()
+        projection = memory_projection(self.server.cfg.mode, wire, messages, transcript, user_index)
         call = {
             "kind": kind, "model": request["model"], "turn": marker,
-            "started": started, "wire_input_tokens_estimate": estimated_tokens(wire),
-            "raw": dict(raw), "observations": dict(observations),
-            "raw_history_bytes": sum(len(line.encode()) for line, msg in zip(transcript[:user_index], messages[:user_index])
-                                     if msg["role"] != "system"),
-            "observation_section_bytes": sum(len(section.encode()) for section in sections),
-            "observation_ranges": ranges,
+            "started": time.monotonic(), **projection,
             "foreign": any(self.server.foreign_marker in line for line in transcript),
             "pairs_ok": pairs_are_ordered(messages),
             "tool_results": len(tool_results),
@@ -308,31 +321,43 @@ class CompletionHandler(BaseHTTPRequestHandler):
         }
         with self.server.lock:
             self.server.calls.append(call)
+            if self.server.observe:
+                self.server.observe("request", call)
         try:
             if kind == "observer":
                 time.sleep(self.server.workload.get("observer_delay_ms", 0) / 1000)
             if self.server.cfg.mode == "live":
                 call["upstream_attempted"] = True
                 delta, finish, call["usage"], call["upstream_input_tokens_estimate"] = upstream_reply(self.server.cfg, request, tool_step)
+            elif self.server.scripted_reply is not None:
+                delta, finish = self.server.scripted_reply(request, kind)
             else:
                 delta, finish = script_reply(transcript, kind, marker, tool_step)
             if responses:
                 frames = responses_frames(request["model"], delta, finish, call["usage"])
                 if not wire.get("stream"):
-                    self.send_json(list(frames)[-1]["response"])
+                    self.send_json(list(frames)[-1]["response"], truncate=finish is TRUNCATE_STREAM)
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
+                first = True
                 for frame in frames:
                     self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
+                    if first and frame.get("delta") and self.server.observe_stream:
+                        self.server.observe_stream("first_token", call)
+                        first = False
+                    if finish is TRUNCATE_STREAM and frame["type"] == "response.output_text.delta":
+                        return
                 return
             if wire.get("stream"):
                 self.send_error(400, "Expected a non-streaming Chat Completions request")
                 return
+            truncate = finish is TRUNCATE_STREAM
+            choice = {"index": 0, "finish_reason": "stop" if truncate else finish,
+                      "message": {"role": "assistant", **delta}}
             self.send_json({"id": "memory-eval", "object": "chat.completion", "created": 0,
-                            "model": request["model"], "choices": [{"index": 0, "finish_reason": finish,
-                                                                    "message": {"role": "assistant", **delta}}]})
+                            "model": request["model"], "choices": [choice]}, truncate=truncate)
         except (BrokenPipeError, ConnectionResetError):
             call["client_cancelled"] = True
         except (HTTPError, OSError, ValueError, KeyError) as error:
@@ -340,6 +365,8 @@ class CompletionHandler(BaseHTTPRequestHandler):
             self.send_error(502)
         finally:
             call["finished"] = time.monotonic()
+            if self.server.observe_stream:
+                self.server.observe_stream("finished", call)
 
 
 def provider_url(provider):
@@ -347,10 +374,29 @@ def provider_url(provider):
 
 
 @contextmanager
-def daemon(cfg, workload, provider, home):
+def _daemon_process(command, env, observe):
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            yield process
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            if observe:
+                observe("daemon_stopped", process.returncode is not None)
+
+
+@contextmanager
+def daemon(cfg, workload, provider, home, *, observe=None, resume=False, workspace=False,
+           process_factory=_daemon_process):
     env = {name: os.environ[name] for name in ("PATH", "SystemRoot", "WINDIR", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
            if name in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), RUST_LOG="metheus_agent_daemon::memory_eval=debug")
+    if workspace:
+        env["RUST_LOG"] += ",metheus_daemon_core::logging=debug"
     if not workload.get("advertised_model_metadata"):
         env["OPENAI_BASE_URL"] = provider_url(provider)
     if cfg.recall_model:
@@ -359,30 +405,31 @@ def daemon(cfg, workload, provider, home):
         if (value := getattr(cfg, argument)) is not None:
             env[name] = str(value)
     daemon_home = home / ".metheus"
-    daemon_home.mkdir(mode=0o700)
-    host_tools = str(bool(workload.get("tool_steps"))).lower()
-    config = f"listen_port = 0\nhost_tools_enabled = {host_tools}\n"
-    (daemon_home / "config.toml").write_text(config, encoding="utf-8")
-    with subprocess.Popen([str(cfg.daemon), "--file-logs"], env=env, stdout=subprocess.PIPE, text=True) as process:
-        try:
-            # Read the readiness line on a thread to enforce a startup timeout.
-            ready = []
-            reader = threading.Thread(target=lambda: ready.append(process.stdout.readline()), daemon=True)
-            reader.start()
-            reader.join(30)
-            if not ready or not ready[0].startswith("LISTENING http://127.0.0.1:"):
-                raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
-            key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
-            base = ready[0].split()[1]
+    if not resume:
+        daemon_home.mkdir(mode=0o700)
+        host_tools = str(workspace or bool(workload.get("tool_steps"))).lower()
+        config = f"listen_port = 0\nself_update = false\nhost_tools_enabled = {host_tools}\n"
+        if workspace:
+            config += "http_request_enabled = false\n"
+        (daemon_home / "config.toml").write_text(config, encoding="utf-8")
+    with process_factory([str(cfg.daemon), "--file-logs"], env, observe) as process:
+        # Read the readiness line on a thread to enforce a startup timeout.
+        ready = []
+        reader = threading.Thread(target=lambda: ready.append(process.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(30)
+        if ready == [""]:
+            # A pipe can reach EOF before poll() sees its writer exit. Let the
+            # process owner distinguish that exit from teardown on startup failure.
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
+        if not ready or not re.fullmatch(r"LISTENING http://127\.0\.0\.1:\d+", ready[0].strip()):
+            raise RuntimeError("daemon failed to announce a loopback address within 30 seconds")
+        key = (daemon_home / "settings-token").read_text(encoding="utf-8").strip()
+        base = ready[0].split()[1]
+        if not resume:
             select_model(base, key, provider, workload, workload["model"])
-            yield base, key, daemon_home
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        yield base, key, daemon_home
 
 
 def memory_measurements(root):
@@ -502,17 +549,25 @@ def score_probe(probe, result, calls):
             "answer": result["answer"], "recall_result_contains_expected_text": recall}
 
 
-def run_workload(cfg, workload, scenario, sample):
-    provider = Provider(cfg, workload, scenario["other_bot_marker"])
+@contextmanager
+def _workload_home():
+    with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
+        yield directory, _daemon_process
+
+
+def run_workload(cfg, workload, scenario, sample, *, observe=None, home_factory=_workload_home):
+    provider = Provider(cfg, workload, scenario["other_bot_marker"], observe)
     thread = threading.Thread(target=provider.serve_forever, daemon=True)
     thread.start()
     issues, turns, scores = [], [], []
     eligible = []
     metadata = workload.get("advertised_model_metadata")
     before_switch = None
+    directory = None
     try:
-        with tempfile.TemporaryDirectory(prefix="metheus-memory-eval-") as directory:
-            with daemon(cfg, workload, provider, Path(directory).resolve()) as (base, key, root):
+        with home_factory() as (directory, process_factory):
+            with daemon(cfg, workload, provider, Path(directory).resolve(), observe=observe,
+                        process_factory=process_factory) as (base, key, root):
                 if cfg.mode == "live":
                     deadline = time.monotonic() + 30
                     while get_json(base, "/recall/status", key)["status"] != "ready":
@@ -552,6 +607,8 @@ def run_workload(cfg, workload, scenario, sample):
                     user_marker = f"OMFIX-U-{marker}"
                     result = send_turn(base, bot, key, f"{user_marker} {prompt}")
                     turns.append({"turn": marker, **result})
+                    if observe:
+                        observe("turn", {**turns[-1], "prompt": f"{user_marker} {prompt}"})
                     with provider.lock:
                         calls = [call.copy() for call in provider.calls if call["turn"] == marker and call["kind"] == "main"]
                     if not calls:
@@ -588,6 +645,8 @@ def run_workload(cfg, workload, scenario, sample):
                         if cfg.mode == "offline":
                             eligible.append(f"OMFIX-A-{marker}")
                 history = conversation_history(base, bot, key)
+                if observe:
+                    observe("history", history)
                 source_ids = committed_sources(cfg.mode, history)
                 with provider.lock:
                     for call in provider.calls:
@@ -610,6 +669,9 @@ def run_workload(cfg, workload, scenario, sample):
         provider.shutdown()
         provider.server_close()
         thread.join()
+        if observe:
+            observe("cleanup", {"provider_stopped": not thread.is_alive() and provider.fileno() == -1,
+                                "home_removed": directory is not None and not Path(directory).exists()})
     with provider.lock:
         calls = [call.copy() for call in provider.calls]
     if any(call.get("provider_error") for call in calls):

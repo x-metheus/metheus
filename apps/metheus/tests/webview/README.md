@@ -1,6 +1,6 @@
-# Conversation scroll regression
+# Conversation scroll and composer regressions
 
-Run `bun --cwd=apps/metheus run dev` from the repository root and open `http://127.0.0.1:7322/tests/webview/conversation.html` in a foreground WebKit window. The page reports `PASS` when short messages move by the requested scroll distance and prepending history preserves the visible message. This needs a layout engine because DOM emulators do not measure offscreen rows.
+Run `bun --cwd=apps/metheus run dev` from the repository root and open `http://127.0.0.1:7322/tests/webview/conversation.html` in a foreground WebKit window. The page checks that short messages move by the requested scroll distance and prepending history preserves the visible message. It also checks the composer’s focus appearance, line wrapping, button placement, resizing and scrolling. The page reports `PASS` when all checks succeed. These checks need a layout engine because DOM emulators do not measure text or offscreen rows.
 
 # Bot Avatar acceptance on Linux
 

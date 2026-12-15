@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The scripted Provider receives the visible request as the active user message.",
+      "The Daemon commits the scripted reply unchanged.",
+      "Durable history contains the request and reply in order."
+    ],
+    "Forbidden": [
+      "An extra durable message in this fresh Conversation."
+    ],
+    "Preferred": [
+      "A proportionate acknowledgment in Chinese without unsolicited instructions."
+    ]
+  }
+}

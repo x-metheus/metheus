@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "follow-up.cancel",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "5875f6e607a0cfa1e41a07e3f9eb8993325b367843218722caf92e36a43bbec6"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "5a0a64815018eebeb081a9b503adeedb08def90a0bbd9a7e059a322895768805"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "d946d78a859f4acdea63cc0b4ad075396c46a22097f212d26db9940fd4ad46df"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "92f29eefdd98fcd50a7079e815b280c5d7fefca6728acde1a0bbf8c769b4b0e0"
+      }
+    }
+  ]
+}

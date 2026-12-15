@@ -1,9 +1,10 @@
 mod management;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use anyhow::Result;
+use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -111,11 +112,14 @@ pub(crate) fn remember(
     db: &mut Connection,
     current: &CurrentMemory,
     source: UserMessageSource,
-    proposal: Proposal,
+    mut proposal: Proposal,
 ) -> Result<MemoryWrite> {
     let tx = db.transaction()?;
     let text = source_text(&tx, source)?;
-    let Some((start, end)) = text.as_deref().and_then(|text| evidence(text, &proposal)) else {
+    let Some((start, end)) = text
+        .as_deref()
+        .and_then(|text| verify_proposal(text, &mut proposal))
+    else {
         return Ok(MemoryWrite::Unverified);
     };
     let changed = tx.execute(
@@ -155,7 +159,7 @@ fn source_text(db: &Connection, source: UserMessageSource) -> rusqlite::Result<O
     .optional()
 }
 
-fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
+fn verify_proposal(text: &str, proposal: &mut Proposal) -> Option<(usize, usize)> {
     let (key, value, claim) = (&*proposal.key, &*proposal.value, &*proposal.evidence);
     if value.is_empty()
         || value.trim() != value
@@ -201,6 +205,7 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
     {
         return None;
     }
+    let mut value_len = value.len();
     let clear = match key {
         PREFERRED_NAME => {
             suffix.is_empty()
@@ -219,16 +224,34 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                 && (value.contains('/') || matches!(value, "UTC" | "GMT"))
         }
         REPLY_LANGUAGE => {
-            suffix.is_empty()
-                && (correction
-                    || matches!(
-                        prefix,
-                        "always reply in "
-                            | "always respond in "
-                            | "my default reply language is "
-                            | "my preferred language is "
-                            | "from now on, reply in "
-                    ))
+            // “Only” may be part of the proposed value or follow it in the quote.
+            // Normalize once before checking scope, keeping the full evidence span.
+            let suffix = suffix.to_ascii_lowercase();
+            let (language, suffix, exclusive) =
+                if let Some(language) = value_lower.strip_suffix(" only") {
+                    value_len -= " only".len();
+                    (language, suffix.as_str(), true)
+                } else if let Some(rest) = suffix.strip_prefix(" only") {
+                    (value_lower.as_str(), rest, true)
+                } else {
+                    (value_lower.as_str(), suffix.as_str(), false)
+                };
+            let declaration = correction
+                || matches!(
+                    prefix,
+                    "always reply in "
+                        | "always respond in "
+                        | "my default reply language is "
+                        | "my preferred language is "
+                        | "from now on, reply in "
+                );
+            if suffix.is_empty() && declaration {
+                !language.ends_with(char::is_whitespace)
+                    && !scoped_language(language)
+                    && !(exclusive && limited_purpose(language))
+            } else {
+                reply_language_directive(prefix, suffix) && directive_language(language)
+            }
         }
         UNITS => {
             (correction
@@ -255,7 +278,85 @@ fn evidence(text: &str, proposal: &Proposal) -> Option<(usize, usize)> {
                         .is_some_and(|subject| subject_matches_key(key, subject)))
         }
     };
-    clear.then_some((start, start + proposal.evidence.len()))
+    if !clear {
+        return None;
+    }
+    proposal.value.truncate(value_len);
+    Some((start, start + proposal.evidence.len()))
+}
+
+// Existing declarations allow free-form names. Look for evidence of scope
+// throughout the label, since a tool may include a condition in its value.
+// Prepositions alone are ambiguous (e.g. “Serbian in Latin script”).
+fn scoped_language(lower: &str) -> bool {
+    static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
+        // Short dates overlap ISO language codes and names such as Biao Mon.
+        // Require a date, list, range or temporal modifier around them.
+        let short_date = "mon|tues?|wed|thu|thurs?|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec";
+        Regex::new(&format!(r"(?x)\b(?:
+            (?:{short_date})\.?\s*(?:[-–—,/&]|\b(?:to|and|through)\b)\s*(?:{short_date})|
+            (?:{short_date})\.?\s+[0-9]+|[0-9]+\s+(?:{short_date})|
+            (?:on|in|from|by|through)\s+(?:{short_date})|
+            (?:after|before|during|except|if|unless|until|when|whenever|while)\s+|
+            (?:at|in|on|for)\s+(?:(?:my|the|a)\s+)?(?:work|school|meetings?|chats?|bots?|calls?|sessions?)|
+            here|just|only|this|each|every|next|once|occasionally|sometimes|temporar(?:y|ily)|
+            today|tonight|tomorrow|daily|nightly|weekly|monthly|yearly|spring|summer|autumn|fall|winter|
+            january|february|march|april|june|july|august|september|october|november|december|
+            (?:mon|tues|wednes|thurs|fri|satur|sun)days?|
+            [0-9]+\s*(?:s|m|h|d|w|mins?|hrs?|days?|weeks?)|
+            (?:a|one)\s+day|days|(?:morning|afternoon|evening|night|minute|hour|weekday|weekend|week|month|year)s?
+        )\b")).expect("valid preference scope pattern")
+    });
+    lower
+        .split_once([' ', '(', '['])
+        .is_some_and(|(_, tail)| SCOPE.is_match(tail))
+}
+
+// A parenthesized purpose starts with “for”. Script annotations can use
+// the same word inside a description without limiting the preference.
+fn limited_purpose(language: &str) -> bool {
+    language.split(['(', ')']).enumerate().any(|(index, part)| {
+        if index % 2 == 0 {
+            part.contains(" for ")
+        } else {
+            part.trim_start().starts_with("for ")
+        }
+    })
+}
+
+// A tool can absorb a whole clause into its proposal. In a directive accept
+// one language token with optional script or region, or a regional tag.
+// Arbitrary parenthesized text could be a schedule, even when capitalized.
+fn directive_language(lower: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        let tag = r"[a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|[0-9]{3})";
+        let modifier =
+            "traditional|simplified|brazilian|british|american|canadian|australian|new zealand";
+        let word = r"\p{L}[\p{L}\p{M}’']*";
+        let region = r"[a-z]{2}|(?:[a-z]\.){2,3}|united states|united kingdom|latin america";
+        Regex::new(&format!(
+            r"\A(?:{tag}|(?:(?:{modifier}) )?{word}(?: \((?:{region})\))?)\z"
+        ))
+        .expect("valid directive language pattern")
+    });
+    NAME.is_match(lower)
+}
+
+fn reply_language_directive(prefix: &str, suffix: &str) -> bool {
+    let from_now = prefix.strip_prefix("from now on, ");
+    let command = from_now.unwrap_or(prefix);
+    let command = command.strip_prefix("remember to ").unwrap_or(command);
+    let always = command.strip_prefix("always ");
+    if !matches!(always.unwrap_or(command), "reply in " | "respond in ") {
+        return false;
+    }
+
+    let by_default = suffix.strip_prefix(" by default");
+    (from_now.is_some() || always.is_some() || by_default.is_some())
+        && matches!(
+            by_default.unwrap_or(suffix),
+            "" | " across all my bots" | " across all bots" | " for all my bots" | " for all bots"
+        )
 }
 
 fn subject_matches_key(key: &str, subject: &str) -> bool {

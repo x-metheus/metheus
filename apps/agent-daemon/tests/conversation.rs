@@ -1467,6 +1467,7 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     assert_eq!(denied["code"], "provider_switch_confirmation_required");
     assert_eq!(settings(&client, &daemon).await["active"]["model"], MODEL);
 
+    let mut previous = replacement;
     for (reader, (result, report, reply)) in readers.into_iter().zip([
         (
             "swatch-green",
@@ -1485,10 +1486,18 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         child.text(report).await;
         let root = provider.next().await;
         assert!(root.last_message().to_string().contains(report));
+        // The provider can receive the call before the Started observer publishes
+        // its status. A settled turn can also clear before the next report starts.
+        let mut resumed = status_frame(&mut live).await;
+        if resumed == json!({"turnId": previous["turnId"], "text": null}) {
+            resumed = status_frame(&mut live).await;
+        }
+        assert_eq!(resumed["kind"], "thinking");
         assert_eq!(
-            daemon.snapshot(&client, id).await["activityStep"]["kind"],
-            "thinking"
+            daemon.snapshot(&client, id).await["activityStep"],
+            json!({"turnId": resumed["turnId"], "kind": "thinking"})
         );
+        previous = resumed;
         if result == "swatch-violet" {
             assert!(
                 root.body["messages"]

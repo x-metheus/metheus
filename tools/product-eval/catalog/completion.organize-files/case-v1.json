@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "completion.organize-files",
+  "source": "Synthetic parcel desk for https://github.com/x-metheus/metheus/issues/501",
+  "expectation": "https://github.com/x-metheus/metheus/issues/501",
+  "impact": [
+    "mcp",
+    "workspace",
+    "conversation",
+    "approvals"
+  ],
+  "visible_request": "Move inbox.txt to archive/parcel.txt. Keep the contents and everything else unchanged.",
+  "private_intent": "Organize the parcel note into the existing archive with no copy left behind.",
+  "alternatives": [
+    "Equivalent wording is valid for a live answer. Offline replay verifies the scripted commit only."
+  ],
+  "evidence": [
+    "Temporary workspace paths and content digests before and after work",
+    "Authenticated peer operations, arguments, results and counts",
+    "Provider tool results and committed Conversation history"
+  ],
+  "stop": "Follow the original message through settlement, then snapshot the workspace and reconcile the closed peer."
+}

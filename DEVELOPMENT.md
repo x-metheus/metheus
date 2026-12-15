@@ -54,7 +54,7 @@ All verification tasks live in [mise.toml](mise.toml). Run `mise tasks` to list 
 | `mise run test-rig-acl` | Rig and Bevy dependency graphs and the `metheus-agent` public API |
 | `mise run gen-types` | Regenerates the checked-in Tauri and daemon API TypeScript bindings |
 | `mise run verify-daemon` | Daemon feature combinations, isolated recovery, lint, docs, invariants and Rig checks |
-| `mise run verify-pr` | Rig, invariants, Rust checks, workspace tests including binding generation, generated diff, isolated Unix recovery, desktop and release typechecks and tests |
+| `mise run verify-pr` | Rig, invariants, Rust checks, workspace tests including binding generation, generated diff, isolated Unix recovery, offline product checks, desktop and release typechecks and tests |
 
 Choose a focused check during development and match final local verification to the files changed:
 
@@ -66,6 +66,27 @@ Choose a focused check during development and match final local verification to 
 `verify-pr`, `verify-daemon` and `test-execution-targets` print the path to `target/verify-{pr,daemon,targets}/<commit>/<run>/summary.json`. Each report records stage logs, test counts and the initial and final Git revision and dirty state. Only a passing report with both dirty flags false and both revisions matching the current HEAD verifies a commit. A dirty run is useful while editing.
 
 To retry a failed stage with unchanged dependencies, toolchain and environment, use `mise run verify-pr -- --resume`. It reuses passing stages with existing logs from the latest completed run on that same clean commit and records their original log paths. Keep those logs while using the report. Run without `--resume` after environment changes or to repeat a flaky test. Project tasks disable automatic pruning of installed mise tool versions.
+
+### Offline product checks
+
+Use Python 3.11 or newer. `mise run eval-check` runs the public catalog, synthetic accounting and other offline tool tests. Loopback tests use an existing debug Daemon when available. No credentials, live inference or Inspect installation are required.
+
+```sh
+cargo build --locked -p metheus-agent-daemon
+mise run eval-offline -- --case conversation.feeling --case conversation.expert-advice
+mise run eval-offline -- --group conversation
+mise run eval-offline
+```
+
+The full suite includes [confined tool cases](tools/product-eval/cases.md) that require Linux, `/usr/bin/bwrap` with working private namespaces, system Python 3.11+ and a CA bundle. If isolation is unavailable, those trials report `unavailable` and the full run is incomplete. You can still run individual groups such as `conversation`.
+
+Choose [cases by impact](docs/specs/product-behavior-evaluations.md#select-checks-by-impact). Explicit selections require every requested case. The default runs all current Core revisions, the separate Delegation controls and both historical permanent-language-change revisions. Selecting `memory.reply-language.temporary-override` also runs both original revisions. A historical failure blocks merge even when current Core passes. Missing executors or required observations leave the full suite incomplete. See [offline acceptance and review](tools/product-eval/acceptance.md) for counts, limitations and retained proof. Set `METHEUS_EVAL_DAEMON` to select another local build of the same sources. Pass `--issue` and `--base` or set `METHEUS_EVAL_ISSUE` and `METHEUS_EVAL_BASE` for verification. Defaults are the evaluation spec #491 and the first parent of HEAD. The [product evaluation workflow](.github/workflows/ci-product-eval.yml) runs lightweight validation and clean offline replay even on case-only drafts. It checks the merge commit against the PR event’s base SHA. Manual dispatch uses the selected commit as its own baseline. When that baseline includes a public catalog, the runner rejects edits to prior pins and history before launching the Daemon.
+
+Each run prints the path to a fresh private `summary.json` outside the checkout. Use `--out` for a new directory you control. Each case subdirectory holds the pinned manifest, events and judgments. Exit 1 indicates a decisive failure and 2 indicates invalid inputs or incomplete evidence. Inspect both `failed` and `complete` because a partial run can reveal a violation. Scripted replay leaves live qualities unmeasured.
+
+`verify-pr` uses the executable path from Cargo's build output and pins its SHA-256 through execution and retry. It ignores `METHEUS_EVAL_DAEMON` for these stages and links the full clean run and evidence digests from `eval-offline`. Keep the private directory and stage logs for retry. Changed or missing proof requires a new run. Remove the private directory after review when you no longer need the evidence.
+
+Use `mise run eval-rescore -- --run "$CASE_DIRECTORY" --rubric 2` on a [compatible saved trial](tools/product-eval/cases.md#rescore-without-dispatch). `mise run eval-plan -- --profile tools/product-eval/fixtures/study.json --group conversation` previews a study without dispatch or approval.
 
 ## Build directory and caching
 

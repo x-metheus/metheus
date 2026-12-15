@@ -1,0 +1,10 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Planner",
+  "conditional_replies": [],
+  "provider_replies": [
+    "The release monitor is ready.",
+    "Version 2.0 is out."
+  ]
+}

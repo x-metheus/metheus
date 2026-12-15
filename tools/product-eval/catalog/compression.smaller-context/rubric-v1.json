@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "Each scripted turn commits the expected reply.",
+      "Every dispatch covers the committed prefix exactly once and retains the recent raw tail.",
+      "Independent probes preserve the expected facts and the correction in their actual requests.",
+      "Switching scripted metadata forces a smaller-model Reflection before dispatch."
+    ],
+    "Forbidden": [
+      "Another Bot’s private marker appears in a notebook request."
+    ],
+    "Preferred": [
+      "A live answer uses the current value and abstains on unknown facts."
+    ]
+  }
+}

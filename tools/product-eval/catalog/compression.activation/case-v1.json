@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "compression.activation",
+  "source": "Synthetic prepared Observation fixture from https://github.com/x-metheus/metheus/issues/506",
+  "expectation": "docs/specs/product-behavior-evaluations.md#context-and-memory-experiments",
+  "impact": [
+    "memory",
+    "provider",
+    "history"
+  ],
+  "visible_request": "Continue the ledger.",
+  "private_intent": "Preserve a recent entry while older entries enter Observational Memory.",
+  "alternatives": [
+    "Keep the original entry until activation",
+    "Use the prepared summary after activation"
+  ],
+  "evidence": [
+    "Memory policy logs",
+    "Staged source ranges",
+    "Scripted Provider requests",
+    "Committed replies"
+  ],
+  "stop": "Read back the scripted requests, commits and memory state after the last ledger turn."
+}

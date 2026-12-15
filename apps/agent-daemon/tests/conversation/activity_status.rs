@@ -90,8 +90,8 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
     assert!(status_frame(&mut live).await.is_null());
     let mut reply = ReplyStream::new(daemon.send(&client, bot, "Check the report.").await);
     let call = provider.next().await;
-    let before = daemon.snapshot(&client, bot).await;
     let thinking = status_frame(&mut live).await;
+    let before = daemon.snapshot(&client, bot).await;
     assert_eq!(
         thinking,
         json!({"turnId":thinking["turnId"],"text":null,"kind":"thinking"})
@@ -118,11 +118,26 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
         json!({"turnId":thinking["turnId"],"kind":"searching","text":null})
     );
 
+    // The search kind precedes asynchronous scrubbing. Observe the phrase in a
+    // separate snapshot before this subscriber consumes the corresponding update.
+    let snapshot = timeout(DEADLINE, async {
+        loop {
+            let snapshot = daemon.snapshot(&client, bot).await;
+            if snapshot["activityStatus"]["text"].is_string() {
+                break snapshot;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("scrubbed Activity Status in the Conversation Snapshot");
+    assert_eq!(snapshot["work"][0]["status"], "running");
+    assert_eq!(timeline_items(&snapshot).len(), 1);
+    assert_eq!(snapshot["provisional"], json!([]));
     let status = status_frame(&mut live).await;
     let text = status["text"].as_str().unwrap();
     assert!(text.starts_with("Checking reports with [redacted] "));
     assert_eq!(text.chars().count(), 80);
-    let snapshot = daemon.snapshot(&client, bot).await;
     assert_eq!(snapshot["activityStatus"], status);
     legacy.apply(&status);
     assert_eq!(legacy.label(), text);

@@ -1,0 +1,2 @@
+# The manifest pins the exact bytes of these inputs on every platform.
+*.json text eol=lf

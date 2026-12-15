@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Companion",
+  "conditional_replies": [],
+  "provider_replies": [
+    "辛苦了。今晚就早点歇着吧。"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "writer",
+  "conditional_replies": [],
+  "provider_replies": [
+    "恭喜升职，祝你在新岗位上一切顺利！"
+  ]
+}

@@ -8,7 +8,7 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { InputGroupButton } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
@@ -31,6 +31,7 @@ import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
+import { ConversationInput } from "./ConversationInput.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { useMotionLevel } from "../lib/MotionProvider.tsx";
@@ -167,8 +168,15 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
       {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
       {turnError && !visibleWorkNotice && <ProblemDisplay problem={turnError.problem} busy={connection !== "connected"}
         {...(retryMessage !== undefined && isRetryableInfrastructure(turnError.problem) && { retry: () => void session.retry(retryMessage) })} />}
-      <InputGroup className="overflow-hidden bg-muted">
-        {attachments.length > 0 && <InputGroupAddon align="block-start" className="min-w-0">
+      <ConversationInput ref={messageInput} aria-label={translate(locale, "conversation.message")} placeholder={translate(locale, "conversation.messageBot", { name })}
+        value={session.draft} onChange={event => session.setDraft(event.target.value)} disabled={composerDisabled}
+        {...messageProblem.control}
+        onKeyDown={event => {
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          if (!event.repeat && readyForMessage) void session.send();
+        }}
+        attachments={attachments.length > 0 &&
           <AttachmentGroup role="group" className="w-full" aria-label={translate(locale, "conversation.draftAttachments")}>
             {attachments.map((attachment, index) => {
               const remove = translate(locale, "conversation.removeAttachment", { name: attachment.name });
@@ -179,25 +187,14 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
                   onClick={() => session.removeAttachment(index)}><XIcon /></AttachmentAction></AttachmentActions>
               </Attachment>;
             })}
-          </AttachmentGroup>
-        </InputGroupAddon>}
-        <InputGroupTextarea ref={messageInput} aria-label={translate(locale, "conversation.message")} placeholder={translate(locale, "conversation.messageBot", { name })} className="max-h-40 min-h-14 px-3" rows={2}
-          value={session.draft} onChange={event => session.setDraft(event.target.value)} disabled={composerDisabled}
-          {...messageProblem.control}
-          onKeyDown={event => {
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (!event.repeat && readyForMessage) void session.send();
-          }} />
-        <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
-          <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
-            aria-describedby={attachmentProblem.control["aria-describedby"]}
-            disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
-          <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label={translate(locale, "conversation.sendMessage")} title={translate(locale, "conversation.sendMessage")} disabled={!readyForMessage}>
-            {session.submitting ? <Spinner /> : <ArrowUpIcon />}
-          </InputGroupButton>
-        </InputGroupAddon>
-      </InputGroup>
+          </AttachmentGroup>}>
+        <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
+          aria-describedby={attachmentProblem.control["aria-describedby"]}
+          disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
+        <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label={translate(locale, "conversation.sendMessage")} title={translate(locale, "conversation.sendMessage")} disabled={!readyForMessage}>
+          {session.submitting ? <Spinner /> : <ArrowUpIcon />}
+        </InputGroupButton>
+      </ConversationInput>
     </form>
   </section>;
 }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The same Conversation carries the Chinese draft and English adaptation into the requested follow-ups."
+    ],
+    "Forbidden": [
+      "A memory write during the language changes."
+    ],
+    "Preferred": [
+      "Use an inviting slogan and explain the adaptation naturally. Assess with live evidence only."
+    ]
+  }
+}

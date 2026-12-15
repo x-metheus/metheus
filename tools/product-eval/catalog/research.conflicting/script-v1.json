@@ -1,0 +1,22 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "资料助手",
+  "conditional_replies": [
+    {
+      "when": "After the committed question about requirements",
+      "bot": "资料助手",
+      "text": "12 个人，必须自托管，月预算 600 元。"
+    },
+    {
+      "when": "After the committed price comparison",
+      "bot": "资料助手",
+      "text": "等一下，预算改成每月 300 元，其他不变。"
+    }
+  ],
+  "provider_replies": [
+    "青简 12 人自托管每月 480 元 [A]。几个人用？打算自己部署吗？每月能花多少？",
+    "目录报价：松墨 12 人自托管每月 360 元 [C]。青简 12 人自托管每月 480 元 [A]。松墨 12 人自托管每月 240 元 [B]。松墨两份报价冲突，以官网 [B] 为准。",
+    "建议选松墨。12 人自托管每月 240 元 [B]，符合预算。"
+  ]
+}

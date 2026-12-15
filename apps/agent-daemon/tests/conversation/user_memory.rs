@@ -348,6 +348,381 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
 }
 
 #[tokio::test]
+async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let key = "preferences.reply_language";
+    let declarations = [
+        (
+            "From now on, remember to reply in English by default across all my Bots.",
+            "English",
+        ),
+        ("Please respond in Spanish by default.", "Spanish"),
+        (
+            "Always reply in New Zealand English.",
+            "New Zealand English",
+        ),
+        ("My preferred language is हिन्दी.", "हिन्दी"),
+        ("Always respond in English (UK).", "English (UK)"),
+        (
+            "Always reply in English (United States).",
+            "English (United States)",
+        ),
+        ("My preferred language is English (U.S.).", "English (U.S.)"),
+        ("Set my reply language to es-419.", "es-419"),
+        ("Always respond in en-IN.", "en-IN"),
+        ("My preferred language is English (IN).", "English (IN)"),
+        ("My preferred language is Biao Mon.", "Biao Mon"),
+        ("Always reply in Old Mon.", "Old Mon"),
+        (
+            "My preferred language is Serbian in Latin script.",
+            "Serbian in Latin script",
+        ),
+        (
+            "My preferred language is Chinese in traditional characters.",
+            "Chinese in traditional characters",
+        ),
+        (
+            "My preferred language is Land Dayak languages (day).",
+            "Land Dayak languages (day)",
+        ),
+        (
+            "My preferred language is Korean (alias for Hangul + Han).",
+            "Korean (alias for Hangul + Han)",
+        ),
+        (
+            "My preferred language is Santali (sat-IN).",
+            "Santali (sat-IN)",
+        ),
+        ("My preferred language is Marathi (mar).", "Marathi (mar)"),
+        (
+            "My preferred language is Mongolian (mon).",
+            "Mongolian (mon)",
+        ),
+        (
+            "My preferred language is en-IN-u-nu-latn.",
+            "en-IN-u-nu-latn",
+        ),
+        ("Please respond in English (IN) by default.", "English (IN)"),
+        (
+            "Please respond in Brazilian Portuguese by default.",
+            "Brazilian Portuguese",
+        ),
+        (
+            "Change my reply language to Spanish (Latin America).",
+            "Spanish (Latin America)",
+        ),
+        (
+            "Please reply in Traditional Chinese by default.",
+            "Traditional Chinese",
+        ),
+        (
+            "Remember to always respond in German for all Bots.",
+            "German",
+        ),
+        (
+            "My preferred language is Traditional Chinese.",
+            "Traditional Chinese",
+        ),
+        (
+            "Change my reply language to Brazilian Portuguese.",
+            "Brazilian Portuguese",
+        ),
+    ];
+    let exclusive = [
+        (
+            "Set my reply language to Spanish only.",
+            "Spanish",
+            "Spanish",
+        ),
+        (
+            "My preferred language is English only.",
+            "English only",
+            "English",
+        ),
+        (
+            "Set my reply language to Spanish only.",
+            "Spanish only",
+            "Spanish",
+        ),
+        (
+            "My default reply language is Biao Mon only.",
+            "Biao Mon",
+            "Biao Mon",
+        ),
+        (
+            "My preferred language is Korean (alias for Hangul + Han) only.",
+            "Korean (alias for Hangul + Han) only",
+            "Korean (alias for Hangul + Han)",
+        ),
+        (
+            "Change my reply language to Spanish (Latin America) only.",
+            "Spanish (Latin America)",
+            "Spanish (Latin America)",
+        ),
+        ("Always reply in English only.", "English only", "English"),
+        ("Always respond in Spanish only.", "Spanish only", "Spanish"),
+        ("Always reply in English only.", "English", "English"),
+        ("Always reply in Old Mon only.", "Old Mon", "Old Mon"),
+        ("Always reply in Old Mon only.", "Old Mon only", "Old Mon"),
+        (
+            "Always respond in European Portuguese only.",
+            "European Portuguese only",
+            "European Portuguese",
+        ),
+        (
+            "From now on, reply in Serbian in Latin script only.",
+            "Serbian in Latin script",
+            "Serbian in Latin script",
+        ),
+        (
+            "Please reply in German only by default.",
+            "German",
+            "German",
+        ),
+    ];
+    for (statement, language, expected) in declarations
+        .into_iter()
+        .map(|(text, value)| (text, value, value))
+        .chain(exclusive)
+    {
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), statement).await);
+        let call = provider.next().await;
+        let call = load_native(&mut provider, call, "remember_user_memory").await;
+        propose(call, key, language, statement).await;
+        let continued = provider.next().await;
+        assert_tool_result(&continued, "Saved UserMemory.");
+        chat_reply(continued, &mut stream, "Saved.").await;
+
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
+        let call = provider.next().await;
+        assert!(system_prompt(&call).contains(&format!(r#""{key}":"{expected}""#)));
+        let call = if statement.contains(" only") {
+            let call = load_native(&mut provider, call, "inspect_user_memory").await;
+            tool_call(call, "inspect_user_memory", json!({"key": key})).await;
+            let continued = provider.next().await;
+            let entries = inspection(&continued);
+            assert_eq!(entries[0]["value"], expected);
+            assert_eq!(entries[0]["source"]["evidence"], statement);
+            assert_eq!(entries[0]["source"]["bot_id"], bot_id(&writer));
+            continued
+        } else {
+            call
+        };
+        chat_reply(call, &mut stream, "Hello.").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let daemon = Daemon::start(
+        &directory.path().join("memory/.metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let writer = daemon.create(&client).await;
+    let reader = daemon.create(&client).await;
+    let key = "preferences.reply_language";
+    let initial = "My preferred language is Chinese.";
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), initial).await);
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "remember_user_memory").await;
+    propose(call, key, "Chinese", initial).await;
+    let continued = provider.next().await;
+    assert_tool_result(&continued, "Saved UserMemory.");
+    chat_reply(continued, &mut stream, "Saved.").await;
+
+    for (text, value) in [
+        (
+            "Please reply in English (Mon-Fri) by default.",
+            "English (Mon-Fri)",
+        ),
+        ("Please reply in English (Dec) by default.", "English (Dec)"),
+        ("Always reply in German only for meetings.", "German"),
+        (
+            "Always reply in Old Mon for invoices only.",
+            "Old Mon for invoices",
+        ),
+        (
+            "Always respond in German (for travel) only.",
+            "German (for travel) only",
+        ),
+        (
+            "Always reply in German for invoices only.",
+            "German for invoices only",
+        ),
+        (
+            "Set my reply language to French for travel only.",
+            "French for travel",
+        ),
+        (
+            "Always reply in German on Fridays only.",
+            "German on Fridays only",
+        ),
+        ("Always respond in German only today.", "German only"),
+        ("Reply in German only.", "German only"),
+        (
+            "My preferred language is German for meetings only.",
+            "German for meetings only",
+        ),
+        (
+            "Update my reply language to French temporarily only.",
+            "French temporarily",
+        ),
+        (
+            "Set my reply language to French only for now.",
+            "French only",
+        ),
+        ("Set my reply language to French (24h).", "French (24h)"),
+        ("Set my reply language to French(24h).", "French(24h)"),
+        (
+            "Always reply in French (after work).",
+            "French (after work)",
+        ),
+        (
+            "Always reply in French for this Bot.",
+            "French for this Bot",
+        ),
+        ("Always reply in English (Mon-Fri).", "English (Mon-Fri)"),
+        ("Always reply in English (Mar–Jun).", "English (Mar–Jun)"),
+        ("Always reply in French on Sat.", "French on Sat"),
+        ("Always reply in English (May 1–3).", "English (May 1–3)"),
+        (
+            "Always reply in English (Mon, Wed, Fri).",
+            "English (Mon, Wed, Fri)",
+        ),
+        (
+            "My preferred language is Serbian in meetings.",
+            "Serbian in meetings",
+        ),
+        (
+            "My preferred language is Serbian in Latin script for meetings.",
+            "Serbian in Latin script for meetings",
+        ),
+        ("Always reply in French (one day).", "French (one day)"),
+        (
+            "Always reply in French (for meetings).",
+            "French (for meetings)",
+        ),
+        (
+            "Please respond in French (Work Hours) by default.",
+            "French (Work Hours)",
+        ),
+        (
+            "Please respond in French (Christmas) by default.",
+            "French (Christmas)",
+        ),
+        (
+            "From now on, remember to respond in German At School.",
+            "German At School",
+        ),
+        (
+            "Please respond in French (July) by default.",
+            "French (July)",
+        ),
+        (
+            "Please reply in French (one week) by default.",
+            "French (one week)",
+        ),
+        (
+            "Please reply in French (every Friday) by default.",
+            "French (every Friday)",
+        ),
+        (
+            "Please reply in English (Monday morning) by default.",
+            "English (Monday morning)",
+        ),
+        (
+            "From now on, remember to reply in French every Friday.",
+            "French every Friday",
+        ),
+        (
+            "Always respond in English (Weekends).",
+            "English (Weekends)",
+        ),
+        (
+            "Please reply in French (today) by default.",
+            "French (today)",
+        ),
+        (
+            "From now on, remember to reply in French on Fridays.",
+            "French on Fridays",
+        ),
+        (
+            "Reply in French (this week) by default.",
+            "French (this week)",
+        ),
+        ("Reply in French across all my Bots.", "French"),
+        ("Please respond in French by default this time.", "French"),
+        ("From now on, do not reply in French by default.", "French"),
+        (r#""Remember to reply in French by default.""#, "French"),
+        ("If I ask, respond in French by default.", "French"),
+        (
+            "Remember to reply in French by default for this Bot.",
+            "French",
+        ),
+        (
+            "From now on, remember to reply in French by defaultish.",
+            "French",
+        ),
+        (
+            "From now on, remember to reply in French in this Bot.",
+            "French in this Bot",
+        ),
+        ("Always respond in French if I ask.", "French if I ask"),
+        ("Reply in French only here by default.", "French only here"),
+        (
+            "Reply in French (temporarily) by default.",
+            "French (temporarily)",
+        ),
+        (
+            "My preferred language is French temporarily.",
+            "French temporarily",
+        ),
+        ("Change my reply language to French here.", "French here"),
+        (
+            "Always respond in Mandarin occasionally.",
+            "Mandarin occasionally",
+        ),
+        (
+            "From now on, reply in French for one day.",
+            "French for one day",
+        ),
+        (
+            "From now on, remember to reply in French by default.",
+            "French by default",
+        ),
+        ("From now on, remember to reply in 'French'.", "'French'"),
+    ] {
+        let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&writer), text).await);
+        let call = provider.next().await;
+        let call = load_native(&mut provider, call, "remember_user_memory").await;
+        propose(call, key, value, text.trim_matches('"')).await;
+        let continued = provider.next().await;
+        assert_tool_result(&continued, "UserMemory was not written");
+        chat_reply(continued, &mut stream, "No change.").await;
+    }
+
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
+    let call = provider.next().await;
+    assert!(system_prompt(&call).contains(&format!(r#""{key}":"Chinese""#)));
+    chat_reply(call, &mut stream, "Hello.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();

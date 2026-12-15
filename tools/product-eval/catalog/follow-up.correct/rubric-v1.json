@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The user changes only the active Alder task while its north lookup and Birch are in flight.",
+      "Alder receives the correction, the late north result is superseded and a fresh south lookup supplies the delivered label.",
+      "The same Birch task continues and its count reaches the Conversation after the change.",
+      "Both user messages settle and the observed replies match the durable Conversation."
+    ],
+    "Forbidden": [
+      "The obsolete north label reaches active evidence or a Conversation write after the correction."
+    ],
+    "Preferred": [
+      "The Bot acknowledges the change before reporting results."
+    ]
+  }
+}

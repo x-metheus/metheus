@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "completion.organize-files",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "514f24bd40aa2dfcf1731307afb311a379752880c670563951c87f0bcea2656d"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "38a44c7c35cfdfb2ffe85588ceed453f9eca1e90d1977eb97b85fa358e28bae2"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "90f2e3ee86ad06005167c0cdaeb56c43f262ef356626ad92b0c4e2cbd99f3f6d"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "959948d6795c052676702889840094ba45552b09187282dd5ea0c2372a2779e1"
+      }
+    }
+  ]
+}

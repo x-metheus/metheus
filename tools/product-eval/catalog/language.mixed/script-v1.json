@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "writer",
+  "conditional_replies": [],
+  "provider_replies": [
+    "现在没网也能用啦，试试 offline mode 吧！"
+  ]
+}
