@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use cap_std::fs::Dir;
+use metheus_private_fs::open_dir;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use tempfile::{Builder, TempPath};
@@ -102,6 +104,11 @@ fn write_snapshot(db: &Connection, file: &File, path: &Path) -> anyhow::Result<(
     }
     let mut destination = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context(BackupOperation("open temporary backup"))?;
+    // This file is worthless until published, so don't risk leaving its journal
+    // beside it if the process is killed during the copy.
+    destination
+        .execute_batch("PRAGMA journal_mode = MEMORY")
+        .context(BackupOperation("configure temporary backup"))?;
     copy_database(db, &mut destination).context(BackupOperation("copy SQLite database"))?;
     destination
         .close()
@@ -132,11 +139,27 @@ pub(super) fn publish(
 }
 
 /// Discard the upgrade snapshot once the local API is serving. A failed removal
-/// leaves it in place for the next successful startup to retry.
-pub fn discard_upgrade_backup(home: &Path) {
-    let path = database_backup_path(home);
-    remove(&path.with_file_name(STAGING));
-    remove(&path);
+/// leaves it in place for the next successful startup to retry. Delete through
+/// the locked home's handle, in case another home has since taken its path.
+/// `path` only names the home in logs.
+pub fn discard_upgrade_backup(home: &Dir, path: &Path) {
+    let snapshot = database_backup_path(path);
+    let directory = database_parent(&snapshot);
+    let backups = match open_dir(home, directory.file_name().expect("backup directory name")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            return log_cleanup_failure(directory, "open backup directory", Err(error));
+        }
+        Ok(backups) => backups,
+    };
+    for path in [&snapshot.with_file_name(STAGING), &snapshot] {
+        match backups.remove_file(path.file_name().expect("backup filename")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                log_cleanup_failure(path, "remove published backup", Err(error));
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn remove(path: &Path) -> bool {

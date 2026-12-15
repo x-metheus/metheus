@@ -242,7 +242,9 @@ fn serve(
     });
     let profiles = runtime.block_on(metheus_daemon_core::bot_computer::Profiles::recover(
         &store,
-        home.path(),
+        home.directory()
+            .try_clone()
+            .context("daemon_home_unavailable")?,
         executor.as_ref(),
     ));
     let computer = metheus_daemon_core::bot_computer::BotComputer::new(
@@ -403,7 +405,7 @@ fn serve(
             );
         },
     ));
-    schema::discard_upgrade_backup(home.path());
+    schema::discard_upgrade_backup(home.directory(), home.path());
     tracing::info!(port = address.port(), "Agent Daemon ready");
     println!("LISTENING http://{address}");
     let exit = (agent.run)();

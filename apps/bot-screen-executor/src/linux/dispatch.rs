@@ -108,7 +108,7 @@ impl Screens {
             if let Some(work) = self.busy.get_mut(&bot) {
                 // The worker owns the desktop. Reclaim it before acknowledging
                 // deletion, ahead of every queued (revision-bound) operation.
-                work.cancel();
+                work.abandon();
                 work.waiting.push_front(request);
                 return Ok(());
             }

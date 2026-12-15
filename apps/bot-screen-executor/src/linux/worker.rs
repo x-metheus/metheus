@@ -7,6 +7,10 @@ use super::{
     session::{Desktop, Session},
 };
 use metheus_bot_screen_protocol::{Observation, Operation, Request, ScreenState, State};
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
 use std::{
     collections::VecDeque,
     io,
@@ -32,6 +36,8 @@ pub(super) struct InFlight {
     pub waiting: VecDeque<Request>,
     pub done: mpsc::Receiver<(Session, State)>,
     pub cancelled: Arc<AtomicBool>,
+    // The desktop the worker borrowed, if it was already running.
+    group: Option<Pid>,
     pub revision: Uuid,
     pub control: Control,
     pub status: Observation,
@@ -72,6 +78,10 @@ impl InFlight {
             waiting: VecDeque::new(),
             done,
             cancelled: Arc::clone(&session.cancelled),
+            group: match &session.desktop {
+                Desktop::Active(display) => Some(display.group()),
+                _ => None,
+            },
             revision: session.revision,
             control: session.control,
             status: session.observation(),
@@ -89,6 +99,16 @@ impl InFlight {
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Cancel and end the desktop's processes. A worker blocked on a frozen X
+    /// server ignores cancellation until that connection closes. It still owns
+    /// the Display, which reaps the group, so the ID can't have been reused.
+    pub fn abandon(&self) {
+        self.cancel();
+        if let Some(group) = self.group {
+            let _ = killpg(group, Signal::SIGKILL);
+        }
     }
 
     pub fn transitioning(&self) -> bool {

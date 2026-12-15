@@ -1,16 +1,15 @@
 //! The daemon owns profile deletion even on starts without a graphical executor.
 use super::{Executor, executor::Client};
 use crate::store::Store;
-use metheus_private_fs::{open_absolute_dir, open_dir};
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use cap_std::fs::Dir;
+use metheus_private_fs::open_dir;
+use std::{io, sync::Arc};
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Profiles {
-    home: PathBuf,
+    // The locked home itself. Another home could since have taken its path.
+    home: Arc<Dir>,
     store: Store,
     client: Option<Client>,
 }
@@ -18,10 +17,10 @@ pub struct Profiles {
 impl Profiles {
     /// Retry only committed deletions before admitting screen requests. A
     /// fresh database must leave every existing profile alone.
-    pub async fn recover(store: &Store, home: &Path, executor: Option<&Executor>) -> Self {
+    pub async fn recover(store: &Store, home: Dir, executor: Option<&Executor>) -> Self {
         let mut profiles = Self {
             store: store.clone(),
-            home: home.to_owned(),
+            home: Arc::new(home),
             client: None,
         };
         let pending = store
@@ -57,7 +56,7 @@ impl Profiles {
             report();
             return;
         }
-        let home = self.home.clone();
+        let home = Arc::clone(&self.home);
         if !matches!(
             tokio::task::spawn_blocking(move || remove(&home, bot)).await,
             Ok(Ok(()))
@@ -89,9 +88,8 @@ fn report() {
     );
 }
 
-fn remove(home: &Path, bot: Uuid) -> io::Result<()> {
-    let home = open_absolute_dir(&home.canonicalize()?)?;
-    let root = match open_dir(&home, "chromium".as_ref()) {
+fn remove(home: &Dir, bot: Uuid) -> io::Result<()> {
+    let root = match open_dir(home, "chromium".as_ref()) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         other => other?,
     };
@@ -139,4 +137,29 @@ fn wait_for_exit(profile: &cap_std::fs::Dir) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use cap_std::ambient_authority;
+    use std::fs;
+
+    #[test]
+    fn removal_stays_in_the_locked_home_after_another_takes_its_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let (path, moved) = (
+            directory.path().join("home"),
+            directory.path().join("moved"),
+        );
+        let bot = Uuid::new_v4();
+        let profile = format!("chromium/{bot}");
+        fs::create_dir_all(path.join(&profile)).unwrap();
+        let home = Dir::open_ambient_dir(&path, ambient_authority()).unwrap();
+        fs::rename(&path, &moved).unwrap();
+        fs::create_dir_all(path.join(&profile)).unwrap();
+        remove(&home, bot).unwrap();
+        assert!(!moved.join(&profile).exists());
+        assert!(path.join(&profile).exists());
+    }
 }

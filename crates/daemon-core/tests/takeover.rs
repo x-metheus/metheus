@@ -45,7 +45,9 @@ async fn deleting_a_controlled_screen_reaps_chromium_and_preserves_other_profile
     let binary = std::env::var_os("TEST_BOT_SCREEN_EXECUTOR").unwrap();
     let executor = Executor::start(Path::new(&binary), dir.path(), workspace.path());
     let computer = BotComputer::new(Some(&executor), &store, &Handle::current());
-    let profiles = Profiles::recover(&store, dir.path(), Some(&executor)).await;
+    let home =
+        cap_std::fs::Dir::open_ambient_dir(dir.path(), cap_std::ambient_authority()).unwrap();
+    let profiles = Profiles::recover(&store, home, Some(&executor)).await;
     let bot = store.create_bot("Ada".into()).await.unwrap().id;
     let other = store.create_bot("Grace".into()).await.unwrap().id;
     computer.open_screen(bot).await.unwrap();

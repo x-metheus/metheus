@@ -198,6 +198,10 @@ impl Display {
         })
     }
 
+    pub fn group(&self) -> Pid {
+        self.clients.group.0
+    }
+
     pub fn rfb_socket(&self) -> std::path::PathBuf {
         self.clients.runtime.path().join("rfb.sock")
     }

@@ -691,3 +691,32 @@ fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
     assert_eq!(pragma::<usize>(&reopened, "user_version"), MIGRATIONS.len());
     assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
 }
+
+#[cfg(unix)]
+#[test]
+fn discarding_a_backup_stays_in_the_locked_home_after_another_takes_its_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, moved) = (
+        directory.path().join("home"),
+        directory.path().join("moved"),
+    );
+    let names = [
+        "backups/metheus.sqlite3.pre-upgrade.bak",
+        "backups/.metheus.sqlite3.pre-upgrade.tmp",
+    ];
+    let fill = || {
+        fs::create_dir_all(path.join("backups")).unwrap();
+        for name in names {
+            fs::write(path.join(name), b"snapshot").unwrap();
+        }
+    };
+    fill();
+    let home = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority()).unwrap();
+    fs::rename(&path, &moved).unwrap();
+    fill();
+    backup::discard_upgrade_backup(&home, &path);
+    for name in names {
+        assert!(!moved.join(name).exists());
+        assert!(path.join(name).exists());
+    }
+}
