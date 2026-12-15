@@ -305,7 +305,6 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
   }, { shouldMockEvents: true });
 
-  if (scenario === "bot-sidebar-narrow") browser.happyDOM.setViewport({ width: 600, height: 800 });
   const { startApp } = await import("../../src/app.tsx");
   await act(async () => startApp());
 
@@ -444,8 +443,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   }
   async function renameBot() {
     const button = await element("#scheduled-tasks h1 button");
+    const dialog = button.closest('[role="dialog"]');
     await act(async () => button.dispatchEvent(new browser.MouseEvent("dblclick", { bubbles: true, detail: 2 })));
-    assertInline();
+    if (!dialog) assertInline();
     return element("#drawer-bot-name");
   }
   async function nameKey(key: string, isComposing = false) {
@@ -772,8 +772,155 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(root.querySelector('h1[title="Other Bot"]'));
       break;
     }
+    case "bot-sidebar-details-exclusive": {
+      holdEdit = writeResponse.promise;
+      await openDrawer();
+      const input = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "First name");
+      await act(async () => input.blur());
+      await until(() => edits.length === 1, "pending details rename");
+      const menu = await botMenu(otherBot.name);
+      const rename = [...menu.querySelectorAll('[role="menuitem"]')].find(item => item.textContent.trim() === "Rename Bot");
+      assert.equal(rename?.getAttribute("aria-disabled"), "true");
+      await dismissBotMenu(menu);
+      await act(async () => writeResponse.resolve());
+      await element('nav [aria-current="page"][aria-label="First name"]');
+      await chooseBotAction("First name", "Rename Bot");
+      await fill("nav input", "Second name");
+      const second = Promise.withResolvers<void>();
+      holdEdit = second.promise;
+      await nameKey("Enter");
+      await until(() => edits.length === 2, "pending navigation rename");
+      assert.ok((await element("#scheduled-tasks h1 button") as HTMLButtonElement).disabled);
+      await click("Close drawer");
+      await act(async () => second.resolve());
+      await element('nav [aria-current="page"][aria-label="Second name"]');
+      assert.deepEqual(edits, [{ name: "First name" }, { name: "Second name" }]);
+      break;
+    }
+    case "bot-sidebar-details-setting-failure": {
+      failNextEdit = true;
+      const drawer = await openDrawer();
+      await click("Settings", drawer as typeof document.body);
+      const toggle = await element("#bot-autonomous-tasks") as HTMLButtonElement;
+      await act(async () => toggle.click());
+      await until(() => edits.length === 1, "pending task allowance");
+      await notifyBot(otherBot.id, "scheduled_tasks");
+      await element("#scheduled-tasks-title");
+      await act(async () => writeResponse.resolve());
+      await until(() => drawer.textContent.includes("Could not reach the Agent Daemon."), "visible settings failure");
+      await click("Try again", drawer as typeof document.body);
+      await until(() => edits.length === 2 && !drawer.textContent.includes("Could not reach the Agent Daemon."), "retried settings save");
+      assert.ok(drawer.querySelector("#scheduled-tasks-title"));
+      assert.deepEqual(edits, [{ allowAutonomousTaskCreation: true }, { allowAutonomousTaskCreation: true }]);
+      break;
+    }
+    case "bot-sidebar-details-switch": {
+      failNextEdit = true;
+      await openDrawer();
+      const input = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "Recovered name");
+      await act(async () => input.blur());
+      await until(() => edits.length === 1, "pending details save");
+      await click("Notification Bot");
+      await element('h1[title="Notification Bot"]');
+      await act(async () => writeResponse.resolve());
+      await until(() => text().includes("Could not reach the Agent Daemon."), "failed save reported after switching");
+      assert.ok(!document.querySelector("#drawer-bot-name"));
+      await click("Other Bot");
+      const details = await openDrawer();
+      assert.equal((await element("#drawer-bot-name") as HTMLInputElement).value, "Recovered name");
+      await click("Try again", details as typeof document.body);
+      await element('nav [aria-current="page"][aria-label="Recovered name"]');
+      assert.deepEqual(edits, [{ name: "Recovered name" }, { name: "Recovered name" }]);
+      assert.equal(bots[1]?.name, "Notification Bot");
+      assert.ok(!text().includes("Could not reach the Agent Daemon."));
+      break;
+    }
+    case "bot-sidebar-details-notification": {
+      holdEdit = writeResponse.promise;
+      const details = await openDrawer();
+      await click("Settings", details as typeof document.body);
+      const input = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "Renamed");
+      await act(async () => input.blur());
+      await until(() => edits.length === 1, "pending save before notification");
+      await click("Close drawer");
+      await notifyBot(otherBot.id, "scheduled_tasks");
+      await element("#scheduled-tasks-title");
+      await act(async () => writeResponse.resolve());
+      await element('nav [aria-current="page"][aria-label="Renamed"]');
+      assert.ok(document.querySelector("#scheduled-tasks-title"));
+      break;
+    }
+    case "bot-sidebar-details-removed": {
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      const details = await openDrawer();
+      await click("Settings", details as typeof document.body);
+      await element("#bot-autonomous-tasks");
+      bots.shift();
+      await send("bot_list_changed", null);
+      await element('nav [aria-current="page"][aria-label="Notification Bot"]');
+      assert.ok(!document.querySelector("#scheduled-tasks"));
+      await element('h1[title="Notification Bot"] button');
+      break;
+    }
+    case "bot-sidebar-ctrl-details-navigation":
+    case "bot-sidebar-macos-details-navigation": {
+      const details = await openDrawer();
+      await act(async () => (details.querySelector('button[aria-label="Close drawer"]') as HTMLButtonElement).focus());
+      assert.equal(await shortcut("ArrowRight", { altKey: true }), true);
+      await element('button[aria-label="Work"][aria-pressed="true"]');
+      assert.ok(details.isConnected);
+      break;
+    }
+    case "bot-sidebar-details-modal": {
+      const details = await openDrawer();
+      const composer = await element('textarea[aria-label="Message"]') as HTMLTextAreaElement;
+      await act(async () => composer.focus());
+      assert.ok(document.activeElement === composer);
+      await act(async () => browser.happyDOM.setViewport({ width: 900, height: 800 }));
+      const sheet = details.closest('[role="dialog"]');
+      assert.ok(sheet && sheet.contains(document.activeElement), "keyboard focus stays in the modal sheet");
+      await act(async () => browser.happyDOM.setViewport({ width: 1220, height: 800 }));
+      await act(async () => composer.focus());
+      assert.ok(document.activeElement === composer);
+      break;
+    }
+    case "bot-sidebar-details-resize":
+    case "bot-sidebar-details-escape": {
+      await element('h1[title="Other Bot"]');
+      await act(async () => browser.happyDOM.setViewport({ width: 900, height: 800 }));
+      const details = await openDrawer();
+      const input = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "Uncommitted");
+      if (scenario === "bot-sidebar-details-resize") {
+        for (const width of [1220, 600, 1220, 900]) {
+          await act(async () => browser.happyDOM.setViewport({ width, height: 800 }));
+          assert.deepEqual(edits, []);
+          assert.ok(document.activeElement === input);
+          assert.equal(input.value, "Uncommitted");
+          assert.equal(!!details.closest('[role="dialog"]'), width < 1024);
+        }
+      }
+      await nameKey("Escape");
+      assert.ok(!input.isConnected);
+      assert.ok(details.isConnected);
+      assert.ok(details.closest('[role="dialog"]'));
+      assert.deepEqual(edits, []);
+      break;
+    }
     case "bot-sidebar-narrow": {
       await element('h1[title="Other Bot"]');
+      await act(async () => browser.happyDOM.setViewport({ width: 900, height: 800 }));
+      await element('nav [aria-current="page"]');
+      const tabletDetails = await openDrawer();
+      assert.equal(tabletDetails.closest('[role="dialog"]')?.getAttribute("data-side"), "right");
+      await click("Close drawer");
+      await until(() => !tabletDetails.isConnected, "closed tablet details");
+      assert.ok(document.activeElement === document.querySelector('h1[title="Other Bot"] button'), "close returns focus to Bot");
+      await act(async () => browser.happyDOM.setViewport({ width: 600, height: 800 }));
       const trigger = await element('[data-sidebar="trigger"]') as HTMLButtonElement;
       assert.equal(await shortcut("Digit2"), true);
       await element('h1[title="Notification Bot"]');
@@ -782,6 +929,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(await shortcut("Digit1"), true);
       await element('h1[title="Other Bot"]');
       await until(() => !sheet.isConnected, "closed sidebar sheet");
+      const details = await openDrawer();
+      const dialog = details.closest('[role="dialog"]');
+      assert.equal(dialog?.getAttribute("data-side"), "right");
+      assert.ok(!dialog?.querySelector("nav"));
+      await act(async () => details.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      await until(() => !details.isConnected, "closed details sheet");
+      assert.ok(document.activeElement === document.querySelector('h1[title="Other Bot"] button'), "Escape returns focus to Bot");
       break;
     }
     case "bot-sidebar-macos-digits":
@@ -856,6 +1010,17 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Delete Bot permanently");
       await element('main [data-slot="empty-title"]');
       assert.equal(bots.length, 0);
+      break;
+    }
+    case "bot-sidebar-old-peer-task-notification": {
+      await element('h1[title="Other Bot"]');
+      holdList = initialList.promise;
+      bots.push({ ...otherBot, id: "late", name: "Late Bot" });
+      await notifyBot("late", "scheduled_tasks");
+      await until(() => !holdList, "notification refetch without Spaces");
+      await act(async () => initialList.resolve());
+      await element('nav [aria-label="Late Bot"][aria-current="page"]');
+      await element('#scheduled-tasks h1[title="Late Bot"]');
       break;
     }
     case "bot-sidebar-space-notification": {
@@ -1881,8 +2046,19 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await fill("#drawer-bot-name", "Saved on blur");
       await act(async () => { changed.blur(); document.body.click(); });
       await element('nav [aria-current="page"][aria-label="Saved on blur"]');
-      assert.ok(!document.querySelector("#scheduled-tasks"));
+      assert.ok(drawer.isConnected);
+      assert.ok(drawer.querySelector('h1[title="Saved on blur"]'));
       assert.deepEqual(edits[2], { name: "Saved on blur" });
+      const saving = Promise.withResolvers<void>();
+      holdEdit = saving.promise;
+      const pending = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "Saved on close");
+      await act(async () => pending.blur());
+      await click("Close drawer");
+      assert.ok(drawer.isConnected);
+      await act(async () => saving.resolve());
+      await until(() => !drawer.isConnected, "dismissal after save");
+      await element('nav [aria-current="page"][aria-label="Saved on close"]');
       break;
     }
     case "bot-delete-notification": {

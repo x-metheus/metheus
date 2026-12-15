@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window, type HTMLButtonElement as BrowserButton, type HTMLCanvasElement as BrowserCanvas } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { BotDrawer } from "../src/components/BotDrawer.tsx";
+import { BotDetails } from "../src/components/BotDetails.tsx";
+import { createBotEdits } from "../src/components/BotEditor.tsx";
+import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { createConversationFeed } from "../src/lib/conversationSession.ts";
@@ -48,13 +50,16 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
   const query = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, enabled: tasks !== undefined } } });
   if (tasks) query.setQueryData(daemonQueries.scheduledTasks(scope, botId).queryKey, Array.isArray(tasks) ? { plans: tasks, failures: [] } : tasks);
   const root = createRoot(element as unknown as HTMLElement);
+  const edits = createBotEdits();
   try {
     const render = async (id: string, connection: typeof scope) => act(async () => root.render(
       <QueryClientProvider client={query}>
         <DisplayLanguageProvider preferredLanguages={[language]}>
           <ChooseJapanese />
-          {content ?? <BotDrawer key={id} scope={connection} bot={{ id, name: id, duties: null, allowAutonomousTaskCreation: true }}
-            save={async () => {}} reload={() => {}} />}
+          {content ?? <SidebarProvider>
+            <BotDetails key={id} edits={edits} details={{ botId: id, tab: "overview" }} scope={connection} bot={{ id, name: id, duties: null, allowAutonomousTaskCreation: true }}
+              save={async () => {}} reload={() => {}} />
+          </SidebarProvider>}
         </DisplayLanguageProvider>
       </QueryClientProvider>,
     ));
@@ -143,6 +148,14 @@ test("watching decodes successive RFB updates through native IPC, scales, reconn
       expect(document.querySelector('[role="dialog"] [role="status"]')).not.toBeNull();
       await screen.connect();
       await screen.update(11);
+      const live = canvas();
+      expect(live?.width).toBe(1280);
+      for (const width of [900, 1220, 600, 1220]) {
+        await act(async () => browser.happyDOM.setViewport({ width, height: 800 }));
+        expect(canvas() === live).toBe(true);
+        expect(screen.views).toHaveLength(1);
+      }
+      await screen.update(12);
       expect(canvas()?.width).toBe(1280);
       expect(document.querySelector('[role="dialog"] [role="status"]')).toBeNull();
       const before = screen.writes.length;
@@ -337,6 +350,11 @@ test("takeover waits for a grant and private RFB connection, maps fitted input a
       image.parentElement!.getBoundingClientRect = image.getBoundingClientRect = () => new browser.DOMRect(10, 120, 640, 400);
       await screen.connect();
       await screen.update(12);
+      for (const width of [600, 1220]) {
+        await act(async () => browser.happyDOM.setViewport({ width, height: 800 }));
+        expect(document.querySelector("canvas") === image).toBe(true);
+        expect(screen.views[1]?.signal.aborted).toBe(false);
+      }
       const before = screen.writes.length;
       await act(async () => {
         image.dispatchEvent(new browser.MouseEvent("mousedown", { bubbles: true, clientX: 330, clientY: 220, buttons: 1 }));

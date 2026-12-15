@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { agentDaemon, supportsBotPlacement, type AgentBot, type BotUpdate, type Space } from "../lib/agentDaemon.ts";
 import { restoreCurrentSpace, switchSpace, useAppUi } from "../lib/appUiStore.ts";
 import { placeBot } from "../lib/botDrop.ts";
@@ -8,15 +8,20 @@ import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { isCurrentConnection } from "../lib/pairing.ts";
 import { ProblemError } from "../lib/problems.ts";
+import { createBotEdits } from "./BotEditor.tsx";
 
 type ListChange<T> = (list: T[] | undefined) => T[] | undefined;
 export type BotLists = ReturnType<typeof useBotLists>;
 
 export function useBotLists(scope: ConnectionScope, onLoaded: (bots: AgentBot[]) => void) {
   const client = useQueryClient();
+  const [edits] = useState(createBotEdits);
   const { expectedOrigin: origin } = scope;
   const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotPlacement(scope));
   const bots = useQuery(daemonQueries.bots(scope, onLoaded));
+  useLayoutEffect(() => {
+    if (bots.data) edits.retain(bots.data);
+  }, [bots.data, edits]);
   const spaceQuery = useQuery({ ...daemonQueries.spaces(scope), enabled: supported });
   const spaces = supported ? spaceQuery.data ?? [] : [];
   const saved = useAppUi(state => state.currentSpaces[origin]);
@@ -85,7 +90,7 @@ export function useBotLists(scope: ConnectionScope, onLoaded: (bots: AgentBot[])
   const placed = pending ? placeBot(confirmed, pending.id, pending.patch) : confirmed;
   const pins = supported ? placed.filter(bot => bot.pinned) : [];
   const rows = supported ? placed.filter(bot => !bot.pinned && bot.space === currentSpace) : placed;
-  return { bots, spaceQuery, spaces, currentSpace, supported, refresh, reload, placement, placed, pins, rows, visible: pins.concat(rows),
+  return { bots, edits, spaceQuery, spaces, currentSpace, supported, refresh, reload, placement, placed, pins, rows, visible: pins.concat(rows),
     createSpace, renameSpace, deleteSpace, createBot, saveBot, forgetBot };
 }
 

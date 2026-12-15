@@ -14,7 +14,7 @@ import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
-import { BotNameField, useBotUpdate } from "./BotEditor.tsx";
+import { BotNameField, useBotSubmission, useBotUpdate } from "./BotEditor.tsx";
 import { ConversationPreviewMarkdown } from "./ConversationPreviewMarkdown.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -76,11 +76,9 @@ export function useSidebarRename(action: Extract<BotAction, { kind: "rename" }> 
     setBotAction(undefined, action);
     action.returnFocus();
   }, [action]);
-  const editor = useBotUpdate(async patch => {
+  const editor = useBotUpdate(lists.edits, bot?.id, async patch => {
     if (bot) await lists.saveBot(bot.id, patch);
   }, lists.reload, close);
-  const { reset } = editor;
-  useLayoutEffect(() => reset, [action?.bot, reset]);
   useEffect(() => {
     if (action && confirmed && !bot) close();
   }, [action, confirmed, bot, close]);
@@ -92,7 +90,7 @@ type Rename = NonNullable<ReturnType<typeof useSidebarRename>>;
 
 export function InlineRename({ rename }: { rename: Rename }) {
   const { bot, original, editor } = rename;
-  const [name, setName] = useState(editor.submittedName ?? original);
+  const [name, setName] = useState(editor.submitted?.name ?? original);
   const draft = nameDraft({ original, latest: bot.name, name, change: next => { editor.reset(); setName(next); } });
   return <SidebarMenuItem className="flex min-h-16 items-center gap-2 py-1.5 pl-1.5">
     <span className="flex shrink-0"><BotAvatar botId={bot.id} avatar={bot.avatar} size={52} /></span>
@@ -113,7 +111,7 @@ export function SidebarRenameStatus({ rename }: { rename: Rename }) {
 export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
   bot: AgentBot;
   hint: number | undefined;
-  lists: Pick<BotLists, "spaces" | "placement" | "supported">;
+  lists: Pick<BotLists, "spaces" | "placement" | "supported" | "edits">;
   newSpace: (returnFocus: SidebarMenuTarget["returnFocus"], onCreated: (id: string) => void) => void;
   selected: boolean;
   collapsed: boolean;
@@ -127,6 +125,7 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
 }) {
   const { locale } = useDisplayLanguage();
   const { returnFocus } = menu;
+  const submission = useBotSubmission(lists.edits, bot.id);
   const { spaces, placement, supported } = lists;
   const pinned = supported && bot.pinned;
   const disabled = !supported || placement.isPending;
@@ -211,7 +210,7 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
       {!collapsed && !pinned && <>
         <ContextMenuSeparator />
         <ContextMenuGroup>
-          <ContextMenuItem onClick={() => setBotAction({ kind: "rename", bot, returnFocus })}>
+          <ContextMenuItem disabled={!!submission} onClick={() => setBotAction({ kind: "rename", bot, returnFocus })}>
             <PencilIcon />{translate(locale, "conversation.nav.rename")}
           </ContextMenuItem>
         </ContextMenuGroup>
