@@ -40,7 +40,8 @@ pub enum RuntimeCommand {
     ReplyCommitted {
         bot: Uuid,
         source: Option<(ReplyEntryId, i64)>,
-        duties: Option<String>,
+        /// None leaves duties unchanged. Some(None) clears them.
+        duties: Option<Option<String>>,
     },
     /// Revisit deferred work after a settings change or a Turn settles.
     RecheckWork,

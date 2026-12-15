@@ -22,6 +22,14 @@ pub struct Planning {
     pub model: ModelAdmissionSnapshot,
 }
 
+fn current_duties(db: &Connection, bot: Uuid) -> Result<String> {
+    Ok(db.query_row(
+        "SELECT COALESCE(duties, '') FROM bots WHERE id = ?1",
+        [bot.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn save_duties(db: &Connection, bot: Uuid, update: duties::Update) -> Result<()> {
     ensure!(
         update.source.bot == bot,
@@ -33,14 +41,33 @@ pub(super) fn save_duties(db: &Connection, bot: Uuid, update: duties::Update) ->
                 .is_some_and(|text| text.contains(&update.evidence)),
         "duty evidence is absent from the user message"
     );
+    // Another reply may have committed since the tool previewed these changes.
+    let duties = update
+        .apply(&current_duties(db, bot)?)
+        .map_err(anyhow::Error::msg)?;
     db.execute(
-        "UPDATE bots SET duties = ?2 WHERE id = ?1",
-        params![bot.as_bytes(), update.duties],
+        "UPDATE bots SET duties = NULLIF(?2, '') WHERE id = ?1",
+        params![bot.as_bytes(), duties],
     )?;
+    // A removal supersedes older proposals but authorizes no new work of its own.
+    let planning_state = if update
+        .changes
+        .iter()
+        .all(|change| matches!(change, duties::Change::Remove { .. }))
+    {
+        2 // already planned
+    } else {
+        0 // pending
+    };
     db.execute(
-        "INSERT INTO bot_duty_revisions (message_id, bot_id, evidence) VALUES (?1, ?2, ?3)
-         ON CONFLICT(message_id) DO NOTHING",
-        params![update.source.message_id, bot.as_bytes(), update.evidence],
+        "INSERT INTO bot_duty_revisions (message_id, bot_id, evidence, planning_state)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            update.source.message_id,
+            bot.as_bytes(),
+            update.evidence,
+            planning_state
+        ],
     )?;
     Ok(())
 }
@@ -87,6 +114,16 @@ pub(super) fn latest(db: &Connection, bot: Uuid) -> Result<Option<(i64, String, 
 }
 
 impl Store {
+    /// Preview a tool call without saving anything before the reply completes.
+    pub fn check_duties(&self, update: &duties::Update) -> Result<(), &'static str> {
+        let current = self
+            .db
+            .checkout()
+            .and_then(|db| current_duties(&db.connection, update.source.bot))
+            .map_err(|_| "Could not load the current duties.")?;
+        update.apply(&current).map(drop)
+    }
+
     /// Claim one planning call per saved duty revision when a Conversation turn completes.
     pub(crate) async fn claim_autonomous_planning(&self, bot: Uuid) -> Result<Option<Planning>> {
         let memory = self.user_memory().clone();

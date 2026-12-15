@@ -1036,7 +1036,7 @@ impl Store {
             !reply.is_update_only(),
             "updates alone have no new message ID"
         );
-        let (event, id) = self
+        let (event, id, _) = self
             .commit_turn(bot, turn_id, Some(reply), duties, work)
             .await?;
         Ok((event, id.context("expected a committed message")?))
@@ -1049,7 +1049,7 @@ impl Store {
         reply: Option<Reply>,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
-    ) -> Result<(ConversationEvent, Option<i64>)> {
+    ) -> Result<(ConversationEvent, Option<i64>, Option<Option<String>>)> {
         let committed = self
             .run_turn_settlement(bot, turn_id, move |db| {
                 let transaction = db.connection.transaction()?;
@@ -1072,9 +1072,23 @@ impl Store {
                     let data = serde_json::json!({ "turnId": turn_id }).to_string();
                     (events::append(&transaction, bot, "settled", data)?, None)
                 };
-                let finished = finish_chat_work(&transaction, bot, turn_id, duties, work)?;
+                let committed_duties = if let Some(update) = duties {
+                    autonomous_tasks::save_duties(&transaction, bot, update)?;
+                    let profile = restore_conversation(&transaction, bot)?
+                        .context("load Bot after saving duties")?;
+                    events::append(
+                        &transaction,
+                        bot,
+                        "bot",
+                        serde_json::to_string(&profile.bot)?,
+                    )?;
+                    Some(profile.bot.duties)
+                } else {
+                    None
+                };
+                let finished = work::settle(&transaction, bot, work, Some(turn_id), Ok(()))?;
                 transaction.commit()?;
-                Ok(((event, id), finished))
+                Ok(((event, id, committed_duties), finished))
             })
             .await?;
         self.events_changed();
@@ -1091,7 +1105,7 @@ impl Store {
     ) -> Result<ConversationEvent> {
         self.commit_turn(bot, turn_id, None, duties, work)
             .await
-            .map(|(event, _)| event)
+            .map(|(event, _, _)| event)
     }
 
     pub fn user_memory(&self) -> &CurrentMemory {
@@ -1332,21 +1346,6 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         pinned: row.get(5)?,
         space: row.get::<_, Option<_>>(6)?.map(Uuid::from_bytes),
     })
-}
-
-fn finish_chat_work(
-    tx: &Transaction<'_>,
-    bot: Uuid,
-    turn_id: Uuid,
-    duties: Option<crate::duties::Update>,
-    work: work::Settlement,
-) -> Result<Vec<i64>> {
-    if let Some(duties) = duties {
-        autonomous_tasks::save_duties(tx, bot, duties)?;
-        let profile = restore_conversation(tx, bot)?.context("load Bot after saving duties")?;
-        events::append(tx, bot, "bot", serde_json::to_string(&profile.bot)?)?;
-    }
-    work::settle(tx, bot, work, Some(turn_id), Ok(()))
 }
 
 enum ReplyOrigin {
