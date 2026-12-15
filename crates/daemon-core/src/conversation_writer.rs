@@ -928,7 +928,6 @@ pub async fn run(
                 let mut command = RuntimeCommand::RecheckWork;
                 let terminal = match answer {
                     Ok(answer) => {
-                        let committed_duties = duties.as_ref().map(|update| update.duties.clone());
                         let authored_turn = !work.started.is_empty();
                         let history_changed = answer.is_some();
                         let saved = ctx
@@ -936,7 +935,7 @@ pub async fn run(
                             .commit_turn(bot, turn_id, answer, duties, work)
                             .await;
                         match saved {
-                            Ok((record, message_id)) => {
+                            Ok((record, message_id, committed_duties)) => {
                                 let source = reply.zip(message_id);
                                 if source.is_some() || committed_duties.is_some() {
                                     command = RuntimeCommand::ReplyCommitted {

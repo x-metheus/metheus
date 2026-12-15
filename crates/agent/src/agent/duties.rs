@@ -1,23 +1,25 @@
-use super::tool_discovery::{Loading, Native};
 use rig_harness::prelude::{
-    App, AppToolsExt, CallOf, Component, Conversation, Decider, Decision, On, Query, SystemPrompt,
-    ToolCalled, ToolExecutionError, ToolOptions, ToolResult,
+    App, AppToolsExt, CallOf, Component, Conversation, Decider, Decision, On, Query, Res,
+    SystemPrompt, ToolCalled, ToolExecutionError, ToolOptions, ToolResult,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::conversation::{ModelUserInput, UserMessageOrigin};
-use metheus_daemon_core::duties::Update;
+use super::conversation::{ModelUserInput, UserMessageOrigin};
+use super::recovery::Journal;
+use super::tool_discovery::{Loading, Native};
+use metheus_daemon_core::duties::{Change, MAX_DUTIES_BYTES, Update};
+use metheus_daemon_core::logging::agent_wait;
 
 pub(super) const SET_DUTIES: &str = "set_bot_duties";
-const MAX_DUTIES_BYTES: usize = 8192;
 const POLICY: &str = "Follow saved duties. For explicit ongoing changes in the latest user text call set_bot_duties once. \
     Clarify ambiguity. Confirm only on success. Explain if unavailable. \
     Clicks and one-off requests never set duties or UserMemory defaults.";
 
 pub(super) fn system_prompt(duties: Option<&str>) -> SystemPrompt {
     SystemPrompt(match duties {
-        Some(duties) => format!("{POLICY}\n\nCurrent ongoing Bot duties:\n{duties}"),
+        // Rig trims the role text. Keep the exact editable passages inside its boundaries.
+        Some(duties) => format!("{POLICY}\n\n<bot_duties>\n{duties}\n</bot_duties>"),
         None => POLICY.to_owned(),
     })
 }
@@ -28,7 +30,7 @@ pub(super) fn register(app: &mut App) {
         .register(app);
     app.add_open_tool(
         SET_DUTIES,
-        "Replace this Bot's ongoing duties.",
+        "Add, replace or remove this Bot's ongoing duties in one call. If over 8192 bytes, ask what to remove.",
         ToolOptions::default(),
         stage_update,
     );
@@ -37,15 +39,17 @@ pub(super) fn register(app: &mut App) {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct DutyArgs {
-    /// All retained and new duties, max 8192 UTF-8 bytes.
-    duties: String,
-    /// Exact contiguous instruction from latest user text.
+    /// Append each new duty on its own line. Replace or remove only exact, unique,
+    /// non-overlapping passages of the duties as they were before this call.
+    changes: Vec<Change>,
+    /// Exact quote from the latest user text. Include the instruction for any added or
+    /// replaced duties, as it authorizes later work.
     evidence: String,
 }
 
 #[derive(Component, Default)]
 pub(super) struct DutyTurn {
-    pub(super) replacement: Option<Update>,
+    pub(super) update: Option<Update>,
 }
 
 fn stage_update(
@@ -54,6 +58,7 @@ fn stage_update(
     inputs: Query<(&CallOf, &ModelUserInput, &UserMessageOrigin)>,
     conversations: Query<&Conversation>,
     mut turns: Query<&mut DutyTurn>,
+    journal: Res<Journal>,
 ) {
     let Ok(mut decision) = decisions.get_mut(called.call) else {
         return;
@@ -62,7 +67,6 @@ fn stage_update(
         return;
     }
 
-    let duties = called.args.duties.trim();
     let evidence = called.args.evidence.trim();
     let input = inputs.get(called.call).ok().and_then(
         |(&CallOf(turn), &input, &UserMessageOrigin(source))| {
@@ -75,22 +79,28 @@ fn stage_update(
     );
     let result = match input {
         Some((mut turn, text, source))
-            if turn.replacement.is_none()
-                && !duties.is_empty()
-                && duties.len() <= MAX_DUTIES_BYTES
+            if turn.update.is_none()
                 && !evidence.is_empty()
                 && evidence.len() <= MAX_DUTIES_BYTES
                 && text.contains(evidence) =>
         {
-            turn.replacement = Some(Update {
-                duties: duties.to_owned(),
+            let update = Update {
+                changes: called.args.changes.clone(),
                 evidence: evidence.to_owned(),
                 source,
-            });
-            ToolResult::success("The duties will be saved with your completed reply.".into())
+            };
+            match agent_wait("check_duties", || journal.store.check_duties(&update)) {
+                Ok(()) => {
+                    turn.update = Some(update);
+                    ToolResult::success(
+                        "The duties will be saved with your completed reply.".into(),
+                    )
+                }
+                Err(reason) => ToolResult::failed(ToolExecutionError::refused(reason)),
+            }
         }
         _ => ToolResult::failed(ToolExecutionError::refused(
-            "Duties require one nonempty replacement and an exact quote of the user's explicit \
+            "Duties require one update per turn and an exact quote of the user's explicit \
              instruction from the latest message text.",
         )),
     };

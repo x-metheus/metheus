@@ -28,7 +28,28 @@ async fn setup() -> (tempfile::NamedTempFile, Store, Uuid) {
     (file, store, bot.id)
 }
 
+const SUMMARY: &str = "A model-written summary of the duties.";
+
 async fn save_duties(store: &Store, bot: Uuid, text: &str, evidence: &str) -> Result<i64> {
+    save_change(
+        store,
+        bot,
+        text,
+        evidence,
+        duties::Change::Add {
+            text: SUMMARY.into(),
+        },
+    )
+    .await
+}
+
+async fn save_change(
+    store: &Store,
+    bot: Uuid,
+    text: &str,
+    evidence: &str,
+    change: duties::Change,
+) -> Result<i64> {
     let text = text.to_owned();
     let message_id = store
         .run(move |db| Ok(insert_message(&db.connection, bot, Role::User, &text)?))
@@ -40,7 +61,7 @@ async fn save_duties(store: &Store, bot: Uuid, text: &str, evidence: &str) -> Re
             "Saved.".into(),
             Some(duties::Update {
                 source: UserMessageSource { bot, message_id },
-                duties: "A model-written summary of the duties.".to_owned(),
+                changes: vec![change],
                 evidence: evidence.to_owned(),
             }),
             Settlement::default(),
@@ -74,6 +95,65 @@ async fn set_allowed(store: &Store, bot: Uuid, allowed: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(bot.allow_autonomous_task_creation, allowed);
+}
+
+#[tokio::test]
+async fn removing_a_duty_supersedes_pending_and_running_plans_even_after_later_chat() {
+    for running in [false, true] {
+        let (_file, store, bot) = setup().await;
+        let instruction = "Check the release feed each day.";
+        let revision = save_duties(&store, bot, instruction, instruction)
+            .await
+            .unwrap();
+        if running {
+            let plan = store.claim_autonomous_planning(bot).await.unwrap().unwrap();
+            assert_eq!(plan.revision, revision);
+        }
+        let remove = "Stop checking the feed.";
+        save_change(
+            &store,
+            bot,
+            remove,
+            remove,
+            duties::Change::Remove {
+                passage: SUMMARY.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            store
+                .claim_autonomous_planning(bot)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store
+            .commit_reply(
+                bot,
+                Uuid::new_v4(),
+                "Hello again.".into(),
+                None,
+                Settlement::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .claim_autonomous_planning(bot)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .create_autonomous_task(bot, revision, proposal("Stale release check"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.scheduled_plans(Some(bot)).await.unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

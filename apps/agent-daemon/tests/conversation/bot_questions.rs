@@ -208,7 +208,7 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
         (
             "duty",
             "set_bot_duties",
-            json!({"duties":label, "evidence":label}),
+            json!({"changes":[{"action":"add", "text":label}], "evidence":label}),
         ),
     ])
     .await;
