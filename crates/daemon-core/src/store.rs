@@ -1187,7 +1187,7 @@ fn message_receipt(
     Ok(message)
 }
 
-fn user_message_text(
+pub(crate) fn user_message_text(
     db: &Connection,
     source: UserMessageSource,
 ) -> rusqlite::Result<Option<String>> {

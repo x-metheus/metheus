@@ -94,7 +94,7 @@ pub(crate) struct UserMessageOrigin(pub(crate) UserMessageSource);
 #[derive(Component, Clone, Copy)]
 pub(crate) struct ModelUserInput {
     entry: MessageId,
-    authored: bool,
+    pub(super) authored: bool,
 }
 
 impl ModelUserInput {
