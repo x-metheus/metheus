@@ -119,13 +119,17 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     let pinned = writer
         .patch(format!("{bots}/{}", bot_id(&created)))
         .bearer_auth(&first)
-        .json(&json!({"pin": {"kind": "pin"}}))
+        .json(&json!({
+            "pin": {"kind": "pin"},
+            "space": {"kind": "space", "id": expected_spaces[0]["id"]}
+        }))
         .send()
         .await
         .unwrap();
     assert_eq!(pinned.status(), StatusCode::OK);
     let mut expected = created.clone();
     expected["pinned"] = json!(true);
+    expected["space"] = expected_spaces[0]["id"].clone();
     assert_eq!(pinned.json::<serde_json::Value>().await.unwrap(), expected);
     for stream in [&mut plain, &mut previews] {
         assert_eq!(stream.expect("bot_profile_changed").await, created["id"]);

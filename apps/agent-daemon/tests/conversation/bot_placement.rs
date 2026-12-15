@@ -103,6 +103,8 @@ async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
     )
     .await;
     assert_eq!(returned, d);
+    assert_eq!(list(&client, &daemon).await, json!([d, home, b, c, a, art]));
+    edit(&client, &daemon, &d, json!({"space": {"kind": "home"}})).await;
     daemon.stop().await;
 
     let daemon = Daemon::start(&db, &provider).await;
@@ -115,7 +117,7 @@ async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
         .await
         .unwrap();
     assert_eq!(listed, json!(created));
-    assert_eq!(list(&client, &daemon).await, json!([d, home, b, c, a, art]));
+    assert_eq!(list(&client, &daemon).await, json!([home, d, b, c, a, art]));
     daemon.stop().await;
 }
 
