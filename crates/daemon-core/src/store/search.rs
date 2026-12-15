@@ -3,13 +3,29 @@ use std::sync::LazyLock;
 use anyhow::Result;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::Store;
 
 const HISTORY_PAGE_SIZE: usize = 50;
 const LINK_PAGE_SIZE: usize = 5;
+const BATCH_SIZE: usize = 64;
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKind {
+    #[default]
+    Messages,
+    Links,
+}
+
+struct Candidate {
+    position: i64,
+    bot: Uuid,
+    message_id: i64,
+    text: String,
+}
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -35,75 +51,126 @@ impl Store {
         &self,
         query: String,
         before: Option<i64>,
-        links_only: bool,
+        kind: SearchKind,
     ) -> Result<MessageSearchPage> {
-        self.run(move |db| {
-            let mut statement = db.connection.prepare_cached(
-                "SELECT t.bot_id, m.id, t.position,
-                        CASE WHEN ?3 THEN m.text ELSE
-                            substr(m.text, max(1, instr(lower(m.text), lower(?1)) - 32), 160) END
-                 FROM conversation_timeline t JOIN messages m ON m.id = t.message_id
-                 WHERE t.position < ?2 AND t.kind = 'message' AND m.text <> ''
-                   AND instr(lower(m.text), lower(?1)) > 0
-                   AND (NOT ?3 OR instr(lower(m.text), 'http') > 0)
-                   AND NOT EXISTS (SELECT 1 FROM card_responses r WHERE r.message_id = m.id)
-                 ORDER BY t.position DESC",
-            )?;
-            let mut rows = statement.query(rusqlite::params![
-                query,
-                before.unwrap_or(i64::MAX),
-                links_only
-            ])?;
-            let page_size = if links_only {
-                LINK_PAGE_SIZE
-            } else {
-                HISTORY_PAGE_SIZE
-            };
-            let mut items = Vec::new();
-            let mut last_position = None;
-            while let Some(row) = rows.next()? {
-                let text = row.get_ref(3)?.as_str()?;
-                let snippet = if links_only {
-                    let Some(link) = matching_link(text, &query) else {
-                        continue;
-                    };
-                    link.chars().take(240).collect()
-                } else {
-                    text.to_owned()
-                };
-                // Look ahead one matching message. Nonmatching links never consume a slot.
+        self.search_messages_with(query, before, kind, || {}).await
+    }
+
+    async fn search_messages_with(
+        &self,
+        query: String,
+        before: Option<i64>,
+        kind: SearchKind,
+        before_matching: impl FnOnce() + Send + 'static,
+    ) -> Result<MessageSearchPage> {
+        let page_size = match kind {
+            SearchKind::Links => LINK_PAGE_SIZE,
+            SearchKind::Messages => HISTORY_PAGE_SIZE,
+        };
+        let mut cursor = before.unwrap_or(i64::MAX);
+        let mut items = Vec::new();
+        let mut last_position = None;
+        let mut hook = Some(before_matching);
+        let pattern = regex::RegexBuilder::new(&regex::escape(&query))
+            .case_insensitive(true)
+            .build()?;
+        loop {
+            // Only hold the Store lease for one batch. Dropping this future stops further reads.
+            let candidates = self
+                .run(move |db| {
+                    let mut statement = db.connection.prepare_cached(
+                        "SELECT t.bot_id, m.id, t.position, m.text
+                     FROM conversation_timeline t JOIN messages m ON m.id = t.message_id
+                     WHERE t.position < ?1 AND t.kind = 'message' AND m.text <> ''
+                       AND NOT EXISTS (SELECT 1 FROM card_responses r WHERE r.message_id = m.id)
+                     ORDER BY t.position DESC LIMIT ?2",
+                    )?;
+                    let rows =
+                        statement.query_map(rusqlite::params![cursor, BATCH_SIZE], |row| {
+                            Ok(Candidate {
+                                bot: Uuid::from_bytes(row.get(0)?),
+                                message_id: row.get(1)?,
+                                position: row.get(2)?,
+                                text: row.get(3)?,
+                            })
+                        })?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                })
+                .await?;
+            let Some(last) = candidates.last() else { break };
+            cursor = last.position;
+            let done = candidates.len() < BATCH_SIZE;
+            let pattern = pattern.clone();
+            let before_matching = hook.take();
+            let hits = tokio::task::spawn_blocking(move || {
+                if let Some(start) = before_matching {
+                    start();
+                }
+                candidates
+                    .into_iter()
+                    .filter_map(|candidate| {
+                        let snippet = match kind {
+                            SearchKind::Links => matching_link(&candidate.text, &pattern)?
+                                .chars()
+                                .take(240)
+                                .collect(),
+                            SearchKind::Messages => {
+                                let found = pattern.find(&candidate.text)?;
+                                let start = candidate.text[..found.start()]
+                                    .char_indices()
+                                    .rev()
+                                    .nth(31)
+                                    .map_or(0, |(i, _)| i);
+                                candidate.text[start..].chars().take(160).collect()
+                            }
+                        };
+                        Some((
+                            candidate.position,
+                            MessageMatch {
+                                bot: candidate.bot,
+                                message_id: candidate.message_id,
+                                snippet,
+                            },
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await?;
+            for (position, hit) in hits {
                 if items.len() == page_size {
                     return Ok(MessageSearchPage {
                         items,
                         next_before: last_position,
                     });
                 }
-                last_position = Some(row.get::<_, i64>(2)?.to_string());
-                items.push(MessageMatch {
-                    bot: Uuid::from_bytes(row.get(0)?),
-                    message_id: row.get(1)?,
-                    snippet,
-                });
+                last_position = Some(position.to_string());
+                items.push(hit);
             }
-            Ok(MessageSearchPage {
-                items,
-                next_before: None,
-            })
+            if done {
+                break;
+            }
+        }
+        Ok(MessageSearchPage {
+            items,
+            next_before: None,
         })
-        .await
     }
 }
 
 /// One result per source message. Prefer the matching link over surrounding prose.
-fn matching_link(text: &str, query: &str) -> Option<String> {
+fn matching_link(text: &str, pattern: &Regex) -> Option<String> {
+    static WEB: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("(?i)https?://").expect("web scheme"));
+    if !WEB.is_match(text) {
+        return None;
+    }
     static BARE: LazyLock<Regex> = LazyLock::new(|| {
         // Chinese and Japanese prose often has no space before a URL.
         Regex::new(r#"(?i)(?-u:\b)https?://[^\s<>"'`，。！？、；（）「」]+"#)
             .expect("web link pattern")
     });
-    let term = query.to_ascii_lowercase();
     let matches = |address: &str, label: &str| {
-        (address.to_ascii_lowercase().contains(&term) || label.to_ascii_lowercase().contains(&term))
+        (pattern.is_match(address) || pattern.is_match(label))
             && url::Url::parse(address).is_ok_and(|url| {
                 matches!(url.scheme(), "http" | "https")
                     && url.has_host()
@@ -154,6 +221,9 @@ mod tests {
 
     #[test]
     fn links_match_the_address_or_label_and_ignore_unrelated_prose() {
+        let matching_link = |text: &str, query: &str| {
+            super::matching_link(text, &Regex::new(&format!("(?i){query}")).unwrap())
+        };
         let text = "See https://one.example/notes, then [周报](https://two.example/report).";
         assert_eq!(
             matching_link(text, "ONE").as_deref(),
@@ -178,6 +248,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn message_commit_can_finish_while_search_matches_formatted_links() -> Result<()> {
+        use tokio::{
+            sync::oneshot,
+            time::{Duration, timeout},
+        };
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Test".into()).await?.id;
+        store
+            .commit_reply(
+                bot,
+                Uuid::new_v4(),
+                "[Quarterly **budget**](https://example.org)".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        let (started, wait) = oneshot::channel();
+        let (resume, paused) = oneshot::channel();
+        let search_store = store.clone();
+        let search = tokio::spawn(async move {
+            search_store
+                .search_messages_with(
+                    "quarterly budget".into(),
+                    None,
+                    SearchKind::Links,
+                    move || {
+                        started.send(()).unwrap();
+                        let _ = paused.blocking_recv();
+                    },
+                )
+                .await
+        });
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, wait).await??;
+        let write = timeout(
+            deadline,
+            store.commit_reply(
+                bot,
+                Uuid::new_v4(),
+                "Another reply".into(),
+                None,
+                Default::default(),
+            ),
+        )
+        .await;
+        resume.send(()).unwrap();
+        write??;
+        let hits = search.await??;
+        assert_eq!(hits.items.len(), 1);
+        assert_eq!(
+            hits.items[0].snippet,
+            "Quarterly budget · https://example.org"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn search_messages_pages_past_unrelated_links_even_after_new_arrivals() -> Result<()> {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
@@ -196,25 +324,29 @@ mod tests {
             }
         };
         store.run(add(LINK_PAGE_SIZE + 1)).await?;
-        let first = store.search_messages("report".into(), None, true).await?;
+        let first = store
+            .search_messages("report".into(), None, SearchKind::Links)
+            .await?;
         assert_eq!(first.items.len(), LINK_PAGE_SIZE);
         let before = first.next_before.unwrap().parse()?;
         store.run(add(1)).await?;
         let last = store
-            .search_messages("report".into(), Some(before), true)
+            .search_messages("report".into(), Some(before), SearchKind::Links)
             .await?;
         assert_eq!(last.items.len(), 1);
         assert!(last.items[0].message_id < first.items.last().unwrap().message_id);
         assert_eq!(last.next_before, None);
 
         store.run(add(HISTORY_PAGE_SIZE / 2)).await?;
-        let history = store.search_messages("report".into(), None, false).await?;
+        let history = store
+            .search_messages("report".into(), None, SearchKind::Messages)
+            .await?;
         assert_eq!(history.items.len(), HISTORY_PAGE_SIZE);
         let rest = store
             .search_messages(
                 "report".into(),
                 Some(history.next_before.unwrap().parse()?),
-                false,
+                SearchKind::Messages,
             )
             .await?;
         assert_eq!(rest.items.len(), (LINK_PAGE_SIZE + 2) * 2);
@@ -248,7 +380,7 @@ mod tests {
             })
             .await?;
         let hits = store
-            .search_messages("查找 50%_done".into(), None, false)
+            .search_messages("查找 50%_done".into(), None, SearchKind::Messages)
             .await?
             .items;
         assert_eq!(hits.len(), 2);

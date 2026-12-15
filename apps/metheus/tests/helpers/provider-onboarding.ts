@@ -177,9 +177,9 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         }
         if (path === "/conversations/search") {
           assert.equal(method, "POST");
-          const { query, before, linksOnly } = JSON.parse(body!);
+          const { query, before, kind } = JSON.parse(body!);
           if (query !== "budget") return reply({ items: [], nextBefore: null });
-          if (linksOnly) return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
+          if (kind === "links") return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "https://example.org/budget" }], nextBefore: null });
           if (before === null) return reply({ items: [{ bot: "other", messageId: 88, snippet: "May budget" }], nextBefore: "9007199254740993" });
           assert.equal(before, "9007199254740993");
           return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "April budget" }], nextBefore: null });
@@ -1356,6 +1356,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       break;
     }
     case "bot-sidebar-old-peer": {
+      await click("Global search");
+      const upgrade = await element('[role="dialog"]');
+      assert.ok(upgrade.textContent.includes("Update the Agent Daemon"));
+      assert.equal(upgrade.querySelector("input"), null);
+      await click("Close", upgrade);
       failNextEdit = true;
       const drawer = await openDrawer();
       const row = await element('nav button[aria-label="Notification Bot"]');

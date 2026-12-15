@@ -57,10 +57,11 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 }
 
 export function AgentBotNav({
-  scope, hints, lists, switchSpace, rename, selected, select, avatarFrame,
+  scope, hints, lists, switchSpace, rename, selected, select, selectAcrossSpaces, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
   scope: ConnectionScope;
+  selectAcrossSpaces: (bot: AgentBot, messageId?: string) => void;
   hints: boolean;
   lists: BotLists;
   switchSpace: SpaceNavigation["switchSpace"];
@@ -108,10 +109,7 @@ export function AgentBotNav({
   const createSpaceLabel = translate(locale, "conversation.nav.createSpace");
   const search = <GlobalSearch scope={scope} bots={lists.placed} collapsed={collapsed}
     onConnector={connectorId => navigate(() => openSettings({ connectorId }, null))}
-    onSelect={(bot, messageId) => navigate(() => {
-      if (!bot.pinned) switchSpace(bot.space);
-      select(bot.id, messageId);
-    })} />;
+    onSelect={(bot, messageId) => navigate(() => selectAcrossSpaces(bot, messageId))} />;
   const addMenu = <DropdownMenu>
     <Tooltip>
       <TooltipTrigger render={<DropdownMenuTrigger render={<Button ref={addButton} variant={collapsed ? "ghost" : "outline"}

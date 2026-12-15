@@ -183,7 +183,7 @@ async fn message_search_accepts_only_bounded_queries_from_paired_devices() {
         let response = search(invalid).bearer_auth(token).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
-    let response = search(json!({"query":"hello", "linksOnly":true, "before":"9007199254740993"}))
+    let response = search(json!({"query":"hello", "kind":"links", "before":"9007199254740993"}))
         .bearer_auth(token)
         .send()
         .await

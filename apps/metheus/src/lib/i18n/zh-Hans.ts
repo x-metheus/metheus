@@ -276,7 +276,7 @@ export const zhHans = {
   "conversation.search.moreLinks": "显示更多链接",
   "conversation.search.moreMessages": "加载更早的聊天记录",
   "conversation.search.empty": "未找到匹配结果。",
-  "conversation.search.upgrade": "更新 Agent Daemon 后即可搜索链接和聊天记录。",
+  "conversation.search.upgrade": "更新 Agent Daemon 后即可使用全局搜索。",
   "conversation.nav.newSpace": "新建空间…",
   "conversation.nav.spaceName": "空间名称",
   "conversation.nav.emptySpace": "此空间为空。",

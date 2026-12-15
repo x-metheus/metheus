@@ -35,7 +35,7 @@ pub use events::{
 };
 pub use notifications::LiveEvent;
 pub use previews::{ConversationPreview, PreviewStatus};
-pub use search::{MessageMatch, MessageSearchPage};
+pub use search::{MessageMatch, MessageSearchPage, SearchKind};
 pub use subagents::SubagentFailure;
 pub use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 

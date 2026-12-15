@@ -274,7 +274,7 @@ export const en = {
   "conversation.search.moreLinks": "Show more links",
   "conversation.search.moreMessages": "Load older messages",
   "conversation.search.empty": "No results found.",
-  "conversation.search.upgrade": "Update the Agent Daemon to search links and messages.",
+  "conversation.search.upgrade": "Update the Agent Daemon to use global search.",
   "conversation.nav.newSpace": "New Space…",
   "conversation.nav.spaceName": "Space name",
   "conversation.nav.emptySpace": "This Space is empty.",

@@ -423,7 +423,7 @@ struct MessageSearch {
     query: String,
     before: Option<String>,
     #[serde(default)]
-    links_only: bool,
+    kind: crate::store::SearchKind,
 }
 
 async fn search_messages(
@@ -458,7 +458,7 @@ async fn search_messages(
         .transpose()?;
     daemon
         .store
-        .search_messages(query.to_owned(), before, input.links_only)
+        .search_messages(query.to_owned(), before, input.kind)
         .await
         .map(Json)
         .map_err(store_error)

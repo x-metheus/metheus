@@ -276,7 +276,7 @@ export const ja = {
   "conversation.search.moreLinks": "リンクをさらに表示",
   "conversation.search.moreMessages": "以前のメッセージを読み込む",
   "conversation.search.empty": "一致する結果がありません。",
-  "conversation.search.upgrade": "リンクとメッセージを検索するには Agent Daemon を更新してください。",
+  "conversation.search.upgrade": "全体検索を使用するには Agent Daemon を更新してください。",
   "conversation.nav.newSpace": "新しいスペース…",
   "conversation.nav.spaceName": "スペース名",
   "conversation.nav.emptySpace": "このスペースは空です。",

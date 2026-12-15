@@ -38,9 +38,9 @@ export function GlobalSearch({ collapsed, scope, bots, onSelect, onConnector }: 
   </Dialog>;
 }
 
-function useHistory(scope: ConnectionScope, query: string, linksOnly: boolean) {
+function useHistory(scope: ConnectionScope, query: string, kind: "links" | "messages") {
   return useInfiniteQuery({
-    queryKey: ["conversation-search", query, linksOnly],
+    queryKey: ["conversation-search", query, kind],
     enabled: !!query,
     initialPageParam: null as string | null,
     gcTime: 0,
@@ -48,13 +48,23 @@ function useHistory(scope: ConnectionScope, query: string, linksOnly: boolean) {
     queryFn: async ({ signal, pageParam }) => {
       if (!pageParam) await waitFor(200, signal);
       signal.throwIfAborted();
-      return agentDaemon.searchMessages({ query, before: pageParam, linksOnly }, signal, scope);
+      return agentDaemon.searchMessages({ query, before: pageParam, kind }, signal, scope);
     },
     getNextPageParam: page => page.nextBefore,
   });
 }
 
 function SearchContent({ scope, bots, onSelect, onConnector }: SearchProps) {
+  const { locale } = useDisplayLanguage();
+  const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsMessageSearch(scope));
+  if (!supported) return <DialogContent closeLabel={translate(locale, "conversation.close")}>
+    <DialogHeader><DialogTitle>{translate(locale, "connection.upgrade.daemonTitle")}</DialogTitle></DialogHeader>
+    <p role="status">{translate(locale, "conversation.search.upgrade")}</p>
+  </DialogContent>;
+  return <SearchResults scope={scope} bots={bots} onSelect={onSelect} onConnector={onConnector} />;
+}
+
+function SearchResults({ scope, bots, onSelect, onConnector }: SearchProps) {
   const { locale } = useDisplayLanguage();
   const input = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState("");
@@ -63,9 +73,8 @@ function SearchContent({ scope, bots, onSelect, onConnector }: SearchProps) {
   const matches = bots.filter(bot => bot.name.toLocaleLowerCase(locale).includes(term));
   const apps = useQuery({ ...daemonQueries.mcpApps(scope), enabled: !!query });
   const connectors = query ? filterMcpApps(apps.data ?? [], query, false, "", locale) : [];
-  const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsMessageSearch(scope));
-  const links = useHistory(scope, supported ? query : "", true);
-  const history = useHistory(scope, supported ? query : "", false);
+  const links = useHistory(scope, query, "links");
+  const history = useHistory(scope, query, "messages");
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   const heading = "px-2 py-1 text-xs font-medium text-muted-foreground";
   const title = translate(locale, "conversation.search.title");
@@ -118,7 +127,6 @@ function SearchContent({ scope, bots, onSelect, onConnector }: SearchProps) {
         <McpAppLogo app={app} size="small" /><span className="truncate">{app.name}</span>
       </Button>)}
       {apps.isError && query && <ProblemDisplay problem={problemFromError(apps.error)} actions={{ retry: () => void apps.refetch() }} />}
-      {query && !supported && <p role="status" className="p-2 text-muted-foreground">{translate(locale, "conversation.search.upgrade")}</p>}
       {messageGroup(links, "links")}
       {messageGroup(history, "messages")}
       {(history.isLoading || links.isLoading || apps.isLoading) && <p role="status" className="flex items-center gap-2 p-2 text-muted-foreground">

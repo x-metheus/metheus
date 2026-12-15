@@ -353,7 +353,7 @@ export const agentDaemon = {
     requireAvatarSupport(scope, avatar);
     return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space }) }, scope);
   },
-  searchMessages: (search: { query: string; before: string | null; linksOnly: boolean }, signal: AbortSignal, scope: ConnectionScope) =>
+  searchMessages: (search: { query: string; before: string | null; kind: "links" | "messages" }, signal: AbortSignal, scope: ConnectionScope) =>
     json<MessageSearchPage>("/conversations/search", { method: "POST", body: JSON.stringify(search), signal }, scope),
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
     const snapshot = await json<WireConversationSnapshot>(botPath(id), signal ? { signal } : {}, scope);
