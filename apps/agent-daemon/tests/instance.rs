@@ -587,7 +587,7 @@ async fn occupied_port_leaves_running_conversation_work_for_the_next_start() {
     );
     db.execute_batch(
         "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-         INSERT INTO messages (id, bot_id, role, text) VALUES (1, zeroblob(16), 0, 'Started work');
+         INSERT INTO messages (id, bot_id, role, text, created_at) VALUES (1, zeroblob(16), 0, 'Started work', 1704110400000);
          INSERT INTO conversation_timeline (bot_id, kind, message_id, settled)
          VALUES (zeroblob(16), 'message', 1, 0);
          INSERT INTO conversation_work (message_id, status) VALUES (1, 'running');",

@@ -1850,7 +1850,7 @@ async fn conversation_history_preserves_saved_text_and_errors_on_startup() {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO messages (id, bot_id, role, text) VALUES (1, ?1, 0, ?2)",
+            "INSERT INTO messages (id, bot_id, role, text, created_at) VALUES (1, ?1, 0, ?2, 1704110400000)",
             rusqlite::params![bot.as_bytes(), text],
         )
         .unwrap();
@@ -1988,6 +1988,20 @@ async fn put_settings(client: &Client, daemon: &Daemon, input: Value, status: St
         .await
         .unwrap();
     settings_json(response, status).await
+}
+
+fn assert_host_time(
+    value: &str,
+    earliest: chrono::DateTime<chrono::Utc>,
+    latest: chrono::DateTime<chrono::Utc>,
+) {
+    let time = chrono::DateTime::parse_from_rfc3339(value).unwrap();
+    assert_eq!(time.offset(), time.with_timezone(&chrono::Local).offset());
+    assert!(
+        (earliest.timestamp_millis()..=latest.timestamp_millis())
+            .contains(&time.timestamp_millis()),
+        "unexpected time {value}"
+    );
 }
 
 async fn chat_reply(call: ProviderCall, stream: &mut ReplyStream, reply: &str) {

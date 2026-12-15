@@ -18,6 +18,7 @@ const CANDIDATE_BATCH_SIZE: usize = 32;
 
 struct RecallCandidate {
     id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
     role: Role,
     text: String,
     embedding: Vec<u8>,
@@ -110,7 +111,7 @@ impl Store {
     ) -> Result<Vec<Hit>> {
         let (sql, limit) = match lookup {
             LookupScope::CurrentBot => (
-                "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, NULL
+                "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, NULL, m.created_at
                  FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
                  WHERE m.bot_id = ?1 AND m.id <= ?2 AND r.revision = ?3 AND m.id > ?4
                  ORDER BY m.id LIMIT ?5",
@@ -118,7 +119,7 @@ impl Store {
             ),
             LookupScope::SourceBot => (
                 // The loopback daemon serves one owner. Resolve live Bots within this store.
-                "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, source.name
+                "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, source.name, m.created_at
                  FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
                  JOIN bots AS source ON source.id = m.bot_id
                  JOIN bots AS caller ON caller.id = ?1
@@ -132,11 +133,20 @@ impl Store {
             let mut candidates = store.recall_candidates(sql, scope, 0)?;
             before_ranking();
             let query_ids: Vec<_> = identifiers(&query).collect();
+            let zone = store.message_time_zone();
             let mut ranked = Vec::with_capacity(limit);
             while let Some(last) = candidates.last() {
                 let after = last.id;
                 let final_batch = candidates.len() < CANDIDATE_BATCH_SIZE;
-                rank_candidates(candidates, lookup, &query_ids, &vector, limit, &mut ranked)?;
+                rank_candidates(
+                    candidates,
+                    lookup,
+                    &query_ids,
+                    &vector,
+                    limit,
+                    zone,
+                    &mut ranked,
+                )?;
                 if final_batch {
                     break;
                 }
@@ -172,6 +182,7 @@ impl Store {
                         embedding: row.get(3)?,
                         bot_id: Uuid::from_bytes(row.get(4)?),
                         bot_name: row.get(5)?,
+                        created_at: super::message_time(row, 6)?,
                     })
                 },
             )?
@@ -186,10 +197,12 @@ fn rank_candidates(
     query_ids: &[&str],
     vector: &[f32; DIMENSIONS],
     limit: usize,
+    zone: Option<chrono_tz::Tz>,
     ranked: &mut Vec<(usize, f32, i64, Hit)>,
 ) -> Result<()> {
     for RecallCandidate {
         id,
+        created_at,
         role,
         text,
         embedding,
@@ -259,6 +272,7 @@ fn rank_candidates(
                 Hit {
                     bot_id,
                     message_id: id,
+                    created_at: super::local_time(created_at, zone),
                     bot_name,
                     role,
                     text: text[start..end].to_owned(),
@@ -279,6 +293,59 @@ mod tests {
     use uuid::Uuid;
 
     use super::{DIMENSIONS, LookupScope, RecallScope, Store, VECTOR_BYTES};
+
+    #[tokio::test]
+    async fn recall_shows_each_messages_local_time_without_reordering_tied_hits()
+    -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot_id = store.create_bot("Recall Bot".into()).await?.id;
+        let other = store.create_bot("Other Bot".into()).await?.id;
+        drop(store);
+        {
+            let db = rusqlite::Connection::open(file.path())?;
+            // July precedes January in ID order. New York observes different offsets.
+            db.execute(
+                "INSERT INTO messages (id, bot_id, role, text, created_at) VALUES
+                 (1, ?1, 0, 'A17 summer', 1719835200000), (2, ?1, 1, 'A17 winter', 1704110400000)",
+                [bot_id.as_bytes()],
+            )?;
+            db.execute(
+                "INSERT INTO user_memory (key, value, source_bot_id, source_message_id, source_order, evidence_start, evidence_end)
+                 VALUES ('profile.time_zone', 'America/New_York', ?1, 1, 1, 0, 10)",
+                [bot_id.as_bytes()],
+            )?;
+        }
+        let store = Store::open(file.path())?;
+        store
+            .save_recall_vectors(vec![
+                (1, bot_id, vec![0; VECTOR_BYTES]),
+                (2, bot_id, vec![0; VECTOR_BYTES]),
+            ])
+            .await?;
+        for (caller, lookup) in [
+            (bot_id, LookupScope::CurrentBot),
+            (other, LookupScope::SourceBot),
+        ] {
+            let hits = store
+                .search_recall(
+                    RecallScope {
+                        bot_id: caller,
+                        through: 2,
+                    },
+                    lookup,
+                    "A17".into(),
+                    [0.0; DIMENSIONS],
+                )
+                .await?;
+            let messages = serde_json::to_value(hits)?;
+            assert_eq!(messages[0]["message_id"], 2);
+            assert_eq!(messages[0]["created_at"], "2024-01-01T07:00:00-05:00");
+            assert_eq!(messages[1]["message_id"], 1);
+            assert_eq!(messages[1]["created_at"], "2024-07-01T08:00:00-04:00");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn message_commit_completes_while_recall_ranking_is_paused() {

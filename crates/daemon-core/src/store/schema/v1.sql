@@ -19,7 +19,8 @@ CREATE TABLE messages (
     id INTEGER PRIMARY KEY,
     bot_id BLOB NOT NULL REFERENCES bots(id),
     role INTEGER NOT NULL CHECK (role IN (0, 1, 2)),
-    text TEXT NOT NULL CHECK (role != 2 OR text = '')
+    text TEXT NOT NULL CHECK (role != 2 OR text = ''),
+    created_at INTEGER NOT NULL -- Unix milliseconds
 );
 
 CREATE INDEX messages_by_bot ON messages(bot_id, id);
@@ -301,7 +302,7 @@ CREATE TABLE user_memory_forgotten (
 );
 
 CREATE VIEW conversation_messages AS
-SELECT m.id, m.bot_id, m.role, m.text FROM messages m
+SELECT m.id, m.bot_id, m.role, m.text, m.created_at FROM messages m
 WHERE m.role != 2 AND NOT EXISTS (SELECT 1 FROM memory_reports r WHERE r.message_id = m.id);
 
 -- Provider settings, Web Search, MCP Connections, and Credential Vault

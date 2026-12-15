@@ -270,8 +270,8 @@ async fn pending_card_and_computer_help_share_the_timeline_across_restart() -> a
     }]);
     db.execute_batch(
         "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-         INSERT INTO messages VALUES (1, zeroblob(16), 0, 'Review this');
-         INSERT INTO messages VALUES (2, zeroblob(16), 1, 'Ready');
+         INSERT INTO messages VALUES (1, zeroblob(16), 0, 'Review this', 1704110400000);
+         INSERT INTO messages VALUES (2, zeroblob(16), 1, 'Ready', 1704110401000);
          INSERT INTO conversation_timeline (position, bot_id, kind, message_id, settled)
          VALUES (4, zeroblob(16), 'message', 1, 1), (7, zeroblob(16), 'message', 2, 0);
          INSERT INTO conversation_timeline (position, bot_id, kind, item_id, data, settled)
