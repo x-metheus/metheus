@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { cn } from "cn";
 import { CirclePlusIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { PencilIcon, Trash2Icon } from "@/components/icons";
@@ -9,6 +10,7 @@ import { botStatus, type BotPreview } from "../lib/conversationPreviews.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
+import { useBotOverDot } from "./BotDrag.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { NameDialog } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -78,6 +80,7 @@ function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, n
 }) {
   const { locale } = useDisplayLanguage();
   const { button, returnFocus, openMenu } = useSidebarMenu(neighbor);
+  const over = useBotOverDot() === (id ?? "");
   const [dialog, setDialog] = useState<"rename" | "delete">();
   const remove = useMutation({ networkMode: "always", mutationFn: deleteSpace });
   useLayoutEffect(() => {
@@ -94,9 +97,10 @@ function SpaceDot({ id, name, current, collapsed, mark, occupied, switchSpace, n
       <Tooltip>
         <TooltipTrigger ref={current} render={<ContextMenuTrigger render={<button ref={button} type="button" />} />}
           aria-label={name} aria-description={mark && translate(locale, mark === "attention" ? "conversation.nav.spaceAttention" : "conversation.nav.unread")}
-          aria-pressed={!!current} onClick={switchSpace} onKeyDown={openMenu}
-          className="group/dot relative grid size-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset">
-          <span aria-hidden="true" className="size-2 rounded-full border border-current group-aria-pressed/dot:bg-current" />
+          data-bot-drop="dot" data-space={id} aria-pressed={!!current} onClick={switchSpace} onKeyDown={openMenu}
+          className={cn("group/dot relative grid size-7 shrink-0 place-items-center rounded-md hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-inset motion-full:transition-[width,height] motion-full:duration-(--motion-fast)",
+            over && "bg-sidebar-accent", over && (collapsed ? "h-11" : "w-11"))}>
+          <span aria-hidden="true" className={cn("size-2 rounded-full border border-current group-aria-pressed/dot:bg-current motion-full:transition-[width,height] motion-full:duration-(--motion-fast)", over && "size-3")} />
           {mark && <span aria-hidden="true" data-space-status={mark}
             className="absolute top-1 right-1 size-1.5 rounded-full bg-unread data-[space-status=attention]:bg-attention" />}
         </TooltipTrigger>

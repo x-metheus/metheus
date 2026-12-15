@@ -17,6 +17,7 @@ import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { problemFromError } from "../lib/problems.ts";
+import { BotDrag, PinTarget } from "./BotDrag.tsx";
 import { BotNavItem } from "./BotNavItem.tsx";
 import { MetheusLogo } from "./MetheusLogo.tsx";
 import { NameDialog } from "./NameDialog.tsx";
@@ -27,6 +28,14 @@ import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotPlacementSupport(scope: ConnectionScope) {
   return useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotPlacement(scope));
+}
+
+export function useBotPlacement(saveBot: (id: string, patch: BotUpdate) => Promise<void>, reload: () => void) {
+  return useMutation({
+    networkMode: "always",
+    mutationFn: ({ bot, patch }: { bot: AgentBot; index: number; patch: BotUpdate }) => saveBot(bot.id, patch),
+    onError: reload,
+  });
 }
 
 export function visibleBots(bots: AgentBot[], currentSpace: string | undefined, placementSupported: boolean) {
@@ -48,7 +57,7 @@ function PinnedBots({ collapsed, children }: { collapsed: boolean; children: Rea
   const { locale } = useDisplayLanguage();
   // Two 22-unit rows, one gap and two padding edges fit the 47-unit cap.
   return <>
-    <SidebarMenu aria-label={translate(locale, "conversation.nav.pinnedBots")} className={collapsed
+    <SidebarMenu data-bot-drop={collapsed ? "pins" : "grid"} aria-label={translate(locale, "conversation.nav.pinnedBots")} className={collapsed
       ? "items-center gap-1.5 py-1"
       : "no-scrollbar grid max-h-47 shrink-0 auto-rows-22 grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1 overflow-y-auto px-2 py-1"}>
       {children}
@@ -58,13 +67,13 @@ function PinnedBots({ collapsed, children }: { collapsed: boolean; children: Rea
 }
 
 function BotList({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
-  return <SidebarMenu className={collapsed ? "items-center gap-1.5 py-1" : "no-scrollbar min-h-0 flex-1 overflow-y-auto p-2"}>
+  return <SidebarMenu data-bot-drop="rows" className={collapsed ? "flex-1 items-center gap-1.5 py-1" : "no-scrollbar min-h-0 flex-1 overflow-y-auto p-2"}>
     {children}
   </SidebarMenu>;
 }
 
 export function AgentBotNav({
-  hints, spaces, currentSpace, switchSpace, createSpace, renameSpace, deleteSpace, allBots, placementSupported, bots, saveBot, reload, selected, select, avatarFrame,
+  hints, spaces, currentSpace, switchSpace, createSpace, renameSpace, deleteSpace, allBots, placementSupported, placement, bots, saveBot, reload, selected, select, avatarFrame,
   create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
 }: {
   hints: boolean;
@@ -76,6 +85,7 @@ export function AgentBotNav({
   switchSpace: (id: string | undefined) => void;
   createSpace: (name: string) => Promise<Space | undefined>;
   placementSupported: boolean;
+  placement: ReturnType<typeof useBotPlacement>;
   saveBot: (id: string, patch: BotUpdate) => Promise<void>;
   reload: () => void;
   setUnread: (row: BotPreview, unread: boolean) => void;
@@ -99,10 +109,6 @@ export function AgentBotNav({
   const pinCount = firstRow === -1 ? bots.length : firstRow;
   const pins = bots.slice(0, pinCount);
   const rows = bots.slice(pinCount);
-  const placement = useMutation({
-    networkMode: "always",
-    mutationFn: ({ bot, patch }: { bot: AgentBot; index: number; patch: BotUpdate }) => saveBot(bot.id, patch),
-  });
   const spaceList = useSpaceTransition(spaces, currentSpace);
   const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
   const list = useRef<HTMLElement>(null);
@@ -168,13 +174,13 @@ export function AgentBotNav({
       </DropdownMenuGroup>
     </DropdownMenuContent>
   </DropdownMenu>;
-  return <>
+  return <BotDrag bots={bots} space={currentSpace} place={(bot, index, patch) => placement.mutate({ bot, index, patch })}>
     {addingSpace && <NameDialog title={createSpaceLabel} submitLabel={createSpaceLabel} label={translate(locale, "conversation.nav.spaceName")} initialName=""
       save={async name => {
         const space = await createSpace(name);
         if (space) addingSpace.onCreated(space.id);
       }} close={() => setAddingSpace(undefined)} returnFocus={addingSpace.returnFocus} />}
-    <SidebarHeader className="@container group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-4 group-data-[collapsible=icon]:pb-2">
+    <SidebarHeader className="relative @container group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:pt-4 group-data-[collapsible=icon]:pb-2">
       <div className="flex min-w-0 items-center gap-1 p-1 @min-[12rem]:gap-2 @min-[12rem]:px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0">
         <div className="flex shrink-0 items-center justify-center group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl group-data-[collapsible=icon]:bg-muted">
           <MetheusLogo className="size-11" />
@@ -182,15 +188,16 @@ export function AgentBotNav({
         <p className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight @min-[12rem]:text-xl group-data-[collapsible=icon]:hidden">Metheus</p>
         {!collapsed && addMenu}
       </div>
+      {!pins.length && <PinTarget />}
     </SidebarHeader>
     <SidebarContent ref={swipeArea} className="overflow-x-hidden">
       {placement.isError && <ProblemDisplay problem={problemFromError(placement.error)} actions={{
         retry: () => placement.mutate(placement.variables), reload: () => { placement.reset(); reload(); },
       }} />}
-      <nav ref={list} aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "shrink-0" : "flex min-h-0 flex-1 flex-col"}>
+      <nav ref={list} aria-label={translate(locale, "conversation.nav.title")} className={collapsed ? "flex grow shrink-0 flex-col" : "flex min-h-0 flex-1 flex-col"}>
         {pins.length > 0 && <PinnedBots collapsed={collapsed}>{pins.map(item)}</PinnedBots>}
         <div ref={spaceList} className="flex min-h-0 flex-1 flex-col">
-          {spaces.length > 0 && !rows.length ? <div className="flex flex-col items-center gap-2 p-2 text-center">
+          {spaces.length > 0 && !rows.length ? <div data-bot-drop="rows" className="flex flex-1 flex-col items-center gap-2 p-2 text-center">
             {!collapsed && <p className="text-sm text-muted-foreground">{translate(locale, "conversation.nav.emptySpace")}</p>}
             <Button variant="outline" size={collapsed ? "icon" : "sm"} disabled={createDisabled} aria-label={newBot}
               title={newBot} onClick={() => navigate(create)}><BotIcon />{!collapsed && newBot}</Button>
@@ -217,5 +224,5 @@ export function AgentBotNav({
         </SidebarMenuItem>
       </SidebarMenu>
     </SidebarFooter>
-  </>;
+  </BotDrag>;
 }

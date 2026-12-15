@@ -283,6 +283,7 @@ export const en = {
   "conversation.nav.pin": "Pin",
   "conversation.nav.unpin": "Unpin",
   "conversation.nav.pinnedBots": "Pinned Bots",
+  "conversation.nav.dropToPin": "Drop to pin",
   "conversation.nav.rename": "Rename Bot",
   "conversation.nav.renameBot": "Double-click to rename this Bot",
   "conversation.nav.delete": "Delete",

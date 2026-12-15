@@ -123,6 +123,18 @@ test("Move to creates and checks Spaces without switching the Conversation, curr
   await exerciseOnboarding("bot-sidebar-move");
 });
 
+test("a dot names its Space and accepts a pin without switching Spaces or opening a Bot", async () => {
+  await exerciseOnboarding("bot-sidebar-dot");
+});
+
+test("only a primary drag starts, survives a rename and ends when its Bot is deleted", async () => {
+  await exerciseOnboarding("bot-sidebar-cancel");
+});
+
+test("a failed Bot drop discards only the pending placement and refetches the latest list", async () => {
+  await exerciseOnboarding("bot-sidebar-drop");
+});
+
 test("pin and unpin keep the open Conversation and show one avatar with status in both sidebar widths", async () => {
   await exerciseOnboarding("bot-sidebar-pins");
 });

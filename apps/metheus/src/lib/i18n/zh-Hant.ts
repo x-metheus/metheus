@@ -285,6 +285,7 @@ export const zhHant = {
   "conversation.nav.pin": "釘選",
   "conversation.nav.unpin": "取消釘選",
   "conversation.nav.pinnedBots": "已釘選的 Bot",
+  "conversation.nav.dropToPin": "放開以釘選",
   "conversation.nav.rename": "重新命名 Bot",
   "conversation.nav.renameBot": "按兩下更改 Bot 名稱",
   "conversation.nav.delete": "刪除",

@@ -1,3 +1,4 @@
+import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
@@ -97,6 +98,7 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
   const { button, returnFocus, openMenu } = useSidebarMenu(neighbor);
   const [renaming, setRenaming] = useState(false);
   const editing = useRef(false);
+  const pinning = useRef(false);
   useLayoutEffect(() => {
     if (!renaming && editing.current) {
       editing.current = false;
@@ -114,13 +116,14 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
 
+  const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing || renaming });
   if (renaming) return <RenameRow bot={bot} save={save} reload={reload} close={() => setRenaming(false)} />;
 
   const number = hint && <kbd aria-hidden="true" className={cn(
     "grid size-4 shrink-0 place-items-center rounded-sm bg-primary font-sans text-xs font-medium text-primary-foreground",
     (collapsed || tile) && "absolute top-0 right-0 ring-2 ring-sidebar",
   )}>{hint}</kbd>;
-  return <SidebarMenuItem><ContextMenu>
+  return <SidebarMenuItem ref={drag.ref} className={drag.isDragging ? "opacity-50" : undefined}><ContextMenu>
     <SidebarMenuButton ref={button} data-bot-id={bot.id} className={cn(
       "relative data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl",
       tile ? "h-full flex-col gap-1 p-0.5" : "h-16 gap-2 pl-1.5",
@@ -141,9 +144,15 @@ export function BotNavItem({ bot, hint, spaces, moveTo, newSpace, placementSuppo
         {!collapsed && (number ?? (status && <BotStatusMark status={status} overlay={false} />))}
       </>}
     </SidebarMenuButton>
-    <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>
+    <ContextMenuContent finalFocus={() => {
+      // The replacement row may mount after this menu unmounts. The placement
+      // handler will focus it once React has committed both lists.
+      const defer = editing.current || (pinning.current && !button.current);
+      pinning.current = false;
+      return defer ? false : returnFocus();
+    }}>
       <ContextMenuGroup>
-        <ContextMenuItem disabled={!placementSupported || placing} onClick={togglePin}>
+        <ContextMenuItem disabled={!placementSupported || placing} onClick={() => { pinning.current = true; togglePin(); }}>
           {pinned ? <PinOffIcon /> : <PinIcon />}
           {translate(locale, pinned ? "conversation.nav.unpin" : "conversation.nav.pin")}
         </ContextMenuItem>

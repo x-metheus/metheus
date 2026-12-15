@@ -30,7 +30,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   browser.document.body.append(root);
   for (const [key, value] of storage) browser.localStorage.setItem(key, value);
   Object.assign(globalThis, {
-    window: browser, document: browser.document, localStorage: browser.localStorage,
+    window: browser, document: browser.document, Document: browser.Document, localStorage: browser.localStorage,
     HTMLElement: browser.HTMLElement, SVGElement: browser.SVGElement, Element: browser.Element, Node: browser.Node, NodeFilter: browser.NodeFilter,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
@@ -227,7 +227,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
-          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-sidebar-old-peer" || scenario === "bot-sidebar-dialog") && edits.length === 1) {
+          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-sidebar-old-peer" || scenario === "bot-sidebar-dialog" || scenario === "bot-sidebar-drop") && edits.length === 1) {
             await writeResponse.promise;
             return { connectionGeneration, status: 503,
               outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
@@ -381,6 +381,13 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
   }
 
   const shortcut = sidebarShortcut(browser, current.macos);
+
+  async function pointer(target: Awaited<ReturnType<typeof element>>, type: string, clientY: number, options = {}) {
+    await act(async () => {
+      target.dispatchEvent(new browser.PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse",
+        pointerId: 1, isPrimary: true, button: 0, clientX: 30, clientY, ...options }));
+    });
+  }
 
   async function collapseSidebar() {
     for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
@@ -944,6 +951,83 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.equal(streams.has("/bots/notified/events"), false);
       break;
     }
+    case "bot-sidebar-drop": {
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      const order = () => [...root.querySelectorAll("nav [data-bot-id]")].map(item => item.getAttribute("data-bot-id"));
+      const row = await element('nav button[aria-label="Notification Bot"]');
+      const first = await element('nav button[aria-label="Other Bot"]');
+      // Happy DOM has no layout. Point at the upper half of the first row.
+      browser.document.elementFromPoint = () => first;
+      first.getBoundingClientRect = () => new browser.DOMRect(0, 0, 200, 64);
+      await pointer(row, "pointerdown", 100);
+      await pointer(row, "pointermove", 10);
+      await until(() => root.textContent.includes("Drop to pin"), "pin target");
+      await pointer(row, "pointerup", 10);
+      await until(() => order()[0] === "notified", "pending placement");
+      assert.deepEqual(edits, [{ space: { kind: "home", before: "other" } }]);
+      assert.deepEqual(order(), ["notified", "other"]);
+      bots.unshift({ ...otherBot, id: "added", name: "Added" });
+      await send("bot_list_changed", null);
+      await element('nav button[aria-label="Added"]');
+      assert.deepEqual(order(), ["added", "notified", "other"]);
+      bots.splice(1, 1, { ...otherBot, id: "replacement", name: "Replacement" });
+      await act(async () => writeResponse.resolve());
+      await until(() => root.textContent.includes("Could not reach the Agent Daemon."), "placement error");
+      await element('nav button[aria-label="Replacement"]');
+      assert.deepEqual(order(), ["added", "replacement", "notified"]);
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-dot": {
+      await element('h1[title="Other Bot"]');
+      const send = await workspaceEvents();
+      spaces.push({ id: "work", name: "Work" });
+      bots[1] = { ...notifiedBot, pinned: true };
+      await send("caught_up", null);
+      const dot = await element('button[aria-label="Work"]');
+      const tile = await element('nav [aria-label="Pinned Bots"] button');
+      browser.document.elementFromPoint = () => dot;
+      await pointer(tile, "pointerdown", 10);
+      await pointer(tile, "pointermove", 100);
+      await until(() => browser.document.body.textContent.includes("Work"), "Space name while hovering");
+      const home = 'button[aria-label="Home"][aria-pressed="true"]';
+      assert.ok(root.querySelector(home));
+      await pointer(tile, "pointerup", 100);
+      await until(() => !tile.isConnected && edits.length > 0, "pin moved to Work");
+      assert.deepEqual(edits, [{ pin: { kind: "unpin" }, space: { kind: "space", id: "work" } }]);
+      assert.ok(root.querySelector(home));
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
+    case "bot-sidebar-cancel": {
+      const send = await workspaceEvents();
+      await send("caught_up", null);
+      await collapseSidebar();
+      const row = await element('nav button[aria-label="Notification Bot"]');
+      browser.document.elementFromPoint = () => row;
+      for (const options of [{ button: 2 }, { ctrlKey: true }, { pointerType: "touch" }, { isPrimary: false }]) {
+        await pointer(row, "pointerdown", 100, options);
+        await pointer(row, "pointermove", 10, options);
+        assert.ok(!browser.document.body.hasPointerCapture(1));
+        await pointer(row, "pointerup", 10, options);
+      }
+      await pointer(row, "pointerdown", 100);
+      await pointer(row, "pointermove", 98);
+      assert.ok(!browser.document.body.hasPointerCapture(1));
+      await pointer(row, "pointermove", 10);
+      await until(() => root.textContent.includes("Drop to pin"), "collapsed pin target");
+      bots[1] = { ...notifiedBot, name: "Renamed" };
+      await send("bot_profile_changed", notifiedBot.id);
+      await element('nav button[aria-label="Renamed"]');
+      assert.ok(root.textContent.includes("Drop to pin"));
+      bots.pop();
+      await send("bot_list_changed", null);
+      await until(() => !row.isConnected && !root.textContent.includes("Drop to pin"), "cancel after deletion");
+      await pointer(browser.document.body, "pointerup", 10);
+      assert.deepEqual(edits, []);
+      break;
+    }
     case "bot-sidebar-pins": {
       const drawer = await openDrawer();
       const send = await workspaceEvents();
@@ -1035,6 +1119,11 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     }
     case "bot-sidebar-old-peer": {
       const drawer = await openDrawer();
+      const row = await element('nav button[aria-label="Notification Bot"]');
+      await pointer(row, "pointerdown", 100);
+      await pointer(row, "pointermove", 10);
+      assert.ok(!browser.document.body.hasPointerCapture(1));
+      await pointer(row, "pointerup", 10);
       const menu = await botMenu(notifiedBot.name);
       const pin = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
       assert.equal(pin.textContent.trim(), "Pin");
