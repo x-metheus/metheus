@@ -8,6 +8,16 @@ Metheus lets people work with persistent assistants on a local or remote Agent D
 
 A named personal assistant with an ongoing job and one continuous **Conversation**. The user can change its job in chat.
 
+**Pinned Bot**
+
+A **Bot** the user keeps at the top of the Bot list on every desktop paired with the same **Agent Daemon**.
+_Avoid_: favorite, essential
+
+**Space**
+
+A user-named group of **Bots**, shown one at a time in the Bot list. Every **Bot** belongs to exactly one **Space**, and the built-in Home holds any **Bot** the user has not placed in another. A **Space** only organizes the list: its **Bots** still share **UserMemory**, the **Credential Vault**, and the **Agent Workspace** with every other **Bot** on the **Agent Daemon**.
+_Avoid_: workspace, folder, section
+
 **Bot Avatar**
 
 The visual identity of a **Bot**. Its expressions and movements communicate what the **Bot** is doing and when it needs the user’s attention.
