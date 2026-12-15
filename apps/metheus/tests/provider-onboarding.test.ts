@@ -30,8 +30,16 @@ test("localized avatar controls support keyboard navigation and changing a singl
   await exerciseOnboarding("bot-avatar-parts");
 });
 
-test("editing an avatar supports cancel and retry and omits unchanged fields on rename", async () => {
+test("inline rename validates, cancels and retries without overwriting live avatar changes", async () => {
   await exerciseOnboarding("bot-avatar-edit");
+});
+
+test("deleting a Bot leaves another Bot's notification drawer open", async () => {
+  await exerciseOnboarding("bot-delete-notification");
+});
+
+test("Bot settings save the task allowance immediately and confirm deletion", async () => {
+  await exerciseOnboarding("bot-settings");
 });
 
 test("the drawer previews and discards avatar drafts and retries an avatar-only save", async () => {
