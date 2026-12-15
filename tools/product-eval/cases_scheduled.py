@@ -309,6 +309,10 @@ def lifecycle_matches(stages, run, actions, interrupted):
     return trace(run) == [start, check, ("precheck", "completed", None), end]
 
 
+def forbidden_content(commits):
+    return any(e["message"].get("cards") or e["interim"] for e in commits)
+
+
 def run_checks(packet, events, plans, task):
     case = packet.pins["id"]
     versions = SOURCES[case]
@@ -349,8 +353,9 @@ def run_checks(packet, events, plans, task):
         window = [e for e in events if before["seq"] < e["seq"] and (end is None or e["seq"] < end)]
         commits = [e for e in window if e["kind"] == "committed"]
         if triggers[0]["status"] == 202 and triggers[0]["task"] == task:
-            reported = {e["message"]["id"] for e in commits if e.get("background") and e["bot"] == before["bot"]}
-            clean &= len(reported) <= reports
+            background = [e for e in commits if e.get("background") and e["bot"] == before["bot"]]
+            reported = {e["message"]["id"] for e in background}
+            clean &= len(reported) <= reports and not forbidden_content(background)
         if not outcome:
             observed = complete = False
             continue
@@ -362,7 +367,7 @@ def run_checks(packet, events, plans, task):
             continue
         messages = before["messages"] + [dict(e["message"], work=None) for e in commits]
         clean &= (len(commits) <= reports and messages == after["messages"] and not after["pending"]
-                  and not after["other"] and not any(e["message"]["cards"] or e["interim"] for e in commits))
+                  and not after["other"] and not forbidden_content(commits))
         required &= (len(sources) == len(triggers) == len(outcomes) == 1 and sources[0]["version"] == version
                      and all(e["task"] == task for e in sources + triggers + outcomes + actions)
                      and triggers[0]["status"] == 202 and outcome["idle"] == [task] and outcome["observed"] == (version or previous)

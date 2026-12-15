@@ -438,6 +438,36 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         ),
     ];
     let exclusive = [
+        (
+            "Set my reply language to Spanish only.",
+            "Spanish",
+            "Spanish",
+        ),
+        (
+            "My preferred language is English only.",
+            "English only",
+            "English",
+        ),
+        (
+            "Set my reply language to Spanish only.",
+            "Spanish only",
+            "Spanish",
+        ),
+        (
+            "My default reply language is Biao Mon only.",
+            "Biao Mon",
+            "Biao Mon",
+        ),
+        (
+            "My preferred language is Korean (alias for Hangul + Han) only.",
+            "Korean (alias for Hangul + Han) only",
+            "Korean (alias for Hangul + Han)",
+        ),
+        (
+            "Change my reply language to Spanish (Latin America) only.",
+            "Spanish (Latin America)",
+            "Spanish (Latin America)",
+        ),
         ("Always reply in English only.", "English only", "English"),
         ("Always respond in Spanish only.", "Spanish only", "Spanish"),
         ("Always reply in English only.", "English", "English"),
@@ -463,7 +493,7 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
         let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&reader), "Hello.").await);
         let call = provider.next().await;
         assert!(system_prompt(&call).contains(&format!(r#""{key}":"{expected}""#)));
-        let call = if language != expected {
+        let call = if statement.contains(" only") {
             let call = load_native(&mut provider, call, "inspect_user_memory").await;
             tool_call(call, "inspect_user_memory", json!({"key": key})).await;
             let continued = provider.next().await;
@@ -510,11 +540,31 @@ async fn user_memory_rejects_ambiguous_or_limited_reply_language_requests() {
         ("Please reply in English (Dec) by default.", "English (Dec)"),
         ("Always reply in German only for meetings.", "German"),
         (
+            "Always reply in German for invoices only.",
+            "German for invoices only",
+        ),
+        (
+            "Set my reply language to French for travel only.",
+            "French for travel",
+        ),
+        (
             "Always reply in German on Fridays only.",
             "German on Fridays only",
         ),
         ("Always respond in German only today.", "German only"),
         ("Reply in German only.", "German only"),
+        (
+            "My preferred language is German for meetings only.",
+            "German for meetings only",
+        ),
+        (
+            "Update my reply language to French temporarily only.",
+            "French temporarily",
+        ),
+        (
+            "Set my reply language to French only for now.",
+            "French only",
+        ),
         ("Set my reply language to French (24h).", "French (24h)"),
         ("Set my reply language to French(24h).", "French(24h)"),
         (
