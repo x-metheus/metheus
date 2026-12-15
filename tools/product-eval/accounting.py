@@ -97,20 +97,26 @@ def _product(tasks, ids, verdicts, currency, missing):
     return cost
 
 
+def populations(report):
+    """Traverse the same standalone, paired and language slices for cost and timing."""
+    for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
+        for arm in population.values():
+            yield arm, [arm, *arm["by_language"].values()]
+
+
 def _populate(report, currency):
     tasks, overhead = _assign(report)
     missing = {key for key in report["started_trial_ids"] if not tasks[key]}
-    for population in [report["full"], *(link["matched"] for link in report["comparisons"])]:
-        for arm in population.values():
-            goals = defaultdict(list)
-            for key in arm["trial_ids"]:
-                goals[report["goals"][key]].append(key)
-            for group in [arm, *arm["by_language"].values()]:
-                cost = _product(tasks, group["trial_ids"], arm["verdicts"], currency, missing)
-                group["cost"] = cost
-                group["cache"] = usage.cache_summary([report["requests"][key] for key in cost["request_ids"]])
-            arm["cost"]["by_goal"] = {goal: _product(tasks, ids, arm["verdicts"], currency, missing)
-                                     for goal, ids in goals.items()}
+    for arm, groups in populations(report):
+        goals = defaultdict(list)
+        for key in arm["trial_ids"]:
+            goals[report["goals"][key]].append(key)
+        for group in groups:
+            cost = _product(tasks, group["trial_ids"], arm["verdicts"], currency, missing)
+            group["cost"] = cost
+            group["cache"] = usage.cache_summary([report["requests"][key] for key in cost["request_ids"]])
+        arm["cost"]["by_goal"] = {goal: _product(tasks, ids, arm["verdicts"], currency, missing)
+                                 for goal, ids in goals.items()}
     report.update(tasks={key: _cost(list(_selected(tasks, [key])), currency, missing & {key}) for key in tasks},
                   overhead=_cost(overhead, currency), study=_cost(report["requests"].values(), currency, missing))
     report["overhead"]["by_role"] = _by_role(overhead, currency)

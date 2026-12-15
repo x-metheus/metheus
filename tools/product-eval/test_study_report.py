@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 import evidence
 import plan
 import report_fixtures
+import runner
 import study_report
 import timing
 import usage_fixtures
@@ -145,6 +147,66 @@ class StudyReport(unittest.TestCase):
             self.assertEqual(result["question"], study["profile"]["question"])
             with self.assertRaisesRegex(ValueError, "manifest"):
                 study_report.build(study, [trial], [score], trial_manifests={row["trial_id"]: dict(manifest, version=2)})
+
+    def check_altered_standalone(self, run, expected_failure):
+        path = run / "report.json"
+        original = path.read_bytes()
+        path.chmod(0o600)
+        for change in (dict(checks=[]), dict(scorer="replacement"),
+                       dict(verdict="pass" if expected_failure else "fail")):
+            with self.subTest(change=change):
+                raw = json.loads(original)
+                score, = raw["assessments"]
+                score.update(change)
+                path.write_text(json.dumps(raw))
+                result = study_report.read(run)
+                self.assertFalse(result["complete"])
+                self.assertEqual(result["full"]["offline"]["passes"], 0)
+                self.assertEqual(result["full"]["offline"]["failures"], int(expected_failure))
+                self.assertTrue(result["evidence_gaps"][score["trial_id"]]["assessment_mismatch"])
+                self.assertEqual(result["samples"][score["trial_id"]]["saved_assessment"], score)
+        path.write_bytes(original)
+
+    def test_standalone_workload_requires_compatible_assessment_and_keeps_reproducible_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("pass", "fail"):
+                run = shutil.copytree(HERE / "fixtures/small-text" / name, Path(directory) / name)
+                self.check_altered_standalone(run, name == "fail")
+
+    @unittest.skipUnless(runner.default_daemon().is_file(), "requires loopback Daemon")
+    def test_standalone_case_does_not_credit_edited_assessments_or_require_current_source_digests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / "case"
+            runner.run("conversation.casual-chat", 2, runner.default_daemon(), run)
+            self.check_altered_standalone(run, False)
+            manifest, (trial,), (score,), _ = evidence.read_run(run)
+            manifest["inputs"]["product-eval/runner.py"] = "0" * 64
+            trial["manifest_sha256"] = evidence.digest(manifest)
+            score["evidence_sha256"] = evidence.digest(trial)
+            for name, data in [("manifest.json", manifest), ("report.json", dict(version=1, trials=[trial],
+                               assessments=[score], manifest_sha256=evidence.digest(manifest)))]:
+                (run / name).chmod(0o600)
+                (run / name).write_text(json.dumps(data))
+            self.assertEqual(study_report.read(run)["full"]["offline"]["passes"], 1)
+
+    def test_unavailable_historical_executor_withholds_pass_but_preserves_a_bound_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("pass", "fail"):
+                run = shutil.copytree(HERE / "fixtures/small-text" / name, Path(directory) / name)
+                manifest, (trial,), (score,), _ = evidence.read_run(run)
+                manifest["pins"] = dict(id="retired.example", revision=1)
+                manifest["planned"][0]["case_id"] = trial["case_id"] = "retired.example"
+                trial["manifest_sha256"] = evidence.digest(manifest)
+                score["evidence_sha256"] = evidence.digest(trial)
+                for filename, data in [("manifest.json", manifest), ("report.json", dict(version=1, trials=[trial],
+                                      assessments=[score], manifest_sha256=evidence.digest(manifest)))]:
+                    (run / filename).chmod(0o600)
+                    (run / filename).write_text(json.dumps(data))
+                result = study_report.read(run)
+                self.assertFalse(result["complete"])
+                self.assertEqual(result["full"]["offline"]["passes"], 0)
+                self.assertEqual(result["failed"], name == "fail")
+                self.assertTrue(result["evidence_gaps"][trial["trial_id"]]["assessment_unverified"])
 
     def test_original_small_text_bundles_keep_independent_saved_rules_and_status(self):
         with tempfile.TemporaryDirectory() as directory:

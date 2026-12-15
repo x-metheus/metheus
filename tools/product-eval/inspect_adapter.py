@@ -133,7 +133,7 @@ def read_inputs(out):
             != ["mock-small-text-1", "mock-small-text-2"]):
         raise ValueError("unknown diagnostic")
     trials, assessments, mismatches = [], [], []
-    manifests, records, legacy = {}, {}, {}
+    manifests, records, legacy, originals = {}, {}, {}, {}
     for row in study["planned"]:
         try:
             manifest, trial, assessment, saved, events = _read_trial(study, row, out)
@@ -143,6 +143,8 @@ def read_inputs(out):
         assessments.append(assessment)
         manifests[row["trial_id"]] = manifest
         records[row["trial_id"]] = events
+        if len(saved) == 1 and saved != [assessment]:
+            originals[row["trial_id"]] = saved[0]
         if not workload.compatible(saved, assessment):
             mismatches.append(row["trial_id"])
         elif saved != [assessment]:
@@ -159,7 +161,8 @@ def read_inputs(out):
     if mismatches:
         summary.update(complete=False, assessment_mismatch=mismatches)
     return dict(manifest=study, trials=trials, assessments=assessments, trial_manifests=manifests,
-                events=records, summary=summary, synthetic=True)
+                events=records, summary=summary, synthetic=True, saved_assessments=originals,
+                assessment_gaps={key: "assessment_mismatch" for key in mismatches})
 
 
 def replay(out):
