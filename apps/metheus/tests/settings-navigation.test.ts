@@ -41,6 +41,17 @@ test("a search result includes the item title and its destination section", () =
   ]);
 });
 
+test.each([
+  ["en", "avatar animations", "Motion"],
+  ["zh-Hans", "减少动态效果", "动态效果"],
+  ["zh-Hant", "減少動態效果", "動態效果"],
+  ["ja", "視差効果を減らす", "モーション"],
+] as const)("%s motion keywords find the General control", (locale, query, title) => {
+  expect(searchSettingsItems(query, locale)).toMatchObject([
+    { item: { id: "motion-label" }, section: { id: "general" }, itemTitle: title },
+  ]);
+});
+
 test("Settings search accepts localized titles and keywords alongside English keywords", () => {
   expect(searchSettingsItems("模型供應商", "zh-Hant").map(({ item }) => item.id)).toEqual(["settings-providers"]);
   expect(searchSettingsItems("プロバイダー", "ja").map(({ item }) => item.id)).toEqual(["settings-providers"]);

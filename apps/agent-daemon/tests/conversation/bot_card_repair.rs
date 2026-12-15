@@ -11,6 +11,51 @@ fn card(text: Value) -> Value {
 }
 
 #[tokio::test]
+async fn anthropic_card_repair_exhaustion_disables_tools_and_commits_the_fallback() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    super::provision_settings(&db);
+    let daemon = Daemon::launch(super::settings_command(&db, &provider)).await;
+    let client = http_client();
+    super::put_settings(
+        &client,
+        &daemon,
+        json!({
+            "provider":"anthropic", "model":"claude-haiku-4-5", "apiKey":super::ANTHROPIC_KEY
+        }),
+        axum::http::StatusCode::OK,
+    )
+    .await;
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "Show the build status.")
+            .await,
+    );
+    for id in ["initial", "repair_one", "repair_two"] {
+        let call = provider.next().await;
+        call.assert_request(
+            super::MESSAGES_PATH,
+            "claude-haiku-4-5",
+            super::ANTHROPIC_KEY,
+        );
+        call.tools(&[(id, "show_card", card(json!("<b>Unsafe</b>")))])
+            .await;
+    }
+    let fallback = provider.next().await;
+    assert_eq!(fallback.body["tool_choice"], json!({"type":"none"}));
+    assert_eq!(fallback.body["tools"].as_array().unwrap().len(), 1);
+    assert!(tool_definition(&fallback, "tool_search").is_some());
+    fallback.messages_reply("Build **passed**.").await;
+    let committed = reply.expect("committed").await;
+    assert_eq!(committed["text"], "Build **passed**.");
+    assert!(committed.get("cards").is_none());
+    assert!(reply.next().await.is_none());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -100,7 +145,6 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
     assert_eq!(done.body["tool_choice"], "none");
     let text = "Build **passed** and was recorded. Where should I deploy it?";
     done.text(text).await;
-    done.finish().await;
     let reply = stream.until("committed").await;
     assert_eq!(reply["text"], text);
     assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
@@ -181,7 +225,6 @@ async fn exhausting_one_parallel_presentation_cannot_spend_its_siblings_correcti
     let done = provider.next().await;
     expect_tool_result(&done, "b2", "staged");
     done.text("Build A passed.").await;
-    done.finish().await;
     let reply = stream.until("committed").await;
     assert_eq!(reply["cards"].as_array().unwrap().len(), 1);
     assert_eq!(

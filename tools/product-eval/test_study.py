@@ -94,7 +94,10 @@ class Study(unittest.TestCase):
         metrics = replay["metrics"]
         self.assertGreater(metrics["dispatch"]["p50_ms"], 0)
         self.assertGreaterEqual(metrics["completion"]["p95_ms"], metrics["dispatch"]["p50_ms"])
-        self.assertEqual(metrics["provider_first_token"]["count"], 1)
+        # The Daemon requests a whole response. No token delta was observable.
+        self.assertEqual(metrics["provider_first_token"]["count"], 0)
+        self.assertIsNone(metrics["provider_first_token"]["p50_ms"])
+        self.assertNotIn("provider_first_token", trial["timing"]["elapsed_ns"])
         self.assertIsNone(metrics["first_feedback"]["p50_ms"])
         attempt, = [event for event in events if event["kind"] == "attempt"]
         self.assertEqual(attempt["role"], "main")

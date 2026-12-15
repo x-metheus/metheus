@@ -229,7 +229,7 @@ def responses_frames(model, delta, finish, usage):
     yield {"type": f"response.{status}", "response": response}
 
 
-# Scripted Responses fixtures may interrupt the stream before the output item completes.
+# Interrupt a scripted response before its last frame or the end of its JSON body.
 TRUNCATE_STREAM = object()
 
 
@@ -265,13 +265,14 @@ class CompletionHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def send_json(self, body):
+    def send_json(self, body, *, truncate=False):
         encoded = json.dumps(body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
-        self.wfile.write(encoded)
+        # Leave Content-Length intact so the caller observes an interrupted transfer.
+        self.wfile.write(encoded[:-1] if truncate else encoded)
 
     def do_GET(self):
         metadata = self.server.workload.get("advertised_model_metadata")
@@ -335,7 +336,7 @@ class CompletionHandler(BaseHTTPRequestHandler):
             if responses:
                 frames = responses_frames(request["model"], delta, finish, call["usage"])
                 if not wire.get("stream"):
-                    self.send_json(list(frames)[-1]["response"])
+                    self.send_json(list(frames)[-1]["response"], truncate=finish is TRUNCATE_STREAM)
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -349,16 +350,14 @@ class CompletionHandler(BaseHTTPRequestHandler):
                     if finish is TRUNCATE_STREAM and frame["type"] == "response.output_text.delta":
                         return
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for payload, reason in [({"role": "assistant", **delta}, None), ({}, finish)]:
-                chunk = {"id": "memory-eval", "object": "chat.completion.chunk", "created": 0,
-                         "model": request["model"], "choices": [{"index": 0, "delta": payload, "finish_reason": reason}]}
-                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-                if (payload.get("content") or payload.get("tool_calls")) and self.server.observe_stream:
-                    self.server.observe_stream("first_token", call)
-            self.wfile.write(b"data: [DONE]\n\n")
+            if wire.get("stream"):
+                self.send_error(400, "Expected a non-streaming Chat Completions request")
+                return
+            truncate = finish is TRUNCATE_STREAM
+            choice = {"index": 0, "finish_reason": "stop" if truncate else finish,
+                      "message": {"role": "assistant", **delta}}
+            self.send_json({"id": "memory-eval", "object": "chat.completion", "created": 0,
+                            "model": request["model"], "choices": [choice]}, truncate=truncate)
         except (BrokenPipeError, ConnectionResetError):
             call["client_cancelled"] = True
         except (HTTPError, OSError, ValueError, KeyError) as error:

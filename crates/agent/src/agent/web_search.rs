@@ -51,7 +51,7 @@ pub(crate) fn register(app: &mut App, store: &Store) -> Result<()> {
 }
 
 fn called(
-    called: On<ToolCalled<Args>>,
+    called: On<ToolCalled<super::activity_status::WithPurpose<Args>>>,
     search: Res<SearchTool>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
@@ -66,7 +66,7 @@ fn called(
         ));
         return;
     };
-    let args = called.args.clone();
+    let args = called.args.operation.clone();
     let source = scopes.approval_source(called.call, called.agent, bot, source);
     let search = search.clone();
     commands.entity(called.call).insert(spawn_tool_answer(

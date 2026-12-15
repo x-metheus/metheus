@@ -109,6 +109,15 @@ checkTranslations("App text", catalogs, new Set(["native.notification.title", "n
 checkTranslations("Problem messages", problemCatalogs);
 checkTranslations("Problem controls", problemControls);
 
+test("each language names Motion, distinguishes all three levels and supplies search terms", () => {
+  for (const [locale, catalog] of Object.entries(catalogs)) {
+    expect(catalog["general.motion"]?.trim(), locale).toBeTruthy();
+    const options = [catalog["general.motion.full"], catalog["general.motion.reduced"], catalog["general.motion.off"]];
+    expect(new Set(options.filter(label => label?.trim())).size, locale).toBe(3);
+    expect(catalog["settings.keywords.motion"]?.trim(), locale).toBeTruthy();
+  }
+});
+
 test("every selectable avatar style, palette, part and variant has a localized label", () => {
   const choices = new Set<string>();
   for (const style of avatarStyles.values()) {

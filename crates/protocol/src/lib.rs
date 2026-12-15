@@ -13,7 +13,7 @@ pub mod operation;
 pub mod target_device;
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// HTTP/1.1 upgrade token for a paired Bot Screen watch connection.
 pub const RFB_UPGRADE: &str = "rfb";

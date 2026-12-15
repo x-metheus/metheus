@@ -567,7 +567,6 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     assert_eq!(prior["actions"][0]["status"], "pending");
     assert!(prior["actions"][0].get("response").is_none());
     confirmation.text("Archived.").await;
-    confirmation.finish().await;
     events.until("committed").await;
     events.until("committed").await;
     let mut refresh = ReplyStream::new(daemon.send(&client, id, "Refresh inbox").await);

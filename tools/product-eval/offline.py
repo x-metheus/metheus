@@ -43,17 +43,17 @@ def serving(provider):
 
 @contextmanager
 def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
-            endpoint=None):
+            endpoint=None, vault=False):
     """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     with fixture(daemon, record, respond, metadata=metadata, policy=policy,
-                 observe_request=observe_request, observe_stream=observe_stream, endpoint=endpoint) as (start, _):
+                 observe_request=observe_request, observe_stream=observe_stream, endpoint=endpoint, vault=vault) as (start, _):
         with start() as running:
             yield running
 
 
 @contextmanager
 def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
-            endpoint=None, workspace=False, restart=False):
+            endpoint=None, workspace=False, restart=False, vault=False):
     """Keep the same disposable Home and loopback peer across serial Daemon starts."""
     if workspace and endpoint is not None:
         raise ValueError("controlled endpoint does not support host tools")
@@ -72,7 +72,7 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
         servers = serving(api.Provider(cfg, workload, "\x00", observe_request, scripted_reply=respond,
                                        observe_stream=observe_stream))
     else:
-        if metadata is not None or observe_request is not None or observe_stream is not None:
+        if vault or metadata is not None or observe_request is not None or observe_stream is not None:
             raise ValueError("the controlled endpoint owns model metadata and request observations")
         servers = endpoint.serve(respond, record)
     home = provider = None
@@ -102,7 +102,7 @@ def fixture(daemon, record, respond, *, metadata=None, policy=None, observe_requ
     try:
         with servers as provider:
             directory = (nullcontext((provider.home, provider.process_factory))
-                         if hasattr(provider, "process_factory") else offline_home())
+                         if hasattr(provider, "process_factory") else offline_home(vault=vault))
             with directory as (tmp, process_factory):
                 options = {"process_factory": process_factory}
                 home = Path(tmp).resolve()

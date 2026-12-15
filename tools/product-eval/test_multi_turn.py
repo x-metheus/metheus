@@ -198,13 +198,26 @@ class Interactions(unittest.TestCase):
         terminal, = [e for e in events if e["kind"] == "committed"]
         self.assertEqual(terminal["message"]["text_sha256"], digest(""))
         self.assertEqual(terminal["message"]["cards"][0]["kind"], "bot_card")
-        updates = [e for e in events if e["kind"] == "activity_status" and e["text_sha256"] != digest(None)]
-        self.assertGreaterEqual(len({e["text_sha256"] for e in updates}), 2)
+        statuses = [e for e in events if e["kind"] == "activity_status"]
+        updates = [e for e in statuses if e.get("activity_kind")]
+        self.assertEqual(updates[0]["activity_kind"], "thinking")
+        self.assertEqual(updates[0]["text_sha256"], digest(None))
+        self.assertNotIn("client_feedback", statuses[-1])
+        self.assertEqual([e["text_sha256"] for e in updates if e["text_sha256"] != digest(None)],
+                         [digest("Counting tickets"), digest("Dividing tickets among teams")])
         self.assertEqual([e["client_feedback"] for e in updates], ["status"] * len(updates))
+        self.assertEqual([e["path"] for e in events if e["kind"] == "ticket_read"], ["/count", "/divide"])
+        self.assertFalse(any(e["kind"] == "wait_timeout" for e in events))
+        without_phrases = [e for e in events if e not in updates or e["text_sha256"] == digest(None)]
+        self.assertEqual(assess("progress.multi-stage", trial, without_phrases)["verdict"], "insufficient_evidence")
         self.assertEqual(terminal["client_feedback"], "card")
         self.assertTrue(terminal["useful"])
         elapsed = trial["timing"]["elapsed_ns"]
-        self.assertLessEqual(elapsed["dispatch"], elapsed["provider_first_token"])
+        self.assertNotIn("provider_first_token", elapsed)
+        self.assertNotIn("feedback_fragment", elapsed)
+        self.assertLessEqual(elapsed["dispatch"], elapsed["daemon_status"])
+        self.assertEqual(trial["timing"]["evidence"]["daemon_status"], updates[0]["seq"])
+        self.assertEqual(trial["timing"]["evidence"]["feedback_status"], updates[0]["seq"])
         self.assertEqual(elapsed["first_feedback"], elapsed["feedback_status"])
         self.assertLess(elapsed["daemon_status"], elapsed["useful_content"])
         self.assertLess(elapsed["useful_content"], elapsed["completion"])

@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0018](0018-route-tools-through-agent-daemon.md). Amends [ADR 0020](0020-pass-precheck-findings-to-the-bot.md). Follows [ADR 0029](0029-minimum-protocol-version.md).
+Proposed. Extends [ADR 0017](0017-rig-agent-daemon.md) and [ADR 0018](0018-route-tools-through-agent-daemon.md). Amends [ADR 0020](0020-pass-precheck-findings-to-the-bot.md). Follows [ADR 0029](0029-minimum-protocol-version.md). Amended by [ADR 0040](0040-send-bot-messages-whole.md): model output no longer streams, so **Interim Replies** commit whole without provisional fragments. Amended by [ADR 0041](0041-derive-activity-status-from-bot-steps.md): the **Agent Daemon** derives the **Activity Status** from the step in progress and an optional per-call `purpose`, replacing `set_status`.
 
 ## Decision
 

@@ -1,6 +1,6 @@
 """Ownership of the controlled peer's disposable private directory beside the study ledger."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -106,9 +106,10 @@ def _cleanup():
 
 
 @contextmanager
-def offline_home():
+def offline_home(*, vault=False):
     """The supervisor owns one Home across restarts. Its stdin is the runner's lease."""
-    with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-u", __file__, "offline"], stdin=subprocess.PIPE,
+    mode = "offline-vault" if vault else "offline"
+    with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-u", __file__, mode], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True, start_new_session=True) as owner:
         home = Path(json.loads(owner.stdout.readline()))
 
@@ -150,13 +151,21 @@ def _owned_home():
             raise RuntimeError(f"offline Home retained, see private recovery record {record.name}")
 
 
-def _supervise():
+def _supervise(*, vault):
     # Only this process ever owns the directory and child handle. EOF also arrives
     # on abrupt runner death, including during startup or between serial starts.
-    with _owned_home() as home:
+    with _owned_home() as home, ExitStack() as cleanup:
+        if vault:
+            # The disposable key must stay outside .metheus and off platform keychains.
+            fd, path = tempfile.mkstemp(dir=home)
+            cleanup.callback(os.unlink, path)
+            with os.fdopen(fd, "wb") as key:
+                key.write(os.urandom(32))
         print(json.dumps(home), flush=True)
         for request in sys.stdin:
             command, env = json.loads(request)
+            if vault:
+                env["METHEUS_VAULT_KEY_FILE"] = path
             with subprocess.Popen(child_command(command), env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, text=True) as child:
                 def announce():
@@ -229,8 +238,8 @@ def daemon_process(ledger, row, lease, command, env, observe):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "offline":
-        sys.exit(_supervise())
+    if sys.argv[1] in ("offline", "offline-vault"):
+        sys.exit(_supervise(vault=sys.argv[1] == "offline-vault"))
     # Run after fork in a fresh interpreter, never in a multithreaded preexec_fn.
     # Check the parent again after prctl to close the fork-to-prctl race.
     import ctypes

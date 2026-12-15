@@ -797,11 +797,8 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     let (earlier, later) = ("Please call me Cedar.", "Please call me Indigo.");
     let mut first = ReplyStream::new(daemon.send(&client, id, earlier).await);
     let call = provider.next().await;
-    call.text("Let me check.").await;
-    let superseded = first.expect("fragment").await;
-    assert_eq!(superseded["text"], "Let me check.");
     let mut second = ReplyStream::new(daemon.send(&client, id, later).await);
-    call.finish().await;
+    call.text("Let me check.").await;
 
     let call = provider.next().await;
     assert_eq!(call.last_message()["content"], later);
@@ -818,10 +815,6 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     assert_tool_result(&call, "Saved UserMemory.");
     assert!(system_prompt(&call).contains("Indigo"));
     chat_reply(call, &mut second, "Saved Indigo.").await;
-    let discarded = first.expect("fragment_discarded").await;
-    assert_eq!(discarded["turnId"], superseded["turnId"]);
-    assert_eq!(discarded["segment"], superseded["segment"]);
-    assert_eq!(first.expect("fragment").await["text"], "Saved Indigo.");
     assert_eq!(first.expect("committed").await["text"], "Saved Indigo.");
 }
 
@@ -832,7 +825,6 @@ async fn propose(call: ProviderCall, key: &str, value: &str, evidence: &str) {
 async fn propose_all(call: ProviderCall, proposals: &[(&str, &str, &str)]) {
     let calls: Vec<_> = proposals.iter().enumerate().map(|(index, (key, value, evidence))| {
         json!({
-            "index": index,
             "id": format!("call_memory_{index}"),
             "type": "function",
             "function": {
@@ -841,25 +833,15 @@ async fn propose_all(call: ProviderCall, proposals: &[(&str, &str, &str)]) {
             }
         })
     }).collect();
-    call.chunk(json!({"role": "assistant", "tool_calls": calls}), None)
-        .await;
-    call.chunk(json!({}), Some("tool_calls")).await;
-    call.frame("[DONE]").await;
+    call.chat(
+        json!({"role": "assistant", "tool_calls": calls}),
+        "tool_calls",
+    )
+    .await;
 }
 
 async fn tool_call(call: ProviderCall, name: &str, args: serde_json::Value) {
-    call.chunk(
-        json!({"role": "assistant", "tool_calls": [{
-            "index": 0,
-            "id": "call_memory_operation",
-            "type": "function",
-            "function": {"name": name, "arguments": args.to_string()},
-        }]}),
-        None,
-    )
-    .await;
-    call.chunk(json!({}), Some("tool_calls")).await;
-    call.frame("[DONE]").await;
+    call.tools(&[("call_memory_operation", name, args)]).await;
 }
 
 async fn forget(call: ProviderCall, key: &str, evidence: &str) {

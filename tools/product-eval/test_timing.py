@@ -2,6 +2,7 @@
 
 import unittest
 
+from evidence import digest
 import timing
 
 
@@ -33,6 +34,16 @@ class Timing(unittest.TestCase):
         self.assertEqual(sample["elapsed_ns"]["completion"], 35_000_000)
         self.assertEqual(sample["evidence"]["first_feedback"], 6)
         self.assertNotIn("first_feedback", timing.measure(events, observer="phone")["elapsed_ns"])
+
+    def test_kind_only_status_is_distinct_from_clear_and_client_receipt(self):
+        sample = timing.measure([
+            event(1, 0, "submit"),
+            event(2, 3, "activity_status", text_sha256=digest(None)),
+            event(3, 6, "activity_status", text_sha256=digest(None), activity_kind="thinking"),
+            event(4, 8, "activity_status", text_sha256=digest(None), activity_kind="reading", client_feedback="status"),
+        ])
+        self.assertEqual(sample["elapsed_ns"], {"daemon_status": 6_000_000, "first_feedback": 8_000_000,
+                                                "feedback_status": 8_000_000})
 
     def test_lost_stream_and_a_timeout_leave_observed_feedback_intact(self):
         received = [event(1, 100, "submit"), event(2, 121, "activity_status", client_feedback="status")]

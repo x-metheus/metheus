@@ -608,6 +608,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     args["headers"]["Proxy-Authorization"] = json!("fixture-request-proxy");
     args["body"] = json!(format!("payload {}", field(handle, "literal")));
     args["query"] = json!({"token": placeholder});
+    args["purpose"] = json!("Checking report availability");
     let call = load_native(&mut provider, call, HTTP).await;
     let loaded = call.body["tools"].to_string();
     let (call, output) = call_tool(&mut provider, call, 2, HTTP, args.clone()).await;
@@ -637,6 +638,8 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     assert_eq!(hits.len(), 1);
     let hit = &hits[0];
     assert_eq!(hit.method, "POST");
+    assert_eq!(hit.uri.path(), "/large");
+    assert!(!format!("{:?}", hit.headers).contains("Checking report availability"));
     assert!(hit.headers["x-private-token"] == TOKEN);
     assert!(hit.headers["authorization"] == format!("Bearer {TOKEN}"));
     assert!(hit.body.as_ref() == format!("payload {LITERAL}").as_bytes());
@@ -769,7 +772,6 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
                 .contains("Check the bound demo endpoint");
             call.text("The demo endpoint returned redacted results.")
                 .await;
-            call.finish().await;
         } else {
             chat_reply(call, &mut followup, "The demo results are recorded.").await;
             break;
@@ -786,7 +788,6 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
         assert_secret_free(call.body.to_string().as_bytes());
         call.text("The demo endpoint returned redacted results.")
             .await;
-        call.finish().await;
     }
     let sqlite = rusqlite::Connection::open(&db).unwrap();
     let observations = tokio::time::timeout(DEADLINE, async {
@@ -1154,10 +1155,8 @@ async fn check_card_approval(brief: Option<&str>) {
         let (root, child) = provider.delegated_calls(brief).await;
         let agent = root.started_agent().to_owned();
         root.text("Checking the report.").await;
-        root.finish().await;
         events.until("committed").await;
         child.text("The weekly report is available.").await;
-        child.finish().await;
         let report = provider.next().await;
         assert!(report.last_message().to_string().contains("weekly report"));
         let follow_up = "Fetch the weekly report.";
@@ -1170,7 +1169,6 @@ async fn check_card_approval(brief: Option<&str>) {
         .await;
         let (root, child) = provider.delegated_calls(follow_up).await;
         root.text("Fetching the weekly report.").await;
-        root.finish().await;
         assert_eq!(
             events.until("committed").await["text"],
             "Fetching the weekly report."
@@ -1640,7 +1638,6 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
     .await;
     assert_eq!(result["status"], 200);
     call.text(r#"{"findings":[]}"#).await;
-    call.finish().await;
     assert_eq!(server.take().len(), 1);
 
     assert_eq!(
@@ -1749,7 +1746,6 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
     let (call, output) = call_tool(&mut provider, call, 2, HTTP, auth(url, "GET", eligible)).await;
     assert_eq!(output["status"], 200);
     call.text(r#"{"findings":[]}"#).await;
-    call.finish().await;
     wait_for_failures(&daemon, &client, bot, 0).await;
     let hits = server.take();
     assert_eq!(hits.len(), 1);

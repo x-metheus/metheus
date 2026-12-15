@@ -16,6 +16,8 @@ python3 -B tools/product-eval/case.py report --run "$run_dir"
 | `progress.multi-stage` | Observe two transient phases and a durable summary. The fixture sends a read-only Bot Card with empty message text. A text summary is also valid. |
 | `progress.interim-finding` | Disconnect after the shortfall, replay the request ID while work is running, then resume from the interim cursor and verify the revised capacity. |
 
+Protocol 16 emits Activity Status as a kind, optionally followed by a scrubbed tool purpose. A kind alone supplies feedback. A turn-addressed clear has neither kind nor phrase. The multi-stage case still requires two distinct phrases. Two authenticated reads from a disposable loopback ticket service stay in flight until the client observes each purpose or the fixture times out. The supervisor owns a temporary Vault key outside `.metheus` for this case. The interim and clarification fixtures use the Daemon tests’ invalid Web fetch URL so sibling tools can start without reaching a network destination.
+
 The checks observe deterministic Daemon behavior. They project a small set of numeric facts and a title marker from synthetic text and static card components. They cannot establish live judgment, general arithmetic or language understanding, usefulness to a reader, phase timing or client display. The tool calls are scripted. Matching their result IDs shows delivery to the Provider, and each case checks the resulting Conversation separately. No external effects are authorized.
 
 See [offline task timing](timing.md) for controlled client receipt, result markers, verified completion and the limits of these measurements.

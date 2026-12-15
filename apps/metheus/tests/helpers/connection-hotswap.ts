@@ -15,7 +15,7 @@ self.onmessage = async ({ data: mode }) => {
     HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node,
     requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
     cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
-    MutationObserver: browser.MutationObserver,
+    DOMRect: browser.DOMRect, MutationObserver: browser.MutationObserver,
     IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,

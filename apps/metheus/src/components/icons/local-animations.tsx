@@ -14,8 +14,8 @@ function animateLucideIcon(Glyph: LucideIcon, gesture: TargetAndTransition) {
   };
 
   return function AnimatedLucideIcon({ animateOnInteraction = true, ...props }: AnimatedIconProps) {
-    const { ref, controls } = useIconMotion(animateOnInteraction);
-    return <AnimatedGlyph ref={ref} data-animated-icon="" aria-hidden="true" initial="normal" animate={controls}
+    const { ref, controls, glyphKey } = useIconMotion(animateOnInteraction);
+    return <AnimatedGlyph key={glyphKey} ref={ref} data-animated-icon="" aria-hidden="true" initial="normal" animate={controls}
       variants={variants} transition={{ duration: 0.28, ease: "easeInOut" }} {...props} />;
   };
 }

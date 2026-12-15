@@ -162,6 +162,9 @@ async fn tool_discovery_history_is_local_to_each_scheduled_run() {
             .accept(&daemon, &client, &json!({"build":build}))
             .await;
         let run = provider.next().await;
+        let snapshot = daemon.snapshot(&client, id).await;
+        assert!(snapshot["activityStatus"].is_null());
+        assert!(snapshot.get("activityStep").is_none());
         let run = web_choices(&mut provider, run, "new_run", "web_fetch").await;
         let (run, _) = search(&mut provider, run, "load", json!({"query":"web_search"})).await;
         let run = web_choices(&mut provider, run, "run_rank", "web_search").await;
@@ -307,18 +310,11 @@ async fn tool_discovery_keeps_direct_dispatch_and_discards_an_interrupted_lookup
     );
     let (pending, result) = search(&mut provider, loaded, "repeat", json!({"query":TOOL})).await;
     assert_eq!(result["status"], "already_loaded");
-    pending
-        .chunk(
-            json!({"role":"assistant","tool_calls":[{"index":0,"id":"late","type":"function",
-        "function":{"name":"tool_search","arguments":"{\"query\":\"scheduled_tasks\"}"}}]}),
-            None,
-        )
-        .await;
     daemon.stop().await;
     let daemon = Daemon::start(&db, &provider).await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Hello again.").await);
     let next = provider.next().await;
-    timeout(DEADLINE, pending.frames.closed())
+    timeout(DEADLINE, pending.response.closed())
         .await
         .expect("old model stream closed");
     assert_discovery_offer(&next);
@@ -371,7 +367,6 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
         "show_card",
         "card_components",
         "attach_images",
-        "set_status",
         "set_bot_duties",
         "recall",
         "inspect_user_memory",

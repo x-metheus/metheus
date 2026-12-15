@@ -164,7 +164,8 @@ def measure(events, *, observer="collector", scheduled_runs=None):
             sample["censored"] = True
         elif kind == "dispatch" or (kind == "provider_first_token" and event["role"] == "main"):
             first(kind)
-        elif kind == "activity_status" and event.get("text_sha256") not in (digest(None), digest("")):
+        elif kind == "activity_status" and (event.get("activity_kind")
+                                              or event.get("text_sha256") not in (digest(None), digest(""))):
             first("daemon_status")
         elif kind in ("outcome_verified", "quiet_settled"):
             first("completion")

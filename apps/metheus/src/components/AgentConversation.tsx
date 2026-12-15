@@ -1,5 +1,5 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -12,7 +12,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
-import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
+import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller, useMessageScrollerScrollable } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
@@ -20,6 +20,7 @@ import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } f
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
+import type { Locale } from "../lib/i18n/locale.ts";
 import { approvalOperation, approvalTargetLabel } from "../lib/approvalDisplay.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { isRetryableInfrastructure, problemField } from "../lib/problems.ts";
@@ -32,9 +33,24 @@ import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { useMotionLevel } from "../lib/MotionProvider.tsx";
+import { ActivityFade, TimelineItem } from "./TimelineItem.tsx";
 import { ProviderSetupAlert } from "./ProviderSetupAction.tsx";
 
 export { BotQuestionCard } from "./BotQuestionCard.tsx";
+
+function activityLabel(locale: Locale, status: ConversationFeed["activityStatus"]) {
+  if (status?.text) return status.text;
+  switch (status?.kind) {
+    case "using_app": return status.app
+      ? translate(locale, "conversation.activityStatus.usingApp", { app: status.app })
+      : translate(locale, "conversation.activityStatus.unnamedApp");
+    case "thinking": case "searching": case "reading": case "writing": case "delegating":
+    case "running_command": case "using_computer": case "contacting_service":
+      return translate(locale, `conversation.activityStatus.${status.kind}`);
+    default: return translate(locale, "conversation.activityStatus.working");
+  }
+}
 
 const earlierScrollThreshold = 96;
 
@@ -63,13 +79,11 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const messageProblem = problemField(composerProblem, "text", composerId);
   const attachmentProblem = problemField(composerProblem, "attachments", composerId);
   const lastScrollTop = useRef(0);
-  const { timeline, provisional, connection, attachments, loadingEarlier, loadEarlier } = session;
+  const { timeline, connection, attachments, loadingEarlier, loadEarlier } = session;
   const composerDisabled = session.composerDisabled || unconfiguredSettings !== undefined;
-  const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
-    (work.status === "queued" && unconfiguredSettings === undefined && !workNeedsProvider(work)));
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = onBotChanged ? bot : session.bot ?? bot;
-  const { pending, waitingForUser, targetAnchor, turnError } = session;
+  const { pending, targetAnchor, turnError } = session;
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
     if (part.kind !== "message" || (part.message.id !== retryMessage &&
@@ -77,58 +91,6 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
     const work = session.work.get(retryMessage);
     return work !== undefined && getWorkNoticeProblem(work) !== undefined;
   });
-  const showActivity = working && !waitingForUser;
-
-  function renderPart(part: (typeof timeline)[number]) {
-    switch (part.kind) {
-      case "approval": {
-        const { approval } = part;
-        const id = `approval-${approval.id}`;
-        return <MessageScrollerItem key={id} messageId={id}>
-          <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
-        </MessageScrollerItem>;
-      }
-      case "computer_help": {
-        const id = `computer-help-${part.help.id}`;
-        return <MessageScrollerItem key={id} messageId={id}>
-          <ComputerHelpPrompt key={`${bot.id}:${scope.expectedOrigin}:${scope.connectionGeneration}`} botId={bot.id}
-            scope={scope} help={part.help} disabled={connection !== "connected"} />
-        </MessageScrollerItem>;
-      }
-      case "credential_request": {
-        const { request } = part;
-        const id = `credential-request-${request.id}`;
-        return <MessageScrollerItem key={id} messageId={id} id={id} tabIndex={-1}>
-          <CredentialRequestCard request={request} scope={scope} disabled={connection !== "connected"} />
-        </MessageScrollerItem>;
-      }
-      case "message": {
-        const { message } = part;
-        const work = session.work.get(message.id);
-        return <MessageScrollerItem key={message.id} messageId={String(message.id)}>
-          <ConversationMessage message={message} attachmentContext={{
-            botId: bot.id, scope, connected: connection === "connected", reuseDisabled: composerDisabled, onReuse: session.attach,
-          }}>
-            {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
-              const controls = { reload: session.reloadConversation, respond: session.respondToCard };
-              if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} scope={scope} botId={bot.id}
-                decisions={decisions} disabled={session.composerDisabled}
-                reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
-              const submission = session.cardSubmissions.get(card.id);
-              if (outcome !== undefined) return <Fragment key={card.id}>
-                <BotQuestionCard question={{ card, messageId, outcome }}
-                  disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
-                  feedback={session.cardResponseFeedback.get(card.id)} {...controls} />
-                {questionWork && <WorkNotice work={questionWork} disabled={connection !== "connected"}
-                  retry={() => void session.retry(questionWork.messageId)} />}
-              </Fragment>;
-            })}
-            {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
-          </ConversationMessage>
-        </MessageScrollerItem>;
-      }
-    }
-  }
 
   const topInset = connection === "offline";
   return <section aria-label={translate(locale, "conversation.withBot", { name })} className="flex h-full min-h-0 flex-col">
@@ -160,7 +122,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
           </div>}
           <MessageScrollerContent role="log" aria-label={translate(locale, "conversation.messages")}
             className={`mx-auto w-full max-w-3xl min-h-0 flex-[1_0_auto] gap-6 px-4 pb-6 sm:px-8 ${duties || topInset ? "pt-6" : "pt-14"}`}>
-            {timeline.length === 0 && pending.length === 0 && provisional.size === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
+            {timeline.length === 0 && pending.length === 0 && <MessageScrollerItem messageId="empty" className="flex flex-1 items-center">
               {session.hasHistory ? <Empty className="border-0">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><BotIcon /></EmptyMedia>
@@ -171,18 +133,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
                 {connection !== "offline" && <Spinner />} {translate(locale, connection === "offline" ? "conversation.waitingForConnection" : "conversation.loading")}
               </p>}
             </MessageScrollerItem>}
-            {timeline.map(renderPart)}
-            {(provisional.size > 0 || showActivity) && <MessageScrollerItem messageId="streaming-reply" className="flex flex-col gap-2">
-              {[...provisional].map(([turnId, text]) => text &&
-                <ConversationMessage key={turnId} message={{ role: "assistant", text }} />)}
-              {showActivity && <Marker role="status">
-                <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
-                <MarkerContent className="shimmer motion-reduce:shimmer-none">
-                  {session.activityStatus?.text ?? translate(locale, "conversation.activityStatus.working")}
-                </MarkerContent>
-              </Marker>}
-            </MessageScrollerItem>}
-            {pending.map(renderPart)}
+            <ConversationRows session={session} bot={bot} scope={scope} providerMissing={unconfiguredSettings !== undefined} />
           </MessageScrollerContent>
           {target && targetAnchor && <ConversationTarget target={target} anchorId={targetAnchor} onReached={onTargetReached} />}
         </MessageScrollerViewport>
@@ -249,6 +200,107 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
       </InputGroup>
     </form>
   </section>;
+}
+
+export function ConversationRows({ session, bot, scope, providerMissing = false }: {
+  session: ReturnType<typeof useConversationSession>;
+  bot: AgentBot;
+  scope: ConnectionScope;
+  providerMissing?: boolean;
+}) {
+  const { locale } = useDisplayLanguage();
+  const { timeline, pending, connection, waitingForUser } = session;
+  const { end: scrolledAway } = useMessageScrollerScrollable();
+  const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
+    (work.status === "queued" && !providerMissing && !workNeedsProvider(work)));
+  const label = working && !waitingForUser ? activityLabel(locale, session.activityStatus) : null;
+  const kind = label ? session.activityStatus?.kind : undefined;
+  const canFade = useMotionLevel() !== "off" && !scrolledAway && connection === "connected";
+  const [activity, setActivity] = useState<{
+    label: string | null; kind: typeof kind; previous?: string; replyId?: number;
+  }>({ label, kind });
+  const finishFade = useCallback(() => setActivity(({ label, kind }) => ({ label, kind })), []);
+  if (activity.label !== label || activity.kind !== kind || (activity.previous && !canFade)) {
+    // Only an item in this render can take over the last visible indicator. Keep
+    // the exit inside that reply so the scroller never registers an extra row.
+    const reply = canFade && !working && activity.label
+      ? timeline.find(part => part.liveArrival && part.kind === "message" && part.message.role === "assistant") : undefined;
+    setActivity({ label, kind,
+      ...(canFade && activity.label && (label || reply) && { previous: activity.label }),
+      ...(reply?.kind === "message" && { replyId: reply.message.id }),
+    });
+  }
+
+  function renderPart(part: (typeof timeline)[number]) {
+    const live = Boolean(part.liveArrival && !scrolledAway);
+    switch (part.kind) {
+      case "approval": {
+        const { approval } = part;
+        const id = `approval-${approval.id}`;
+        return <TimelineItem key={id} messageId={id} live={live}>
+          <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
+        </TimelineItem>;
+      }
+      case "computer_help": {
+        const id = `computer-help-${part.help.id}`;
+        return <TimelineItem key={id} messageId={id} live={live}>
+          <ComputerHelpPrompt key={`${bot.id}:${scope.expectedOrigin}:${scope.connectionGeneration}`} botId={bot.id}
+            scope={scope} help={part.help} disabled={connection !== "connected"} />
+        </TimelineItem>;
+      }
+      case "credential_request": {
+        const { request } = part;
+        const id = `credential-request-${request.id}`;
+        return <TimelineItem key={id} messageId={id} live={live} id={id} tabIndex={-1}>
+          <CredentialRequestCard request={request} scope={scope} disabled={connection !== "connected"} />
+        </TimelineItem>;
+      }
+      case "message": {
+        const { message } = part;
+        const work = session.work.get(message.id);
+        return <TimelineItem key={message.id} messageId={String(message.id)} live={live} className="relative">
+          <ConversationMessage message={message} attachmentContext={{
+            botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
+          }}>
+            {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
+              const controls = { reload: session.reloadConversation, respond: session.respondToCard };
+              if (card.kind !== "question") return <BotCard key={card.id} card={card} messageId={messageId} outcome={outcome} scope={scope} botId={bot.id}
+                decisions={decisions} disabled={session.composerDisabled}
+                reportError={id => agentDaemon.reportCardError(bot.id, id, scope)} {...controls} />;
+              const submission = session.cardSubmissions.get(card.id);
+              if (outcome !== undefined) return <Fragment key={card.id}>
+                <BotQuestionCard question={{ card, messageId, outcome }}
+                  disabled={session.composerDisabled || Boolean(submission?.submitting)} attempt={submission?.request}
+                  feedback={session.cardResponseFeedback.get(card.id)} {...controls} />
+                {questionWork && <WorkNotice work={questionWork} disabled={connection !== "connected"}
+                  retry={() => void session.retry(questionWork.messageId)} />}
+              </Fragment>;
+            })}
+            {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
+          </ConversationMessage>
+          {activity.replyId === message.id && <ActivityFade onFinish={finishFade} previous={<Marker render={<span />}>
+            <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
+            <MarkerContent>{activity.previous}</MarkerContent>
+          </Marker>} />}
+        </TimelineItem>;
+      }
+    }
+  }
+
+  return <>
+    {timeline.map(renderPart)}
+    {label && <MessageScrollerItem messageId="activity-status">
+      <Marker role="status">
+        <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
+        <MarkerContent className="relative">
+          <ActivityFade key={JSON.stringify([kind, label])} previous={activity.previous} onFinish={finishFade}>
+            {label}
+          </ActivityFade>
+        </MarkerContent>
+      </Marker>
+    </MessageScrollerItem>}
+    {pending.map(renderPart)}
+  </>;
 }
 
 function ConversationTarget({ target, anchorId, onReached }: {

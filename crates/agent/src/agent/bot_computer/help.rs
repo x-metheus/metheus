@@ -30,7 +30,7 @@ struct Help {
 pub(in crate::agent) struct Cancelled;
 
 fn called(
-    called: On<ToolCalled<Help>>,
+    called: On<ToolCalled<crate::agent::activity_status::WithPurpose<Help>>>,
     computer: Res<Computer>,
     origin: Origin,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -41,7 +41,7 @@ fn called(
         call.insert(Outcome::refused(UNAVAILABLE));
         return;
     };
-    let reason = called.args.reason.trim();
+    let reason = called.args.operation.reason.trim();
     if reason.is_empty() || reason.chars().count() > 1000 {
         call.insert(Outcome::refused(
             "Explain why help is needed in 1 to 1000 characters.",

@@ -9,11 +9,11 @@ One trial covers one task, including retries, reconnects and clarification turns
 | Metric | Observation |
 | --- | --- |
 | `dispatch` | The collector is about to send the HTTP request. |
-| `provider_first_token` | The local Provider wrote the first nonempty main response delta, including tool arguments. This is a synthetic streaming boundary. Token generation inside a model is unobserved. |
-| `daemon_status` | The observer received evidence of a nonempty Daemon Activity Status. In these cases the observation is on the SSE stream. The internal publication instant is unknown. |
-| `first_feedback`, `feedback_*` | The controlled client consumed a nonempty status, provisional fragment, interim text, terminal text, question or card. A card can have empty message text. Clears, request receipts and server-only events supply no client evidence. |
+| `provider_first_token` | Only a streaming Provider can supply the first nonempty main response delta, including tool arguments. Whole completions leave this measurement absent. Token generation inside a model is unobserved. |
+| `daemon_status` | The observer received an Activity Status kind or phrase on the Daemon SSE stream. The internal publication instant is unknown. |
+| `first_feedback`, `feedback_*` | The controlled client consumed a status kind or phrase, interim text, terminal text, question or card. A card can have empty message text. Clears, request receipts and server-only events supply no client evidence. Replay retains provisional fragments from earlier recordings. |
 | `interim_commit`, `terminal_commit` | First observed commit of each kind. A terminal question may still require another turn. |
-| `useful_content` | First received commit with a case-specific result marker in the text or static card. A provisional fragment can disappear. The marker cannot establish perceived usefulness. |
+| `useful_content` | First received commit with a case-specific result marker in the text or static card. The marker cannot establish perceived usefulness. |
 | `completion` | Time through independent verification of settled work, ordered commits and Timeline messages, with no pending question. The rubric judges correctness separately. An explicit `quiet_settled` observation also measures completion. Silence alone establishes nothing. |
 | `background_drain` | Additional time from verification through a bounded check of scripted Provider requests already in flight. The limit is one second. Later requests, unobserved Daemon workers and fixture teardown are outside this measure. |
 | `human_wait`, `simulator_wait`, `non_wait_wall` | Union of recorded waits by kind and completion minus the union of waits. The simulator waits from the pending answer branch to matching submission. Without observed waits the adjustment stays unknown. |

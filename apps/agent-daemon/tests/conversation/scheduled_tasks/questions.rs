@@ -255,7 +255,7 @@ async fn cancelled_run_discards_its_staged_question() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    timeout(DEADLINE, cancelled.frames.closed())
+    timeout(DEADLINE, cancelled.response.closed())
         .await
         .expect("the cancelled model call stops");
     let messages = task.daemon.read(&task.client, &task.bot).await;
@@ -415,12 +415,7 @@ mod cards {
             call = load_native(&mut task.provider, call, name).await;
             assert!(tool_definition(&call, name).is_some());
         }
-        for name in [
-            "write",
-            "set_bot_duties",
-            "remember_user_memory",
-            "set_status",
-        ] {
+        for name in ["write", "set_bot_duties", "remember_user_memory"] {
             assert!(tool_definition(&call, name).is_none());
         }
         show(&mut task, call, "health", display_card("No change"))
@@ -621,7 +616,7 @@ mod cards {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        timeout(DEADLINE, cancelled.frames.closed())
+        timeout(DEADLINE, cancelled.response.closed())
             .await
             .expect("the cancelled model call stops");
         let messages = task.daemon.read(&task.client, &task.bot).await;
