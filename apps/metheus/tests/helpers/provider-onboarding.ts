@@ -763,6 +763,49 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(root.querySelector('h1[title="Other Bot"]'));
       break;
     }
+    case "bot-sidebar-details-exclusive": {
+      holdEdit = writeResponse.promise;
+      await openDrawer();
+      const input = await renameBot() as HTMLInputElement;
+      await fill("#drawer-bot-name", "First name");
+      await act(async () => input.blur());
+      await until(() => edits.length === 1, "pending details rename");
+      const menu = await botMenu(otherBot.name);
+      const rename = [...menu.querySelectorAll('[role="menuitem"]')].find(item => item.textContent.trim() === "Rename Bot");
+      assert.equal(rename?.getAttribute("aria-disabled"), "true");
+      await dismissBotMenu(menu);
+      await act(async () => writeResponse.resolve());
+      await element('nav [aria-current="page"][aria-label="First name"]');
+      await chooseBotAction("First name", "Rename Bot");
+      await fill("nav input", "Second name");
+      const second = Promise.withResolvers<void>();
+      holdEdit = second.promise;
+      await nameKey("Enter");
+      await until(() => edits.length === 2, "pending navigation rename");
+      assert.ok((await element("#scheduled-tasks h1 button") as HTMLButtonElement).disabled);
+      await click("Close drawer");
+      await act(async () => second.resolve());
+      await element('nav [aria-current="page"][aria-label="Second name"]');
+      assert.deepEqual(edits, [{ name: "First name" }, { name: "Second name" }]);
+      break;
+    }
+    case "bot-sidebar-details-setting-failure": {
+      failNextEdit = true;
+      const drawer = await openDrawer();
+      await click("Settings", drawer as typeof document.body);
+      const toggle = await element("#bot-autonomous-tasks") as HTMLButtonElement;
+      await act(async () => toggle.click());
+      await until(() => edits.length === 1, "pending task allowance");
+      await notifyBot(otherBot.id, "scheduled_tasks");
+      await element("#scheduled-tasks-title");
+      await act(async () => writeResponse.resolve());
+      await until(() => drawer.textContent.includes("Could not reach the Agent Daemon."), "visible settings failure");
+      await click("Try again", drawer as typeof document.body);
+      await until(() => edits.length === 2 && !drawer.textContent.includes("Could not reach the Agent Daemon."), "retried settings save");
+      assert.ok(drawer.querySelector("#scheduled-tasks-title"));
+      assert.deepEqual(edits, [{ allowAutonomousTaskCreation: true }, { allowAutonomousTaskCreation: true }]);
+      break;
+    }
     case "bot-sidebar-details-switch": {
       failNextEdit = true;
       await openDrawer();
@@ -958,6 +1001,17 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       await click("Delete Bot permanently");
       await element('main [data-slot="empty-title"]');
       assert.equal(bots.length, 0);
+      break;
+    }
+    case "bot-sidebar-old-peer-task-notification": {
+      await element('h1[title="Other Bot"]');
+      holdList = initialList.promise;
+      bots.push({ ...otherBot, id: "late", name: "Late Bot" });
+      await notifyBot("late", "scheduled_tasks");
+      await until(() => !holdList, "notification refetch without Spaces");
+      await act(async () => initialList.resolve());
+      await element('nav [aria-label="Late Bot"][aria-current="page"]');
+      await element('#scheduled-tasks h1[title="Late Bot"]');
       break;
     }
     case "bot-sidebar-space-notification": {

@@ -74,6 +74,14 @@ test("Bot shortcuts respect composition, menus, dialogs and controlled Screen fo
   await exerciseOnboarding("bot-sidebar-guards");
 });
 
+test("a pending details rename prevents a second submission from navigation", async () => {
+  await exerciseOnboarding("bot-sidebar-details-exclusive");
+});
+
+test("a settings failure stays actionable after a notification opens the overview", async () => {
+  await exerciseOnboarding("bot-sidebar-details-setting-failure");
+});
+
 test("a failed details save survives switching Bots and can be retried on the original Bot", async () => {
   await exerciseOnboarding("bot-sidebar-details-switch");
 });
@@ -120,6 +128,10 @@ test("bot_list_changed refreshes a pending first list even when the stale reads 
 
 test("deleting the open Bot falls back to pins, the current Space, the full list, then the first Bot prompt", async () => {
   await exerciseOnboarding("bot-sidebar-space-delete");
+});
+
+test("a scheduled notification waits for a new Bot on daemons without Spaces", async () => {
+  await exerciseOnboarding("bot-sidebar-old-peer-task-notification");
 });
 
 test("notifications reveal an unpinned Bot’s Space once and keep the intended destination", async () => {

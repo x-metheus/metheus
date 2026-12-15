@@ -43,7 +43,7 @@ import { SidebarRenameStatus, useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDetails } from "./BotDetails.tsx";
-import { BotEditFailures, createBotEdits } from "./BotEditor.tsx";
+import { BotEditFailures } from "./BotEditor.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { BotShortcuts } from "./BotShortcuts.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
@@ -246,7 +246,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       });
     }
   });
-  const { bots, spaceQuery: spaces, supported: placementSupported, refresh, visible, forgetBot } = lists;
+  const { bots, edits, spaceQuery: spaces, supported: placementSupported, refresh, visible, forgetBot } = lists;
   const selected = useAppUi(state => state.selectedBots[baseUrl]);
   useLayoutEffect(() => restoreSelectedBot(baseUrl), [baseUrl]);
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
@@ -260,7 +260,6 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const firstBotButton = useRef<HTMLButtonElement>(null);
   const settingsReturnFocus = () => settingsButton.current?.getClientRects().length ? settingsButton.current : sidebarButton.current;
   const details = useAppUi(state => state.botDetails);
-  const [edits] = useState(createBotEdits);
   const refreshTasks = useCallback((botId: string) => {
     void queryClient.invalidateQueries({ queryKey: daemonQueries.scheduledTasks(scope, botId).queryKey });
   }, [scope, queryClient]);
@@ -278,10 +277,8 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     setFallback(botId);
   }, [botId]);
   useLayoutEffect(() => {
-    if (!bots.data) return;
-    edits.retain(bots.data);
-    if (details.botId && !bots.data.some(item => item.id === details.botId)) closeBotDetails(details);
-  }, [details, bots.data, edits]);
+    if (details.botId && bots.data && !bots.data.some(item => item.id === details.botId)) closeBotDetails(details);
+  }, [details, bots.data]);
   const feed = bot && conversationFeed(feeds, bot.id);
   const botDialog = action?.kind === "rename" ? undefined : action;
   const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!botDialog);
@@ -345,9 +342,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const { mutate: openNotification, reset: cancelNotification } = useMutation({
     networkMode: "always",
     mutationFn: async ({ bot }: NotificationTarget) => {
-      const loading = refresh();
-      if (!placementSupported) return;
-      await loading;
+      await refresh();
       return queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(item => item.id === bot);
     },
   });
@@ -361,9 +356,9 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const selectAcrossSpaces = useCallback((bot: AgentBot, messageId?: string, destination?: "overview" | "conversation") => {
     const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
     // useBotLists validates the selected Space when the first list arrives.
-    if (!bot.pinned && (!bot.space || !spaces || spaces.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
+    if (placementSupported && !bot.pinned && (!bot.space || !spaces || spaces.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
     select(bot.id, messageId, destination);
-  }, [baseUrl, queryClient, scope, select]);
+  }, [baseUrl, placementSupported, queryClient, scope, select]);
 
   const targetReached = useCallback((reached: { messageId: string }) => {
     setTarget(current => current === reached ? undefined : current);
@@ -374,15 +369,13 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
     // A new navigation or reset detaches this call's completion handler.
     openNotification(notificationTarget.target, { onSuccess: (listed, { bot, destination, requestId }) => {
-      if (!isCurrentConnection(scope) || (placementSupported && !listed)) return;
+      if (!isCurrentConnection(scope) || !listed) return;
       const tasks = destination === "scheduled_tasks";
       const messageId = !tasks && requestId ? `credential-request-${requestId}` : undefined;
-      const view = tasks ? "overview" : "conversation";
-      if (listed) selectAcrossSpaces(listed, messageId, view);
-      else select(bot, messageId, view);
+      selectAcrossSpaces(listed, messageId, tasks ? "overview" : "conversation");
       if (tasks) refreshTasks(bot);
     } });
-  }, [notificationTarget, scope, openNotification, placementSupported, refreshTasks, select, selectAcrossSpaces]);
+  }, [notificationTarget, scope, openNotification, refreshTasks, selectAcrossSpaces]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -409,7 +402,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   return <ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
-    details={bot && <BotDetails key={bot.id} edits={edits} details={details} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
+    details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
       save={patch => lists.saveBot(bot.id, patch)} />}
     content={<div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-col empty:hidden max-md:titlebar-overlay:pt-12">
@@ -417,7 +410,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
           {shellProblems}
           {notificationProblem && <ProblemDisplay problem={notificationProblem} />}
           {rename && <SidebarRenameStatus rename={rename} />}
-          <BotEditFailures edits={edits} bots={bots.data} visible={details.botId} />
+          <BotEditFailures edits={edits} bots={bots.data} details={details.botId} rename={rename?.bot.id} />
           {missingBot && <ProblemDisplay problem={missingBot} />}
           {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
           {syncProblem && <ProblemDisplay problem={syncProblem} />}

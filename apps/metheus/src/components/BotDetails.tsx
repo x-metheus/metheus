@@ -23,8 +23,9 @@ import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
 
 type Draft = { name: string; original: string } | { avatar: AvatarIdentity };
 
-export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, save, reload }: {
+export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, renamingInSidebar = false, save, reload }: {
   details: BotDetailsState;
+  renamingInSidebar?: boolean;
   edits: BotEdits;
   trigger?: RefObject<HTMLButtonElement | null>;
   scope: ConnectionScope;
@@ -40,7 +41,7 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, s
   const avatarButton = useRef<HTMLButtonElement>(null);
   const avatarSupported = useBotAvatarSupport(scope);
   const [localDraft, setDraft] = useState<Draft>();
-  const editor = useBotUpdate(edits, bot.id, save, reload, () => {
+  const editor = useBotUpdate(edits, renamingInSidebar ? undefined : bot.id, save, reload, () => {
     setDraft(undefined);
     if (avatar) avatarButton.current?.focus();
   });
@@ -52,7 +53,7 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, s
 
   function changeOpen(next: boolean) {
     if (next) openBotDetails(bot.id);
-    else edits.dismiss(bot.id, () => closeBotDetails(details));
+    else editor.dismiss(() => closeBotDetails(details));
   }
 
   useEffect(() => {
@@ -107,6 +108,7 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, s
           </Button>}
         </div>
       </FieldGroup>}
+      {!draft && notice}
       <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => openBotDetails(bot.id, value === "settings" ? "settings" : "overview")}>
         <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
           <TabsTrigger className="px-4" value="overview">{translate(locale, "conversation.nav.overview")}</TabsTrigger>
@@ -128,7 +130,6 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, s
               nativeButton render={<button type="button" />}
               onCheckedChange={allowAutonomousTaskCreation => commit({ allowAutonomousTaskCreation })} />
           </Field>
-          {!draft && notice}
           <Button variant="destructive" className="mt-auto" disabled={busy || !!draft} onClick={() => setBotAction({ kind: "delete", bot })}>
             <Trash2Icon data-icon="inline-start" />{translate(locale, "conversation.nav.deleteBot")}
           </Button>

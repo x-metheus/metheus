@@ -61,19 +61,27 @@ export function createBotEdits() {
     }
   }
 
-  return { submissions, submit, dismiss, retain, discard: (id: string) => put(id), busy: (id: string) => !!pending(id) };
+  function discard(id: string) {
+    if (!pending(id)) put(id);
+  }
+
+  return { submissions, submit, dismiss, retain, discard, busy: (id: string) => !!pending(id) };
 }
 
 export type BotEdits = ReturnType<typeof createBotEdits>;
 
-export function BotEditFailures({ edits, bots, visible }: {
-  edits: BotEdits; bots: AgentBot[] | undefined; visible: string | undefined;
+export function useBotSubmission(edits: BotEdits, id: string | undefined) {
+  return useSelector(edits.submissions, state => id ? state.get(id) : undefined);
+}
+
+export function BotEditFailures({ edits, bots, details, rename }: {
+  edits: BotEdits; bots: AgentBot[] | undefined; details: string | undefined; rename: string | undefined;
 }) {
   const submissions = useSelector(edits.submissions, state => state);
   if (!submissions.size) return null;
   return <>{bots?.map(bot => {
     const error = submissions.get(bot.id)?.error;
-    if (!error || bot.id === visible) return null;
+    if (!error || bot.id === details || bot.id === rename) return null;
     return <div key={bot.id} className="flex items-center gap-2 px-4 py-2">
       <span className="truncate font-medium">{bot.name}</span>
       <ProblemDisplay variant="inline" problem={error} />
@@ -83,9 +91,9 @@ export function BotEditFailures({ edits, bots, visible }: {
 
 export function useBotUpdate(edits: BotEdits, id: string | undefined, save: (patch: BotUpdate) => Promise<void>,
   reload: () => void, close: () => void) {
-  const submission = useSelector(edits.submissions, state => id ? state.get(id) : undefined);
+  const submission = useBotSubmission(edits, id);
   const error = submission?.error;
-  const busy = !!submission && !error;
+  const busy = !id || (!!submission && !error);
   const reset = useCallback(() => { if (id) edits.discard(id); }, [edits, id]);
 
   const closeEditor = useCallback(() => {
@@ -93,6 +101,11 @@ export function useBotUpdate(edits: BotEdits, id: string | undefined, save: (pat
     reset();
     close();
   }, [edits, id, reset, close]);
+
+  function dismiss(action: () => void) {
+    if (id) edits.dismiss(id, action);
+    else action();
+  }
 
   function commit(patch: BotUpdate) {
     if (id) void edits.submit(id, patch, save, close);
@@ -107,7 +120,7 @@ export function useBotUpdate(edits: BotEdits, id: string | undefined, save: (pat
     retry: () => commit(submission.patch),
     reload: () => { closeEditor(); reload(); },
   }} />;
-  return { busy, error, notice, submitted: submission?.patch, commit, saveName, closeEditor, reset };
+  return { busy, error, notice, submitted: submission?.patch, commit, saveName, closeEditor, dismiss, reset };
 }
 
 export function BotNameField({ draft, editor, id, className, blur }: {
