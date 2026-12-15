@@ -1,8 +1,15 @@
 import { useEffect, useEffectEvent, useRef } from "react";
 import { stepSpace, type SpaceNavigation } from "./spaceNavigation.ts";
 
-// WebKit and WebView2 don't expose a common gesture phase. Read deltaMode
-// before the deltas, and normalize line/page wheels as well as pixel trackpads.
+// One step per swipe. A quiet gap or a fresh push after slow momentum starts the next gesture.
+const swipeDistancePx = 64;
+const quietGapMs = 180;
+const accelerationMs = 80;
+const slowTailPx = 6;
+const newPushPx = 12;
+const speedMultiplier = 3;
+
+// Read deltaMode before the deltas so WebKit and WebView2 report consistent units.
 function horizontalPixels(event: WheelEvent) {
   const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerWidth : 1;
   return event.deltaX * unit;
@@ -42,10 +49,9 @@ export function useSpaceSwipe(navigation: SpaceNavigation) {
       const speed = Math.abs(x);
       // Some native WebKit wheel events arrive with a zero timeStamp.
       const now = event.timeStamp || performance.now();
-      // Latch through the momentum tail. After the initial acceleration, a
-      // renewed push out of a slow tail can start a swipe without a quiet gap.
-      if (lockedAt !== undefined && now - lockedAt > 80 && speed) tailSpeed = Math.min(tailSpeed, speed);
-      if (now - lastTime > 180 || (tailSpeed <= 6 && speed >= Math.max(12, 3 * tailSpeed))) {
+      if (lockedAt !== undefined && now - lockedAt > accelerationMs && speed) tailSpeed = Math.min(tailSpeed, speed);
+      const newPush = tailSpeed <= slowTailPx && speed >= Math.max(newPushPx, speedMultiplier * tailSpeed);
+      if (now - lastTime > quietGapMs || newPush) {
         distance = 0;
         lockedAt = undefined;
         tailSpeed = Infinity;
@@ -57,7 +63,7 @@ export function useSpaceSwipe(navigation: SpaceNavigation) {
       event.preventDefault();
       if (lockedAt !== undefined) return;
       distance += x;
-      if (Math.abs(distance) < 64) return;
+      if (Math.abs(distance) < swipeDistancePx) return;
       lockedAt = now;
       step(distance > 0 ? 1 : -1);
     }
