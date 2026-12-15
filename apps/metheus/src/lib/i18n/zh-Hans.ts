@@ -280,6 +280,7 @@ export const zhHans = {
   "conversation.nav.pin": "固定",
   "conversation.nav.unpin": "取消固定",
   "conversation.nav.pinnedBots": "已固定的 Bot",
+  "conversation.nav.dropToPin": "松开以固定",
   "conversation.nav.rename": "重命名 Bot",
   "conversation.nav.renameBot": "双击修改 Bot 名称",
   "conversation.nav.delete": "删除",

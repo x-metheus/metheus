@@ -28,6 +28,7 @@ import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDa
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
+import { placeBot } from "../lib/botDrop.ts";
 import { removeCardDrafts } from "../lib/botCardDrafts.ts";
 import { desktopTimelineCache } from "../lib/indexedTimelineCache.ts";
 import { useLocalDaemon, type LocalDaemonController } from "../lib/localDaemon.ts";
@@ -38,7 +39,7 @@ import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
-import { AgentBotNav, useBotPlacementSupport, visibleBots } from "./AgentBotNav.tsx";
+import { AgentBotNav, useBotPlacement, useBotPlacementSupport, visibleBots } from "./AgentBotNav.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -254,7 +255,11 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
   useEffect(() => {
     if (placementSupported && savedSpace && !currentSpace && isCurrentConnection(scope)) switchSpace(baseUrl, undefined);
   }, [baseUrl, scope, placementSupported, savedSpace, currentSpace]);
-  const visible = visibleBots(bots.data ?? [], currentSpace, placementSupported);
+  const reloadBots = () => void bots.refetch();
+  const placement = useBotPlacement(saveBot, reloadBots);
+  const pending = placement.isPending && placement.variables;
+  const latest = bots.data ?? [];
+  const visible = visibleBots(pending ? placeBot(latest, pending.bot.id, pending.patch) : latest, currentSpace, placementSupported);
   const [target, setTarget] = useState<{ bot: string; messageId: string }>();
   const [missingBot, setMissingBot] = useState<DisplayProblem>();
   const [syncProblem, setSyncProblem] = useState<DisplayProblem>();
@@ -384,13 +389,15 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     void queryClient.invalidateQueries({ queryKey: daemonQueries.bots(scope).queryKey });
   }, [baseUrl, cacheAvailable, feeds, queryClient, scope]);
 
-  async function cacheSavedBot(changed: AgentBot, created = false) {
+  async function cacheSavedBot(changed: AgentBot, created = false, patch?: BotUpdate) {
     const queryKey = daemonQueries.bots(scope).queryKey;
     await queryClient.cancelQueries({ queryKey });
     if (!isCurrentConnection(scope)) return;
-    queryClient.setQueryData(queryKey, current => created && !current?.some(candidate => candidate.id === changed.id)
-      ? [...(current ?? []), changed]
-      : current?.map(candidate => candidate.id === changed.id ? changed : candidate));
+    queryClient.setQueryData(queryKey, current => {
+      if (current && (patch?.pin || patch?.space)) return placeBot(current, changed.id, patch);
+      if (created && !current?.some(candidate => candidate.id === changed.id)) return [...(current ?? []), changed];
+      return current?.map(candidate => candidate.id === changed.id ? changed : candidate);
+    });
     if (created) select(changed.id);
     void queryClient.invalidateQueries({ queryKey });
   }
@@ -407,13 +414,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 
   async function saveBot(id: string, patch: BotUpdate) {
     if (patch.name === "") throw new ProblemError({ code: "bot_name_required", field: "name" });
-    await cacheSavedBot(await agentDaemon.updateBot(id, patch, scope));
+    await cacheSavedBot(await agentDaemon.updateBot(id, patch, scope), false, patch);
   }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
-  return <ConversationLayout sidebar={<AgentBotNav bots={visible} placementSupported={placementSupported}
+  return <ConversationLayout sidebar={<AgentBotNav bots={visible} placementSupported={placementSupported} placement={placement}
       spaces={placementSupported ? spaces.data ?? [] : []} currentSpace={currentSpace} switchSpace={id => switchSpace(baseUrl, id)} createSpace={createSpace}
-      saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
+      saveBot={saveBot} reload={reloadBots} selected={bot?.id} select={select} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} credentialRequests={credentialRequests} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     content={<>

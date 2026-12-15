@@ -14,7 +14,7 @@ test("reordering pins names the following pin and leaves the Space alone", () =>
 
 test("reordering a Space names the visible neighbor, skipping hidden pins", () => {
   expect(botDrop(bots, "a", { kind: "space", before: "c" })).toEqual({ space: { kind: "home", before: "c" } });
-  expect(botDrop(bots, "a", { kind: "space", before: "b" })).toBeUndefined();
+  expect(botDrop(bots, "b", { kind: "space", before: "c" })).toBeUndefined();
   expect(botDrop(bots, "b", { kind: "space", before: "b" })).toBeUndefined();
 });
 

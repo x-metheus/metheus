@@ -20,3 +20,25 @@ export function botDrop(bots: readonly BotPosition[], id: string, target: BotTar
     space: target.space ? { kind: "space", id: target.space, ...position } : { kind: "home", ...position },
   };
 }
+
+// Replay a pending edit on each fresh list. The daemon alone knows the hidden
+// position of a menu-unpinned Bot, so leave that order to the next list read.
+export function placeBot(bots: AgentBot[], id: string, { pin, space }: BotUpdate) {
+  const original = bots.find(bot => bot.id === id);
+  if (!original) return bots;
+  const moved = { ...original };
+  if (pin?.kind === "pin") moved.pinned = true;
+  if (pin?.kind === "unpin") delete moved.pinned;
+  if (space?.kind === "space") moved.space = space.id;
+  if (space?.kind === "home") delete moved.space;
+  if ((!pin && moved.pinned) || (!space && pin?.kind === "unpin")) {
+    return bots.map(bot => bot.id === id ? moved : bot);
+  }
+  const before = pin?.kind === "pin" ? pin.before : space?.before;
+  const result = bots.filter(bot => bot.id !== id);
+  const index = result.findIndex(bot => moved.pinned
+    ? !bot.pinned || bot.id === before
+    : !bot.pinned && bot.space === moved.space && bot.id === before);
+  result.splice(index < 0 ? result.length : index, 0, moved);
+  return result;
+}

@@ -280,6 +280,7 @@ export const ja = {
   "conversation.nav.pin": "ピン留め",
   "conversation.nav.unpin": "ピン留めを解除",
   "conversation.nav.pinnedBots": "ピン留めした Bot",
+  "conversation.nav.dropToPin": "ドロップしてピン留め",
   "conversation.nav.rename": "Bot 名を変更",
   "conversation.nav.renameBot": "ダブルクリックして Bot 名を変更",
   "conversation.nav.delete": "削除",

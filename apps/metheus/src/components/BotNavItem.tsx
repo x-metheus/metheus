@@ -1,3 +1,4 @@
+import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
 import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
@@ -95,6 +96,7 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
   const button = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
   const editing = useRef(false);
+  const pinning = useRef(false);
   useLayoutEffect(() => {
     if (!renaming && editing.current) {
       editing.current = false;
@@ -114,9 +116,10 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
     : status && status !== "credential" ? translate(locale, `conversation.nav.${status}`) : undefined;
   const tooltip = description ? `${label} · ${description}` : label;
 
+  const drag = useDraggable({ id: bot.id, disabled: !placementSupported || placing || renaming });
   if (renaming) return <RenameRow bot={bot} save={save} reload={reload} close={() => setRenaming(false)} />;
 
-  return <SidebarMenuItem><ContextMenu>
+  return <SidebarMenuItem ref={drag.ref} className={drag.isDragging ? "opacity-50" : undefined}><ContextMenu>
     <SidebarMenuButton ref={button} data-bot-id={bot.id} className={cn(
       "relative data-active:bg-secondary data-active:hover:bg-secondary group-data-[collapsible=icon]:size-14 group-data-[collapsible=icon]:rounded-2xl",
       tile ? "h-full flex-col gap-1 p-0.5" : "h-16 gap-2 pl-1.5",
@@ -141,9 +144,15 @@ export function BotNavItem({ bot, spaces, moveTo, newSpace, placementSupported, 
         {status && !collapsed && <BotStatusMark status={status} overlay={false} />}
       </>}
     </SidebarMenuButton>
-    <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>
+    <ContextMenuContent finalFocus={() => {
+      // The replacement row may mount after this menu unmounts. The placement
+      // handler will focus it once React has committed both lists.
+      const defer = editing.current || (pinning.current && !button.current);
+      pinning.current = false;
+      return defer ? false : returnFocus();
+    }}>
       <ContextMenuGroup>
-        <ContextMenuItem disabled={!placementSupported || placing} onClick={togglePin}>
+        <ContextMenuItem disabled={!placementSupported || placing} onClick={() => { pinning.current = true; togglePin(); }}>
           {pinned ? <PinOffIcon /> : <PinIcon />}
           {translate(locale, pinned ? "conversation.nav.unpin" : "conversation.nav.pin")}
         </ContextMenuItem>
