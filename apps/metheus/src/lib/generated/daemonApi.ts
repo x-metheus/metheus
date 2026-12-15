@@ -87,6 +87,7 @@ export type Bot = {
 	avatar?: BotAvatar,
 	allowAutonomousTaskCreation: boolean,
 	pinned?: true,
+	space?: string,
 };
 
 export type BotApproval = {
@@ -689,6 +690,12 @@ export type Selection = SingleSelection | QuestionSelection[] | ActionSelection;
 export type SingleSelection = {
 	questionId: string,
 	optionId: string,
+};
+
+/**  A named Space. Home is represented by an absent Space on a Bot. */
+export type Space = {
+	id: string,
+	name: string,
 };
 
 export type StoredCredentials = {

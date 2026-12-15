@@ -681,6 +681,10 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "//other.example/bots"}),
         json!({"method": "GET", "path": "/bots?unexpected=1"}),
         json!({"method": "PUT", "path": "/bots"}),
+        json!({"method": "DELETE", "path": "/spaces"}),
+        json!({"method": "GET", "path": "/spaces?unexpected=1"}),
+        json!({"method": "PATCH", "path": "/spaces/abc"}),
+        json!({"method": "POST", "path": "/spaces/abc"}),
         json!({"method": "PATCH", "path": "/bots/abc/scheduled-tasks/failures/def"}),
         json!({"method": "POST", "path": "/bots/abc/tools/def/retry"}),
         json!({"method": "GET", "path": "/credential-recoveries"}),
@@ -712,6 +716,27 @@ fn json_proxy_attaches_native_credentials_after_verifying_loopback_identity() {
         json!({"connectionGeneration": "0", "status": 200, "outcome": {"kind": "json", "body": []}})
     );
     server.join().expect("daemon served request");
+}
+
+#[test]
+fn spaces_can_be_listed_and_created_through_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (request, line) in [
+        (
+            json!({"method":"GET", "path":"/spaces"}),
+            "GET /spaces HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/spaces", "body":r#"{"name":"Work"}"#}),
+            "POST /spaces HTTP/1.1",
+        ),
+    ] {
+        let server = fixture.reply(line, "200 OK", "[]");
+        let response = json_request(&window, &fixture.origin, request).unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
 }
 
 #[test]
