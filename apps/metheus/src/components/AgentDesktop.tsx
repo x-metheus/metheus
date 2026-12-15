@@ -44,6 +44,7 @@ import { BotDrawer } from "./BotDrawer.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
 import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
+import { NameDialog } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
 import { ProviderSetupAction, ProviderSetupAlert } from "./ProviderSetupAction.tsx";
@@ -379,7 +380,10 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
     void queryClient.invalidateQueries({ queryKey });
   }
 
-  const saveBot = async (id: string, patch: BotUpdate) => cacheSavedBot(await agentDaemon.updateBot(id, patch, scope));
+  async function saveBot(id: string, patch: BotUpdate) {
+    if (patch.name === "") throw new ProblemError({ code: "bot_name_required", field: "name" });
+    await cacheSavedBot(await agentDaemon.updateBot(id, patch, scope));
+  }
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   return <ConversationLayout sidebar={<AgentBotNav bots={bots.data ?? []} saveBot={saveBot} reload={() => void bots.refetch()} selected={bot?.id} select={select} avatarFrame={avatarFrame}
@@ -417,7 +421,13 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
         save={patch => saveBot(bot.id, patch)} />}
     </>}>
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
-    {action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
+    {action?.kind === "rename" ? <NameDialog key={action.bot.id} initialName={action.bot.name}
+      title={translate(locale, "conversation.nav.rename")} label={translate(locale, "conversation.nav.botName")}
+      returnFocus={action.returnFocus} close={() => setBotAction(undefined, action)} save={async name => {
+        if (name !== action.bot.name && name !== bots.data?.find(bot => bot.id === action.bot.id)?.name) {
+          await saveBot(action.bot.id, { name });
+        }
+      }} /> : action && <BotDialog key={action.kind === "create" ? "create" : `${action.kind}:${action.bot.id}`}
       action={action} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, action)} reload={() => {
       setBotAction(undefined, action);
       void bots.refetch();
@@ -436,7 +446,7 @@ function AgentWorkspace({ scope, cacheAvailable, local, feeds, unconfiguredSetti
 }
 
 function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit }: {
-  action: BotAction;
+  action: Exclude<BotAction, { kind: "rename" }>;
   scope: ConnectionScope;
   unconfiguredSettings: AgentSettings | undefined;
   close: () => void;

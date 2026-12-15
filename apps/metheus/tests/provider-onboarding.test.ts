@@ -62,6 +62,10 @@ test("inline sidebar rename cancels, validates, saves on blur and retries with E
   await exerciseOnboarding("bot-sidebar-old-peer");
 });
 
+test("the collapsed sidebar renames in a dialog and keeps a failed save editable", async () => {
+  await exerciseOnboarding("bot-sidebar-dialog");
+});
+
 test("Bot previews track unread replies, pending actions and collapsed indicators without opening background streams", async () => {
   await exerciseOnboarding("bot-previews");
 });

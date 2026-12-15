@@ -5,20 +5,14 @@ import { Input } from "@/components/ui/input";
 import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
-import { problemField, problemFromError, ProblemError } from "../lib/problems.ts";
+import { problemField, problemFromError } from "../lib/problems.ts";
 import { useMutationGuard } from "../lib/useMutationGuard.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 export function useBotUpdate(save: (patch: BotUpdate) => Promise<void>, reload: () => void, close: () => void) {
   const write = useMutationGuard();
   const dismissAfterSave = useRef<() => void>(undefined);
-  const update = useMutation({
-    networkMode: "always",
-    mutationFn: (patch: BotUpdate) => {
-      if (patch.name === "") throw new ProblemError({ code: "bot_name_required", field: "name" });
-      return save(patch);
-    },
-  });
+  const update = useMutation({ networkMode: "always", mutationFn: save });
   const busy = update.isPending;
   const error = update.isError ? problemFromError(update.error) : undefined;
 

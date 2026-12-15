@@ -121,7 +121,11 @@ export function BotNavItem({ bot, selected, collapsed, frame, preview, feed, cre
     </SidebarMenuButton>
     <ContextMenuContent finalFocus={() => editing.current ? false : returnFocus()}>
       <ContextMenuGroup>
-        <ContextMenuItem onClick={() => { editing.current = true; setRenaming(true); }}>
+        <ContextMenuItem onClick={() => {
+          if (collapsed) return setBotAction({ kind: "rename", bot, returnFocus });
+          editing.current = true;
+          setRenaming(true);
+        }}>
           <PencilIcon />{translate(locale, "conversation.nav.rename")}
         </ContextMenuItem>
       </ContextMenuGroup>

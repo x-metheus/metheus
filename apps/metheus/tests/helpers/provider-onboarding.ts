@@ -179,7 +179,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
         if (bot && method === "PATCH") {
           const patch: BotUpdate = JSON.parse(body!);
           edits.push(patch);
-          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-sidebar-old-peer") && edits.length === 1) {
+          if ((scenario === "bot-avatar-edit" || scenario === "bot-avatar-drawer" || scenario === "bot-sidebar-old-peer" || scenario === "bot-sidebar-dialog") && edits.length === 1) {
             await writeResponse.promise;
             return { connectionGeneration, status: 503,
               outcome: { kind: "problem", problem: { code: "shell_daemon_unreachable", message: "Offline fixture" } } } satisfies JsonResponse;
@@ -279,6 +279,12 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
     assert.ok(item, `Missing ${label} in ${menu.textContent}`);
     await act(async () => item.click());
     await until(() => !menu.isConnected, "closed menu");
+  }
+
+  async function collapseSidebar() {
+    for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
+    const divider = await element('[role="separator"][aria-label="Sidebar"]');
+    await act(async () => divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true })));
   }
 
   async function editAvatar() {
@@ -495,6 +501,29 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       assert.ok(document.querySelector('nav [aria-current="page"][aria-label="Other Bot"]'));
       break;
     }
+    case "bot-sidebar-dialog": {
+      await element('nav button[aria-label="Notification Bot"]');
+      await collapseSidebar();
+      await chooseBotAction(notifiedBot.name, "Rename Bot");
+      const selector = '[role="dialog"] input';
+      const input = await element(selector) as HTMLInputElement;
+      assert.equal(input.value, notifiedBot.name);
+      assert.ok(document.activeElement === input);
+      await fill(selector, "  ");
+      await click("Save changes");
+      await element(`${selector}[aria-invalid="true"]`);
+      assert.equal(edits.length, 0);
+      await fill(selector, "  Reports  ");
+      await click("Save changes");
+      await act(async () => writeResponse.resolve());
+      await until(() => document.querySelector('[role="dialog"]')?.textContent.includes("Could not reach the Agent Daemon."), "save error");
+      assert.equal(input.value, "  Reports  ");
+      await click("Save changes");
+      await until(() => !input.isConnected && document.activeElement?.getAttribute("aria-label") === "Reports", "focus on the renamed Bot");
+      assert.deepEqual(edits, [{ name: "Reports" }, { name: "Reports" }]);
+      assert.equal(streams.has("/bots/notified/events"), false);
+      break;
+    }
     case "bot-previews": {
       const other = await element('nav button[aria-label="Notification Bot"]');
       const sync = await until(() => streams.get("/conversations/events"), "workspace sync");
@@ -530,9 +559,7 @@ async function run({ scenario, storage = [] }: { scenario: string; storage?: [st
       }
       await update("9007199254740993", null);
       assert.equal(indicator(), "unread");
-      for (const panel of root.querySelectorAll("[data-panel]")) Object.defineProperty(panel, "offsetWidth", { value: 512 });
-      const divider = await element('[role="separator"][aria-label="Sidebar"]');
-      await act(async () => divider.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true })));
+      await collapseSidebar();
       assert.ok(other.querySelector('[data-bot-status="unread"]')?.classList.contains("absolute"));
       assert.equal(streams.has("/bots/notified/events"), false);
       await click(notifiedBot.name);
