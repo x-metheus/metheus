@@ -11,19 +11,16 @@ on:
       - 'tools/product-eval/**'
       - 'tools/memory-eval/**'
       - 'tools/verify-daemon/**'
-      - 'apps/agent-daemon/**'
-      - 'crates/**'
-      - 'apps/metheus/src/lib/generated/daemonApi.ts'
-      - 'apps/metheus/tests/helpers/conversation-snapshot-wire.ts'
+      - 'apps/agent-daemon/src/**'
+      - 'crates/agent/**'
+      - 'crates/daemon-core/src/**'
+      - 'crates/egress/src/**'
+      - 'crates/local-tools/src/**'
+      - 'crates/protocol/src/**'
       - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'clippy.toml'
-      - 'rust-toolchain.toml'
-      - 'mise.toml'
-      - '.github/workflows/ci-docs-tools.yml'
-      - '.github/workflows/ci-rust.yml'
       - '.github/workflows/ci-product-eval.yml'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -47,6 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: product-eval
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Bubblewrap for isolated offline cases
         run: |
           if [[ ! -x /usr/bin/bwrap ]]; then

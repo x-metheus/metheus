@@ -10,6 +10,7 @@ on:
       - 'deploy/agent-daemon/**'
       - 'apps/bot-screen-executor/chromium-policy.json'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

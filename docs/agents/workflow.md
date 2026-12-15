@@ -51,7 +51,7 @@ For product evaluations, link the offline report, selection and exclusions. Bloc
 
 ## Choosing PR and CI scope
 
-Independent path-filtered workflows under [.github/workflows/](../../.github/workflows/) run only the checks relevant to changed files:
+Independent path-filtered workflows under [.github/workflows/](../../.github/workflows/) run only the checks relevant to changed files. [regression.yml](../../.github/workflows/regression.yml) runs all of them on `main` daily, adds the remaining Rust feature combinations and docs, and saves the Rust caches that PRs restore. Dispatch a `ci-*.yml` on your branch when a change needs a check its paths don't select, such as `ci-native-vault.yml` after a `keyring` update. Register each new `ci-*.yml` there. Split a slow workflow by `paths` before adding a planner script:
 
 | Change scope | PR policy | Local verification |
 | :--- | :--- | :--- |
@@ -71,7 +71,7 @@ A small visual change may go straight to `main` without a PR when all of these h
 - You looked at the result in the app or a screenshot before committing. The commit message names the before and after values.
 - It is one commit, so `git revert` undoes it.
 
-No CI runs on pushes to `main`, so these local checks are the only gate. If the user asks for a PR anyway, merge it once the local checks pass without waiting for CI.
+No CI runs on pushes to `main`, and the daily regression reports only afterwards, so these local checks are the only gate. If the user asks for a PR anyway, merge it once the local checks pass without waiting for CI.
 
 ## Maintaining downloaded skills
 

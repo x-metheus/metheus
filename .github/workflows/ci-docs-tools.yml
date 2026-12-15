@@ -10,8 +10,9 @@ on:
       - 'deploy/**'
       - 'crates/protocol/src/lib.rs'
       - 'mise.toml'
-      - '.github/workflows/ci-docs-tools.yml'
+      - '.github/workflows/**'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
