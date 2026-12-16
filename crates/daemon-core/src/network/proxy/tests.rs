@@ -124,6 +124,23 @@ fn invalid_scheme_proxy_still_uses_all_proxy() {
 }
 
 #[test]
+fn no_proxy_precedes_an_unavailable_system_store() {
+    let proxies = Proxies {
+        no: ".example.org,192.168.0.0/16,::1".into(),
+        ..Default::default()
+    };
+    for host in ["model.example.org", "192.168.1.1", "[::1]", "other.test"] {
+        let url = Url::parse(&format!("https://{host}/models")).unwrap();
+        let route = proxies.select(&url, || anyhow::bail!("settings unavailable"));
+        if host == "other.test" {
+            assert!(route.is_err());
+        } else {
+            assert!(matches!(route, Ok(None)), "{host}");
+        }
+    }
+}
+
+#[test]
 fn explicit_environment_proxies_win_and_no_proxy_applies_to_all_sources() {
     let proxies = Proxies {
         http: "http://user:pass@http.test:3128".into(),

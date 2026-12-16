@@ -77,7 +77,18 @@ impl Proxies {
             _ => anyhow::bail!("unsupported service URL scheme"),
         };
         let uri = url.as_str().parse().context("invalid service URI")?;
-        let matcher = Matcher::builder().no(&self.no);
+        // hyper-util exposes NO_PROXY only through intercept(). A fixed, valid
+        // proxy makes None mean exclusion. Never use this probe for transport.
+        if !self.no.is_empty()
+            && Matcher::builder()
+                .no(&self.no)
+                .all("http://proxy.invalid")
+                .build()
+                .intercept(&uri)
+                .is_none()
+        {
+            return Ok(None);
+        }
         // A non-empty scheme variable masks the system proxy, even if it
         // ultimately falls back to ALL_PROXY. Keep hyper-util's parsing.
         // Use the active store's manual rules even when auto-detection is
@@ -96,9 +107,12 @@ impl Proxies {
             let address = ProxyStep::Proxy(endpoint.clone())
                 .to_url()
                 .context("invalid system proxy address")?;
-            return Ok(matcher.all(address.as_str()).build().intercept(&uri));
+            return Ok(Matcher::builder()
+                .all(address.as_str())
+                .build()
+                .intercept(&uri));
         }
-        Ok(matcher
+        Ok(Matcher::builder()
             .http(&self.http)
             .https(&self.https)
             .all(&self.all)
