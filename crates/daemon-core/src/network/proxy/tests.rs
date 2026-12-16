@@ -264,6 +264,52 @@ async fn one_route_decision_per_send_reuses_only_matching_connections() {
     assert!(seen.try_recv().is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn slow_system_settings_do_not_block_the_executor_or_extend_a_download() {
+    let (started, mut lookups) = tokio::sync::mpsc::unbounded_channel();
+    fn dispatch<'a>(
+        request: Request,
+        _: &'a mut http::Extensions,
+        _: Next<'a>,
+    ) -> futures::future::BoxFuture<'a, reqwest_middleware::Result<Response>> {
+        Box::pin(async move {
+            assert_eq!(request.timeout(), Some(&Duration::from_secs(3)));
+            Ok(http::Response::new("").into())
+        })
+    }
+    let routes = Routes {
+        builder: Client::builder,
+        cached: Mutex::new(None),
+        select: Arc::new(move |_: &Url| -> Result<Option<Intercept>> {
+            let (release, wait) = std::sync::mpsc::channel();
+            started
+                .send((std::thread::current().id(), release))
+                .unwrap();
+            wait.recv_timeout(Duration::from_secs(2))?;
+            Ok(None)
+        }),
+    };
+    let client = reqwest_middleware::ClientBuilder::new(Client::new())
+        .with(Redirects::Download(Duration::from_secs(10)))
+        .with(routes)
+        .with(dispatch)
+        .build();
+    let url = "http://download.test/";
+    let pending = tokio::spawn(client.get(url).send());
+    let (reader, release) = lookups.recv().await.unwrap();
+    assert_ne!(reader, std::thread::current().id());
+    tokio::time::advance(Duration::from_secs(11)).await;
+    assert!(pending.await.unwrap().unwrap_err().is_middleware());
+    drop(release);
+
+    // Seven seconds in routing must leave only three seconds for the body.
+    let pending = tokio::spawn(client.get(url).send());
+    let (_, release) = lookups.recv().await.unwrap();
+    tokio::time::advance(Duration::from_secs(7)).await;
+    release.send(()).unwrap();
+    pending.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn system_read_and_connection_failures_never_retry_direct() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();

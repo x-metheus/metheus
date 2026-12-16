@@ -7,7 +7,10 @@ pub(super) mod fixture;
 #[cfg(test)]
 mod tests;
 
-use std::{env, sync::Mutex};
+use std::{
+    env,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result};
 use hyper_util::client::proxy::matcher::{Intercept, Matcher};
@@ -122,7 +125,7 @@ fn routed_client(
     Ok(client
         .with(Routes {
             builder,
-            select,
+            select: Arc::new(select),
             cached: Mutex::new(None),
         })
         .build())
@@ -130,7 +133,7 @@ fn routed_client(
 
 struct Routes<B, S> {
     builder: B,
-    select: S,
+    select: Arc<S>,
     cached: Mutex<Option<(Intercept, Client)>>,
 }
 
@@ -143,12 +146,14 @@ impl<B: Fn() -> ClientBuilder, S> Routes<B, S> {
                 "unsupported proxy scheme"
             )));
         }
-        let mut cached = self.cached.lock().expect("proxy client lock poisoned");
-        if let Some((previous, client)) = &*cached
-            && previous.uri() == route.uri()
-            && previous.basic_auth() == route.basic_auth()
-        {
-            return Ok(client.clone());
+        let cache = || self.cached.lock().expect("proxy client lock poisoned");
+        let reuse = |entry: &Option<(Intercept, Client)>| {
+            let (previous, client) = entry.as_ref()?;
+            (previous.uri() == route.uri() && previous.basic_auth() == route.basic_auth())
+                .then(|| client.clone())
+        };
+        if let Some(client) = reuse(&cache()) {
+            return Ok(client);
         }
         // reqwest applies this header to HTTP proxy requests and HTTPS CONNECT.
         let mut proxy = Proxy::all(route.uri().to_string())?;
@@ -156,6 +161,11 @@ impl<B: Fn() -> ClientBuilder, S> Routes<B, S> {
             proxy = proxy.custom_http_auth(auth.clone());
         }
         let client = (self.builder)().proxy(proxy).build()?;
+        // Another request may have populated the same pool during construction.
+        let mut cached = cache();
+        if let Some(existing) = reuse(&cached) {
+            return Ok(existing);
+        }
         *cached = Some((route, client.clone()));
         Ok(client)
     }
@@ -169,13 +179,33 @@ where
 {
     async fn handle(
         &self,
-        request: Request,
+        mut request: Request,
         extensions: &mut http::Extensions,
         next: Next<'_>,
     ) -> reqwest_middleware::Result<Response> {
-        match (self.select)(request.url()).map_err(reqwest_middleware::Error::Middleware)? {
+        // Reading the system store can block for seconds while configd starts.
+        let started = tokio::time::Instant::now();
+        let select = self.select.clone();
+        let url = request.url().clone();
+        let lookup = tokio::task::spawn_blocking(move || select(&url));
+        let route = match request.timeout() {
+            Some(timeout) => tokio::time::timeout_at(started + *timeout, lookup)
+                .await
+                .context("proxy lookup timed out")?,
+            None => lookup.await,
+        }
+        .context("proxy lookup task failed")??;
+        let client = route.map(|route| self.proxied(route)).transpose()?;
+        // reqwest starts its timer at dispatch and keeps it through the body.
+        if let Some(timeout) = request.timeout_mut() {
+            *timeout = timeout
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())
+                .context("request timed out before dispatch")?;
+        }
+        match client {
             None => next.run(request, extensions).await,
-            Some(route) => Ok(self.proxied(route)?.execute(request).await?),
+            Some(client) => Ok(client.execute(request).await?),
         }
     }
 }
