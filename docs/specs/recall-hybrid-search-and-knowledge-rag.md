@@ -28,29 +28,9 @@ Deliver the retrieval architecture in two phases sharing one local `Embedder` an
 - **Message context expansion.** Extend the `recall` tool to accept `message_id` (with optional `context_window`, default `1`, max `2`) to read the full original message and its immediately preceding/following messages within the caller's `RecallScope` (`through` boundary and authorized `bot_id`, including a `source_bot` hit's Bot when explicitly targeted or current Bot by default).
 - **Bilingual evaluation suite.** Add a realistic 100+ query Chinese/English/Japanese/mixed evaluation fixture and runner measuring Recall@1, Recall@5, MRR, and unrelated-query false-positive rate across three modes: lexical-only, vector-only, and hybrid RRF.
 
-### Phase 2 — Per-Bot Library & Knowledge Base RAG (`knowledge.db`, updated with owner decisions)
+### Phase 2 — Per-Bot Library & Knowledge Base RAG
 
-See also [Research: Bot Library Ingestion Boundaries, Document Parsing & OCR/VLM Strategy](../agents/research/bot-library-and-rag-ingestion.md).
-
-- **Isolated, Bot-scoped storage (`knowledge.db` + Bot library directory).** Store Library metadata and index data in `<daemon-home>/knowledge.db` (`secure_delete = ON`), separate from `metheus.sqlite3`, and store Bot-private binary files/thumbnails under `<daemon-home>/library/<bot-id>/`:
-  - `documents`: `id`, `bot_id`, `kind` (`media` | `file`), `source_type` (`user_attachment` | `bot_deliverable` | `workspace_link` | `web_snapshot`), `source_uri`, `title`, `media_type`, `extraction_method`, `content_hash`, `parser_version`, `created_at`, `updated_at`.
-  - `document_chunks`: `id`, `document_id` (`ON DELETE CASCADE`), `chunk_index`, `section_path` (heading breadcrumb / page number / slide / sheet), `text`, `start_offset`, `end_offset`.
-  - `chunk_embeddings`: `chunk_id` (`ON DELETE CASCADE`), `model_id`, `dimensions`, `embedding` (BLOB) — starts with the shared local `Embedder` (`multilingual-e5-small`), allowing future alternate local models or remote embedding providers to backfill asynchronously without interrupting FTS5 search.
-  - `document_chunks_fts`: FTS5 virtual table using the same CJK-aware lexical tokenizer as `recall_fts`.
-- **Selective ingestion boundaries (no blind full-Workspace crawl).**
-  - **Auto-ingest:** User-sent chat files/images and Bot reply deliverables attached to a turn enter that Bot's Library automatically.
-  - **Explicit ingest:** Web pages (`web_fetch`) and Workspace drafts enter the Library only when the user shares/saves them or the Bot explicitly registers a deliverable (raw code/scratch edits stay served by live `read`/`grep`/`glob` tools).
-- **Tiered document parsing & Markdown normalization.**
-  - **Phase 2A (pure Rust, zero native deps):** UTF-8/GBK text, Markdown, code, structured HTML→Markdown (`scraper`), `.docx` / `.pptx` (`zip` + `quick-xml`), and `.xlsx`/`.ods` sheet summaries (`calamine`, leaving exact tabular math to script/table tools rather than chunked vectors).
-  - **Phase 2B (PDF & images/scans):** Benchmark `pdf_oxide` vs `pdfium-render` on real CJK PDFs; detect image-only/scanned PDFs; combine fast local OS OCR (`VNRecognizeTextRequest` on macOS / `Windows.Media.Ocr` on Windows) with cached, opt-in/on-demand VLM transcription for stamped/complex scans.
-  - Run one structure-aware Markdown chunker respecting heading/paragraph/code-fence boundaries and the active embedding model's token ceiling.
-- **Transactional `content_hash` sync & Bot Permanent Deletion.**
-  - Re-indexing an updated linked Workspace file or web snapshot checks `content_hash`; unchanged sources skip work, changed sources replace chunks, FTS rows, and embeddings in one transaction.
-  - Deleting a **Bot** wipes all `documents`, `document_chunks`, `chunk_embeddings`, `document_chunks_fts` (with FTS5 `rebuild` under `secure_delete = ON`), and `<daemon-home>/library/<bot-id>/` private files/thumbnails, while preserving user-owned shared Workspace originals.
-- **Bot Drawer `Library` tab UI & Agentic tools.**
-  - Add a **Library** tab to [BotDetails.tsx](../../apps/metheus/src/components/BotDetails.tsx) for the active Bot: search input, `All | Media | Files` filter pills, time-grouped list with thumbnails/file-type icons, preview/open, manual upload/add, and remove.
-  - Register deferred native tools `library_search` (hybrid BM25 + vector RRF search returning snippets, `document_id`, `chunk_index`, `section_path`, `source_uri`, `updated_at`) and `library_read` (expand full section / surrounding chunks) plus `library_save` (explicitly archive a Workspace deliverable or web page to the current Bot's Library).
-  - Keep `KnowledgeIndex` behind an internal trait so `sqlite-vec` or `LanceDB` can replace the vector backend later without changing ingestion, sync, UI, or Agent tools.
+Phase 2 has its own dedicated specification: [Spec: Per-Bot Library and Knowledge Base RAG](bot-library-and-rag.md) (see also [ADR 0043](../agents/adr/0043-share-local-embedding-and-isolate-knowledge-rag.md) and [Research: Bot Library & RAG Ingestion](../agents/research/bot-library-and-rag-ingestion.md)).
 
 ## Compatibility & Persistence Decisions
 
