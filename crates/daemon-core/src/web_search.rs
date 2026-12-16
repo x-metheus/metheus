@@ -128,10 +128,7 @@ pub async fn execute<F: Future<Output = Result<Vec<u8>, AttemptFailure>>>(
 
 pub fn search_client() -> Result<Client> {
     network::public_service_client(Redirects::None, |builder| {
-        builder
-            .https_only(true)
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(15))
+        builder.https_only(true).retry(reqwest::retry::never())
     })
     .context("build the Web search HTTP client")
 }
@@ -142,6 +139,16 @@ pub struct AttemptFailure {
 }
 
 pub async fn send(client: &Client, request: Request) -> Result<Vec<u8>, AttemptFailure> {
+    // A search attempt includes proxy selection, dispatch and the bounded body read.
+    tokio::time::timeout(Duration::from_secs(15), send_and_read(client, request))
+        .await
+        .map_err(|_| AttemptFailure {
+            error: Failure::TimedOut,
+            transient: true,
+        })?
+}
+
+async fn send_and_read(client: &Client, request: Request) -> Result<Vec<u8>, AttemptFailure> {
     let mut reply = client.execute(request).await.map_err(|error| {
         #[cfg(any(windows, target_os = "macos"))]
         let reqwest_middleware::Error::Reqwest(error) = error else {

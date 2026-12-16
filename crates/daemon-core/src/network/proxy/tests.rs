@@ -310,6 +310,32 @@ async fn slow_system_settings_do_not_block_the_executor_or_extend_a_download() {
     pending.await.unwrap().unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn search_timeout_includes_a_stalled_proxy_lookup() {
+    use crate::web_search::{Failure, send};
+
+    let (started, mut lookup) = tokio::sync::mpsc::unbounded_channel();
+    let client = routed_client(
+        Redirects::None,
+        |builder| builder,
+        move |_| {
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            started.send(release).unwrap();
+            wait.recv_timeout(Duration::from_secs(2))?;
+            anyhow::bail!("lookup failed")
+        },
+    )
+    .unwrap();
+    let request = client.get("https://search.test").build().unwrap();
+    let pending = tokio::spawn(async move { send(&client, request).await });
+    let release = lookup.recv().await.unwrap();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    let failure = pending.await.unwrap().unwrap_err();
+    assert!(matches!(failure.error, Failure::TimedOut));
+    assert!(failure.transient);
+    drop(release);
+}
+
 #[tokio::test]
 async fn system_read_and_connection_failures_never_retry_direct() {
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
