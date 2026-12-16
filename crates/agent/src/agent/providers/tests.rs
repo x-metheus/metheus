@@ -1,3 +1,5 @@
+mod proxy;
+
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -97,7 +99,8 @@ async fn a_whole_completion_preserves_usage_and_the_token_limit_stop() {
         Some(&endpoint),
         &String::from("fixture-key").into(),
         ModelTokenLimits::default(),
-    );
+    )
+    .unwrap();
     let reply = connection
         .handler
         .0
