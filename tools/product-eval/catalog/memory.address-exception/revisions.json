@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "memory.address-exception",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "51f9d777ac22cd45baf3953123305a7ed7cf6ab28f1ec2c8a084fc8fbd0af6ee"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "cd10243dced9b23ae70ad4c442793fe328cdbf91034311ed1973a87201b59129"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "2efd112040be143fae0a19338b559cd93c02c53894dc23ef0cd6015ba686ecd4"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "61da31b1035b048454eae5169e16ecf95cc170c73c8a84dc79f46ad7446ed662"
+      }
+    }
+  ]
+}

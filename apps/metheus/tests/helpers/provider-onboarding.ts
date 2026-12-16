@@ -1635,6 +1635,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       await chooseBotAction(notifiedBot.name, "Delete");
       const dialog = await element('[role="alertdialog"]');
       assert.ok(dialog.textContent.includes(notifiedBot.name));
+      assert.ok(dialog.textContent.includes("Facts and preferences shared by your Bots are kept."));
       await until(() => document.activeElement?.textContent.trim() === "Cancel", "safe initial focus in deletion confirmation");
       await click("Cancel");
       await until(() => document.activeElement === button, "focus after cancel");

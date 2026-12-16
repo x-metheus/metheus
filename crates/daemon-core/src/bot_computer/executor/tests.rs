@@ -70,6 +70,57 @@ async fn retained_viewers_do_not_consume_queue_capacity_or_lose_release_messages
 }
 
 #[tokio::test]
+async fn deletion_interrupts_pending_work_and_fences_late_viewers_and_opens_only_for_that_bot() {
+    let (executor, mut peer) = fixture();
+    let client = &executor.client;
+    let bot = Uuid::new_v4();
+    let revision = Uuid::new_v4();
+    let open = client.call(bot, Operation::Open { revision });
+    tokio::pin!(open);
+    tokio::select! {
+        _ = &mut open => panic!("open must wait for the peer"),
+        request = next(&mut peer) => assert!(matches!(request.operation, Operation::Open { .. })),
+    }
+    let (deleted, ()) = tokio::join!(client.delete(bot), async {
+        let request = next(&mut peer).await;
+        assert!(matches!(request.operation, Operation::Delete {}));
+        assert!(open.await.is_err());
+        let retain = Operation::Retain {
+            revision,
+            lease: Uuid::new_v4(),
+            kind: LeaseKind::Viewer,
+        };
+        assert!(client.call(bot, retain).await.is_err());
+        peer.write_all(&request.reply(State::Deleted {}).unwrap())
+            .await
+            .unwrap();
+    });
+    assert!(deleted);
+    assert!(
+        client
+            .call(bot, Operation::Open { revision })
+            .await
+            .is_err()
+    );
+    let other = Uuid::new_v4();
+    let (probe, ()) = tokio::join!(client.call(other, Operation::Probe {}), async {
+        let request = next(&mut peer).await;
+        assert_eq!(request.bot, other);
+        peer.write_all(
+            &request
+                .reply(State::Available {
+                    revision,
+                    observation: Observation::default(),
+                })
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    });
+    assert!(probe.is_ok());
+}
+
+#[tokio::test]
 async fn queue_saturation_is_a_distinct_daemon_refusal_and_cancellation_restores_capacity() {
     let (executor, mut peer) = fixture();
     let file = tempfile::NamedTempFile::new().unwrap();

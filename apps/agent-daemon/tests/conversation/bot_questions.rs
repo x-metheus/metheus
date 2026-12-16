@@ -153,10 +153,7 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
     let call = provider.next().await;
     assert!(super::user_memory::system_prompt(&call).contains(saved));
     assert_eq!(call.last_message()["content"], once);
-    call.tools(&[("once", "remember_user_memory", format("Plain text", once))])
-        .await;
-    let call = provider.next().await;
-    assert!(super::host_tools::latest_result(&call).contains("not written"));
+    // The model treats this as a one-time request and leaves the shared default alone.
     call.text("Signups grew by 15.").await;
     let reply = plain.until("committed").await;
     assert_eq!(reply["text"], "Signups grew by 15.");
@@ -208,7 +205,7 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
         (
             "duty",
             "set_bot_duties",
-            json!({"duties":label, "evidence":label}),
+            json!({"changes":[{"action":"add", "text":label}], "evidence":label}),
         ),
     ])
     .await;

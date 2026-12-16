@@ -329,6 +329,38 @@ fn a_full_queue_does_not_block_other_screens() {
 }
 
 #[test]
+fn deletion_ends_a_frozen_desktop_and_leaves_other_screens_working() {
+    let mut executor = Executor::start();
+    let bot = Uuid::new_v4();
+    let revision = executor.open(bot);
+    let (conn, _) = client(&executor, &[]);
+    let other = Uuid::new_v4();
+    let other_revision = executor.open(other);
+    // Never release the grab. Only ending the desktop can free the worker.
+    conn.grab_server().unwrap().check().unwrap();
+    let capture = executor.send(bot, Operation::Screenshot { revision });
+    assert_eq!(executor.probe(bot, ScreenState::Active), revision);
+    let open = executor.send(bot, Operation::Open { revision });
+    let delete = executor.send(bot, Operation::Delete {});
+    assert!(matches!(
+        executor.receive(&capture),
+        State::Interrupted { .. }
+    ));
+    assert!(matches!(executor.receive(&delete), State::Deleted {}));
+    assert!(matches!(
+        executor.receive(&open),
+        State::TemporarilyUnavailable { .. }
+    ));
+    assert_ne!(executor.probe(bot, ScreenState::Idle), revision);
+    executor.observe(
+        other,
+        Operation::Windows {
+            revision: other_revision,
+        },
+    );
+}
+
+#[test]
 fn a_pending_stop_fences_later_requests_while_an_active_observation_drains() {
     let mut executor = Executor::start();
     let bot = Uuid::new_v4();

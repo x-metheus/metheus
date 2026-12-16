@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use futures::FutureExt;
 use metheus_agent::runtime::{self, RuntimeConfig};
 #[cfg(test)]
 use metheus_daemon_core::cards;
@@ -184,7 +185,18 @@ fn run(
         Command::ExportVaultKey { home, destination } => {
             store::vault::export_native_key(&home, &destination)?;
         }
-        Command::Start { home, options } => return serve(home, options, diagnostics, launch),
+        Command::Start { home, options } => {
+            let backup = instance::database_backup_path(home.path());
+            return serve(home, options, diagnostics, launch).inspect_err(|_| {
+                if backup.is_file() {
+                    tracing::error!(
+                        error_code = "database_backup_retained",
+                        backup_path = %backup.display(),
+                        "Database upgrade backup retained"
+                    );
+                }
+            });
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -202,7 +214,7 @@ fn serve(
     let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
-    let connection = schema::open_with_key(&instance.database, &key_source)?;
+    let connection = schema::open(&instance.database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -228,6 +240,13 @@ fn serve(
             },
         )
     });
+    let profiles = runtime.block_on(metheus_daemon_core::bot_computer::Profiles::recover(
+        &store,
+        home.directory()
+            .try_clone()
+            .context("daemon_home_unavailable")?,
+        executor.as_ref(),
+    ));
     let computer = metheus_daemon_core::bot_computer::BotComputer::new(
         executor.as_ref(),
         &store,
@@ -331,15 +350,26 @@ fn serve(
         agent.planner,
         commands,
         recall,
-        conversation_writer::ConversationStartup { workspace, runs },
+        conversation_writer::ConversationStartup {
+            workspace,
+            runs,
+            profiles: Some(profiles),
+        },
     ));
     let updates =
         checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
-    tracing::info!(port = address.port(), "Agent Daemon ready");
-    let http = runtime.spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+    let mut server = axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
             let _ = http_closed.changed().await;
-        });
+        })
+        .into_future();
+    // Drive Axum into its accept loop before announcing readiness or removing
+    // the snapshot. Spawning alone doesn't guarantee the task has run.
+    {
+        let _runtime = runtime.enter();
+        anyhow::ensure!((&mut server).now_or_never().is_none(), "http_serve_failed");
+    }
+    let http = runtime.spawn(async move {
         if server.await.is_err() {
             tracing::error!(
                 error_code = "http_serve_failed",
@@ -375,6 +405,8 @@ fn serve(
             );
         },
     ));
+    schema::discard_upgrade_backup(home.directory(), home.path());
+    tracing::info!(port = address.port(), "Agent Daemon ready");
     println!("LISTENING http://{address}");
     let exit = (agent.run)();
     drain.abort();

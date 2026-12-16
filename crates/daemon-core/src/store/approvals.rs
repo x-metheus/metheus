@@ -198,7 +198,7 @@ impl Store {
             let (revision, settings) = settings(&db.connection)?;
             let bot_name = bot_name(&db.connection, bot)?;
             let request = source
-                .filter(|source| source.message().bot == bot)
+                .filter(|source| source.bot() == bot)
                 .map(|source| review_request(&db.connection, source))
                 .transpose()?
                 .flatten();

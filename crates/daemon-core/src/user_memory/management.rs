@@ -3,7 +3,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{CurrentMemory, MemoryWrite, source_text, subject_matches_key};
+use super::{CurrentMemory, MemoryWrite, quote};
 use crate::store::Role;
 use crate::store::work::UserMessageSource;
 
@@ -15,7 +15,7 @@ pub(crate) fn forget(
     evidence: &str,
 ) -> Result<MemoryWrite> {
     let tx = db.transaction()?;
-    if !source_text(&tx, source)?.is_some_and(|text| verifies_forget(&text, key, evidence)) {
+    if quote(&tx, source, key, evidence)?.is_none() {
         return Ok(MemoryWrite::Unverified);
     }
     let changed = tx.execute(
@@ -31,28 +31,7 @@ pub(crate) fn forget(
         return Ok(MemoryWrite::Stale);
     }
     tx.execute("DELETE FROM user_memory WHERE key = ?1", [key])?;
-    let mut snapshot = current.0.write().expect("UserMemory write lock poisoned");
-    tx.commit()?;
-    snapshot.values.remove(key);
-    snapshot.forgotten.insert(key.to_owned(), source.message_id);
-    Ok(MemoryWrite::Applied)
-}
-
-fn verifies_forget(text: &str, key: &str, evidence: &str) -> bool {
-    if evidence.len() > 512 || text.trim() != evidence {
-        return false;
-    }
-    let command = evidence
-        .trim_end_matches(['.', '!', '?', '。'])
-        .to_ascii_lowercase();
-    let command = ["can you ", "could you ", "would you "]
-        .into_iter()
-        .find_map(|prefix| command.strip_prefix(prefix))
-        .unwrap_or(&command);
-    let command = command.strip_prefix("please ").unwrap_or(command);
-    command
-        .strip_prefix("forget my ")
-        .is_some_and(|subject| subject_matches_key(key, subject))
+    current.commit(tx)
 }
 
 pub(crate) fn inspect(db: &Connection, key: Option<&str>) -> Result<Value> {
@@ -62,7 +41,7 @@ pub(crate) fn inspect(db: &Connection, key: Option<&str>) -> Result<Value> {
          LEFT JOIN messages AS m ON m.id = um.source_message_id
              AND m.bot_id = um.source_bot_id AND m.role = ?2
          LEFT JOIN bots AS b ON b.id = m.bot_id
-         WHERE ?1 IS NULL OR um.key = ?1
+         WHERE um.value IS NOT NULL AND (?1 IS NULL OR um.key = ?1)
          ORDER BY um.key",
     )?;
     let entries = query

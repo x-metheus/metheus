@@ -62,10 +62,10 @@ def selection(cases=None, group=None):
     registry = catalog.executors()
     selected, excluded = {}, {}
     for row in catalog.inventory():
-        if row["suite"] != "Core":
-            continue
         name = row["id"]
-        groups = (row["group"].casefold(), name.split(".")[0])
+        if row["suite"] != "Core" and (row["lifecycle"] != "Active" or not cases or name not in cases):
+            continue
+        groups = (row.get("group", "").casefold(), name.split(".")[0])
         if (group is not None and group.casefold() not in groups) or (cases is not None and name not in cases):
             excluded[name] = "outside requested scope"
         elif (name, row["revision"]) not in registry:
@@ -77,7 +77,7 @@ def selection(cases=None, group=None):
         else:
             selected[name] = row["revision"]
     if not selected or (cases is not None and len(selected) != len(cases)):
-        raise SelectionError("empty selection, duplicate or unknown Core case")
+        raise SelectionError("empty selection, duplicate or unknown case")
     impact = {"group": group} if group else {"cases": cases} if cases else "all supported Core"
     return selected, excluded, impact
 
@@ -264,7 +264,7 @@ def run(args):
 def main(argv=None, *, guard=None):
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument("--case", action="append", help="current Core case ID, repeatable")
+    scope.add_argument("--case", action="append", help="current Core or active Extended case ID, repeatable")
     scope.add_argument("--group", help="Core group or case prefix")
     parser.add_argument("--out", type=Path, help="new private directory outside the checkout")
     parser.add_argument("--daemon", type=Path, default=runner.default_daemon())

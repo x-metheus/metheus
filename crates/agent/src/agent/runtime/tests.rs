@@ -237,7 +237,9 @@ async fn work_cancellation_and_writer_drain_drop_an_in_flight_model_call() {
             answer: Ok(Some("Saved your duties.".into())),
             reply: None,
             duties: Some(duties::Update {
-                duties: instruction.to_owned(),
+                changes: vec![duties::Change::Add {
+                    text: instruction.to_owned(),
+                }],
                 evidence: instruction.to_owned(),
                 source,
             }),

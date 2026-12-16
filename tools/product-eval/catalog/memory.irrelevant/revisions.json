@@ -20,6 +20,26 @@
         "version": 1,
         "sha256": "71b5913371f8442289ddf179401c37b6bb35e755d63b889113c51d7f9ae5f99f"
       }
+    },
+    {
+      "id": "memory.irrelevant",
+      "revision": 2,
+      "case": {
+        "version": 2,
+        "sha256": "7bae1333d874737136c838fa74b9bd6c071cf719a998e9288aefff5f580bccf3"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "17ab68a71b523c2fa98b68bd719bf2f52e40f9c7d31c6d6d94097092cb7ea5ed"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "6e497b2d3fbd38607463acf9b12a953b52690ddb663b0b82a6c90974a92063fd"
+      },
+      "rubric": {
+        "version": 2,
+        "sha256": "a70d28aec85cf09cc73f814aa09ddd7892589f822264dd3669154ceace529603"
+      }
     }
   ]
 }

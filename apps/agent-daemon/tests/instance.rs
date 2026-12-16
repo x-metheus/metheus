@@ -17,8 +17,8 @@ mod https;
 mod pair_device;
 
 const DEADLINE: Duration = Duration::from_secs(10);
-const METHEUS_APP_ID: i32 = 0x4D54_4853;
-const CURRENT_SCHEMA_VERSION: i32 = 20;
+const METHEUS_APP_ID: i32 = 0x4D54_4832;
+const CURRENT_SCHEMA_VERSION: i32 = 1;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
@@ -572,6 +572,84 @@ async fn assert_crash_left_wal_refused(arg: Option<&str>) {
 }
 
 #[tokio::test]
+async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let database = home.join("metheus.sqlite3");
+    fs::File::create(&database).unwrap();
+    drop(metheus_daemon_core::store::schema::open(&database).unwrap());
+    // A prior upgrade committed but the daemon never reached readiness.
+    let backups = home.join("backups");
+    fs::create_dir(&backups).unwrap();
+    let snapshot = backups.join("metheus.sqlite3.pre-upgrade.bak");
+    let staging = backups.join(".metheus.sqlite3.pre-upgrade.tmp");
+    fs::write(&staging, b"interrupted snapshot").unwrap();
+    let manual = backups.join("manual.sqlite3");
+    let old = backups
+        .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
+    fs::write(&snapshot, b"original database").unwrap();
+    fs::write(&manual, b"operator copy").unwrap();
+    fs::write(&old, b"old automatic copy").unwrap();
+
+    // Managed session publication fails after binding the local port.
+    let token = metheus_daemon_instance::generate_token().unwrap();
+    let missing = profile.path().join("missing/session");
+    let output = startup_failure(managed_daemon(profile.path(), &missing, &token)).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("managed_session_write_failed"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("backup_path={}", snapshot.display())),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&snapshot).unwrap(), b"original database");
+
+    let (mut child, endpoint) = listening(daemon(profile.path())).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(DEADLINE)
+        .build()
+        .unwrap();
+    assert_eq!(
+        instance_id(&client, &endpoint).await,
+        fs::read_to_string(home.join("instance-id")).unwrap()
+    );
+    assert!(!snapshot.exists());
+    assert!(!staging.exists());
+    assert_eq!(fs::read(&manual).unwrap(), b"operator copy");
+    assert_eq!(fs::read(&old).unwrap(), b"old automatic copy");
+    child.kill().unwrap();
+}
+
+#[tokio::test]
+async fn failed_backup_removal_warns_and_is_retried_on_the_next_managed_start() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = configured_home(profile.path());
+    let snapshot = home.join("backups/metheus.sqlite3.pre-upgrade.bak");
+    // A directory at the reserved name makes remove_file fail even as root.
+    fs::create_dir_all(&snapshot).unwrap();
+    let token = metheus_daemon_instance::generate_token().unwrap();
+    let session = profile.path().join("session");
+    let mut command = managed_daemon(profile.path(), &session, &token);
+    command.arg("--file-logs");
+    let (mut child, _) = listening(command).await;
+    assert!(snapshot.is_dir());
+    let logs = fs::read_to_string(home.join("logs/agent-daemon.log")).unwrap();
+    assert!(
+        logs.lines().any(|line| line.contains("WARN")
+            && line.contains("database_backup_cleanup_failed")
+            && line.contains(&snapshot.display().to_string())),
+        "{logs}"
+    );
+    child.kill().unwrap();
+
+    fs::remove_dir(&snapshot).unwrap();
+    fs::write(&snapshot, b"snapshot").unwrap();
+    let (mut restarted, _) = listening(managed_daemon(profile.path(), &session, &token)).await;
+    assert!(!snapshot.exists());
+    restarted.kill().unwrap();
+}
+
+#[tokio::test]
 async fn occupied_port_leaves_running_conversation_work_for_the_next_start() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
@@ -587,7 +665,7 @@ async fn occupied_port_leaves_running_conversation_work_for_the_next_start() {
     );
     db.execute_batch(
         "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-         INSERT INTO messages (id, bot_id, role, text) VALUES (1, zeroblob(16), 0, 'Started work');
+         INSERT INTO messages (id, bot_id, role, text, created_at) VALUES (1, zeroblob(16), 0, 'Started work', 1704110400000);
          INSERT INTO conversation_timeline (bot_id, kind, message_id, settled)
          VALUES (zeroblob(16), 'message', 1, 0);
          INSERT INTO conversation_work (message_id, status) VALUES (1, 'running');",
@@ -626,6 +704,8 @@ async fn invalid_database_markers_and_versions_are_refused_before_binding() {
         (METHEUS_APP_ID, 0),
         (METHEUS_APP_ID, -1),
         (1234, 2),
+        (0x4D54_4853, 1),
+        (0x4D54_4853, 20),
     ] {
         let profile = tempfile::tempdir().unwrap();
         let home = configured_home(profile.path());

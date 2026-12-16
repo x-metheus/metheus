@@ -25,6 +25,8 @@ pub mod web_search;
 pub mod work;
 
 #[cfg(test)]
+mod deletion_tests;
+#[cfg(test)]
 mod startup_tests;
 
 pub use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
@@ -44,6 +46,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Local, Utc};
+use chrono_tz::Tz;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -431,8 +435,7 @@ impl Store {
     #[cfg(any(test, feature = "test-util"))]
     pub fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
         let key = vault::KeySource::Fixture;
-        Self::recover_on_startup(schema::open_with_key(path, &key)?, key)
-            .map_err(schema::OpenError::OpenFailed)
+        Self::recover_on_startup(schema::open(path)?, key).map_err(schema::OpenError::OpenFailed)
     }
 
     /// Recovers persisted runtime state from a schema-checked connection.
@@ -787,6 +790,9 @@ impl Store {
             // Existing databases require an explicit message delete before removing the Bot.
             tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
             let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
+            if deleted {
+                tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
+            }
             tx.commit()?;
             store.live.discard_bot(bot);
             if deleted {
@@ -1038,7 +1044,7 @@ impl Store {
             !reply.is_update_only(),
             "updates alone have no new message ID"
         );
-        let (event, id) = self
+        let (event, id, _) = self
             .commit_turn(bot, turn_id, Some(reply), duties, work)
             .await?;
         Ok((event, id.context("expected a committed message")?))
@@ -1051,7 +1057,7 @@ impl Store {
         reply: Option<Reply>,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
-    ) -> Result<(ConversationEvent, Option<i64>)> {
+    ) -> Result<(ConversationEvent, Option<i64>, Option<Option<String>>)> {
         let committed = self
             .run_turn_settlement(bot, turn_id, move |db| {
                 let transaction = db.connection.transaction()?;
@@ -1074,9 +1080,23 @@ impl Store {
                     let data = serde_json::json!({ "turnId": turn_id }).to_string();
                     (events::append(&transaction, bot, "settled", data)?, None)
                 };
-                let finished = finish_chat_work(&transaction, bot, turn_id, duties, work)?;
+                let committed_duties = if let Some(update) = duties {
+                    autonomous_tasks::save_duties(&transaction, bot, update)?;
+                    let profile = restore_conversation(&transaction, bot)?
+                        .context("load Bot after saving duties")?;
+                    events::append(
+                        &transaction,
+                        bot,
+                        "bot",
+                        serde_json::to_string(&profile.bot)?,
+                    )?;
+                    Some(profile.bot.duties)
+                } else {
+                    None
+                };
+                let finished = work::settle(&transaction, bot, work, Some(turn_id), Ok(()))?;
                 transaction.commit()?;
-                Ok(((event, id), finished))
+                Ok(((event, id, committed_duties), finished))
             })
             .await?;
         self.events_changed();
@@ -1093,7 +1113,11 @@ impl Store {
     ) -> Result<ConversationEvent> {
         self.commit_turn(bot, turn_id, None, duties, work)
             .await
-            .map(|(event, _)| event)
+            .map(|(event, _, _)| event)
+    }
+
+    pub(crate) fn message_time_zone(&self) -> Option<Tz> {
+        self.user_memory.time_zone()?.parse().ok()
     }
 
     pub fn user_memory(&self) -> &CurrentMemory {
@@ -1189,7 +1213,7 @@ fn message_receipt(
     Ok(message)
 }
 
-fn user_message_text(
+pub(crate) fn user_message_text(
     db: &Connection,
     source: UserMessageSource,
 ) -> rusqlite::Result<Option<String>> {
@@ -1336,21 +1360,6 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     })
 }
 
-fn finish_chat_work(
-    tx: &Transaction<'_>,
-    bot: Uuid,
-    turn_id: Uuid,
-    duties: Option<crate::duties::Update>,
-    work: work::Settlement,
-) -> Result<Vec<i64>> {
-    if let Some(duties) = duties {
-        autonomous_tasks::save_duties(tx, bot, duties)?;
-        let profile = restore_conversation(tx, bot)?.context("load Bot after saving duties")?;
-        events::append(tx, bot, "bot", serde_json::to_string(&profile.bot)?)?;
-    }
-    work::settle(tx, bot, work, Some(turn_id), Ok(()))
-}
-
 enum ReplyOrigin {
     Chat(Uuid),
     Interim(ReplySegment, ReplyEntryId),
@@ -1452,6 +1461,19 @@ fn settle_reply(
     Ok(Some((event, id)))
 }
 
+fn message_time(row: &Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
+    let millis = row.get(index)?;
+    DateTime::from_timestamp_millis(millis)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(index, millis))
+}
+
+pub(crate) fn local_time(time: DateTime<Utc>, zone: Option<Tz>) -> String {
+    match zone {
+        Some(zone) => time.with_timezone(&zone).to_rfc3339(),
+        None => time.with_timezone(&Local).to_rfc3339(),
+    }
+}
+
 fn insert_message(
     connection: &Connection,
     bot: Uuid,
@@ -1461,7 +1483,7 @@ fn insert_message(
     insert_input(connection, bot, role as i64, text)
 }
 
-// Internal inbox entry, deliberately outside the public chat Role enum (schema v18).
+// Internal inbox entry, deliberately outside the public chat Role enum.
 const QUESTION_INPUT: i64 = 2;
 
 fn insert_input(
@@ -1471,10 +1493,15 @@ fn insert_input(
     text: &str,
 ) -> rusqlite::Result<i64> {
     connection.query_row(
-        "INSERT INTO messages (id, bot_id, role, text)
-         VALUES ((SELECT high_water + 1 FROM message_order WHERE one = 1), ?1, ?2, ?3)
+        "INSERT INTO messages (id, bot_id, role, text, created_at)
+         VALUES ((SELECT high_water + 1 FROM message_order WHERE one = 1), ?1, ?2, ?3, ?4)
          RETURNING id",
-        params![bot.as_bytes().as_slice(), kind, text],
+        params![
+            bot.as_bytes().as_slice(),
+            kind,
+            text,
+            Utc::now().timestamp_millis()
+        ],
         |row| row.get(0),
     )
 }

@@ -94,6 +94,12 @@ pub(crate) fn database_path(home: &Path) -> PathBuf {
     home.join("metheus.sqlite3")
 }
 
+/// The single snapshot retained until the upgraded daemon serves its local API.
+/// Startup deletes this file, so its name must not resemble a copy a user would make.
+pub fn database_backup_path(home: &Path) -> PathBuf {
+    home.join(BACKUPS).join("metheus.sqlite3.pre-upgrade.bak")
+}
+
 fn prepare_database(home: &Path) -> io::Result<PathBuf> {
     let database = database_path(home);
     match private_file_options()

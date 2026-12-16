@@ -13,7 +13,7 @@ use crate::store::{Store, mcp::Publication, schema, vault::KeySource};
 // Count access to the source columns, even if SQLite extracts just part of their JSON.
 fn monitor(file: &NamedTempFile) -> (Registry, Arc<AtomicUsize>) {
     let key = KeySource::Fixture;
-    let db = schema::open_with_key(file.path(), &key).unwrap();
+    let db = schema::open(file.path()).unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();
     db.authorizer(Some(move |context: AuthContext<'_>| {

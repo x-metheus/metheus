@@ -18,10 +18,14 @@ const FIRST_REQUEST: &str = "Your ongoing job is to classify new color samples b
 const NUMBERING_REQUEST: &str = "From now on, number every sample.";
 
 async fn propose_duties(call: ProviderCall, duties: &str, evidence: &str) {
+    change_duties(call, json!([{"action": "add", "text": duties}]), evidence).await;
+}
+
+async fn change_duties(call: ProviderCall, changes: Value, evidence: &str) {
     call.tools(&[(
         "call_fixture_duties",
         "set_bot_duties",
-        json!({"duties": duties, "evidence": evidence}),
+        json!({"changes": changes, "evidence": evidence}),
     )])
     .await;
 }
@@ -53,12 +57,9 @@ async fn decline_autonomous_plan(provider: &mut Provider, evidence: &str) {
 async fn establish_duties(daemon: &Daemon, client: &Client, provider: &mut Provider, id: &str) {
     let mut reply = ReplyStream::new(daemon.send(client, id, FIRST_REQUEST).await);
     propose_duties(provider.next().await, DUTIES, FIRST_REQUEST).await;
-    chat_reply(
-        provider.next().await,
-        &mut reply,
-        "I will classify the samples.",
-    )
-    .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "call_fixture_duties", "completed reply");
+    chat_reply(call, &mut reply, "I will classify the samples.").await;
     decline_autonomous_plan(provider, FIRST_REQUEST).await;
 }
 
@@ -166,13 +167,24 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     let mut reply = ReplyStream::new(daemon.send(&client, id, text).await);
     let call = provider.next().await;
     assert!(system_prompt(&call).contains(DUTIES));
-    propose_duties(call, revised, text).await;
-    chat_reply(
-        provider.next().await,
-        &mut reply,
-        "I will order the labels.",
+    change_duties(
+        call,
+        json!([{"action": "replace", "passage": DUTIES, "text": revised}]),
+        text,
     )
     .await;
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "second_duty_update",
+            "set_bot_duties",
+            json!({"changes":[{"action":"add", "text":revised}], "evidence":text}),
+        )])
+        .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "second_duty_update", "one update per turn");
+    chat_reply(call, &mut reply, "I will order the labels.").await;
     decline_autonomous_plan(&mut provider, text).await;
     let before = daemon.read(&client, id).await;
     assert_eq!(
@@ -240,6 +252,186 @@ async fn revised_duties_survive_bot_rename_and_daemon_restart() {
     assert!(system_prompt(&call).contains(revised));
     assert!(!system_prompt(&call).contains(DUTIES));
     chat_reply(call, &mut reply, "Cobalt, teal.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn duty_edits_use_the_original_passages_and_preserve_every_other_byte() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let request = "每天归档、分类、编号，保留原样。";
+    let mut reply = ReplyStream::new(daemon.send(&client, id, request).await);
+    change_duties(
+        provider.next().await,
+        json!([
+            {"action":"add", "text":"  归档\t\r\n"},
+            {"action":"add", "text":"分类"},
+            {"action":"add", "text":"编号"},
+            {"action":"add", "text":"保留原样  "}
+        ]),
+        request,
+    )
+    .await;
+    chat_reply(provider.next().await, &mut reply, "好的。").await;
+    decline_autonomous_plan(&mut provider, request).await;
+    assert_eq!(
+        daemon.read(&client, id).await["bot"]["duties"],
+        "  归档\t\r\n分类\n编号\n保留原样  "
+    );
+
+    let request = "删除编号，把分类改成编号并每天汇报。";
+    let mut reply = ReplyStream::new(daemon.send(&client, id, request).await);
+    change_duties(
+        provider.next().await,
+        json!([
+            {"action":"replace", "passage":"分类", "text":"编号"},
+            {"action":"remove", "passage":"编号\n"},
+            {"action":"add", "text":"每天汇报"}
+        ]),
+        "把分类改成编号并每天汇报",
+    )
+    .await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "call_fixture_duties", "completed reply");
+    chat_reply(call, &mut reply, "已修改。").await;
+    decline_autonomous_plan(&mut provider, "把分类改成编号并每天汇报").await;
+    assert_eq!(
+        daemon.read(&client, id).await["bot"]["duties"],
+        "  归档\t\r\n编号\n保留原样  \n每天汇报"
+    );
+
+    let request = "取消每日汇报。";
+    let mut reply = ReplyStream::new(daemon.send(&client, id, request).await);
+    change_duties(
+        provider.next().await,
+        json!([{"action":"remove", "passage":"\n每天汇报"}]),
+        request,
+    )
+    .await;
+    chat_reply(provider.next().await, &mut reply, "已取消。").await;
+    let mut reply = ReplyStream::new(daemon.send(&client, id, "还有哪些职责？").await);
+    let call = provider.next().await;
+    assert!(system_prompt(&call).contains("  归档\t\r\n编号\n保留原样  "));
+    assert!(!system_prompt(&call).contains("每天汇报"));
+    chat_reply(call, &mut reply, "归档、编号并保留原样。").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn invalid_passages_refuse_the_entire_duties_update() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let original = "Tag aaa, tag red, tag blue.";
+    let mut reply = ReplyStream::new(daemon.send(&client, id, original).await);
+    propose_duties(provider.next().await, original, original).await;
+    chat_reply(provider.next().await, &mut reply, "Saved.").await;
+    decline_autonomous_plan(&mut provider, original).await;
+
+    for passage in ["", "green", "tag", "aa", "red, tag"] {
+        let request = "Change red to green and remove an old rule.";
+        let mut reply = ReplyStream::new(daemon.send(&client, id, request).await);
+        change_duties(
+            provider.next().await,
+            json!([
+                {"action":"replace", "passage":"red", "text":"green"},
+                {"action":"remove", "passage":passage}
+            ]),
+            request,
+        )
+        .await;
+        let call = provider.next().await;
+        let result = call.last_message()["content"].as_str().unwrap();
+        assert!(result.contains("passage"), "{passage:?}: {result}");
+        chat_reply(call, &mut reply, "Please clarify.").await;
+        assert_eq!(daemon.read(&client, id).await["bot"]["duties"], original);
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn removing_the_last_duty_clears_the_live_and_restored_prompt() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    establish_duties(&daemon, &client, &mut provider, id).await;
+    let request = "Stop classifying samples.";
+    let mut reply = ReplyStream::new(daemon.send(&client, id, request).await);
+    change_duties(
+        provider.next().await,
+        json!([{"action":"remove", "passage":DUTIES}]),
+        request,
+    )
+    .await;
+    let call = provider.next().await;
+    assert_eq!(daemon.read(&client, id).await["bot"]["duties"], DUTIES);
+    chat_reply(call, &mut reply, "Stopped.").await;
+
+    for restart in [false, true] {
+        if restart {
+            daemon.stop().await;
+            daemon = Daemon::start(&db, &provider).await;
+        }
+        assert_eq!(daemon.read(&client, id).await["bot"]["duties"], Value::Null);
+        let mut reply = ReplyStream::new(daemon.send(&client, id, "Hello").await);
+        let call = provider.next().await;
+        assert!(!call.system_starts_with("Decide whether the exact saved instruction"));
+        assert!(!system_prompt(&call).contains(DUTIES));
+        chat_reply(call, &mut reply, "Hello!").await;
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn full_duties_ask_what_to_remove_without_dropping_anything() {
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let full = format!("{}  ", "蓝".repeat(2730));
+    assert_eq!(full.len(), 8192);
+    let mut reply = ReplyStream::new(daemon.send(&client, id, FIRST_REQUEST).await);
+    propose_duties(provider.next().await, &full, FIRST_REQUEST).await;
+    let call = provider.next().await;
+    super::bot_cards::expect_tool_result(&call, "call_fixture_duties", "completed reply");
+    chat_reply(call, &mut reply, "Saved.").await;
+    decline_autonomous_plan(&mut provider, FIRST_REQUEST).await;
+    assert_eq!(daemon.read(&client, id).await["bot"]["duties"], full);
+
+    let mut reply = ReplyStream::new(daemon.send(&client, id, NUMBERING_REQUEST).await);
+    propose_duties(provider.next().await, "Number samples.", NUMBERING_REQUEST).await;
+    let call = provider.next().await;
+    let result = call.last_message()["content"].as_str().unwrap();
+    assert!(
+        result.contains("8192") && result.contains("what to remove"),
+        "{result}"
+    );
+    chat_reply(call, &mut reply, "Which duty should I remove?").await;
+    assert_eq!(daemon.read(&client, id).await["bot"]["duties"], full);
     daemon.stop().await;
 }
 

@@ -300,7 +300,7 @@ export const zhHant = {
   "conversation.nav.delete": "刪除",
   "conversation.nav.deleteBot": "刪除 Bot",
   "conversation.nav.deletePrompt": "要刪除 {name} 嗎？",
-  "conversation.nav.deleteDescription": "Agent Daemon 會永久刪除這個 Bot 及其對話。",
+  "conversation.nav.deleteDescription": "Agent Daemon 會永久刪除這個 Bot 及其對話。所有 Bot 共用的事實和偏好設定會保留。",
   "conversation.nav.deletePermanently": "永久刪除 Bot",
   "conversation.nav.chooseBotName": "為你的助理取個名字。",
   "conversation.nav.botName": "Bot 名稱",

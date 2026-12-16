@@ -1,5 +1,3 @@
-mod mcp;
-mod v4;
 mod vault;
 
 use std::fs;
@@ -10,18 +8,19 @@ use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
 use super::{
-    BUSY_TIMEOUT, KeySource, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize,
-    open,
+    BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize, open,
 };
 
 #[test]
-fn private_computer_schemas_are_refused_before_backup_or_migration() {
-    // The private builds appended only pause, help and handback to schema 9.
-    let private = [&MIGRATIONS[..9], &MIGRATIONS[13..16]].concat();
-    for (version, wal) in [(10, false), (11, false), (12, false), (12, true)] {
+fn refused_databases_and_their_wal_are_unchanged() {
+    for (marker, wal, code) in [
+        (0x4D54_4853_i32, false, "database_schema_unversioned"),
+        (0x4D54_4853_i32, true, "database_schema_unversioned"),
+        (METHEUS_APP_ID, true, "database_schema_too_new"),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("daemon.db");
-        let mut db = Connection::open(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
         if wal {
             db.pragma_update(None, "journal_mode", "WAL").unwrap();
             db.set_db_config(
@@ -30,278 +29,25 @@ fn private_computer_schemas_are_refused_before_backup_or_migration() {
             )
             .unwrap();
         }
-        initialize(&mut db, None, &private[..version]).unwrap();
+        db.pragma_update(None, "application_id", marker).unwrap();
+        db.pragma_update(None, "user_version", i32::MAX).unwrap();
         db.execute_batch(
-            "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-             INSERT INTO bot_computer_pauses (bot_id) VALUES (zeroblob(16));",
+            "CREATE TABLE saved(value TEXT); INSERT INTO saved VALUES ('still here');",
         )
         .unwrap();
         drop(db);
         let before = fs::read(&path).unwrap();
         let wal_path = directory.path().join("daemon.db-wal");
         let before_wal = wal.then(|| fs::read(&wal_path).unwrap());
-        let error = open(&path).unwrap_err();
-        assert_eq!(error.code(), "database_private_computer_schema");
-        assert!(
-            fs::read(&path).unwrap() == before,
-            "database changed at v{version}"
-        );
-        assert!(
-            fs::read(&wal_path).ok() == before_wal,
-            "WAL changed at v{version}"
-        );
+        assert_eq!(open(&path).unwrap_err().code(), code);
+        assert!(fs::read(&path).unwrap() == before);
+        assert!(fs::read(&wal_path).ok() == before_wal);
         assert!(!directory.path().join("backups").exists());
     }
 }
 
-#[tokio::test]
-async fn v13_pending_card_and_new_computer_help_share_the_timeline() -> anyhow::Result<()> {
-    use crate::store::Store;
-    use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
-    use serde_json::json;
-    use uuid::Uuid;
-
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("daemon.db");
-    let mut db = Connection::open(&path)?;
-    initialize(&mut db, None, &MIGRATIONS[..13])?;
-    let bot = Uuid::nil();
-    let id = Uuid::new_v4();
-    let cards = json!([{
-        "kind": "bot_card", "id": id, "summary": "Approve draft",
-        "responses": [{"componentId": "root", "groupId": "confirm", "blocking": true, "lifetime": "single_use"}],
-        "catalogVersion": crate::cards::catalog_version(), "revision": 1, "messages": [
-            {"version": "1.0", "createSurface": {"surfaceId": id, "catalogId": "https://metheus.app/bot-card/v1"}},
-            {"version": "1.0", "updateComponents": {"surfaceId": id, "components": [
-                {"id": "root", "component": "Button", "child": "label", "action": {"event": {"name": "confirm"}}},
-                {"id": "label", "component": "Text", "text": "Confirm"}
-            ]}},
-            {"version": "1.0", "updateDataModel": {"surfaceId": id, "path": "/", "value": {}}}
-        ]
-    }]);
-    db.execute_batch(
-        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-         INSERT INTO messages VALUES (1, zeroblob(16), 0, 'Review this');
-         INSERT INTO messages VALUES (2, zeroblob(16), 1, 'Ready');
-         INSERT INTO conversation_timeline (position, bot_id, kind, message_id, settled)
-         VALUES (4, zeroblob(16), 'message', 1, 1), (7, zeroblob(16), 'message', 2, 0);
-         INSERT INTO conversation_timeline (position, bot_id, kind, item_id, data, settled)
-         VALUES (12, zeroblob(16), 'approval', 'deleted', '{}', 1);
-         DELETE FROM conversation_timeline WHERE position = 12;",
-    )?;
-    db.execute(
-        "INSERT INTO message_cards VALUES (2, ?1)",
-        [cards.to_string()],
-    )?;
-    db.execute(
-        "INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable)
-         VALUES (2, ?1, 'confirm', '', 1, 0)",
-        [id.as_bytes()],
-    )?;
-    drop(db);
-
-    let store = Store::open(&path)?;
-    store
-        .computer_help(
-            bot,
-            ComputerHelp {
-                id: Uuid::new_v4(),
-                reason: HelpReason::Verification,
-                status: HelpStatus::Pending,
-            },
-        )
-        .await?;
-    let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
-    assert!(snapshot["bot"].get("avatar").is_none());
-    let items = &snapshot["items"];
-    assert_eq!(items[0]["position"], "4");
-    assert_eq!(items[0]["message"]["text"], "Review this");
-    assert_eq!(items[1]["position"], "7");
-    assert_eq!(items[1]["message"]["cards"][0]["id"], json!(id));
-    assert_eq!(items[1]["cardStates"][0]["outcome"], "pending");
-    assert_eq!(items[1]["settled"], false);
-    assert_eq!(items[2]["position"], "13");
-    assert_eq!(items[2]["kind"], "computer_help");
-    assert_eq!(items[2]["help"]["status"], "pending");
-    drop(store);
-
-    let store = Store::open(&path)?;
-    let recovered = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
-    assert_eq!(recovered["items"][1], items[1]);
-    assert_eq!(recovered["items"][2]["help"]["status"], "stale");
-    assert_eq!(recovered["items"][2]["settled"], true);
-    drop(store);
-
-    let mut db = Connection::open(&path)?;
-    assert_eq!(pragma::<i32>(&db, "user_version"), 20);
-    let fresh = super::open_in_memory()?;
-    assert_eq!(schema(&db), schema(&fresh));
-    let before = fs::read(&path)?;
-    assert!(matches!(
-        initialize(&mut db, Some(&path), &MIGRATIONS[..13]),
-        Err(OpenError::SchemaTooNew {
-            found_version: 20,
-            supported_version: 13
-        })
-    ));
-    drop(db);
-    assert_eq!(fs::read(&path)?, before);
-    Ok(())
-}
-
-#[tokio::test]
-async fn upgrading_v18_preserves_name_order_and_appends_new_bots() -> anyhow::Result<()> {
-    use crate::store::Store;
-    use uuid::Uuid;
-
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("daemon.db");
-    let mut db = Connection::open(&path)?;
-    initialize(&mut db, None, &MIGRATIONS[..18])?;
-    for (id, name) in [(3, "ALPHA"), (1, "Beta"), (2, "alpha")] {
-        db.execute(
-            "INSERT INTO bots (id, name) VALUES (?1, ?2)",
-            rusqlite::params![Uuid::from_u128(id).as_bytes(), name],
-        )?;
-    }
-    drop(db);
-
-    let store = Store::open(&path)?;
-    store.create_bot("Aardvark".into()).await?;
-    let bots = store.list_bots().await?;
-    assert_eq!(
-        bots.iter().map(|bot| bot.name.as_str()).collect::<Vec<_>>(),
-        ["alpha", "ALPHA", "Beta", "Aardvark"]
-    );
-    for bot in bots {
-        let profile = serde_json::to_value(bot)?;
-        assert!(profile.get("pinned").is_none());
-        assert!(profile.get("space").is_none());
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn upgrading_v19_keeps_pins_and_order_in_home() -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("daemon.db");
-    let mut db = Connection::open(&path)?;
-    initialize(&mut db, None, &MIGRATIONS[..19])?;
-    db.execute_batch(
-        "INSERT INTO bots (id, name, position, pin_position) VALUES
-         (randomblob(16), 'A', 4, NULL), (randomblob(16), 'B', 1, 2),
-         (randomblob(16), 'C', 3, NULL), (randomblob(16), 'D', 2, 1);",
-    )?;
-    drop(db);
-
-    let store = crate::store::Store::open(&path)?;
-    let bots = store.list_bots().await?;
-    assert_eq!(
-        bots.iter()
-            .map(|b| (b.name.as_str(), b.pinned, b.space))
-            .collect::<Vec<_>>(),
-        [
-            ("D", true, None),
-            ("B", true, None),
-            ("C", false, None),
-            ("A", false, None)
-        ]
-    );
-    Ok(())
-}
-
-#[test]
-fn upgrading_v17_moves_question_work_to_the_card_and_removes_only_its_chat_output()
--> anyhow::Result<()> {
-    let mut db = Connection::open_in_memory()?;
-    initialize(&mut db, None, &MIGRATIONS[..17])?;
-    db.execute_batch(r#"
-        INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-        INSERT INTO messages VALUES (1, zeroblob(16), 1, 'Choose'), (2, zeroblob(16), 0, ''), (3, zeroblob(16), 0, '');
-        INSERT INTO message_cards VALUES (1, '[]');
-        INSERT INTO card_responses (message_id, bot_id, request_id, response) VALUES
-            (2, zeroblob(16), randomblob(16), '{}'), (3, zeroblob(16), randomblob(16), '{}');
-        INSERT INTO card_requests (message_id, card_id, group_id, item_key, blocking, repeatable, response_id)
-            VALUES (1, randomblob(16), '', '', 1, 0, 2), (1, randomblob(16), 'deploy', '', 0, 0, 3);
-        INSERT INTO conversation_work (message_id, status) VALUES (2, 'interrupted'), (3, 'completed');
-        INSERT INTO conversation_timeline (bot_id, kind, message_id, settled) VALUES
-            (zeroblob(16), 'message', 1, 1), (zeroblob(16), 'message', 2, 0), (zeroblob(16), 'message', 3, 1);
-        INSERT INTO conversation_events (bot_id, name, data) VALUES
-            (zeroblob(16), 'message', '{"id":2}'), (zeroblob(16), 'item', '{"message":{"id":2}}'),
-            (zeroblob(16), 'item', '{"message":{"id":1}}'), (zeroblob(16), 'message', '{"id":3}');
-    "#)?;
-    initialize(&mut db, None, MIGRATIONS)?;
-    let ids = |sql| db.query_row(sql, [], |row| row.get::<_, String>(0));
-    assert_eq!(
-        ids("SELECT group_concat(message_id ORDER BY position) FROM conversation_timeline")?,
-        "1,3"
-    );
-    assert_eq!(
-        ids("SELECT group_concat(id ORDER BY id) FROM conversation_messages")?,
-        "1,3"
-    );
-    assert_eq!(
-        ids("SELECT group_concat(id ORDER BY id) FROM conversation_events")?,
-        "3,4"
-    );
-    assert_eq!(
-        ids("SELECT group_concat(message_id) FROM conversation_timeline WHERE settled = 0")?,
-        "1"
-    );
-    assert_eq!(
-        ids("SELECT status FROM conversation_work WHERE message_id = 2")?,
-        "interrupted"
-    );
-    assert_eq!(
-        ids("SELECT group_concat(response_id ORDER BY response_id) FROM card_requests")?,
-        "2,3"
-    );
-    Ok(())
-}
-
-#[test]
-fn upgrading_v15_keeps_existing_takeovers_paused() {
-    let file = NamedTempFile::new().unwrap();
-    let mut db = Connection::open(file.path()).unwrap();
-    initialize(&mut db, Some(file.path()), &MIGRATIONS[..15]).unwrap();
-    db.execute_batch(
-        "INSERT INTO bots (id, name) VALUES (zeroblob(16), 'Bot');
-         INSERT INTO bot_computer_pauses VALUES (zeroblob(16));",
-    )
-    .unwrap();
-    drop(db);
-    let db = open(file.path()).unwrap();
-    let handed_back: bool = db
-        .query_row("SELECT handed_back FROM bot_computer_pauses", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert!(!handed_back);
-}
-
-#[test]
-fn a_v9_mcp_directory_upgrades_to_revision_aware_card_responses() {
-    let mut db = Connection::open_in_memory().unwrap();
-    initialize(&mut db, None, &MIGRATIONS[..9]).unwrap();
-    let v9 = schema(&db);
-    assert!(v9.iter().any(|(_, name, _)| name == "mcp_directory"));
-    assert!(!v9.iter().any(|(_, name, _)| name == "card_requests"));
-
-    initialize(&mut db, None, &MIGRATIONS[..13]).unwrap();
-    assert_eq!(pragma::<i32>(&db, "user_version"), 13);
-    let upgraded = schema(&db);
-    assert!(upgraded.iter().any(|(_, name, _)| name == "mcp_directory"));
-    assert!(
-        upgraded
-            .iter()
-            .any(|(_, name, _)| name == "bot_card_sources")
-    );
-    db.prepare("SELECT displayed_revision, request_fingerprint FROM card_responses")
-        .unwrap();
-}
-
 const ADD_SETTINGS: Migration = Migration {
-    apply: |tx, _| {
+    apply: |tx| {
         tx.execute_batch(
             "CREATE TABLE migration_settings (
                 bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id),
@@ -320,7 +66,7 @@ const ADD_SETTINGS: Migration = Migration {
 };
 
 const ENCODE_SETTINGS: Migration = Migration {
-    apply: |tx, _| {
+    apply: |tx| {
         let mut statement = tx.prepare("SELECT bot_id, value FROM migration_settings")?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
@@ -338,7 +84,7 @@ const ENCODE_SETTINGS: Migration = Migration {
 };
 
 const REBUILD_SETTINGS: Migration = Migration {
-    apply: |tx, _| {
+    apply: |tx| {
         tx.execute_batch(
             "CREATE TABLE migration_settings_new (
                 bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id),
@@ -402,9 +148,14 @@ fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
         ENCODE_SETTINGS,
         REBUILD_SETTINGS,
     ];
+    fs::create_dir(&backups).unwrap();
+    let staging = backups.join(".metheus.sqlite3.pre-upgrade.tmp");
+    fs::write(&staging, b"interrupted snapshot").unwrap();
     let mut upgraded = Connection::open(&existing).unwrap();
     initialize(&mut upgraded, Some(&existing), &migrations).unwrap();
+    assert!(!staging.exists());
     let [backup] = backup_paths(&backups).try_into().unwrap();
+    assert_eq!(backup, backups.join("metheus.sqlite3.pre-upgrade.bak"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -507,12 +258,7 @@ fn capture_logs(run: impl FnOnce()) -> String {
     fs::read_to_string(output.path()).unwrap()
 }
 
-fn assert_logged_backup(error: OpenError, path: &Path) {
-    let diagnostics = error.to_string();
-    assert!(
-        diagnostics.contains(&path.display().to_string()),
-        "{diagnostics}"
-    );
+fn assert_logged_migration_failure(error: OpenError) {
     let logs = capture_logs(|| {
         // Exercise the same logging path as a failure coming out of daemon startup.
         crate::logging::startup_failure(&anyhow::Error::new(error));
@@ -528,10 +274,7 @@ fn assert_logged_backup(error: OpenError, path: &Path) {
     );
     assert!(!logs.contains("NOT NULL constraint failed"), "{logs}");
     assert!(!logs.contains("INSERT INTO"), "{logs}");
-    assert!(
-        logs.contains(&format!("backup_path={}", path.display())),
-        "{logs}"
-    );
+    assert!(!logs.contains("backup_path="), "{logs}");
 }
 
 #[test]
@@ -588,7 +331,7 @@ fn failed_rebuild(migration: Migration) -> anyhow::Error {
 #[test]
 fn foreign_key_violation_rolls_back_and_restores_enforcement() {
     let cause = failed_rebuild(Migration {
-        apply: |tx, _| {
+        apply: |tx| {
             tx.execute_batch(
                 "UPDATE bots SET name = 'changed';
                 CREATE TABLE migration_child (bot_id BLOB REFERENCES bots(id));
@@ -607,7 +350,7 @@ fn foreign_key_violation_rolls_back_and_restores_enforcement() {
 #[test]
 fn foreign_key_check_query_error_rolls_back_and_restores_enforcement() {
     let cause = failed_rebuild(Migration {
-        apply: |tx, _| {
+        apply: |tx| {
             tx.execute_batch(
                 "UPDATE bots SET name = 'changed';
                 CREATE TABLE migration_child (bot_name TEXT REFERENCES bots(name));
@@ -627,7 +370,7 @@ fn foreign_key_check_query_error_rolls_back_and_restores_enforcement() {
 }
 
 #[test]
-fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
+fn failed_upgrade_restores_the_original_version_schema_and_rows() {
     let directory = tempfile::tempdir().unwrap();
     let file = NamedTempFile::new_in(directory.path()).unwrap();
     let mut db = open_v1(file.path());
@@ -635,19 +378,21 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
     db.execute("INSERT INTO bots (id, name) VALUES (x'01', 'Bot')", [])
         .unwrap();
     let backups = directory.path().join("backups");
-    fs::create_dir(&backups).unwrap();
-    for second in ["00", "01"] {
-        let filename = format!(
-            "metheus.sqlite3.v1-20000101T0000{second}.000000000Z-00000000000040008000000000000000.bak"
-        );
-        fs::write(backups.join(filename), b"older snapshot").unwrap();
-    }
+    let before = schema(&db);
+    let first_step = Migration {
+        apply: |tx| {
+            (ADD_SETTINGS.apply)(tx)?;
+            // A later step needs enforcement off for the whole upgrade.
+            tx.execute("UPDATE bots SET id = x'02', name = 'discard'", [])?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    };
     let failing_step = Migration {
-        apply: |tx, _| {
-            tx.execute_batch(
-                "UPDATE migration_settings SET value = 'discard';
-                CREATE TABLE migration_uncommitted (id INTEGER);
-                INSERT INTO migration_history (bot_id, event) VALUES (x'01', NULL);",
+        apply: |tx| {
+            tx.execute(
+                "INSERT INTO migration_history (bot_id, event) VALUES (x'01', NULL)",
+                [],
             )?;
             Ok(())
         },
@@ -656,52 +401,25 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
     let err = initialize(
         &mut db,
         Some(file.path()),
-        &[MIGRATIONS[0], ADD_SETTINGS, failing_step],
+        &[MIGRATIONS[0], first_step, failing_step],
     )
     .unwrap_err();
     assert_eq!(err.code(), "database_migration_failed");
-    let v1_backup = backup_paths(&backups).into_iter().max().unwrap();
-    assert_logged_backup(err, &v1_backup);
-    assert_eq!(
-        pragma::<i32>(&Connection::open(&v1_backup).unwrap(), "user_version"),
-        1
-    );
+    assert!(db.is_autocommit());
     assert_eq!(pragma::<i32>(&db, "foreign_keys"), 1);
     drop(db);
 
-    let mut reopened = Connection::open(file.path()).unwrap();
-    assert_eq!(pragma::<i32>(&reopened, "user_version"), 2);
+    let mut reopened = open_v1(file.path());
+    assert_eq!(pragma::<i32>(&reopened, "user_version"), 1);
     assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
     assert_eq!(pragma::<String>(&reopened, "journal_mode"), "wal");
-    assert!(
-        !schema(&reopened)
-            .iter()
-            .any(|(_, name, _)| name == "migration_uncommitted")
-    );
-    let settings = |db: &Connection| {
-        db.query_row("SELECT value FROM migration_settings", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .unwrap()
-    };
-    assert_eq!(settings(&reopened), "Bot");
-
-    let err = initialize(
-        &mut reopened,
-        Some(file.path()),
-        &[MIGRATIONS[0], ADD_SETTINGS, failing_step],
-    )
-    .unwrap_err();
-    assert_eq!(err.code(), "database_migration_failed");
-    let preserved = backup_paths(&backups);
-    assert_eq!(preserved.len(), 4);
-    assert!(preserved.contains(&v1_backup));
-    let v2_backup = preserved.iter().max().unwrap();
-    assert_logged_backup(err, v2_backup);
-    let snapshot = Connection::open(v2_backup).unwrap();
-    assert_eq!(pragma::<i32>(&snapshot, "user_version"), 2);
-    assert_eq!(settings(&snapshot), "Bot");
-    drop(snapshot);
+    assert_eq!(schema(&reopened), before);
+    let name: String = reopened
+        .query_row("SELECT name FROM bots", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(name, "Bot");
+    assert!(backup_paths(&backups).is_empty());
+    assert_logged_migration_failure(err);
 
     initialize(
         &mut reopened,
@@ -710,7 +428,43 @@ fn failed_upgrade_keeps_the_previous_commit_and_retries_from_that_version() {
     )
     .unwrap();
     assert_eq!(pragma::<i32>(&reopened, "user_version"), 3);
-    assert_eq!(settings(&reopened), r#""Bot""#);
+    let value: String = reopened
+        .query_row("SELECT value FROM migration_settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(value, r#""Bot""#);
+}
+
+#[test]
+fn unconfirmed_rollback_preserves_the_backup_and_logs_its_path() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("metheus.sqlite3");
+    let mut db = open_v1(&database);
+    db.authorizer(Some(|context: AuthContext<'_>| match context.action {
+        AuthAction::Transaction {
+            operation: TransactionOperation::Rollback,
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }));
+    let failure = Migration {
+        apply: |tx| {
+            (ADD_SETTINGS.apply)(tx)?;
+            anyhow::bail!("cannot finish upgrade")
+        },
+        disable_foreign_keys: false,
+    };
+    let error = initialize(&mut db, Some(&database), &[MIGRATIONS[0], failure]).unwrap_err();
+    assert!(!db.is_autocommit());
+    let snapshot = directory
+        .path()
+        .join("backups/metheus.sqlite3.pre-upgrade.bak");
+    assert!(snapshot.is_file());
+    let logs = capture_logs(|| crate::logging::startup_failure(&anyhow::Error::new(error)));
+    assert!(
+        logs.contains(&format!("backup_path={}", snapshot.display())),
+        "{logs}"
+    );
 }
 
 #[test]
@@ -788,7 +542,7 @@ fn online_backup_bounds_sqlite_busy_waits_and_restores_source_timeout() {
 
     // Take the exclusive lock after schema validation, as if a writer raced the copy.
     let start = Instant::now();
-    let cause = backup::create(&db, file.path(), 1).unwrap_err();
+    let cause = backup::create(&db, file.path()).unwrap_err();
     let elapsed = start.elapsed();
     assert_eq!(
         cause
@@ -868,86 +622,40 @@ fn failed_backup_directory_sync_rolls_back_publication_and_logs_cleanup_failure(
 }
 
 #[test]
-fn successful_upgrades_keep_only_the_three_newest_automatic_backups() {
+fn another_upgrade_before_startup_preserves_the_original_backup() {
     let directory = tempfile::tempdir().unwrap();
-    let seed = NamedTempFile::new_in(directory.path()).unwrap();
-    drop(open_v1(seed.path()));
     let database = directory.path().join("metheus.sqlite3");
     let backups = directory.path().join("backups");
-    fs::create_dir(&backups).unwrap();
-    let operator_files = [
-        "metheus.sqlite3.v1-20000101T000000.000000000Z-manual.bak",
-        "metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000000000000000000000000.bak",
-        "metheus.sqlite3.v1-20000101T000000.000000000Z-0000000000004000c000000000000000.bak",
-    ];
-    for name in operator_files {
-        fs::write(backups.join(name), b"operator snapshot").unwrap();
-    }
-    let subdirectory = backups
-        .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
-    fs::create_dir(&subdirectory).unwrap();
-
-    let mut published = Vec::new();
-    for _ in 0..5 {
-        fs::copy(seed.path(), &database).unwrap();
-        let before = backup_paths(&backups);
-        let mut db = Connection::open(&database).unwrap();
-        initialize(&mut db, Some(&database), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap();
-        let after = backup_paths(&backups);
-        let [snapshot] = after
-            .iter()
-            .filter(|path| !before.contains(path))
-            .cloned()
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap();
-        published.push(snapshot);
-    }
-
-    assert!(!published[0].exists());
-    assert!(!published[1].exists());
-    assert!(published[2..].iter().all(|path| path.is_file()));
-    for name in operator_files {
-        assert_eq!(
-            fs::read(backups.join(name)).unwrap(),
-            b"operator snapshot",
-            "{name}"
-        );
-    }
-    assert!(subdirectory.is_dir());
-}
-
-#[test]
-fn pruning_io_failure_warns_after_committing_the_upgrade() {
-    let directory = tempfile::tempdir().unwrap();
-    let database = directory.path().join("metheus.sqlite3");
-    fs::File::create(&database).unwrap();
+    let snapshot = backups.join("metheus.sqlite3.pre-upgrade.bak");
     let mut db = open_v1(&database);
-    let migration = Migration {
-        apply: |tx, source| {
-            (ADD_SETTINGS.apply)(tx, source)?;
-            // Simulate the backup directory becoming unavailable during the migration.
-            let parent = Path::new(tx.path().unwrap()).parent().unwrap();
-            let backups = parent.join("backups");
-            fs::rename(&backups, parent.join("moved-backups"))?;
-            fs::write(backups, b"operator file")?;
-            Ok(())
-        },
+    initialize(&mut db, Some(&database), &[MIGRATIONS[0], ADD_SETTINGS]).unwrap();
+    drop(db);
+    let original = fs::read(&snapshot).unwrap();
+
+    let mut db = Connection::open(&database).unwrap();
+    let failure = Migration {
+        apply: |_| anyhow::bail!("later upgrade failed"),
         disable_foreign_keys: false,
     };
-    let logs = capture_logs(|| {
-        initialize(&mut db, Some(&database), &[MIGRATIONS[0], migration]).unwrap();
-    });
-    assert!(
-        logs.lines()
-            .any(|line| line.contains("WARN") && line.contains("database_backup_prune_failed")),
-        "{logs}"
-    );
+    let error = initialize(
+        &mut db,
+        Some(&database),
+        &[MIGRATIONS[0], ADD_SETTINGS, failure],
+    )
+    .unwrap_err();
+    migration_failure(error, (2, 3));
     assert_eq!(pragma::<i32>(&db, "user_version"), 2);
-    assert_eq!(
-        backup_paths(&directory.path().join("moved-backups")).len(),
-        1
-    );
+    assert_eq!(fs::read(&snapshot).unwrap(), original);
+
+    initialize(
+        &mut db,
+        Some(&database),
+        &[MIGRATIONS[0], ADD_SETTINGS, ENCODE_SETTINGS],
+    )
+    .unwrap();
+    assert_eq!(pragma::<i32>(&db, "user_version"), 3);
+    assert_eq!(fs::read(&snapshot).unwrap(), original);
+    assert_eq!(backup_paths(&backups), [snapshot]);
 }
 
 #[test]
@@ -955,7 +663,7 @@ fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
     let file = NamedTempFile::new().unwrap();
     let mut db = Connection::open(file.path()).unwrap();
     let failing_baseline = Migration {
-        apply: |tx, _| {
+        apply: |tx| {
             tx.execute_batch(
                 "CREATE TABLE parent (id INTEGER PRIMARY KEY);
                 CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
@@ -982,4 +690,34 @@ fn failed_baseline_commit_rolls_back_schema_and_both_header_pragmas() {
     let reopened = open(file.path()).unwrap();
     assert_eq!(pragma::<usize>(&reopened, "user_version"), MIGRATIONS.len());
     assert_eq!(pragma::<i32>(&reopened, "application_id"), METHEUS_APP_ID);
+}
+
+#[cfg(unix)]
+#[test]
+fn discarding_a_backup_stays_in_the_locked_home_after_another_takes_its_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, moved) = (
+        directory.path().join("home"),
+        directory.path().join("moved"),
+    );
+    let names = [
+        "backups/metheus.sqlite3.pre-upgrade.bak",
+        "backups/.metheus.sqlite3.pre-upgrade.tmp",
+    ];
+    let fill = || {
+        fs::create_dir_all(path.join("backups")).unwrap();
+        for name in names {
+            fs::write(path.join(name), b"snapshot").unwrap();
+        }
+    };
+    fill();
+    let home = cap_std::fs::Dir::open_ambient_dir(&path, cap_std::ambient_authority()).unwrap();
+    fs::rename(&path, &moved).unwrap();
+    fill();
+    let logs = capture_logs(|| backup::discard_upgrade_backup(&home, &path));
+    assert_eq!(logs, "");
+    for name in names {
+        assert!(!moved.join(name).exists());
+        assert!(path.join(name).exists());
+    }
 }

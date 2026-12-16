@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::approvals::Source;
 use crate::execution_target::PlaceKind;
+use crate::store::autonomous_tasks::DutyRevisionId;
 use crate::store::work::UserMessageSource;
 use metheus_protocol::operation::OperationKind;
 
@@ -48,15 +49,20 @@ pub enum ReportingMode {
     NewFindings,
 }
 
+/// The instruction that authorized a Scheduled Task, scoped to its Bot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum TaskRequest {
+    Message(i64),
+    Duties(DutyRevisionId),
+}
+
 /// The original Run and its approval context survive plan edits or deletion.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ExecutionScope {
     pub task: Uuid,
     pub run: Uuid,
     pub mode: PermissionMode,
-    pub request: Option<i64>,
-    #[serde(default)]
-    pub autonomous: bool,
+    pub request: Option<TaskRequest>,
     #[serde(default)]
     pub reporting_mode: ReportingMode,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -67,21 +73,20 @@ pub struct ExecutionScope {
 }
 
 impl ExecutionScope {
+    pub fn is_autonomous(self) -> bool {
+        matches!(self.request, Some(TaskRequest::Duties(_)))
+    }
+
     pub fn reports_new_findings(self) -> bool {
         !self.precheck_failure
-            && (self.autonomous || self.reporting_mode == ReportingMode::NewFindings)
+            && (self.is_autonomous() || self.reporting_mode == ReportingMode::NewFindings)
     }
 
     /// Use the authored request or exact saved duty that authorized the plan.
     pub fn approval_source(self, bot: Uuid) -> Option<Source> {
-        let source = UserMessageSource {
-            bot,
-            message_id: self.request?,
-        };
-        Some(if self.autonomous {
-            Source::Duties(source)
-        } else {
-            Source::User(source)
+        Some(match self.request? {
+            TaskRequest::Message(message_id) => Source::User(UserMessageSource { bot, message_id }),
+            TaskRequest::Duties(revision) => Source::Duties { bot, revision },
         })
     }
 }

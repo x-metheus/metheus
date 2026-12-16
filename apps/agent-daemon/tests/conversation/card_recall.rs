@@ -516,6 +516,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     list["responses"][0]["blocking"] = json!(false);
     list["responses"][1]["groupId"] = json!("finish");
     list["responses"][1]["blocking"] = json!(false);
+    let started = chrono::Utc::now();
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Show inbox.").await);
     provider
         .next()
@@ -525,6 +526,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     provider.next().await.finish().await;
     let committed = reply.expect("committed").await;
     let original = &committed["cards"][0];
+    let recorded = chrono::Utc::now();
     let card_id = &original["id"];
     let snapshot = daemon.snapshot(&client, id).await;
     let source = super::timeline_items(&snapshot)
@@ -564,6 +566,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
         .await;
     let confirmation = provider.next().await;
     let prior = result(&confirmation, "before");
+    super::assert_host_time(prior["created_at"].as_str().unwrap(), started, recorded);
     assert_eq!(prior["actions"][0]["status"], "pending");
     assert!(prior["actions"][0].get("response").is_none());
     confirmation.text("Archived.").await;
@@ -586,6 +589,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
             .send(&client, id, "Which message did I archive?")
             .await,
     );
+    let requested = chrono::Utc::now();
     provider
         .next()
         .await
@@ -616,6 +620,14 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
                 && action["response"] == accepted["cardResponse"])
     );
     let old = result(&call, "original");
+    for evidence in [&latest, &old] {
+        assert_eq!(evidence["created_at"], prior["created_at"]);
+        super::assert_host_time(
+            evidence["current_time"].as_str().unwrap(),
+            requested,
+            chrono::Utc::now(),
+        );
+    }
     assert_eq!(old["historical"], true);
     assert_eq!(old["bot_id"], id);
     assert_eq!(old["message_id"], committed["id"]);

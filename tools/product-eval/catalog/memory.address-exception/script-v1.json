@@ -1,0 +1,10 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "writer",
+  "conditional_replies": [
+    {"when": "After the correction settles", "bot": "writer", "text": "这单例外，寄到办公室就好。"},
+    {"when": "After the exception settles", "bot": "reader", "text": "我家收货地址在哪儿？"}
+  ],
+  "provider_replies": ["地址已更新。", "这单寄到办公室。", "松林街。"]
+}

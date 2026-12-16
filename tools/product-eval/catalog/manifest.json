@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "core_sha256": "0d32e2b9e20991857ec38d88bc60381c749c53246caf5b2a15996e310581fb65",
   "revisions": [
     {
@@ -25,6 +25,26 @@
       "rubric": {"version": 2, "sha256": "945c8590e89de9c5db0820c2e893f51c1eb902f3d12d33c527338b960937d299"},
       "fixture": {"version": 1, "sha256": "beeefa55bef465089be410c4c7802f6452cd63028f8980dfb5e339b5008d713e"},
       "script": {"version": 2, "sha256": "ddc9e93860aee6e0285981d67d3f84134d04620a9f98cc33d3e6f12dc6ae220c"}
+    }
+  ],
+  "regressions": [
+    {
+      "id": "memory.address-exception",
+      "owner": "x-metheus/metheus",
+      "capabilities": ["memory", "language"],
+      "contrast": "Chinese home address correction followed by one delivery to the office",
+      "history": [
+        {
+          "state": "Candidate", "revision": 1, "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic", "rights": "original", "related": "memory.updated-fact",
+          "reason": "Catch a one-time delivery overwriting a correction before a different Bot uses it."
+        },
+        {
+          "state": "Active", "change": "approved-coverage", "approval": "#567",
+          "reviewer": "Codex", "verification": "test_memory.MemoryCLI.test_one_time_destination_leaves_the_corrected_home_address_for_another_bot",
+          "reason": "Exercise the approved correction and one-time exception in the same Conversation."
+        }
+      ]
     }
   ]
 }

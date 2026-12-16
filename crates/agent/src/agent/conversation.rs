@@ -94,7 +94,7 @@ pub(crate) struct UserMessageOrigin(pub(crate) UserMessageSource);
 #[derive(Component, Clone, Copy)]
 pub(crate) struct ModelUserInput {
     entry: MessageId,
-    authored: bool,
+    pub(super) authored: bool,
 }
 
 impl ModelUserInput {
@@ -466,7 +466,7 @@ fn deliver(world: &mut World) {
                                 .committed(entry, message_id);
                         }
                         if let Some(duties) = duties {
-                            root.insert(duties::system_prompt(Some(&duties)));
+                            root.insert(duties::system_prompt(duties.as_deref()));
                         }
                     }
                     continue;
@@ -1291,7 +1291,7 @@ fn finish_turns(world: &mut World) {
             let duties = settled
                 .take::<DutyTurn>()
                 .filter(|_| !cancelled)
-                .and_then(|turn| turn.replacement);
+                .and_then(|turn| turn.update);
             let turn = settled.take::<ReplyTurn>();
             let (mut streams, mut executions) = settled
                 .take::<TurnDelivery>()

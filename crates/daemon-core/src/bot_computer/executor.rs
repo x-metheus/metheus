@@ -1,6 +1,13 @@
 //! The supervisor owns the only transport. Dropping a caller cancels its request,
 //! never the connection or another Bot's work.
-use std::{collections::HashMap, env, io, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    env, io,
+    path::Path,
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
 use metheus_bot_screen_protocol::{MAX_REPLY_BYTES, Operation, Reply, Request, State};
 use tokio::{
@@ -174,6 +181,7 @@ async fn dispatch(
 ) -> io::Result<()> {
     let mut reader = BufReader::new(reader);
     let mut pending = HashMap::<Uuid, Pending>::new();
+    let mut deleted = HashSet::new();
     let mut line = Vec::new();
     loop {
         // read_until is cancellation safe. Charge bytes already received against
@@ -201,6 +209,15 @@ async fn dispatch(
             command = receive.recv() => {
                 let line = match command.ok_or(CLOSED)? {
                     Dispatch::Start(call) => {
+                        // Serialize the fence with every write, including late viewer
+                        // and automation requests admitted before the DB commit.
+                        let bot = call.request.bot;
+                        if matches!(call.request.operation, Operation::Delete {}) {
+                            deleted.insert(bot);
+                            pending.retain(|_, other| other.request.bot != bot);
+                        } else if deleted.contains(&bot) {
+                            continue;
+                        }
                         let Ok(line) = call.request.encode() else {continue};
                         pending.insert(call.request.id,call);
                         line
@@ -257,20 +274,46 @@ impl Client {
         )
     }
 
+    pub(super) async fn delete(&self, bot: Uuid) -> bool {
+        if matches!(
+            self.call(bot, Operation::Delete {}).await,
+            Ok((State::Deleted {}, _))
+        ) {
+            return true;
+        }
+        // A silent peer might still be launching Chromium. Close the transport
+        // and wait for the supervisor to reap the child before touching files.
+        tracing::error!(
+            error_code = "bot_screen_deletion_unconfirmed",
+            "Bot Screen teardown unconfirmed, stopping executor"
+        );
+        self.stop.send_replace(());
+        timeout(Duration::from_secs(3), self.stop.closed())
+            .await
+            .is_ok()
+    }
+
     pub(super) async fn call(
         &self,
         bot: Uuid,
         operation: Operation,
     ) -> Result<(State, Call), CallError> {
-        let slot = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| CallError::QueueFull)?;
+        // Teardown must be admitted even if all ordinary slots are occupied.
+        let slot = if matches!(operation, Operation::Delete {}) {
+            None
+        } else {
+            Some(
+                self.slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| CallError::QueueFull)?,
+            )
+        };
         let seconds = match operation {
             Operation::Browser { .. } => 20,
             Operation::Screenshot { .. } => 10,
             Operation::Open { .. } => 6,
+            Operation::Delete {} => 4,
             Operation::Thumbnail { .. } | Operation::Retain { .. } => 2,
             _ => 1,
         };
@@ -282,7 +325,7 @@ impl Client {
             .send(Dispatch::Start(Pending {
                 request,
                 replies: send,
-                slot: Some(slot),
+                slot,
             }))
             .map_err(|_| io::Error::from(CLOSED))?;
         let mut call = Call {

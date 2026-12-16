@@ -1173,8 +1173,8 @@ fn seed_history(db: &Path, bot: &str, entries: &[(&str, Option<&str>)]) {
     for (source, observation) in entries {
         let through = tx
             .query_row(
-                "INSERT INTO messages (id, bot_id, role, text)
-             SELECT high_water + 1, ?1, 0, ?2 FROM message_order WHERE one = 1 RETURNING id",
+                "INSERT INTO messages (id, bot_id, role, text, created_at)
+             SELECT high_water + 1, ?1, 0, ?2, 1704110400000 FROM message_order WHERE one = 1 RETURNING id",
                 params![key, source],
                 |row| row.get::<_, i64>(0),
             )
@@ -1285,7 +1285,9 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let daemon = start_memory_daemon(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let bot = bot_id(&bot);
+    let started = chrono::Utc::now();
     let oldest = record_catalog(&daemon, &client, &mut provider, bot, CATALOG_ID).await;
+    let recorded = chrono::Utc::now();
     let history = daemon.read(&client, bot).await;
 
     let recent = "Recent envelope is violet";
@@ -1294,12 +1296,19 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
     let observed = transcript_sent_to_observer(&observation);
     let first = &history["messages"][0]["id"];
     let through = &history["messages"][1]["id"];
-    assert_eq!(
-        observed.split_once("New committed messages:\n").unwrap().1,
-        format!(
-            "Committed user message {first}:\n{oldest}\n\nCommitted assistant message {through}:\nCatalog label saved\n\n"
-        ),
-    );
+    let transcript_body = observed.split_once("New committed messages:\n").unwrap().1;
+    let (user_time, assistant_time) = transcript_body
+        .strip_prefix(&format!("Committed user message {first} at "))
+        .unwrap()
+        .strip_suffix(":\nCatalog label saved\n\n")
+        .unwrap()
+        .split_once(&format!(
+            ":\n{oldest}\n\nCommitted assistant message {through} at "
+        ))
+        .unwrap();
+    super::assert_host_time(user_time, started, recorded);
+    super::assert_host_time(assistant_time, started, recorded);
+    let user_time = user_time.to_owned();
     assert!(!observed.contains(recent));
     chat.assert_model_messages(
         UNLISTED_MODEL,
@@ -1375,6 +1384,7 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
             .any(|message| message["content"] == recent)
     );
     let chat = if with_recall {
+        let requested = chrono::Utc::now();
         chat.tools(&[("find_catalog", "recall", json!({"query": CATALOG_ID}))])
             .await;
         let continued = provider.next().await;
@@ -1386,6 +1396,12 @@ async fn observe_committed_prefix(recall_model: Option<OsString>) {
         let original = &result["messages"][0];
         assert_eq!(original["bot_id"], bot);
         assert_eq!(original["message_id"], *first);
+        assert_eq!(original["created_at"], user_time);
+        super::assert_host_time(
+            result["current_time"].as_str().unwrap(),
+            requested,
+            chrono::Utc::now(),
+        );
         let start = original["start_byte"].as_u64().unwrap() as usize;
         let end = original["end_byte"].as_u64().unwrap() as usize;
         assert_eq!(original["text"], &oldest[start..end]);
@@ -1552,6 +1568,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
 
     let interrupted = daemon.send(&client, bot, INTERRUPTED).await;
     let (observation, chat) = observation_and_chat(&mut provider).await;
+    let original_transcript = transcript_sent_to_observer(&observation).to_owned();
     chat.assert_model_messages(
         UNLISTED_MODEL,
         &[
@@ -1596,6 +1613,7 @@ async fn observation_stops_before_interrupted_work_after_restart() {
         ],
     );
     let input = transcript_sent_to_observer(&observation);
+    assert_eq!(input, original_transcript);
     assert!(input.contains(&oldest));
     assert!(input.contains("Catalog label saved"));
     assert!(!input.contains(INTERRUPTED));

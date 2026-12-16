@@ -8,19 +8,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use chrono::{NaiveDateTime, Utc};
+use cap_std::fs::Dir;
+use metheus_private_fs::open_dir;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use tempfile::{Builder, TempPath};
-use uuid::{Uuid, Variant, Version};
 
-use crate::instance::{prepare_database_backups, tighten_database_backup_permissions};
+use crate::instance::{
+    database_backup_path, prepare_database_backups, tighten_database_backup_permissions,
+};
 
-const PREFIX: &str = "metheus.sqlite3.v";
-const TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%.9fZ";
+const STAGING: &str = ".metheus.sqlite3.pre-upgrade.tmp";
 const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
-const RETAINED_BACKUPS: usize = 3;
 
 /// Static operation context that can be logged separately from the underlying error.
 #[derive(Debug)]
@@ -44,14 +44,25 @@ pub(super) fn tighten_existing_permissions(database: &Path) -> anyhow::Result<()
         .context(BackupOperation("tighten existing backup permissions"))
 }
 
-/// Publishes a synced snapshot beside an existing versioned database.
+/// Returns only a newly published snapshot. A prior upgrade's snapshot must
+/// survive even if this attempt rolls back.
 ///
 /// # Errors
 /// Returns an error if SQLite cannot copy the database or the snapshot cannot be persisted.
-pub(super) fn create(db: &Connection, database: &Path, version: i32) -> anyhow::Result<PathBuf> {
+pub(super) fn create(db: &Connection, database: &Path) -> anyhow::Result<Option<PathBuf>> {
     let parent = database_parent(database);
     let directory =
         prepare_database_backups(parent).context(BackupOperation("prepare backup directory"))?;
+    let path = database_backup_path(parent);
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => return Ok(None),
+        Ok(_) => {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists))
+                .context(BackupOperation("check existing backup"));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context(BackupOperation("check existing backup")),
+    }
     // Make the directory entry durable before publishing any snapshot inside it.
     sync_directory(parent).context(BackupOperation("sync database directory"))?;
     // Use normal file attributes so the published snapshot is never marked temporary on Windows.
@@ -62,7 +73,11 @@ pub(super) fn create(db: &Connection, database: &Path, version: i32) -> anyhow::
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    // The daemon holds the home lock. A prior process may have died before publication.
+    remove(&directory.join(STAGING));
     let (file, temp) = Builder::new()
+        .prefix(STAGING)
+        .rand_bytes(0)
         .make_in(&directory, |path| options.open(path))
         .context(BackupOperation("create temporary backup"))?
         .into_parts();
@@ -73,11 +88,10 @@ pub(super) fn create(db: &Connection, database: &Path, version: i32) -> anyhow::
         return Err(error);
     }
 
-    let timestamp = Utc::now().format(TIMESTAMP_FORMAT);
-    let suffix = Uuid::new_v4().simple();
-    let path = directory.join(format!("{PREFIX}{version}-{timestamp}-{suffix}.bak"));
     publish(temp, &path, || sync_directory(&directory))?;
-    Ok(path)
+    // A process killed after commit cannot report a startup error.
+    tracing::info!(backup_path = %path.display(), "Database upgrade backup created");
+    Ok(Some(path))
 }
 
 fn write_snapshot(db: &Connection, file: &File, path: &Path) -> anyhow::Result<()> {
@@ -90,6 +104,11 @@ fn write_snapshot(db: &Connection, file: &File, path: &Path) -> anyhow::Result<(
     }
     let mut destination = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .context(BackupOperation("open temporary backup"))?;
+    // This file is worthless until published, so don't risk leaving its journal
+    // beside it if the process is killed during the copy.
+    destination
+        .execute_batch("PRAGMA journal_mode = MEMORY")
+        .context(BackupOperation("configure temporary backup"))?;
     copy_database(db, &mut destination).context(BackupOperation("copy SQLite database"))?;
     destination
         .close()
@@ -119,6 +138,58 @@ pub(super) fn publish(
     Ok(())
 }
 
+/// Discard the upgrade snapshot once the local API is serving. A failed removal
+/// leaves it in place for the next successful startup to retry. Delete through
+/// the locked home's handle, in case another home has since taken its path.
+/// `path` only names the home in logs.
+pub fn discard_upgrade_backup(home: &Dir, path: &Path) {
+    let snapshot = database_backup_path(path);
+    let directory = database_parent(&snapshot);
+    let backups = match open_dir(home, directory.file_name().expect("backup directory name")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(error) => {
+            return log_cleanup_failure(directory, "open backup directory", Err(error));
+        }
+        Ok(backups) => backups,
+    };
+    for path in [&snapshot.with_file_name(STAGING), &snapshot] {
+        match backups.remove_file(path.file_name().expect("backup filename")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                log_cleanup_failure(path, "remove published backup", Err(error));
+            }
+            _ => {}
+        }
+    }
+    // A deleted snapshot must not reappear after a power loss.
+    #[cfg(unix)]
+    log_cleanup_failure(
+        directory,
+        "sync backup removal",
+        // Linux opens `backups` with O_PATH, which can't be synced.
+        backups
+            .open(".")
+            .and_then(|directory| sync_opened(&directory.into_std())),
+    );
+}
+
+pub(super) fn remove(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            log_cleanup_failure(
+                path,
+                "sync backup removal",
+                sync_directory(database_parent(path)),
+            );
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => {
+            log_cleanup_failure(path, "remove published backup", Err(error));
+            false
+        }
+    }
+}
+
 fn discard_temp(temp: TempPath) {
     let path = temp.to_path_buf();
     log_cleanup_failure(&path, "remove temporary backup", temp.close());
@@ -131,7 +202,7 @@ fn log_cleanup_failure(path: &Path, operation: &'static str, result: io::Result<
             operation,
             backup_path = %path.display(),
             io_kind = ?error.kind(),
-            "Could not clean up failed database backup"
+            "Could not clean up database backup"
         );
     }
 }
@@ -215,62 +286,25 @@ fn retry_copy(source: &Connection, destination: &mut Connection) -> anyhow::Resu
 
 fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    match fs::File::open(path)?.sync_all() {
+    return sync_opened(&File::open(path)?);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn sync_opened(directory: &File) -> io::Result<()> {
+    match directory.sync_all() {
         Err(error)
             if matches!(
                 error.kind(),
                 io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-            ) => {}
-        result => return result,
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
-/// Retains the three newest automatic snapshots, ordered by the UTC timestamp in their names.
-///
-/// # Errors
-/// Returns an error if a backup directory entry cannot be read or an old snapshot cannot be removed.
-pub(super) fn prune(directory: &Path) -> io::Result<()> {
-    let mut snapshots = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if let Some(timestamp) = name.to_str().and_then(backup_timestamp)
-            && entry.file_type()?.is_file()
+            ) =>
         {
-            snapshots.push((timestamp, name));
+            Ok(())
         }
+        result => result,
     }
-    snapshots.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, name) in snapshots.into_iter().skip(RETAINED_BACKUPS) {
-        fs::remove_file(directory.join(name))?;
-    }
-    Ok(())
-}
-
-fn backup_timestamp(name: &str) -> Option<NaiveDateTime> {
-    let (version, rest) = name
-        .strip_prefix(PREFIX)?
-        .strip_suffix(".bak")?
-        .split_once('-')?;
-    let (timestamp, suffix) = rest.split_once('-')?;
-    if version.starts_with('0')
-        || !version.bytes().all(|byte| byte.is_ascii_digit())
-        || version.parse::<i32>().ok()? <= 0
-        || timestamp.len() != 26
-        || suffix.len() != 32
-        || !suffix
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let suffix = Uuid::try_parse(suffix).ok()?;
-    if suffix.get_version() != Some(Version::Random) || suffix.get_variant() != Variant::RFC4122 {
-        return None;
-    }
-    let parsed = NaiveDateTime::parse_from_str(timestamp, TIMESTAMP_FORMAT).ok()?;
-    (parsed.format(TIMESTAMP_FORMAT).to_string() == timestamp).then_some(parsed)
 }

@@ -38,7 +38,7 @@ class CoreCatalog(unittest.TestCase):
         defined = {row["id"] for row in json.loads(listing.stdout) if row["revision"]}
         self.assertTrue({WORKED, "conversation.casual-chat", "conversation.feeling",
                          "conversation.expert-advice"} <= defined)
-        self.assertEqual(summary["counts"]["inventory"], 36)
+        self.assertEqual(summary["counts"]["inventory"], len(catalog.inventory()))
         self.assertEqual(summary["counts"]["defined"], len(defined))
         self.assertEqual(summary["counts"]["evidenced"], 0)
         registered = catalog.executors()
@@ -64,6 +64,24 @@ class CoreCatalog(unittest.TestCase):
         self.assertIn("digest", rejected.stderr)
         self.assertNotIn("private synthetic value", rejected.stderr)
         self.assertNotIn("Traceback", rejected.stderr)
+
+    def test_approved_tea_revision_does_not_authorize_other_rubric_changes(self):
+        folder = self.root / "memory.irrelevant"
+        history = folder / "revisions.json"
+        versions = json.loads(history.read_bytes())
+        revision = versions["revisions"].pop()
+        history.write_text(json.dumps(versions))
+        catalog.validate(baseline=self.root)
+        candidate = shutil.copytree(catalog.ROOT, self.root.parent / "candidate")
+        rubric = candidate / folder.name / "rubric-v2.json"
+        data = json.loads(rubric.read_bytes())
+        data["criteria"]["Forbidden"].pop()
+        rubric.write_text(json.dumps(data))
+        revision["rubric"]["sha256"] = sha256(rubric.read_bytes()).hexdigest()
+        versions["revisions"].append(revision)
+        (rubric.parent / history.name).write_text(json.dumps(versions))
+        with self.assertRaisesRegex(ValueError, "owner review"):
+            catalog.validate(root=candidate, baseline=self.root)
 
     def test_core_only_revision_cannot_reuse_another_cases_interaction(self):
         folder = self.root / "conversation.expert-advice"
@@ -130,7 +148,7 @@ class CoreCatalog(unittest.TestCase):
     def test_manifest_cannot_rebind_identity_drop_history_or_disable_a_pin(self):
         path = self.root / "manifest.json"
         original = path.read_bytes()
-        for key, value in [("schema", 2), ("schema", True), ("core_sha256", None), ("revisions", []),
+        for key, value in [("schema", 1), ("schema", True), ("core_sha256", None), ("revisions", []),
                            ("revision", 1), ("revision", 5), ("revision", True), ("id", "unknown.case"),
                            ("case", {}), ("version", True), ("sha256", None)]:
             with self.subTest(key=key, value=value):
@@ -141,7 +159,7 @@ class CoreCatalog(unittest.TestCase):
                 path.write_text(json.dumps(manifest))
                 with self.assertRaises(ValueError):
                     catalog.inventory(self.root)
-        path.write_bytes(original.replace(b'"schema": 1', b'"schema": 2, "schema": 1'))
+        path.write_bytes(original.replace(b'"schema": 2', b'"schema": 1, "schema": 2'))
         with self.assertRaises(ValueError):
             catalog.inventory(self.root)
 
@@ -221,7 +239,7 @@ class CoreCatalog(unittest.TestCase):
             group, *contrasts = line.strip("| ").split(" | ")
             approved.extend((group, contrast) for contrast in contrasts)
 
-        rows = catalog.inventory()
+        rows = [row for row in catalog.inventory() if row["suite"] == "Core"]
         self.assertCountEqual([(row["group"], row["contrast"]) for row in rows], approved)
         self.assertEqual(len({row["id"] for row in rows}), 36)
         self.assertIn(WORKED, {row["id"] for row in rows})

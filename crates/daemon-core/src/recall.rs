@@ -38,6 +38,7 @@ pub struct RecallScope {
 pub struct Hit {
     pub(crate) bot_id: Uuid,
     pub(crate) message_id: i64,
+    pub(crate) created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) bot_name: Option<String>,
     pub(crate) role: Role,
@@ -60,6 +61,7 @@ pub struct CardEvidence {
     pub reread_required: bool,
     pub(crate) bot_id: Uuid,
     pub(crate) message_id: i64,
+    pub(crate) created_at: String,
     pub card: CardPart,
     pub(crate) actions: Vec<ActionEvidence>,
 }
@@ -182,6 +184,11 @@ impl Recall {
             let _ = recall.0.model.set(Err(Unavailable::NotConfigured));
         }
         recall
+    }
+
+    /// Current time in the same display zone as recalled messages.
+    pub fn current_time(&self) -> String {
+        crate::store::local_time(chrono::Utc::now(), self.0.store.message_time_zone())
     }
 
     pub fn availability(&self) -> Availability {

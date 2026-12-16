@@ -1,21 +1,44 @@
--- Metheus 0.1.0 SQLite schema, version 1.
-
 -- Bots, Message History, and attachments
+CREATE TABLE spaces (
+    position INTEGER PRIMARY KEY,
+    id BLOB NOT NULL UNIQUE,
+    name TEXT NOT NULL
+);
 
 CREATE TABLE bots (
     id BLOB PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    duties TEXT
+    duties TEXT,
+    avatar TEXT,
+    position INTEGER NOT NULL DEFAULT 0,
+    pin_position INTEGER,
+    space BLOB REFERENCES spaces(id)
+);
+
+-- The deletion intent must survive the Bot and a crash before Chromium exits.
+CREATE TABLE pending_profile_deletions (
+    bot_id BLOB PRIMARY KEY NOT NULL CHECK (length(bot_id) = 16)
 );
 
 CREATE TABLE messages (
     id INTEGER PRIMARY KEY,
     bot_id BLOB NOT NULL REFERENCES bots(id),
-    role INTEGER NOT NULL CHECK (role IN (0, 1)),
-    text TEXT NOT NULL
+    role INTEGER NOT NULL CHECK (role IN (0, 1, 2)),
+    text TEXT NOT NULL CHECK (role != 2 OR text = ''),
+    created_at INTEGER NOT NULL -- Unix milliseconds
 );
 
 CREATE INDEX messages_by_bot ON messages(bot_id, id);
+
+CREATE TABLE message_order (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    high_water INTEGER NOT NULL
+);
+INSERT INTO message_order (one, high_water) VALUES (1, 0);
+
+CREATE TRIGGER advance_message_order AFTER INSERT ON messages BEGIN
+    UPDATE message_order SET high_water = max(high_water, NEW.id) WHERE one = 1;
+END;
 
 CREATE TABLE message_requests (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -34,18 +57,6 @@ CREATE TABLE recall_vectors (
     revision TEXT NOT NULL,
     embedding BLOB NOT NULL
 );
-
-CREATE TABLE message_order (
-    one INTEGER PRIMARY KEY CHECK (one = 1),
-    high_water INTEGER NOT NULL
-);
-
-INSERT INTO message_order (one, high_water) VALUES (1, 0);
-
-CREATE TRIGGER advance_message_order AFTER INSERT ON messages
-BEGIN
-    UPDATE message_order SET high_water = max(high_water, NEW.id) WHERE one = 1;
-END;
 
 CREATE TABLE attachments (
     id BLOB PRIMARY KEY NOT NULL,
@@ -74,7 +85,6 @@ BEGIN
 END;
 
 -- Conversation events, work, and Timeline
-
 CREATE TABLE conversation_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -85,14 +95,21 @@ CREATE TABLE conversation_events (
 CREATE INDEX conversation_events_by_bot ON conversation_events(bot_id, id);
 
 CREATE INDEX conversation_live_events ON conversation_events(id)
-    WHERE name IN ('device_notification', 'credential_request');
+WHERE name IN ('device_notification', 'credential_request', 'bot');
 
 CREATE TABLE conversation_work (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     status TEXT NOT NULL CHECK (status IN (
         'queued', 'running', 'waiting', 'completed', 'failed', 'interrupted'
-    ))
+    )),
+    problem TEXT,
+    turn_id BLOB,
+    retry_leader INTEGER
 );
+
+CREATE INDEX conversation_work_by_turn ON conversation_work(turn_id);
+
+CREATE INDEX conversation_work_by_retry_leader ON conversation_work(retry_leader) WHERE retry_leader IS NOT NULL;
 
 CREATE TABLE desktop_work (
     message_id INTEGER PRIMARY KEY REFERENCES conversation_work(message_id) ON DELETE CASCADE,
@@ -115,7 +132,7 @@ CREATE INDEX conversation_delegations_by_work
 CREATE TABLE conversation_timeline (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'tool')),
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'computer_help')),
     message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
     item_id TEXT,
     data TEXT,
@@ -127,17 +144,88 @@ CREATE TABLE conversation_timeline (
 
 CREATE INDEX conversation_timeline_by_bot ON conversation_timeline(bot_id, position);
 
-CREATE INDEX conversation_timeline_unsettled ON conversation_timeline(bot_id, position)
-    WHERE settled = 0;
+CREATE INDEX conversation_timeline_unsettled ON conversation_timeline(bot_id, position) WHERE settled = 0;
 
+CREATE TABLE bot_computer_pauses (
+    bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    handed_back INTEGER NOT NULL DEFAULT 0 CHECK (handed_back IN (0, 1))
+) STRICT;
+
+-- Cards
 CREATE TABLE card_responses (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     request_id BLOB NOT NULL,
     response TEXT NOT NULL,
+    displayed_revision INTEGER,
+    request_fingerprint BLOB,
     UNIQUE (bot_id, request_id)
 );
 
+CREATE TABLE card_requests (
+    message_id INTEGER NOT NULL REFERENCES message_cards(message_id) ON DELETE CASCADE,
+    card_id BLOB NOT NULL,
+    -- A Bot Question's card ID already identifies its one decision.
+    group_id TEXT NOT NULL,
+    -- Empty for a whole-group decision. Stable row keys are always nonempty.
+    item_key TEXT NOT NULL,
+    blocking INTEGER NOT NULL CHECK (blocking IN (0, 1)),
+    repeatable INTEGER NOT NULL CHECK (repeatable IN (0, 1)),
+    skipped INTEGER NOT NULL DEFAULT 0 CHECK (skipped IN (0, 1)),
+    -- For repeatable actions this points to the latest feedback. All receipts remain in history.
+    response_id INTEGER UNIQUE REFERENCES card_responses(message_id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, card_id, group_id, item_key),
+    CHECK (repeatable = 0 OR (blocking = 0 AND group_id <> '')),
+    CHECK (skipped = 0 OR response_id IS NULL OR repeatable = 1)
+);
+
+CREATE INDEX open_card_requests ON card_requests(message_id)
+    WHERE skipped = 0 AND response_id IS NULL;
+
+CREATE TABLE bot_card_sources (
+    card_id TEXT PRIMARY KEY,
+    message_id INTEGER NOT NULL REFERENCES message_cards(message_id) ON DELETE CASCADE,
+    reread_required INTEGER NOT NULL DEFAULT 0 CHECK (reread_required IN (0, 1))
+);
+
+CREATE INDEX bot_card_sources_by_message ON bot_card_sources(message_id);
+
+CREATE TRIGGER index_bot_cards AFTER INSERT ON message_cards BEGIN
+    INSERT INTO bot_card_sources (card_id, message_id)
+    SELECT value ->> 'id', NEW.message_id FROM json_each(NEW.cards)
+    WHERE value ->> 'kind' = 'bot_card';
+END;
+
+CREATE VIEW bot_card_actions AS
+SELECT message_id, lower(hex(card_id)) AS card_key,
+       json_group_array(json_object(
+           'group_id', group_id, 'item_key', NULLIF(item_key, ''),
+           'blocking', blocking, 'repeatable', repeatable,
+           'skipped', skipped, 'response_id', response_id
+       ) ORDER BY rowid) AS actions
+FROM card_requests GROUP BY message_id, card_id;
+
+CREATE TABLE bot_card_revisions (
+    card_id TEXT NOT NULL REFERENCES bot_card_sources(card_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    card TEXT NOT NULL,
+    actions TEXT NOT NULL,
+    PRIMARY KEY (card_id, revision)
+);
+
+CREATE TRIGGER archive_bot_cards BEFORE UPDATE OF cards ON message_cards BEGIN
+    INSERT INTO bot_card_revisions
+    SELECT c.value ->> 'id', c.value ->> 'revision', c.value, coalesce((
+        SELECT actions FROM bot_card_actions WHERE message_id = OLD.message_id AND card_key = replace(c.value ->> 'id', '-', '')
+    ), '[]')
+    FROM json_each(OLD.cards) c
+    WHERE c.value ->> 'kind' = 'bot_card' AND NOT EXISTS (
+        SELECT 1 FROM json_each(NEW.cards) n WHERE n.value ->> 'id' = c.value ->> 'id'
+            AND n.value ->> 'revision' = c.value ->> 'revision'
+    );
+END;
+
+-- Approvals and device pairing
 CREATE TABLE bot_approval_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     revision INTEGER NOT NULL,
@@ -155,13 +243,6 @@ CREATE TABLE pending_credential_requests (
     bot_id BLOB NOT NULL UNIQUE REFERENCES bots(id) ON DELETE CASCADE,
     request TEXT NOT NULL
 );
-
-CREATE TABLE tool_retry_inputs (
-    position INTEGER PRIMARY KEY REFERENCES conversation_timeline(position) ON DELETE CASCADE,
-    input TEXT NOT NULL
-);
-
--- Device pairing
 
 CREATE TABLE device_pairing_codes (
     digest BLOB PRIMARY KEY NOT NULL,
@@ -183,7 +264,6 @@ CREATE TABLE paired_device_native_credentials (
 );
 
 -- Observational Memory and UserMemory
-
 CREATE TABLE memory_observations (
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     after_id INTEGER NOT NULL,
@@ -207,17 +287,14 @@ CREATE TABLE memory_reports (
     request TEXT NOT NULL
 );
 
-CREATE VIEW conversation_messages AS
-SELECT m.id, m.bot_id, m.role, m.text FROM messages m
-WHERE NOT EXISTS (SELECT 1 FROM memory_reports r WHERE r.message_id = m.id);
-
 CREATE TABLE memory_superseded_reports (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
 );
 
 CREATE TABLE user_memory (
     key TEXT PRIMARY KEY NOT NULL,
-    value TEXT NOT NULL,
+    -- Eviction clears the value but keeps its order to reject delayed writes.
+    value TEXT,
     source_bot_id BLOB NOT NULL,
     source_message_id INTEGER NOT NULL,
     source_order INTEGER NOT NULL,
@@ -230,8 +307,11 @@ CREATE TABLE user_memory_forgotten (
     source_order INTEGER NOT NULL
 );
 
--- Provider settings, Web Search, MCP Connections, and Credential Vault
+CREATE VIEW conversation_messages AS
+SELECT m.id, m.bot_id, m.role, m.text, m.created_at FROM messages m
+WHERE m.role != 2 AND NOT EXISTS (SELECT 1 FROM memory_reports r WHERE r.message_id = m.id);
 
+-- Provider settings, Web Search, MCP Connections, and Credential Vault
 CREATE TABLE provider_credentials (
     provider TEXT PRIMARY KEY NOT NULL CHECK (provider IN ('openai', 'anthropic')),
     api_key TEXT NOT NULL
@@ -278,6 +358,14 @@ CREATE TABLE mcp_connections (
     credential TEXT
 );
 
+CREATE TABLE mcp_directory (
+    id BLOB PRIMARY KEY NOT NULL REFERENCES mcp_connections(id) ON DELETE CASCADE,
+    summary TEXT NOT NULL,
+    has_credential INTEGER NOT NULL,
+    authorization BLOB NOT NULL DEFAULT (randomblob(16)),
+    tools TEXT
+);
+
 CREATE TABLE vault_credentials (
     handle TEXT PRIMARY KEY NOT NULL,
     revision INTEGER NOT NULL,
@@ -290,29 +378,30 @@ CREATE TABLE vault_credentials (
 CREATE TABLE vault_fields (
     handle TEXT NOT NULL REFERENCES vault_credentials(handle) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    label TEXT NOT NULL,
+    label TEXT,
     secret INTEGER NOT NULL,
     public_value TEXT,
-    secret_value TEXT,
+    secret_ciphertext BLOB,
     PRIMARY KEY (handle, name),
-    CHECK ((secret = 0 AND secret_value IS NULL) OR (secret = 1 AND public_value IS NULL))
+    CHECK ((secret = 0 AND secret_ciphertext IS NULL) OR (secret = 1 AND public_value IS NULL)),
+    CHECK (secret_ciphertext IS NULL OR typeof(secret_ciphertext) = 'blob')
 );
 
 -- Autonomous and Scheduled Tasks
-
 CREATE TABLE bot_autonomous_tasks_disabled (
     bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE
 );
 
 CREATE TABLE bot_duty_revisions (
-    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     evidence TEXT NOT NULL,
     planning_state INTEGER NOT NULL DEFAULT 0 CHECK (planning_state IN (0, 1, 2))
 );
 
 CREATE INDEX bot_duty_revisions_by_bot
-    ON bot_duty_revisions(bot_id, message_id DESC);
+    ON bot_duty_revisions(bot_id, id DESC);
 
 CREATE TABLE bot_autonomous_model_budget (
     bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -335,6 +424,8 @@ CREATE TABLE scheduled_tasks (
     active_run_input TEXT,
     read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     request_message_id INTEGER,
+    duty_revision_id INTEGER REFERENCES bot_duty_revisions(id) ON DELETE CASCADE
+        CHECK (duty_revision_id IS NULL OR request_message_id IS NULL),
     event_trigger TEXT,
     event_revision BLOB
 );
@@ -352,10 +443,6 @@ CREATE TABLE scheduled_task_reported_findings (
     task_id BLOB NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     finding_key TEXT NOT NULL,
     PRIMARY KEY (task_id, finding_key)
-);
-
-CREATE TABLE scheduled_autonomous_tasks (
-    task_id BLOB PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE
 );
 
 CREATE TABLE scheduled_autonomous_reported_findings (
@@ -392,4 +479,50 @@ CREATE TABLE scheduled_precheck_runs (
     task_id BLOB NOT NULL UNIQUE,
     input TEXT NOT NULL,
     stage TEXT NOT NULL CHECK (stage IN ('precheck', 'action'))
+);
+
+CREATE TABLE scheduled_run_failures (
+    bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    task_id BLOB NOT NULL,
+    run_id BLOB NOT NULL,
+    task_name TEXT,
+    problem TEXT NOT NULL,
+    failed_at INTEGER,
+    deleted_one_time_plan INTEGER NOT NULL CHECK (deleted_one_time_plan IN (0, 1)),
+    settings_shortcut TEXT CHECK (settings_shortcut IN ('providers', 'credentials', 'mcp')),
+    PRIMARY KEY (bot_id, task_id, run_id),
+    UNIQUE (bot_id, run_id)
+);
+
+CREATE INDEX scheduled_run_failures_by_time ON scheduled_run_failures(bot_id, failed_at DESC);
+
+-- Recovery
+CREATE TABLE recovery_fingerprint_key (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    key BLOB NOT NULL CHECK (length(key) = 32)
+);
+
+CREATE TABLE external_effect_guards (
+    bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    call_id BLOB NOT NULL,
+    effect_key TEXT NOT NULL,
+    source_message_id INTEGER,
+    state TEXT NOT NULL CHECK (state IN ('in_flight', 'outcome_unknown')),
+    receipt_turn_id BLOB,
+    PRIMARY KEY (bot_id, call_id)
+);
+
+CREATE INDEX external_effect_guards_by_effect ON external_effect_guards(effect_key);
+
+CREATE INDEX external_effect_guards_by_receipt_turn ON external_effect_guards(bot_id, receipt_turn_id);
+
+CREATE TABLE completed_effect_receipts (
+    bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('turn', 'scheduled_run')),
+    owner_id BLOB NOT NULL,
+    effect_key TEXT NOT NULL,
+    completed_at INTEGER NOT NULL,
+    requires_confirmation INTEGER NOT NULL DEFAULT 0
+    CHECK (requires_confirmation IN (0, 1)),
+    PRIMARY KEY (bot_id, owner_kind, owner_id, effect_key)
 );

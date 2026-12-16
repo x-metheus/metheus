@@ -29,5 +29,5 @@ Self-update is unavailable on Windows, when the install directory is not writabl
 
 ## Consequences
 
-- A new binary that passes the preflight but fails at startup leaves the daemon down until someone renames the `.old` files back on the host. If the new build has already migrated the database, the old binary refuses it. Recovery then also needs the pre-migration snapshot that startup writes, which loses writes made after the migration.
+- A new binary that passes the preflight but fails at startup leaves the daemon down until someone renames the `.old` files back on the host. If the new build has already migrated the database, the old binary refuses it. Recovery then also needs the snapshot that startup writes before migrating. There is one, and it is deleted once the migrated daemon serves its API. It isn't kept longer, because restoring it later would lose every write since, and deleted **Bots** would linger in it. All pending migrations share one transaction, so a failed migration changes nothing and needs no snapshot.
 - Windows hosts and package-managed installs keep the manual upgrade path.
