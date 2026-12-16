@@ -1,29 +1,20 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use anyhow::{Context, Result};
-#[cfg(feature = "recall")]
-use fastembed::{
-    InitOptionsUserDefined, Pooling, QuantizationMode, TextEmbedding, TokenizerFiles,
-    UserDefinedEmbeddingModel,
-};
-#[cfg(feature = "recall")]
-use ort::environment::GlobalThreadPoolOptions;
-#[cfg(feature = "recall")]
-use rayon::{ThreadPool, ThreadPoolBuilder};
+use anyhow::Result;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::cards::{CardPart, CardResponse};
-use crate::recall_assets::{self, ModelLocation};
+pub use crate::embedder::{Availability, DIMENSIONS, Embedder, Unavailable, prepare_model};
+use crate::recall_assets::ModelLocation;
 use crate::store::{Role, Store};
 
 pub const TOOL_NAME: &str = "recall";
-pub(crate) const DIMENSIONS: usize = 384;
+pub const MAX_CONTEXT_WINDOW: usize = 2;
 const PASSAGE_BYTES: usize = 480;
 const PASSAGE_OVERLAP: usize = 80;
 const MAX_QUERY_BYTES: usize = 4_096;
@@ -32,6 +23,21 @@ const MAX_QUERY_BYTES: usize = 4_096;
 pub struct RecallScope {
     pub bot_id: Uuid,
     pub through: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    Hybrid,
+    LexicalOnly,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QueryOutcome {
+    pub mode: SearchMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
+    pub messages: Vec<Hit>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +51,21 @@ pub struct Hit {
     pub(crate) text: String,
     pub(crate) start_byte: usize,
     pub(crate) end_byte: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContextMessage {
+    pub(crate) bot_id: Uuid,
+    pub(crate) message_id: i64,
+    pub(crate) created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bot_name: Option<String>,
+    pub(crate) role: Role,
+    pub(crate) text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) focus: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -97,36 +118,9 @@ pub enum LookupScope {
     SourceBot,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(
-    rename = "RecallAvailability",
-    tag = "status",
-    rename_all = "snake_case"
-)]
-pub enum Availability {
-    Loading,
-    Ready,
-    Unavailable { reason: Unavailable },
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename = "RecallUnavailable", rename_all = "snake_case")]
-pub enum Unavailable {
-    NotConfigured,
-    ModelMissing,
-    ModelUnreadable,
-    VerificationFailed,
-    InitializationFailed,
-    DownloadFailed,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueryError {
     InvalidQuery,
-    Loading,
-    Unavailable,
     Failed,
 }
 
@@ -134,8 +128,6 @@ impl fmt::Display for QueryError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::InvalidQuery => "invalid Recall query",
-            Self::Loading => "Recall model is loading",
-            Self::Unavailable => "Recall model is unavailable",
             Self::Failed => "Recall lookup failed",
         })
     }
@@ -147,43 +139,45 @@ impl std::error::Error for QueryError {}
 pub struct Recall(Arc<RecallInner>);
 
 struct RecallInner {
-    model: OnceLock<Result<Encoder, Unavailable>>,
+    embedder: Embedder,
     store: Store,
-    inference: Mutex<()>,
     changes: Notify,
 }
 
 impl Recall {
     pub fn start(runtime: &Handle, location: Option<ModelLocation>, store: Store) -> Self {
+        let embedder = Embedder::start(runtime, location);
+        Self::with_embedder(runtime, embedder, store)
+    }
+
+    pub fn with_embedder(runtime: &Handle, embedder: Embedder, store: Store) -> Self {
         let recall = Self(Arc::new(RecallInner {
-            model: OnceLock::new(),
+            embedder,
             store,
-            inference: Mutex::default(),
             changes: Notify::new(),
         }));
-        if let Some(location) = location {
-            let recall = recall.clone();
-            runtime.spawn(async move {
-                let loaded = ensure_model(location.directory, location.download).await;
-                let ready = loaded.is_ok();
-                let _ = recall.0.model.set(loaded);
-                if ready {
-                    let mut after = 0;
-                    loop {
-                        if recall.backfill(None, &mut after).await.is_err() {
-                            tracing::warn!(
-                                code = "recall_index_failed",
-                                "Recall could not index Conversation history"
-                            );
-                        }
-                        recall.0.changes.notified().await;
+        let worker = recall.clone();
+        runtime.spawn(async move {
+            if worker.0.embedder.wait_ready().await {
+                let mut after = 0;
+                loop {
+                    if worker.backfill(None, &mut after).await.is_err() {
+                        tracing::warn!(
+                            code = "recall_index_failed",
+                            "Recall could not index Conversation history"
+                        );
                     }
+                    worker.0.changes.notified().await;
                 }
-            });
-        } else {
-            let _ = recall.0.model.set(Err(Unavailable::NotConfigured));
-        }
+            }
+        });
         recall
+    }
+
+    /// Access the shared local embedding engine.
+    #[must_use]
+    pub fn embedder(&self) -> &Embedder {
+        &self.0.embedder
     }
 
     /// Current time in the same display zone as recalled messages.
@@ -191,24 +185,13 @@ impl Recall {
         crate::store::local_time(chrono::Utc::now(), self.0.store.message_time_zone())
     }
 
+    #[must_use]
     pub fn availability(&self) -> Availability {
-        match self.0.model.get() {
-            None => Availability::Loading,
-            Some(Ok(_)) => Availability::Ready,
-            Some(Err(reason)) => Availability::Unavailable { reason: *reason },
-        }
+        self.0.embedder.availability()
     }
 
     pub(crate) fn history_changed(&self) {
         self.0.changes.notify_one();
-    }
-
-    fn encoder(&self) -> Result<&Encoder> {
-        self.0
-            .model
-            .get()
-            .and_then(|model| model.as_ref().ok())
-            .context("Recall model unavailable")
     }
 
     async fn backfill(
@@ -217,30 +200,30 @@ impl Recall {
         after: &mut i64,
     ) -> Result<()> {
         loop {
-            // Release inference between database batches so Recall queries can run during backfill.
-            let _inference = self.0.inference.lock().await;
             let pending = self.0.store.unindexed_messages(*after, scope).await?;
             let Some(last) = pending.last() else {
                 return Ok(());
             };
             let through = last.id;
-            let recall = self.clone();
-            let rows = tokio::task::spawn_blocking(move || {
-                let encoder = recall.encoder()?;
-                pending
-                    .into_iter()
-                    .map(|message| {
-                        let spans = passages(&message.text);
-                        let mut bytes = Vec::new();
-                        for (start, end) in spans {
-                            let vector = encoder.embed("passage: ", &message.text[start..end])?;
-                            bytes.extend(vector.into_iter().flat_map(f32::to_le_bytes));
-                        }
-                        Ok((message.id, message.bot, bytes))
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })
-            .await??;
+            // Release inference between database batches so Recall queries can run during backfill.
+            let rows = self
+                .0
+                .embedder
+                .run_blocking(move |encoder| {
+                    pending
+                        .into_iter()
+                        .map(|message| {
+                            let spans = passages(&message.text);
+                            let mut bytes = Vec::new();
+                            for (start, end) in spans {
+                                let vector = encoder.embed_passage(&message.text[start..end])?;
+                                bytes.extend(vector.into_iter().flat_map(f32::to_le_bytes));
+                            }
+                            Ok((message.id, message.bot, bytes))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .await?;
             self.0.store.save_recall_vectors(rows).await?;
             *after = through;
         }
@@ -281,33 +264,91 @@ impl Recall {
             .map_err(|_| QueryError::Failed)
     }
 
-    /// Searches original messages within the caller's Conversation history boundary.
+    /// Reads a message in full along with up to `context_window` surrounding messages in the same
+    /// Conversation, bounded by `scope.through`. Works without an embedding model.
     ///
     /// # Errors
+    /// Returns [`QueryError::InvalidQuery`] if `message_id <= 0` or [`QueryError::Failed`] on DB error.
+    pub async fn message_context(
+        &self,
+        scope: RecallScope,
+        lookup: LookupScope,
+        message_id: i64,
+        context_window: usize,
+    ) -> Result<Vec<ContextMessage>, QueryError> {
+        if message_id <= 0 {
+            return Err(QueryError::InvalidQuery);
+        }
+        if scope.through == 0 || message_id > scope.through {
+            return Ok(Vec::new());
+        }
+        let window = context_window.min(MAX_CONTEXT_WINDOW);
+        self.0
+            .store
+            .recall_message_context(scope, lookup, message_id, window)
+            .await
+            .map_err(|_| QueryError::Failed)
+    }
+
+    /// Searches original messages within the caller's Conversation history boundary.
+    /// Uses hybrid lexical + vector RRF when the local model is ready, and degrades to
+    /// lexical-only FTS5 search while the model is loading or unavailable.
     ///
-    /// Returns a [`QueryError`] if the query is invalid, the model is loading or
-    /// unavailable, or the lookup fails.
+    /// # Errors
+    /// Returns [`QueryError::InvalidQuery`] if the query is empty or oversized, or
+    /// [`QueryError::Failed`] if the lookup fails.
     pub async fn query(
         &self,
         scope: RecallScope,
         lookup: LookupScope,
         query: &str,
-    ) -> Result<Vec<Hit>, QueryError> {
+    ) -> Result<QueryOutcome, QueryError> {
         let query = query.trim();
         if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             return Err(QueryError::InvalidQuery);
         }
         match self.availability() {
-            Availability::Loading => Err(QueryError::Loading),
-            Availability::Unavailable { .. } => Err(QueryError::Unavailable),
-            Availability::Ready => self
-                .search(scope, lookup, query)
-                .await
-                .map_err(|_| QueryError::Failed),
+            Availability::Ready => {
+                let messages = self
+                    .search_hybrid(scope, lookup, query)
+                    .await
+                    .map_err(|_| QueryError::Failed)?;
+                Ok(QueryOutcome {
+                    mode: SearchMode::Hybrid,
+                    note: None,
+                    messages,
+                })
+            }
+            Availability::Loading => {
+                let messages = self
+                    .search_lexical_only(scope, lookup, query)
+                    .await
+                    .map_err(|_| QueryError::Failed)?;
+                Ok(QueryOutcome {
+                    mode: SearchMode::LexicalOnly,
+                    note: Some(
+                        "Recall is preparing its local model; results used lexical search only.",
+                    ),
+                    messages,
+                })
+            }
+            Availability::Unavailable { .. } => {
+                let messages = self
+                    .search_lexical_only(scope, lookup, query)
+                    .await
+                    .map_err(|_| QueryError::Failed)?;
+                Ok(QueryOutcome {
+                    mode: SearchMode::LexicalOnly,
+                    note: Some(
+                        "The local Recall model is unavailable; results used lexical search only.",
+                    ),
+                    messages,
+                })
+            }
         }
     }
 
-    async fn search(
+    async fn search_hybrid(
         &self,
         scope: RecallScope,
         lookup: LookupScope,
@@ -318,18 +359,25 @@ impl Recall {
         }
         // A follow-up can arrive before the background index catches up.
         self.backfill(Some((scope, lookup)), &mut 0).await?;
-        let guard = self.0.inference.lock().await;
-        let recall = self.clone();
-        let query = query.to_owned();
-        let (query, vector) = tokio::task::spawn_blocking(move || {
-            let vector = recall.encoder()?.embed("query: ", &query)?;
-            Ok::<_, anyhow::Error>((query, vector))
-        })
-        .await??;
-        drop(guard);
+        let vector = self.0.embedder.embed_query(query.to_owned()).await?;
         self.0
             .store
-            .search_recall(scope, lookup, query, vector)
+            .search_recall(scope, lookup, query.to_owned(), Some(vector))
+            .await
+    }
+
+    async fn search_lexical_only(
+        &self,
+        scope: RecallScope,
+        lookup: LookupScope,
+        query: &str,
+    ) -> Result<Vec<Hit>> {
+        if scope.through == 0 {
+            return Ok(Vec::new());
+        }
+        self.0
+            .store
+            .search_recall(scope, lookup, query.to_owned(), None)
             .await
     }
 }
@@ -347,138 +395,15 @@ pub(crate) fn passages(text: &str) -> impl Iterator<Item = (usize, usize)> + Clo
     })
 }
 
-pub(crate) fn identifiers(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
-        .map(|token| token.trim_matches(['-', '_', '.']))
-        .filter(|token| token.len() >= 3 && token.bytes().any(|byte| byte.is_ascii_digit()))
-}
-
-#[cfg(feature = "recall")]
-struct Encoder {
-    model: TextEmbedding,
-    tokenizers: ThreadPool,
-}
-
-#[cfg(feature = "recall")]
-impl Encoder {
-    fn embed(&self, prefix: &str, text: &str) -> Result<[f32; DIMENSIONS]> {
-        let input = format!("{prefix}{text}");
-        // Dynamic quantization adjusts to each input. Encode passages and queries individually.
-        let embeddings = self
-            .tokenizers
-            .install(|| self.model.embed(vec![input], None))?;
-        let [embedding]: [_; 1] = embeddings
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("expected one Recall vector"))?;
-        let vector: [f32; DIMENSIONS] = embedding
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("unexpected Recall vector width"))?;
-        anyhow::ensure!(
-            vector.iter().all(|value| value.is_finite()),
-            "non-finite Recall vector"
-        );
-        Ok(vector)
-    }
-}
-
-#[cfg(not(feature = "recall"))]
-enum Encoder {}
-
-#[cfg(not(feature = "recall"))]
-impl Encoder {
-    fn embed(&self, _prefix: &str, _text: &str) -> Result<[f32; DIMENSIONS]> {
-        match *self {}
-    }
-}
-
-pub async fn prepare_model(directory: PathBuf, download: bool) -> Result<(), Unavailable> {
-    ensure_model(directory, download).await.map(drop)
-}
-
-async fn ensure_model(directory: PathBuf, download: bool) -> Result<Encoder, Unavailable> {
-    let staged = if download
-        && !tokio::fs::try_exists(&directory)
-            .await
-            .map_err(recall_assets::file_error)?
-    {
-        Some(recall_assets::download(&directory).await?)
-    } else {
-        None
-    };
-    tokio::task::spawn_blocking(move || {
-        let source = staged
-            .as_ref()
-            .map_or(directory.as_path(), |stage| stage.path());
-        let model = load_model(source)?;
-        if let Some(staged) = staged {
-            std::fs::rename(staged.path(), &directory).map_err(recall_assets::file_error)?;
-        }
-        Ok(model)
-    })
-    .await
-    .unwrap_or(Err(Unavailable::InitializationFailed))
-}
-
-#[cfg(feature = "recall")]
-fn load_model(directory: &Path) -> Result<Encoder, Unavailable> {
-    let onnx = recall_assets::ONNX.read(directory)?;
-    let tokenizer = TokenizerFiles {
-        tokenizer_file: recall_assets::TOKENIZER.read(directory)?,
-        config_file: recall_assets::CONFIG.read(directory)?,
-        special_tokens_map_file: recall_assets::SPECIAL_TOKENS.read(directory)?,
-        tokenizer_config_file: recall_assets::TOKENIZER_CONFIG.read(directory)?,
-    };
-
-    // FastEmbed's per-session default follows host CPU count. Use a bounded
-    // global ONNX pool so an idle Recall model does not spin alongside chat.
-    let threads = GlobalThreadPoolOptions::default()
-        .with_intra_threads(3)
-        .and_then(|options| options.with_inter_threads(1))
-        .and_then(|options| options.with_spin_control(false))
-        .map_err(|_| Unavailable::InitializationFailed)?;
-    ort::init()
-        .with_global_thread_pool(threads)
-        .commit()
-        .map_err(|_| Unavailable::InitializationFailed)?;
-
-    let tokenizers = ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .map_err(|_| Unavailable::InitializationFailed)?;
-    let model = UserDefinedEmbeddingModel::new(onnx, tokenizer)
-        .with_pooling(Pooling::Mean)
-        .with_quantization(QuantizationMode::Dynamic);
-    let model = tokenizers
-        .install(|| {
-            TextEmbedding::try_new_from_user_defined(model, InitOptionsUserDefined::default())
-        })
-        .map_err(|_| Unavailable::InitializationFailed)?;
-    let encoder = Encoder { model, tokenizers };
-    encoder
-        .embed("query: ", "Recall model check")
-        .map_err(|_| Unavailable::InitializationFailed)?;
-    Ok(encoder)
-}
-
-#[cfg(not(feature = "recall"))]
-fn load_model(directory: &Path) -> Result<Encoder, Unavailable> {
-    let _ = recall_assets::ONNX.read(directory)?;
-    let _ = recall_assets::TOKENIZER.read(directory)?;
-    let _ = recall_assets::CONFIG.read(directory)?;
-    let _ = recall_assets::SPECIAL_TOKENS.read(directory)?;
-    let _ = recall_assets::TOKENIZER_CONFIG.read(directory)?;
-    Err(Unavailable::InitializationFailed)
-}
-
 #[cfg(test)]
 mod tests {
     use tokio::runtime::Handle;
     use uuid::Uuid;
 
-    use super::{LookupScope, QueryError, Recall, RecallScope, Store};
+    use super::{LookupScope, QueryError, Recall, RecallScope, SearchMode, Store};
 
     #[tokio::test]
-    async fn recall_query_validates_utf8_byte_length_before_checking_model() {
+    async fn recall_query_validates_utf8_byte_length_and_degrades_to_lexical_without_model() {
         let file = tempfile::NamedTempFile::new().expect("create a test database");
         let store = Store::open(file.path()).expect("open the test Store");
         let recall = Recall::start(&Handle::current(), None, store);
@@ -487,16 +412,23 @@ mod tests {
             through: 0,
         };
         let at_limit = "é".repeat(2048);
-        for (query, expected) in [
-            (" \n\t".to_owned(), QueryError::InvalidQuery),
-            (format!("{at_limit}!"), QueryError::InvalidQuery),
-            (format!(" {at_limit} "), QueryError::Unavailable),
-        ] {
+        for query in [" \n\t".to_owned(), format!("{at_limit}!")] {
             let error = recall
                 .query(scope, LookupScope::CurrentBot, &query)
                 .await
-                .expect_err("the query must fail without a configured model");
-            assert_eq!(error, expected);
+                .expect_err("empty or oversized query must be rejected");
+            assert_eq!(error, QueryError::InvalidQuery);
         }
+        let outcome = recall
+            .query(scope, LookupScope::CurrentBot, &format!(" {at_limit} "))
+            .await
+            .expect("valid query degrades to lexical-only without a configured model");
+        assert_eq!(outcome.mode, SearchMode::LexicalOnly);
+        assert!(
+            outcome
+                .note
+                .is_some_and(|note| note.contains("Recall model is unavailable"))
+        );
+        assert!(outcome.messages.is_empty());
     }
 }

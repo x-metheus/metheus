@@ -43,6 +43,20 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
             .await?;
     }
 
+    // Populate recall_fts with the Bot's private messages so deletion must also clear FTS5 shadow tables.
+    let fts_hits = store
+        .search_recall(
+            crate::recall::RecallScope {
+                bot_id: bot,
+                through: i64::MAX,
+            },
+            crate::recall::LookupScope::CurrentBot,
+            "private-message".into(),
+            None,
+        )
+        .await?;
+    assert!(!fts_hits.is_empty(), "recall_fts indexed private-message");
+
     let before = fs::read(file.path())?;
     for marker in [
         "name",
