@@ -13,6 +13,7 @@ import sys
 import tempfile
 from uuid import uuid4
 
+import preflight
 import target_lock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,9 +51,10 @@ def checks(plan):
             "git", "diff", "--exit-code", "HEAD", "--", "apps/metheus/src/lib/generated",
             "apps/metheus/tests/helpers/conversation-snapshot-wire.ts",
         ]
-        yield from tasks("test-daemon-recovery", "eval-check")
+        yield from tasks("test-daemon-recovery")
         yield "build-eval-daemon", ["cargo", "build", "--locked", "-p", "metheus-agent-daemon",
                                     "--message-format=json-render-diagnostics"]
+        yield from tasks('eval-check')
         yield "eval-offline", [sys.executable, "-B", "tools/product-eval/suite.py", "--require-clean"]
         for name, path in packages.items():
             yield f"{name}-typecheck", ["bun", f"--cwd={path}", "run", "typecheck"]
@@ -198,6 +200,8 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
     env = dict(os.environ, CARGO_TERM_COLOR="never", NO_COLOR="1")
     if name in ("eval-check", "eval-offline", "build-eval-daemon"):
         env.pop("METHEUS_EVAL_DAEMON", None)
+    if name == 'eval-check' and artifact:
+        env['METHEUS_EVAL_DAEMON'] = artifact['path']
     if name == "eval-offline":
         if not artifact:
             log.write_text("Missing Cargo Daemon artifact\n")
@@ -218,6 +222,14 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
             print(error, file=output)
             code = 1
     result = {"status": "failed" if code else "passed", "exit_code": code, "log": log.name}
+    if name == 'eval-check' and artifact:
+        result['artifact'] = artifact
+        try:
+            with Path(artifact['path']).open('rb') as binary:
+                if hashlib.file_digest(binary, 'sha256').hexdigest() != artifact['sha256']:
+                    result.update(status='failed', reason='Daemon changed during evaluation')
+        except OSError:
+            result.update(status='failed', reason='Missing evaluation Daemon')
     if name == "build-eval-daemon" and not code:
         try:
             result.update(artifact=daemon_artifact(log), log_sha256=hashlib.sha256(log.read_bytes()).hexdigest())
@@ -248,9 +260,17 @@ def checkout():
     return revision, dirty
 
 
+def required_stages(plan):
+    return {name for name, _ in checks(plan) if not name.endswith('-install')}
+
+
+def latest_report(plan, revision):
+    return max((ROOT / 'target' / f'verify-{plan}' / revision).glob('*/summary.json'), default=None)
+
+
 def resume_checks(report, revision, dirty):
     previous = json.loads(report.read_text(encoding="utf-8"))
-    if (dirty or previous.get("plan") != "pr" or previous.get("status") not in {"passed", "failed"}
+    if (dirty or previous.get("plan") != "pr" or previous.get("status") not in {"passed", "failed", "incomplete"}
             or previous.get("revision") != revision or previous.get("end_revision") != revision
             or previous.get("dirty") is not False or previous.get("end_dirty") is not False):
         raise ValueError("Resume requires a completed PR run on the same clean commit")
@@ -261,6 +281,8 @@ def resume_checks(report, revision, dirty):
             if not log.is_file():
                 continue
             if name == "eval-check":
+                if result.get('artifact') != passed.get('build-eval-daemon', {}).get('artifact'):
+                    continue
                 counts = log_counts(log, name)
                 if (result.get("exit_code") != 0 or counts.get("reason") or not counts["passed"] or counts["failed"]
                         or any(result.get(key) != value for key, value in counts.items())):
@@ -281,45 +303,97 @@ def resume_checks(report, revision, dirty):
                         or any(result.get(k) != v for k, v in proof.items())):
                     continue
             passed[name] = dict(result, log=str(log), reused=True)
-    if "eval-offline" not in passed:
-        passed.pop("build-eval-daemon", None)
+    if 'eval-offline' not in passed and not previous.get('preflight', {}).get('unavailable', {}).get('eval-offline'):
+        passed.pop('build-eval-daemon', None)
+        if 'build-eval-daemon' in previous['checks']:
+            passed.pop('eval-check', None)
     return passed
 
 
-def verify(directory, revision, dirty, plan="daemon", passed=None, *, evidence_dir=None):
-    summary = {"plan": plan, "revision": revision, "dirty": dirty, "status": "running", "checks": {}}
+def save_report(report, summary):
+    # Readers may inspect progress while a stage is running.
+    temporary = report.with_suffix('.tmp')
+    temporary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(report)
+
+
+PR_DEPENDENCIES = {
+    "generated-diff": "test-workspace", "eval-offline": "build-eval-daemon", "eval-check": "build-eval-daemon",
+    **{f"{package}-{step}": f"{package}-install" for package in ("desktop", "release")
+       for step in ("typecheck", "tests")},
+}
+
+
+def verify(directory, revision, dirty, plan="daemon", passed=None, *, evidence_dir=None, host=None):
+    # A per-run advisory lock distinguishes a live report from a killed verifier,
+    # even after its PID is recycled. It never contends with the Cargo lock.
+    with (directory / 'running.lock').open('w+b') as marker:
+        target_lock.acquire(marker)
+        return run_plan(directory, revision, dirty, plan, passed, evidence_dir, host)
+
+
+def run_plan(directory, revision, dirty, plan, passed, evidence_dir, host):
+    commands = list(checks(plan))
+    results = {}
+    summary = {"plan": plan, "revision": revision, "dirty": dirty, "status": "running", "checks": results,
+               "stages": [name for name, _ in commands], "pid": os.getpid()}
+    unavailable = {}
+    if host is not None:
+        summary["preflight"] = host
+        unavailable = dict(host["unavailable"])
+        if 'eval-check' in unavailable and 'eval-offline' in unavailable:
+            unavailable['build-eval-daemon'] = unavailable['eval-check']
+    if plan == 'pr' and os.name != 'posix':
+        unavailable['test-daemon-recovery'] = 'Unix-only backup fixture'
     report = directory / "summary.json"
     print(f"Verification report: {report}", flush=True)
-    for name, command in checks(plan):
-        result = (passed or {}).get(name)
-        if result is None:
+    for name, command in commands:
+        summary["current"] = name
+        save_report(report, summary)
+        dependency = PR_DEPENDENCIES.get(name)
+        if name in unavailable:
+            ci = 'rust-daemon' if name == 'test-daemon-recovery' else 'eval-offline'
+            result = {'status': 'unavailable', 'reason': unavailable[name], 'ci': ci}
+        elif plan == "pr" and dependency in results and results[dependency]["status"] != "passed":
+            result = {"status": "blocked", "reason": f"Requires {dependency}"}
+        elif passed and name in passed:
+            result = passed[name]
+        else:
             print(f"Running {name}", flush=True)
-            if name == "eval-offline":
-                artifact = summary["checks"].get("build-eval-daemon", {}).get("artifact")
+            if name in ('eval-offline', 'eval-check'):
+                artifact = results.get('build-eval-daemon', {}).get('artifact')
+                if name == 'eval-check' and host is not None and 'eval-offline' not in unavailable:
+                    command = [sys.executable, '-B', 'tools/verify-daemon/eval_check.py']
                 result = run_check(name, command, directory, artifact=artifact, evidence_dir=evidence_dir)
             else:
                 result = run_check(name, command, directory)
-        summary["checks"][name] = result
+        results[name] = result
         if result["status"] == "failed":
-            summary["status"] = "failed"
             if name == "eval-offline":
                 print(name, offline_diagnostic(result), file=sys.stderr, flush=True)
             else:
                 print(name, json.dumps(result), flush=True)
                 with (directory / result["log"]).open(encoding="utf-8", errors="replace") as log:
                     sys.stderr.writelines(deque(log, maxlen=25))
-            break
-        print(name, json.dumps(result), flush=True)
-        report.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    else:
-        summary["status"] = "passed"
+            if plan != "pr":
+                break
+        else:
+            print(name, json.dumps(result), flush=True)
+    summary.pop("current", None)
+    states = {result["status"] for result in results.values()}
     end_revision, end_dirty = checkout()
     summary.update(end_revision=end_revision, end_dirty=end_dirty)
-    if (revision, dirty) != (end_revision, end_dirty) and summary["status"] == "passed":
+    if "failed" in states:
+        summary["status"] = "failed"
+    elif (revision, dirty) != (end_revision, end_dirty):
         summary["status"] = "stale"
         print("Checkout changed during verification", file=sys.stderr)
-    report.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    return int(summary["status"] != "passed")
+    elif states - ({'passed'} if plan == 'pr' else {'passed', 'skipped'}):
+        summary["status"] = "incomplete"
+    else:
+        summary["status"] = "passed"
+    save_report(report, summary)
+    return {"passed": 0, "incomplete": 2}.get(summary["status"], 1)
 
 
 def main():
@@ -333,6 +407,13 @@ def main():
         parser.error("--with-studies requires --evidence-dir")
     if args.evidence_dir and (args.plan != "pr" or args.resume):
         parser.error("--evidence-dir requires a fresh PR run")
+    args.host = preflight.probe() if args.plan == "pr" else None
+    if args.host:
+        print("Preflight", json.dumps(args.host), flush=True)
+        if args.host["errors"]:
+            return 1
+        if args.host["unavailable"] and args.evidence_dir:
+            parser.error("A full evidence archive requires a host supporting all PR stages")
     with target_lock.hold(f"verify-{args.plan}"):
         return execute(parser, args)
 
@@ -342,11 +423,13 @@ def execute(parser, args):
     root = ROOT / "target" / f"verify-{args.plan}" / revision
     passed = {}
     if args.resume:
-        report = max(root.glob("*/summary.json"), default=None)
+        report = latest_report(args.plan, revision)
         if args.plan != "pr" or report is None:
             parser.error("No PR verification to resume for this commit")
         try:
             passed = resume_checks(report, revision, dirty)
+            if json.loads(report.read_text(encoding="utf-8")).get("preflight") != args.host:
+                parser.error("Verification environment changed. Run without --resume.")
         except (OSError, ValueError) as error:
             parser.error(str(error))
     if args.evidence_dir:
@@ -361,7 +444,7 @@ def execute(parser, args):
     root.mkdir(parents=True, exist_ok=True)
     prefix = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ-")
     directory = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
-    code = verify(directory, revision, dirty, args.plan, passed, evidence_dir=args.evidence_dir)
+    code = verify(directory, revision, dirty, args.plan, passed, evidence_dir=args.evidence_dir, host=args.host)
     if args.evidence_dir:
         return proof.finish(args.evidence_dir, directory, code, args.with_studies)
     return code

@@ -27,9 +27,9 @@ For mixed changes preview [focused checks](../../tools/verify-daemon/README.md) 
 
 ## Reviewing a change
 
-Give both reviewers the same immutable base and head, spec and relevant compatibility decisions. Keep their reports separate and wait for both before issuing the final review.
+For independent dual review on any PR, [record both axes](../../tools/agent-workflow/README.md#review-and-reconcile) against the same merge base and head. Give both reviewers the spec, requirement IDs and compatibility decisions. Keep their reports separate and wait for both.
 
-For a recorded multi-ticket `code-review`, each reviewer indexes implementations, tests and shared dependencies in their [own evidence rows](../../tools/agent-workflow/README.md). On re-review, run `impact` for each axis. Retrace affected requirements and any newly discovered callers. Unclassified paths require full review. Confirm each proposed reuse against the final diff, then record a new independent report covering every requirement. The index identifies candidates only.
+After fixes, merges or rebases, refresh the target ref and run `impact standards` and `impact spec`. Each reviewer retraces affected requirements, implementations and callers, checks proposed reuse against the final diff and submits a fresh report. An unclassified path requires full review on that axis. Repeat until `status` shows `both_reviews_clear` for the final merge base and head, then run the selected final checks.
 
 - Standards review follows [Coding Standards](../../CODING_STANDARDS.md), including the production call trace for shared behavior.
 - Spec review follows each replacement or consolidation through every production entry point. Identify surviving old paths and check whether the spec requires them.

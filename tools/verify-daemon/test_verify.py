@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import eval_check
 import target_lock
 import verify
 
@@ -26,7 +27,7 @@ class VerificationTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.directory = Path(folder.name)
+        self.directory = Path(folder.name).resolve()
 
     def run_checks(self, *checks, end=("abc123", True)):
         with patch.object(verify, "checks", return_value=checks), redirect_stdout(io.StringIO()):
@@ -125,6 +126,27 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         with patch.object(verify, "offline_result") as proof:
             self.assertFalse(verify.resume_checks(path, "abc123", False))
             proof.assert_not_called()
+
+    def test_tool_tests_receive_the_pinned_artifact_and_reject_a_replacement(self):
+        binary, build = self.build_fixture()
+        plan = list(dict(verify.checks('pr')))
+        self.assertLess(plan.index('build-eval-daemon'), plan.index('eval-check'))
+        artifact = verify.run_check(*build, self.directory)['artifact']
+        probe = [sys.executable, '-c', 'import os,sys; assert os.environ["METHEUS_EVAL_DAEMON"] == sys.argv[1]; '
+                 'print("Ran 1 test in 0.1s\\n\\nOK")', str(binary)]
+        with patch.dict(os.environ, METHEUS_EVAL_DAEMON='stale'):
+            self.assertEqual(verify.run_check('eval-check', probe, self.directory, artifact=artifact)['status'], 'passed')
+            binary.write_bytes(b'changed')
+            self.assertEqual(verify.run_check('eval-check', probe, self.directory, artifact=artifact)['status'], 'failed')
+
+    def test_linux_tool_coverage_rejects_required_skips(self):
+        result = unittest.TestResult()
+        result.testsRun = 3
+        result.skipped.append(('inspect', 'opt-in pinned Inspect environment'))
+        self.assertTrue(eval_check.complete(result))
+        result.skipped.append(('metering', 'requires the Linux fixture Daemon'))
+        with redirect_stderr(io.StringIO()):
+            self.assertFalse(eval_check.complete(result))
 
     def test_pr_builds_before_offline_replay_and_rejects_success_without_evidence(self):
         plan = dict(verify.checks("pr"))
@@ -242,6 +264,25 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         }))
         self.assertFalse(verify.resume_checks(report, "abc", False))
 
+    def test_loopback_is_optional_only_during_discovery(self):
+        host = {'errors': [], 'unavailable': {'eval-offline': 'requires private namespaces'}}
+        with patch.object(verify.preflight, 'probe', return_value=host), patch.object(target_lock, 'hold') as hold:
+            with self.assertRaisesRegex(unittest.SkipTest, 'private namespaces'):
+                self.check_loopback_host()
+            self.require_loopback = True
+            with self.assertRaisesRegex(AssertionError, 'private namespaces'):
+                self.check_loopback_host()
+            hold.assert_not_called()
+
+    def check_loopback_host(self):
+        host = verify.preflight.probe()
+        if host['errors']:
+            self.fail('; '.join(host['errors']))
+        if reason := host['unavailable'].get('eval-offline'):
+            if self.require_loopback:
+                self.fail(reason)
+            self.skipTest(reason)
+
     def test_mandatory_loopback_also_requires_the_delayed_submission_regression(self):
         import loopback
 
@@ -270,6 +311,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
     def test_clean_loopback_proof_can_be_reused_only_while_all_evidence_survives(self):
         if not self.require_loopback and not (verify.ROOT / "target/debug/metheus-agent-daemon").is_file():
             self.skipTest("requires a local Cargo Daemon build")
+        self.check_loopback_host()
         revision, dirty = verify.checkout()
         if dirty:
             self.skipTest("PR evidence requires a clean checkout")
