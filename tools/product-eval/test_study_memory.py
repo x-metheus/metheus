@@ -50,6 +50,7 @@ class MemoryStudy(unittest.TestCase):
 
         events = []
         requests = MemoryRequests(lambda channel, kind, **row: events.append((kind, row)))
+        requests.origin = 100.0  # Keep the synthetic finish offsets exactly representable.
         requests.calls = Overlap()
         call = dict(turn=None, model="scripted-model", started=requests.origin, observation_ranges=[],
                     raw={}, observations={}, raw_history_bytes=0, observation_section_bytes=0,

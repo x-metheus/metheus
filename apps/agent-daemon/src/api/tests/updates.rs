@@ -320,6 +320,12 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
         SIGNATURE_V2
     );
 
+    // Keep a second dispatcher registered so tracing-core doesn't cache the interest of
+    // whichever test thread first reaches the shared logging::failure callsite.
+    let _silent_dispatch = tracing::Dispatch::new(
+        tracing_subscriber::registry().with(tracing::level_filters::LevelFilter::OFF),
+    );
+
     // Both a corrupt payload and a relabelled signed payload leave the verified cache intact.
     for (payload, signature) in [
         (b"tampered".as_slice(), SIGNATURE_V3),
