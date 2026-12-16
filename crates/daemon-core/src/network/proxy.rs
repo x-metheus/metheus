@@ -107,10 +107,12 @@ impl Proxies {
             let address = ProxyStep::Proxy(endpoint.clone())
                 .to_url()
                 .context("invalid system proxy address")?;
-            return Ok(Matcher::builder()
+            let route = Matcher::builder()
                 .all(address.as_str())
                 .build()
-                .intercept(&uri));
+                .intercept(&uri)
+                .context("HTTP client rejected the selected system proxy")?;
+            return Ok(Some(route));
         }
         Ok(Matcher::builder()
             .http(&self.http)

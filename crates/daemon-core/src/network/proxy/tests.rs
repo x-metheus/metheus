@@ -368,20 +368,25 @@ async fn system_read_and_connection_failures_never_retry_direct() {
                 .timeout(Duration::from_secs(3))
         },
         move |url| {
-            Proxies::default().select(url, || match url.path() {
-                "/unreadable" => anyhow::bail!("system settings unavailable"),
-                "/invalid" => Ok(ProxyConfig::from_records(vec![parse::windows_manual(
+            Proxies::default().select(url, || {
+                let server = match url.path() {
+                    "/unreadable" => anyhow::bail!("system settings unavailable"),
+                    "/invalid" => "http=proxy.test:65536",
+                    // Accepted by proxy-watch, rejected by http::Uri.
+                    "/unrepresentable" => "http=proxy{region}.test:8080",
+                    _ => return Ok(manual(&proxy.to_string(), "")),
+                };
+                Ok(ProxyConfig::from_records(vec![parse::windows_manual(
                     ProxyConfigSource::Caller,
-                    "http=proxy.test:65536",
+                    server,
                     "",
-                )])),
-                _ => Ok(manual(&proxy.to_string(), "")),
+                )]))
             })
         },
     )
     .unwrap();
     let requests = async {
-        for path in ["unreadable", "invalid", "broken"] {
+        for path in ["unreadable", "invalid", "unrepresentable", "broken"] {
             let error = client
                 .get(format!("http://model.test:{}/{path}", address.port()))
                 .send()
