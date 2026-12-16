@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use reqwest::header::HeaderValue;
-use reqwest::{Client, Request, Url};
+use reqwest::{Request, Url};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::approvals::{self, Authorization, Check, Proposal, ReviewArguments};
+use crate::network::{self, Redirects, ServiceClient as Client};
 use crate::read_retry::{ReadRetry, transient_http, transient_status};
 use crate::store::Store;
 use crate::store::web_search::Provider as WebSearchProvider;
@@ -126,13 +127,13 @@ pub async fn execute<F: Future<Output = Result<Vec<u8>, AttemptFailure>>>(
 }
 
 pub fn search_client() -> Result<Client> {
-    crate::network::public_service_client_builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .context("build the Web search HTTP client")
+    network::public_service_client(Redirects::None, |builder| {
+        builder
+            .https_only(true)
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(15))
+    })
+    .context("build the Web search HTTP client")
 }
 
 pub struct AttemptFailure {
@@ -141,7 +142,16 @@ pub struct AttemptFailure {
 }
 
 pub async fn send(client: &Client, request: Request) -> Result<Vec<u8>, AttemptFailure> {
-    let mut reply = client.execute(request).await.map_err(network_error)?;
+    let mut reply = client.execute(request).await.map_err(|error| {
+        #[cfg(any(windows, target_os = "macos"))]
+        let reqwest_middleware::Error::Reqwest(error) = error else {
+            return AttemptFailure {
+                error: Failure::NetworkUnavailable,
+                transient: false,
+            };
+        };
+        network_error(error)
+    })?;
     if !reply.status().is_success() {
         let error = match reply.status() {
             reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {

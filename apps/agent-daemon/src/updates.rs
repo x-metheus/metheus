@@ -13,7 +13,6 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use metheus_daemon_instance::LockedDaemonHome;
 use minisign_verify::{PublicKey, Signature};
-use reqwest::Client;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -24,6 +23,7 @@ use url::Url;
 
 use self::install::Installer;
 use crate::config::Config;
+use crate::network::ServiceClient as Client;
 use crate::shutdown::Shutdown;
 use crate::{logging, network};
 
@@ -382,18 +382,21 @@ pub(crate) struct Checker {
     installer: Arc<Installer>,
 }
 
+fn update_client() -> reqwest::Result<Client> {
+    network::public_service_client(network::Redirects::Download(DOWNLOAD_TIMEOUT), |builder| {
+        builder
+            .connect_timeout(network::CONNECT_TIMEOUT)
+            .read_timeout(network::REQUEST_TIMEOUT)
+    })
+}
+
 impl Checker {
     pub(crate) async fn run(mut self, home: Arc<LockedDaemonHome>, started_at: Instant) {
         let mut ticks = tokio::time::interval_at(started_at + FIRST_CHECK_DELAY, CHECK_INTERVAL);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             ticks.tick().await;
-            match network::public_service_client_builder()
-                .connect_timeout(network::CONNECT_TIMEOUT)
-                .read_timeout(network::REQUEST_TIMEOUT)
-                .timeout(DOWNLOAD_TIMEOUT)
-                .build()
-            {
+            match update_client() {
                 Ok(client) => self.check_once(home.clone(), &client).await,
                 Err(error) => logging::failure(
                     "self_update_check_failed",
@@ -546,6 +549,59 @@ struct Release {
 
 async fn get(client: &Client, url: Url) -> Result<reqwest::Response> {
     Ok(client.get(url).send().await?.error_for_status()?)
+}
+
+#[tokio::test]
+async fn update_download_rechecks_proxy_exclusions_after_a_redirect() {
+    use axum::{
+        Router,
+        http::Uri,
+        response::{IntoResponse, Redirect},
+    };
+    use tokio::net::TcpListener;
+
+    const CHILD: &str = "METHEUS_TEST_UPDATE_PROXY";
+    if std::env::var_os(CHILD).is_some() {
+        let response = get(
+            &update_client().unwrap(),
+            Url::parse("http://updates.invalid/feed").unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.text().await.unwrap(), "release");
+        return;
+    }
+
+    // Install the proxy only in the child. One listener acts as the proxy
+    // (absolute URI) and as the excluded origin (path only).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().fallback(move |uri: Uri| async move {
+        match uri.to_string().as_str() {
+            "http://updates.invalid/feed" => {
+                Redirect::temporary(&format!("http://{addr}/release")).into_response()
+            }
+            "/release" => "release".into_response(),
+            _ => axum::http::StatusCode::BAD_REQUEST.into_response(),
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env(CHILD, "1")
+        .env_remove("REQUEST_METHOD")
+        .env_remove("http_proxy")
+        .env_remove("no_proxy")
+        .env("HTTP_PROXY", format!("http://{addr}"))
+        .env("NO_PROXY", "127.0.0.1")
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(Duration::from_secs(10), child.status())
+        .await
+        .unwrap()
+        .unwrap();
+    server.abort();
+    assert!(status.success());
 }
 
 async fn download_archive(client: &Client, url: Url, destination: &Path) -> Result<()> {
