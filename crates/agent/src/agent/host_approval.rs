@@ -5,22 +5,53 @@ pub(super) mod read_workspace;
 use metheus_local_tools::{EditArgs, Seen, WriteArgs};
 use metheus_protocol::operation::{Operation, ReadArgs};
 use rig_core::tool::{ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput};
-use rig_harness::prelude::{CallPlace, Resource};
+use rig_harness::prelude::{
+    CallPlace, Decider, Decision, Entity, ForAgent, Outcome, Query, ReadyToStart, Resource,
+    ToolRequest, With,
+};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use self::read_workspace::{FileGrant, Grant, ReadApproval};
-use super::execution::Call;
+use super::conversation::BotAgent;
+use super::execution::{Call, selector};
+use super::execution_permissions::ExecutionScopes;
 use super::host_tools::{resolve, run_shell};
 use super::tool_errors::dispatch_error;
 use metheus_daemon_core::approvals::{self, Proposal, ReviewArguments};
 use metheus_daemon_core::credential_attachments::Attachment;
+use metheus_daemon_core::execution_target::is_host;
 use metheus_daemon_core::host_tools::{
     EDIT, READ, SHELL, WRITE, WorkspaceEdit, WorkspaceShell, WorkspaceWrite,
 };
 use metheus_daemon_core::store::recovery::dispatch::{
     DispatchError, EffectPermit, Reservation, Settlement,
 };
+
+/// Check the caller before approval. Subagents can share their root's Turn and provenance.
+pub(super) fn guard_root_shell(
+    mut calls: Query<(Entity, &ForAgent, &ToolRequest, &mut Decision), ReadyToStart>,
+    roots: Query<(), With<BotAgent>>,
+    scopes: ExecutionScopes,
+) {
+    for (call, &ForAgent(agent), request, mut decision) in &mut calls {
+        let function = &request.call.function;
+        if !decision.is_decided()
+            && function.name == SHELL
+            && selector(function).is_some_and(is_host)
+            && roots.contains(agent)
+            && scopes.for_call(call, agent).is_none()
+            && let Some(value) = function.arguments.get("timeout_secs")
+            && let Ok(seconds) = rig_core::tool::decode_args::<u64>(value)
+            && seconds > WorkspaceShell::DEFAULT_TIMEOUT_SECS
+        {
+            decision.decide(
+                Decider::plugin("host_shell"),
+                Outcome::refused("Host shell timeout_secs cannot exceed 600 seconds here. Delegate long-running commands to a Subagent."),
+            );
+        }
+    }
+}
 
 #[derive(Resource)]
 pub(super) struct Host(pub(super) Uuid);
@@ -211,7 +242,7 @@ pub(super) async fn authorize_shell(
         target: approvals::Target::daemon_host(host.call.host),
         display: None,
         tool: SHELL.to_owned(),
-        operation: format!("{canonical:?}\n{}", shell.args().command),
+        operation: shell.approval_operation(&canonical),
         arguments: ReviewArguments::WorkspaceShell(shell.clone()),
     };
     let reservation = host

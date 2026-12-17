@@ -14,7 +14,9 @@ use metheus_daemon_core::logging::agent_wait;
 pub(super) const SET_DUTIES: &str = "set_bot_duties";
 const POLICY: &str = "Follow saved duties. For explicit ongoing changes in current user messages call set_bot_duties once. \
     Clarify ambiguity. Confirm only on success. Explain if unavailable. \
-    Clicks and one-off requests never set duties or UserMemory defaults.";
+    Clicks and one-off requests never set duties or UserMemory defaults. \
+    Delegate long-running host shell commands to a Subagent. Your limit is 10 minutes. \
+    Ask the Subagent to set timeout_secs explicitly for longer commands, up to 7200 seconds.";
 
 pub(super) fn system_prompt(duties: Option<&str>) -> SystemPrompt {
     SystemPrompt(match duties {
