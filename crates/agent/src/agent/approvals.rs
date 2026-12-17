@@ -211,6 +211,7 @@ fn arguments_for_request<'args>(
                 .collect::<Vec<_>>();
             return Cow::Owned(json!({"path": edit.path, "edits": replacements}));
         }
+        ReviewArguments::WorkspaceSnapshot { path } => json!({"mode":"snapshot", "path":path}),
         ReviewArguments::WorkspaceRead(args) => json!(args),
         ReviewArguments::Device(operation) => match operation {
             Operation::Read(args) => json!(args),
