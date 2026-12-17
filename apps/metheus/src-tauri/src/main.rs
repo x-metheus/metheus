@@ -465,6 +465,7 @@ fn run_desktop(
     tauri::async_runtime::block_on(async {
         let shell = handle.state::<ShellState>();
         let _commit = shell.commit.lock().await;
+        handle.state::<CurrentProxy>().get().retire();
         handle.state::<desktop_tools::DesktopTools>().stop().await;
         if let Err(error) = handle.state::<LocalDaemon>().shutdown_on_exit().await {
             tracing::warn!(?error, "Could not shut down the local Agent Daemon");
