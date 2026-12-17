@@ -19,7 +19,7 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use super::approvals::authorize_attempt;
+use super::approvals::{RootCalls, authorize_attempt};
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
@@ -53,7 +53,7 @@ fn called(
     called: On<ToolCalled<super::activity_status::WithPurpose<FetchArgs>>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
-    scopes: ExecutionScopes,
+    (scopes, roots): (ExecutionScopes, RootCalls),
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -76,10 +76,10 @@ fn called(
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        async move {
+        roots.scope(called.call, async move {
             let client = HTTP.as_ref().map_err(|_| Failure::Unavailable)?;
             call.fetch(&url, |url| network::get(client, url)).await
-        },
+        }),
         |result| match result.unwrap_or(Err(Failure::Unavailable)) {
             Ok(page) => match serde_json::to_string(&page) {
                 Ok(text) => ToolResult::success(text.into()),

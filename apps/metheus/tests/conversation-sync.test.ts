@@ -37,7 +37,7 @@ import {
   type ConversationTransport,
 } from "../src/lib/conversationSession.ts";
 import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
-import { clearProtocolMismatch, protocolMismatch, recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
+import { clearProtocolMismatch, daemonHealthProtocol, probeDaemonProtocol, protocolMismatch, recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
@@ -1540,6 +1540,7 @@ const chatWait = {
 };
 
 const waitScope = { ...daemonScope, connectionGeneration: "603" };
+const chatWaitProtocol = { version: 19, minDaemonVersion: 15 };
 
 test("lagged stream closure, resubscription and Bot or generation changes invalidate ChatWait callbacks", async () => {
   recordDaemonHealthProtocol(waitScope, 19);
@@ -1652,7 +1653,16 @@ test("only configured protocol 19 sessions show ChatWait, and a downgrade discar
   await withConversationSession(async open => {
     for (const version of [15, 16, 17, 18]) {
       const scope = { ...waitScope, connectionGeneration: String(version) };
-      recordDaemonHealthProtocol(scope, version);
+      const restoreNative = installNativeFixture({ protocol: chatWaitProtocol, baseUrl: scope.expectedOrigin,
+        bootstrap: { connectionGeneration: scope.connectionGeneration } });
+      const health = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ...daemonHealth, protocolVersion: version }));
+      try {
+        await probeDaemonProtocol(scope.expectedOrigin, { pairedScope: scope });
+        expect(daemonHealthProtocol(scope)).toBe(version);
+      } finally {
+        health.mockRestore();
+        restoreNative();
+      }
       const { session, receive } = await open(snapshot, { scope });
       expect(session().waitingForUser).toBe(true);
       expect(session().chatWait).toBeNull();
@@ -1707,7 +1717,7 @@ test("ChatWait and message entrances share the stream's unnumbered catch-up boun
 });
 
 test("the Conversation stream delivers unnumbered ChatWait and explicit clears around catch-up", async () => {
-  const restoreNative = installNativeFixture({ protocol: { version: 19, minDaemonVersion: 15 }, baseUrl: daemonScope.expectedOrigin });
+  const restoreNative = installNativeFixture({ protocol: chatWaitProtocol, baseUrl: daemonScope.expectedOrigin });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     `event: chat_wait\ndata: ${JSON.stringify(chatWait)}\n\nevent: caught_up\ndata: null\n\nevent: chat_wait\ndata: null\n\n`,
     { headers: { "content-type": "text/event-stream" } },
@@ -3783,16 +3793,17 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
+  { name: "protocol-14 daemon just below the supported minimum", local: false, reconnect: false, health: { protocolVersion: 14 }, version: 14, guidance: "On the computer running the Agent Daemon" },
   { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "remote pairing at the local address", local: false, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "version-0 local on first stream connection", local: true, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "protocol-7 daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "On the computer running the Agent Daemon" },
 ])("$name blocks the desktop", async ({ local, baseUrl = "https://daemon.example", reconnect, health, version, guidance }) => {
   const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
-  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const restoreNative = installNativeFixture({ protocol: chatWaitProtocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {
-    fetcher.mockResolvedValueOnce(Response.json(daemonHealth))
+    fetcher.mockResolvedValueOnce(Response.json({ ...daemonHealth, protocolVersion: chatWaitProtocol.version }))
       .mockResolvedValueOnce(new Response("", { headers: { "content-type": "text/event-stream" } }));
   }
   fetcher.mockImplementation((async (url: string | URL | Request) => {
@@ -3809,7 +3820,7 @@ test.each([
       createElement(AgentDesktop, { daemon, paired: true, baseUrl }))));
     expect(html).toContain(guidance);
     expect(html).toContain(`>Protocol ${version}<`);
-    expect(html).toContain(`>Protocol ${protocol.version}<`);
+    expect(html).toContain(`>Protocol ${chatWaitProtocol.version}<`);
     expect(html).not.toContain("New Bot");
     expect(html).not.toContain("Connect to an Agent Daemon");
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(reconnect

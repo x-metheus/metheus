@@ -622,6 +622,125 @@ async fn chat_admitted_during_review_invalidates_the_decision_but_keeps_manual_a
 }
 
 #[tokio::test]
+async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_chat_wait() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let client = unauthenticated_client();
+    let token = pair(&daemon, &client, "Review desktop").await;
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let url = format!("{}/bots/{id}", daemon.url);
+    let get = |path: &str, version: u32| {
+        client
+            .get(format!("{url}{path}"))
+            .bearer_auth(&token)
+            .header(PROTOCOL_VERSION_HEADER, version)
+    };
+    for path in ["", "/events"] {
+        let response = get(path, 14).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let problem = response.json::<Value>().await.unwrap();
+        assert_eq!(problem["code"], "protocol_version_mismatch");
+        assert_eq!(problem["protocolVersion"], 19);
+    }
+
+    let mut live = daemon.events(&client, id, 0).await;
+    let mut reply = send(&daemon, &client, &bot, "Prepare a note.").await;
+    tool(
+        provider.next().await,
+        1,
+        "write",
+        json!({"target":"host", "path":"note.txt", "content":"draft"}),
+    )
+    .await;
+    review(&mut provider, NO_MATCH).await;
+    let pending = approval(&mut live).await;
+    assert_eq!(pending["status"], "pending");
+    let _follow_up = send(&daemon, &client, &bot, "Show me the draft first.").await;
+    let wait = live.until("chat_wait").await;
+    assert_eq!(live.cursor, None);
+    assert_eq!(wait["messageCount"], 1);
+    assert_eq!(
+        wait["rootBlockers"],
+        json!([{"kind":"approval", "requestId":pending["id"]}])
+    );
+
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(snapshot["chatWait"], wait);
+    assert_eq!(snapshot["provisional"], json!([]));
+    let cursor = snapshot["cursor"].as_str().unwrap();
+    let mut streams = Vec::new();
+    for version in 15..=19 {
+        let paired = get("", version)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(paired, snapshot);
+        let mut stream = ReplyStream::new(
+            get("/events", version)
+                .header(metheus_protocol::conversation::CATCH_UP_HEADER, "1")
+                .header("Last-Event-ID", cursor)
+                .send()
+                .await
+                .unwrap(),
+        );
+        if version == 19 {
+            assert_eq!(stream.expect("chat_wait").await, wait);
+            assert_eq!(stream.cursor, None);
+        }
+        assert_eq!(stream.expect("caught_up").await, Value::Null);
+        assert_eq!(stream.cursor, None);
+        streams.push((version, stream));
+    }
+    let decision = client
+        .post(format!(
+            "{url}/approvals/{}",
+            pending["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .header(PROTOCOL_VERSION_HEADER, 15)
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decision.status(), StatusCode::ACCEPTED);
+    let next = provider.next().await;
+    assert!(next.body.to_string().contains("Show me the draft first."));
+    chat_reply(next, &mut reply, "No file was written.").await;
+    let mut expected = None;
+    for (version, mut stream) in streams {
+        let denied = stream.expect("approval").await;
+        assert_eq!(denied["id"], pending["id"]);
+        assert_eq!(denied["status"], "denied");
+        let denied_cursor = stream.cursor.unwrap();
+        assert!(denied_cursor > cursor.parse::<i64>().unwrap());
+        let mut numbered = vec![denied_cursor];
+        let mut cleared = false;
+        let mut committed = false;
+        while !committed || (version == 19 && !cleared) {
+            let (event, data) = stream.next().await.unwrap();
+            if event == "chat_wait" {
+                assert_eq!(version, 19);
+                assert_eq!(stream.cursor, None);
+                cleared = data.is_null();
+            } else if !committed {
+                numbered.push(stream.cursor.unwrap());
+                committed = event == "committed";
+            }
+        }
+        assert_eq!(&numbered, expected.get_or_insert_with(|| numbered.clone()));
+    }
+    assert!(!work.join("note.txt").exists());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn run_all_requires_a_valid_conflict_check_for_ordered_chat() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;

@@ -299,7 +299,7 @@ fn select_target(
     (host, computer): (HostAccess, Option<Res<Computer>>),
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     agents: Query<(Option<&super::conversation::BotAgent>, Option<&SpawnedBy>)>,
-    runtime: Res<TokioRuntime>,
+    (runtime, roots): (Res<TokioRuntime>, super::approvals::RootCalls),
     mut commands: Commands,
 ) {
     for (entity, request, &ForAgent(agent), source, origin, input, target, handler, workspace) in
@@ -444,7 +444,7 @@ fn select_target(
             seen: host.seen.get(agent).ok().map(|seen| seen.0.clone()),
             runtime: runtime.0.clone(),
         };
-        call.insert(execution.bind(handler));
+        call.insert(execution.bind(handler, roots.capture(entity)));
     }
 }
 

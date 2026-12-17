@@ -15,7 +15,7 @@ use rig_harness::prelude::{
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::web_search::{Args, Failure, NAME, execute, search_client, send};
 
-use super::approvals::authorize_attempt;
+use super::approvals::{RootCalls, authorize_attempt};
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::spawn_tool_answer;
@@ -55,7 +55,7 @@ fn called(
     search: Res<SearchTool>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
-    scopes: ExecutionScopes,
+    (scopes, roots): (ExecutionScopes, RootCalls),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -72,7 +72,7 @@ fn called(
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        async move {
+        roots.scope(called.call, async move {
             execute(
                 &search.store,
                 &search.client,
@@ -83,7 +83,7 @@ fn called(
                 |request| send(&search.client, request),
             )
             .await
-        },
+        }),
         |result| match result {
             Some(Ok(reply)) => {
                 let output =

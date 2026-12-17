@@ -55,15 +55,32 @@ impl RootCalls<'_, '_> {
         (caller == agent && active.turn() == turn).then_some((bot_id, reply.id))
     }
 
+    pub(super) fn capture(&self, call: Entity) -> RootScope {
+        RootScope(
+            self.turn(call)
+                .map(|(bot, turn)| (self.journal.store.clone(), bot, turn)),
+        )
+    }
+
     pub(super) fn scope<F: Future>(
         &self,
         call: Entity,
         work: F,
     ) -> impl Future<Output = F::Output> + use<F> {
-        let root = self.turn(call).map(|(bot_id, turn_id)| {
-            self.journal.store.root_tool_call(RootWaitOwner {
-                bot_id,
-                turn_id,
+        self.capture(call).scope(work)
+    }
+}
+
+/// Bound host and device handlers outlive admission. Reserve a wait identity
+/// only when the handler starts an invocation, and release it with that future.
+pub(super) struct RootScope(Option<(Store, Uuid, Uuid)>);
+
+impl RootScope {
+    pub(super) fn scope<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
+        let root = self.0.as_ref().map(|(store, bot_id, turn_id)| {
+            store.root_tool_call(RootWaitOwner {
+                bot_id: *bot_id,
+                turn_id: *turn_id,
                 call_id: Uuid::new_v4(),
             })
         });
