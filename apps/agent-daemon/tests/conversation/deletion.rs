@@ -526,11 +526,29 @@ async fn check_cross_bot_deletion(model: Option<std::ffi::OsString>) {
     let survivor = bot_id(&survivor);
     let reader = daemon.create(&client).await;
     let reader = bot_id(&reader);
+    let token = super::host_tools::pair(&daemon, &client, "Catalog").await;
     for (bot, text) in [
         (deleted, "Label CAT-1849 was on the old catalog."),
         (survivor, "The replacement catalog uses CAT-1849."),
     ] {
-        let mut stream = ReplyStream::new(daemon.send(&client, bot, text).await);
+        let file = super::attachments::stage(
+            &daemon,
+            &client,
+            bot,
+            &token,
+            "目录-CAT-1849.txt",
+            "Private catalog code: cobalt-667",
+        )
+        .await;
+        let mut stream = ReplyStream::new(
+            super::attachments::send(
+                &daemon,
+                &client,
+                bot,
+                json!({"text":text,"attachments":[file]}),
+            )
+            .await,
+        );
         chat_reply(provider.next().await, &mut stream, "Catalog recorded.").await;
     }
 
@@ -594,23 +612,45 @@ async fn lookup_reference(
             .send(client, reader, "Which other Bot discussed CAT-1849?")
             .await,
     );
-    provider
-        .next()
-        .await
-        .tools(&[(
+    let call = provider.next().await;
+    let call = super::tool_discovery_search::load_native(provider, call, "library_search").await;
+    let search_id = format!("search_{call_id}");
+    call.tools(&[
+        (
             call_id,
             "recall",
             json!({"query": "CAT-1849", "scope": "source_bot"}),
-        )])
-        .await;
+        ),
+        (
+            &search_id,
+            "library_search",
+            json!({"query": "目录", "scope": "source_bot"}),
+        ),
+    ])
+    .await;
     let call = provider.next().await;
-    let result = call.last_message();
-    assert_eq!(result["tool_call_id"], call_id);
+    assert!(!call.body.to_string().contains("cobalt-667"));
     let mut output: serde_json::Value =
-        serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        serde_json::from_str(&super::library_tools::output(&call, call_id)).unwrap();
+    let page: serde_json::Value =
+        serde_json::from_str(&super::library_tools::output(&call, &search_id)).unwrap();
     chat_reply(call, &mut stream, "Catalog checked.").await;
     let serde_json::Value::Array(matches) = output["messages"].take() else {
         panic!("Recall must return original message matches: {output}");
     };
+    let hits = page["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), matches.len());
+    for message in &matches {
+        let hit = hits
+            .iter()
+            .find(|h| h["bot_id"] == message["bot_id"])
+            .unwrap();
+        assert_eq!(hit["document_id"], message["attachments"][0]["id"]);
+        assert_eq!(hit["source_message_ids"], json!([message["message_id"]]));
+        assert_eq!(
+            hit["source_message_created_at"],
+            json!([message["created_at"]])
+        );
+    }
     matches
 }

@@ -1144,7 +1144,19 @@ impl Store {
                 let task_id = plan.as_ref().map(|plan| plan.id);
                 let mut scope = task.execution(run);
                 scope.precheck_failure = precheck_failure;
-                let (published, failure) = publish(&tx, bot, &task, task_id, scope, report)?;
+                let (reply, failure) = prepare_reply(&tx, bot, &task, task_id, scope, report)?;
+                let committed = if let Some(reply) = reply {
+                    settle_reply(
+                        &tx,
+                        &mut db.library,
+                        bot,
+                        &reply,
+                        ReplyOrigin::ScheduledTask,
+                    )?
+                    .map(|(_, message)| (message, reply))
+                } else {
+                    None
+                };
                 let now = Utc::now();
                 if let Some(problem) = &failure {
                     record_terminal_failure(&tx, bot, run, &task, now, problem)?;
@@ -1185,6 +1197,13 @@ impl Store {
                 };
                 changed(&tx, bot)?;
                 tx.commit()?;
+                let published = committed.map(|(message, mut reply)| {
+                    super::knowledge::assets::StagedFile::publish(
+                        std::mem::take(&mut reply.parts.attachments),
+                        db,
+                    );
+                    Published::for_background_reply(message, &task.name, reply)
+                });
                 live.report_consumed(bot, &finished);
                 Ok(Some((Finished { published, release }, bot, failure)))
             })
@@ -1391,14 +1410,14 @@ fn rerun(
     }))
 }
 
-fn publish(
+fn prepare_reply(
     tx: &Transaction<'_>,
     bot: Uuid,
     task: &Task,
     task_id: Option<Uuid>,
     scope: ExecutionScope,
     report: Report,
-) -> Result<(Option<Published>, Option<ProblemBody>)> {
+) -> Result<(Option<super::Reply>, Option<ProblemBody>)> {
     let report = match report {
         Report::Completed(reply) if scope.is_autonomous() && scope.reports_new_findings() => {
             Report::findings(reply).unwrap_or(Report::InvalidFindings)
@@ -1433,9 +1452,7 @@ fn publish(
             return Ok((None, Some(problem)));
         }
     };
-    let published = settle_reply(tx, bot, &reply, ReplyOrigin::ScheduledTask)?
-        .map(|(_, message)| Published::for_background_reply(message, &task.name, reply));
-    Ok((published, None))
+    Ok((Some(reply), None))
 }
 
 fn stop_action(tx: &rusqlite::Transaction<'_>, bot: Uuid, run: Option<Uuid>) -> Result<Vec<i64>> {

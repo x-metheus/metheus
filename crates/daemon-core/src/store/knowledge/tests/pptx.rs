@@ -111,7 +111,7 @@ async fn pptx_malformed_last_slide_publishes_no_partial_evidence() -> Result<()>
     assert!(metadata.hits[0].chunk.is_none());
     assert_eq!(
         owner.asset(doc.asset_id.unwrap()).await?.unwrap().content,
-        Some(bytes)
+        bytes
     );
     Ok(())
 }

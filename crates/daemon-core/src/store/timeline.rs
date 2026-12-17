@@ -814,10 +814,17 @@ mod tests {
                         ..ReplyParts::default()
                     },
                 };
-                settle_reply(&tx, bot, &question, ReplyOrigin::Chat(Uuid::new_v4()))?;
+                settle_reply(
+                    &tx,
+                    &mut db.library,
+                    bot,
+                    &question,
+                    ReplyOrigin::Chat(Uuid::new_v4()),
+                )?;
                 for _ in 0..super::PAGE_SIZE {
                     settle_reply(
                         &tx,
+                        &mut db.library,
                         bot,
                         &"Background report".into(),
                         ReplyOrigin::ScheduledTask,

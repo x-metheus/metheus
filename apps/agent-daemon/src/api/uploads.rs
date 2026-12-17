@@ -59,11 +59,7 @@ async fn read_attachment(
     }
     .map_err(store_error)?
     .ok_or(super::ATTACHMENT_NOT_FOUND)?;
-    let content = attachment.content.ok_or(ApiError::coded(
-        StatusCode::GONE,
-        DaemonProblem::AttachmentUnavailable,
-        "attachment content is unavailable",
-    ))?;
+    let content = attachment.content;
     let media_type = match attachment.metadata.media_type.as_str() {
         "text/plain" if std::str::from_utf8(&content).is_ok() => "text/plain; charset=utf-8",
         media_type => media_type,

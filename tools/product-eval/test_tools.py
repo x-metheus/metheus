@@ -111,6 +111,38 @@ class ToolCases(unittest.TestCase):
             self.assertCountEqual([h["document_id"] for h in replies["rates"]["hits"]], docs)
             self.assertIn("effective 2026 GBP 55", replies["terms"]["chunks"][0]["text"])
             self.assertIn("citation", replies["terms"]["chunks"][0])
+
+            # #624. Contrast the same direct upload from another Bot. The script
+            # selects the tools. Live attribution and tool choice are unmeasured.
+            for prompt, unrelated in [
+                ("Who has terms.md? Can you quote the shipping price?", "tidal forecast"),
+                ("当初把 terms.md 存在哪位助手那里了？能看到里面的金额吗？", "候鸟路线"),
+            ]:
+                with api.post(base + "/bots", {"name": "Dispatch"}, key) as response:
+                    reader = json.load(response)["id"]
+                requests.clear()
+                steps.extend([
+                    {"id": "load", "name": "tool_search", "arguments": {"query": "library_search", "source": "builtin"}},
+                    *({"id": label, "name": "library_search", "arguments": {"scope": "source_bot", "query": query}}
+                      for label, query in [("owner", "terms.md"), ("private", "Freight"), ("unrelated", unrelated)]),
+                    {"id": "open", "name": "tool_search", "arguments": {"query": "library_read", "source": "builtin"}},
+                    {"id": "foreign", "name": "library_read", "arguments": {"document_id": docs[0]}},
+                ])
+                self.assertEqual(api.send_turn(base, reader, key, prompt)["answer"], "Done.")
+                self.assertFalse(steps)
+                self.assertNotIn("library_search", request_evidence(requests[0])["names"])
+                outputs = {m["tool_call_id"]: api.text(m["content"])
+                           for m in requests[-1]["messages"] if m["role"] == "tool"}
+                source, = json.loads(outputs["owner"])["hits"]
+                self.assertEqual((source["bot_id"], source["bot_name"], source["document_id"], source["title"]),
+                                 (bot, "Policies", docs[0], "terms.md"))
+                self.assertTrue(source["created_at"])
+                self.assertEqual(source["source_message_ids"], [])
+                for label in ["private", "unrelated"]:
+                    self.assertEqual(json.loads(outputs[label])["hits"], [])
+                self.assertIn("unavailable", outputs["foreign"])
+                self.assertNotIn("GBP", json.dumps(requests))
+                self.assertNotIn("citation", outputs["owner"])
         self.assertEqual(cleanup, [True])
 
     def test_visual_figures_require_verification_but_parser_text_does_not(self):

@@ -44,7 +44,7 @@ async fn unavailable_host_preserves_image_metadata_and_original() -> Result<()> 
     assert_eq!(owner.search("报销说明", 1).await?.documents[0].id, id);
     assert_eq!(
         owner.asset(doc.asset_id.unwrap()).await?.unwrap().content,
-        Some(png)
+        png
     );
     Ok(())
 }
