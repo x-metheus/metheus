@@ -209,14 +209,18 @@ class Ledger:
             self._check_active(db)
             row, lease = recovery.claim(self.directory, trial_id)
             db.execute("INSERT INTO sessions VALUES (?, ?)", (row["home"], json.dumps(row)))
-        try:
-            yield row, lease
-        finally:
-            with self._transaction() as db:
-                lease.close()
-                self._reclaim(db, row)
-            if row["cleanup"] != "reclaimed":
-                self.cancel("cleanup")
+            # Publish the lease and release the writer, but keep this connection open.
+            # SQLite takes an exclusive lock to checkpoint and unlink the WAL on last
+            # close. Doing that between requests can lock out the Daemon monitor.
+            db.commit()
+            try:
+                yield row, lease
+            finally:
+                with self._transaction() as cleanup:
+                    lease.close()
+                    self._reclaim(cleanup, row)
+                if row["cleanup"] != "reclaimed":
+                    self.cancel("cleanup")
 
     def recover(self):
         """Close dispatch permanently, keep possible charges, reclaim only idle owned Homes."""
