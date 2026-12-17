@@ -19,6 +19,7 @@ cap-fs-ext.workspace = true
 cap-std.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 chrono-tz = "0.10"
+csv = "1"
 encoding_rs = "0.8"
 fastembed = { version = "=4.9.1", default-features = false, optional = true }
 futures = { version = "0.3", default-features = false, features = ["std"] }

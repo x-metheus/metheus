@@ -1,6 +1,7 @@
 use anyhow::Result;
 use metheus_daemon_core::store::knowledge::{
-    DocumentSource, IndexResult, JobProgress, KnowledgeIndex, NewDocument, ParseStatus, Stage,
+    DocumentSource, JobProgress, KnowledgeIndex, NewDocument, ParseStatus, Stage,
+    TEXT_PARSER_VERSION,
 };
 use metheus_daemon_core::store::{Store, schema, vault::KeySource};
 use tokio::time::timeout;
@@ -42,7 +43,7 @@ async fn restart_requeues_interrupted_library_work_once_and_preserves_pending_it
                         authorized_at: 101,
                     },
                     parse_status: ParseStatus::Pending,
-                    parser_version: "md-v1".into(),
+                    parser_version: TEXT_PARSER_VERSION.into(),
                 })
                 .await?;
             if title == "Removed" {
@@ -52,7 +53,7 @@ async fn restart_requeues_interrupted_library_work_once_and_preserves_pending_it
         let (started, paused) = tokio::sync::oneshot::channel();
         let worker = tokio::spawn(async move {
             index
-                .run_next(Stage::Parse, "md-v1", |doc| async move {
+                .run_next(Stage::Parse, TEXT_PARSER_VERSION, |doc| async move {
                     started.send(doc.title).unwrap();
                     std::future::pending().await
                 })
@@ -77,17 +78,21 @@ async fn restart_requeues_interrupted_library_work_once_and_preserves_pending_it
     );
     for (title, revision) in [("Interrupted", 8), ("Waiting", 10)] {
         let result = index
-            .run_next(Stage::Parse, "md-v1", |doc| async move {
+            .parse_next_text(|doc| async move {
                 assert_eq!(doc.title, title);
-                Ok(IndexResult::Ready)
+                Ok(format!("# Dispatch\n\nManifest for {title}").into_bytes())
             })
             .await?;
         assert_eq!(result, JobProgress::Published(revision));
     }
+    let hits = index.search_chunks("manifest", 10).await?;
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter()
+            .all(|hit| hit.section_path.as_deref() == Some("Dispatch"))
+    );
     assert_eq!(
-        index
-            .run_next(Stage::Parse, "md-v1", |_| async { unreachable!() })
-            .await?,
+        index.parse_next_text(|_| async { unreachable!() }).await?,
         JobProgress::Idle
     );
     Ok(())
