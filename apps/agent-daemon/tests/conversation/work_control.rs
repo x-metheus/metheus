@@ -56,6 +56,51 @@ impl<'a> ToolExecutor<'a> {
 }
 
 #[tokio::test]
+async fn repeated_work_status_forces_one_summary_and_leaves_the_next_turn_unrestricted() {
+    use super::bot_cards::expect_tool_result;
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) =
+        super::host_tools::start_for_model(directory.path(), &provider, super::FULL_CONTEXT_MODEL)
+            .await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Check my work.").await);
+    for call in ["first", "second", "third", "fourth", "fifth"] {
+        provider
+            .next()
+            .await
+            .tools(&[(call, "work_status", json!({}))])
+            .await;
+    }
+    let summary = provider.next().await;
+    expect_tool_result(&summary, "third", "repeated_tool_call");
+    expect_tool_result(
+        &summary,
+        "fifth",
+        "Summarize progress and check with the user",
+    );
+    assert_eq!(summary.body["tool_choice"], "none");
+    assert!(super::scheduled_tasks::tool_definition(&summary, "tool_search").is_none());
+    chat_reply(
+        summary,
+        &mut stream,
+        "No active work. Should I start anything?",
+    )
+    .await;
+
+    let mut stream = ReplyStream::new(daemon.send(&client, id, "Check once more.").await);
+    let fresh = provider.next().await;
+    assert_ne!(fresh.body["tool_choice"], "none");
+    fresh.tools(&[("again", "work_status", json!({}))]).await;
+    let done = provider.next().await;
+    expect_tool_result(&done, "again", "[]");
+    chat_reply(done, &mut stream, "Still no active work.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_paired_tool_stays_in_flight_until_released() {
     use super::{
         desktop_tools, host_tools, steer::tool_barrier, tool_discovery_search::load_native,

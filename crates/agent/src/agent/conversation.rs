@@ -36,6 +36,9 @@ use metheus_daemon_core::store::{
 };
 use metheus_protocol::conversation::ReplySegment;
 
+mod loop_breaker;
+pub(crate) use loop_breaker::ToolFreeSummary;
+
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -246,6 +249,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
             }));
         }
     }
+    loop_breaker::install(app);
     app.init_resource::<ConversationTools>();
     Native::shared(Loading::Core, TASK, "Delegate work to a Subagent")
         .aliases(&["delegate work", "委派任务", "分派任务"])
