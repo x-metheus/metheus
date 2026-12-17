@@ -147,7 +147,8 @@ struct Desktops {
 
 pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
     transfer::install(app);
-    app.insert_resource(Desktops { sessions, store })
+    app.add_observer(super::approvals::track_input)
+        .insert_resource(Desktops { sessions, store })
         .add_systems(
             AgentPass,
             // Append target guidance after reply guidance on every daemon start.
@@ -431,7 +432,9 @@ fn select_target(
             sessions: desktops.sessions.clone(),
             host: host.instance.0,
             bot,
-            source: scopes.approval_source(entity, agent, bot, approval_origin.as_ref()),
+            // Device eligibility was checked against the destination's sender above.
+            // Review still needs the entire step, including later instructions from other senders.
+            source: scopes.approval_source(entity, agent, bot, origin),
             owner: owners.for_call(entity, agent, scope),
             unattended: scope.is_some(),
             scope: attaches_credentials
