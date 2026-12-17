@@ -3448,7 +3448,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration",
+ "system-configuration 0.7.0",
  "tokio",
  "tower-service",
  "tracing",
@@ -4589,6 +4589,7 @@ name = "metheus-daemon-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.23.1",
  "cap-fs-ext",
@@ -4601,6 +4602,8 @@ dependencies = [
  "encoding_rs",
  "fastembed",
  "futures",
+ "http",
+ "hyper-util",
  "image",
  "keyring",
  "libc",
@@ -4616,10 +4619,12 @@ dependencies = [
  "oauth2",
  "ort",
  "pdf_oxide",
+ "proxy-watch",
  "pulldown-cmark",
  "rayon",
  "regex",
  "reqwest",
+ "reqwest-middleware",
  "ring",
  "rmcp",
  "rusqlite",
@@ -6097,6 +6102,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-watch"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "660dbf1c52f3c2acc838af2d5ceded7a98b9a3e36d4fc6bc510ba5977f42a26e"
+dependencies = [
+ "core-foundation 0.10.1",
+ "futures-core",
+ "ipnet",
+ "jni 0.22.4",
+ "ndk-context",
+ "system-configuration 0.8.0",
+ "thiserror 2.0.21",
+ "url",
+ "windows",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6591,6 +6613,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "reqwest-middleware"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07bc3f1384cffa4f274dad2d4ddd73aed32fed8f786d96c6be8aa4e5fd3c3b58"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "http",
+ "reqwest",
+ "serde",
+ "thiserror 2.0.21",
+ "tower-service",
+]
+
+[[package]]
 name = "rfd"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6831,6 +6868,7 @@ dependencies = [
  "futures",
  "http",
  "reqwest",
+ "reqwest-middleware",
  "rig-http",
  "thiserror 2.0.21",
  "tracing",
@@ -8032,6 +8070,17 @@ checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
 dependencies = [
  "bitflags 2.13.2",
  "core-foundation 0.9.4",
+ "system-configuration-sys",
+]
+
+[[package]]
+name = "system-configuration"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "501336eb7ba9e417300a6a0fa985721065467aa83a6dcf0422a8e43e4c0328fa"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.10.1",
  "system-configuration-sys",
 ]
 

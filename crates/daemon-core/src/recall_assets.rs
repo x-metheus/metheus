@@ -135,12 +135,15 @@ pub(crate) async fn download(destination: &Path) -> Result<tempfile::TempDir, Un
     if !https && !(url.scheme() == "http" && url.host_str() == Some("127.0.0.1")) {
         return Err(Unavailable::DownloadFailed);
     }
-    let client = network::public_service_client_builder()
-        .https_only(https)
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(|_| Unavailable::DownloadFailed)?;
+    let client = network::public_service_client(
+        network::Redirects::Download(Duration::from_secs(300)),
+        move |builder| {
+            builder
+                .https_only(https)
+                .connect_timeout(Duration::from_secs(15))
+        },
+    )
+    .map_err(|_| Unavailable::DownloadFailed)?;
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -164,7 +167,8 @@ pub(crate) async fn download(destination: &Path) -> Result<tempfile::TempDir, Un
             .get(asset_url)
             .send()
             .await
-            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| Unavailable::DownloadFailed)?
+            .error_for_status()
             .map_err(|_| Unavailable::DownloadFailed)?;
         let mut file = tokio::fs::File::create(stage.path().join(asset.name))
             .await
