@@ -172,7 +172,27 @@ async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> 
     .await;
     let interim = stream.until("committed").await;
     assert_eq!(interim["text"], "签收手续");
-    assert_eq!(interim["citations"][0]["locator"]["slideNumber"], 3);
+    let bound = &interim["citations"][0];
+    assert_eq!(bound["locator"]["slideNumber"], 3);
+    let preview = |locator: &Value| {
+        client
+            .post(format!("{url}/library/{id}/preview"))
+            .bearer_auth(&token)
+            .json(&json!({"documentRevision":bound["documentRevision"], "locator":locator}))
+            .send()
+    };
+    let slide = preview(&bound["locator"])
+        .await?
+        .error_for_status()?
+        .json::<String>()
+        .await?;
+    assert!(slide.contains("签收手续"));
+    let mut wrong = bound["locator"].clone();
+    wrong["slideNumber"] = json!(2);
+    assert_eq!(
+        preview(&wrong).await?.status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
     let call = provider.next().await;
     assert!(output(&call, "open").contains("countersignature"));
     client
@@ -181,6 +201,10 @@ async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> 
         .send()
         .await?
         .error_for_status()?;
+    assert_eq!(
+        preview(&bound["locator"]).await?.status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
     call.text(&format!("File no longer available.{marker}"))
         .await;
     let final_reply = stream.until("committed").await;
