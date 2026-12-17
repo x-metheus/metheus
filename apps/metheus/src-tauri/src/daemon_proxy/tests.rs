@@ -795,6 +795,9 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "/update?"}),
         json!({"method": "POST", "path": "/update/install?force=true"}),
         json!({"method": "POST", "path": "/api/pairing/exchange"}),
+        json!({"method": "DELETE", "path": "/bot-deletions/abc"}),
+        json!({"method": "GET", "path": "/bot-deletions/abc/retry"}),
+        json!({"method": "POST", "path": "/bot-deletions/abc/retry?force=true"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
         json!({"method": "POST", "path": "/bots/abc/capabilities"}),
         json!({"method": "GET", "path": "/bots/abc/capabilities?open=true"}),
@@ -878,6 +881,27 @@ fn spaces_can_be_listed_created_renamed_and_deleted_through_the_authenticated_js
         (
             json!({"method":"DELETE", "path":"/spaces/abc"}),
             "DELETE /spaces/abc HTTP/1.1",
+        ),
+    ] {
+        let server = fixture.reply(line, "200 OK", "[]");
+        let response = json_request(&window, &fixture.origin, request).unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn bot_deletions_use_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (request, line) in [
+        (
+            json!({"method":"GET", "path":"/bot-deletions"}),
+            "GET /bot-deletions HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/bot-deletions/abc/retry"}),
+            "POST /bot-deletions/abc/retry HTTP/1.1",
         ),
     ] {
         let server = fixture.reply(line, "200 OK", "[]");

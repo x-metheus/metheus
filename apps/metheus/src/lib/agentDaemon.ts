@@ -13,7 +13,7 @@ import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
-  Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
+  Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
@@ -402,6 +402,16 @@ export const agentDaemon = {
     return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
   },
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
+  async pendingDeletions(signal: AbortSignal, scope: ConnectionScope) {
+    const rows = await json<PendingDeletion[]>("/bot-deletions", { signal }, scope);
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.bot !== "string" || !["cleaning", "failed"].includes(row.state))) {
+      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+    }
+    return rows;
+  },
+  async retryDeletion(id: string, scope: ConnectionScope) {
+    await request(`/bot-deletions/${encodeURIComponent(id)}/retry`, { method: "POST" }, scope);
+  },
   async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope) {
     const requestId = crypto.randomUUID();
     const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;

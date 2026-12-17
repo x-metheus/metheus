@@ -856,9 +856,10 @@ async function withSettingsResponses(
   responses: Record<string, unknown>,
   run: (browser: Window, start: StartDesktop, client: QueryClient) => Promise<void>,
   view: ReactNode,
+  version = 9,
 ) {
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version, minDaemonVersion: 9 },
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
@@ -1144,6 +1145,119 @@ test("Bot details stay open outside, move independently of navigation and restor
     expect(avatarColors(restored, 52)).toEqual(colors);
     expect(browser.document.querySelectorAll('[data-sidebar="header"] button[aria-label="Add"]')).toHaveLength(1);
   }, <TooltipProvider><AgentDesktop daemon={daemon} paired baseUrl={baseUrl} /></TooltipProvider>);
+});
+
+test("a failed delete keeps the Bot, then a lost DELETE response reconciles cleanup across Bot switches", async () => {
+  const { setBotAction, selectBot } = await import("../src/lib/appUiStore.ts");
+  const bot = { id: "removed", name: "Drafts", duties: null, allowAutonomousTaskCreation: false };
+  const other = { ...bot, id: "other", name: "Survivor" };
+  const snapshot = (bot: typeof other) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
+  let committed = false;
+  let attempts = 0;
+  await withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 19 },
+    "/settings": configuredSettings, "/spaces": [], "/bots": () => committed ? [other] : [bot, other],
+    "/bots/removed": snapshot(bot), "/bots/other": snapshot(other),
+    "/bot-deletions": () => committed ? [{ bot: bot.id, state: "cleaning" }] : [],
+    "DELETE /bots/removed": () => {
+      if (++attempts === 1) return Response.json({ code: "storage_failed" }, { status: 500 });
+      committed = true;
+      throw new Error("lost response");
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    await waitForSettingsElement(browser, 'h1[title="Drafts"]');
+    await act(async () => setBotAction({ kind: "delete", bot }));
+    try {
+      const dialog = await waitForSettingsElement(browser, '[role="alertdialog"]');
+      const confirm = [...dialog.querySelectorAll("button")].find(button => button.textContent?.includes("Delete Bot permanently"))!;
+      await act(async () => confirm.click());
+      const failure = await waitForSettingsElement(browser, '[role="alertdialog"] [role="alert"]');
+      expect(failure.textContent).toContain("Deletion failed. The Bot is still available.");
+      expect(browser.document.querySelector('h1[title="Drafts"]')).toBeTruthy();
+      await act(async () => selectBot(baseUrl, other.id));
+      await act(async () => confirm.click());
+      await waitForSettingsElement(browser, 'h1[title="Survivor"]');
+      const notice = await waitForSettingsElement(browser, 'main [data-slot="alert"][role="status"]');
+      expect(notice.textContent).toContain("Cleanup is in progress");
+      expect(notice.textContent).not.toContain("Drafts");
+      expect(browser.document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(attempts).toBe(2);
+    } finally {
+      await act(async () => setBotAction(undefined));
+    }
+  }, workspace(), 19);
+});
+
+test.each([["same connection", false], ["changed connection", true]] as const)("a 204 requires fresh cleanup evidence (%s)", async (_, switched) => {
+  const { setBotAction } = await import("../src/lib/appUiStore.ts");
+  const bot = { id: "drafts", name: "Drafts", duties: null, allowAutonomousTaskCreation: false };
+  const stale = Promise.withResolvers<[]>();
+  let committed = false;
+  let checks = 0;
+  await withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 19 },
+    "/settings": configuredSettings, "/spaces": [], "/bots": () => committed ? [] : [bot],
+    "/bots/drafts": { bot, cursor: "0", unsettled: [], work: [], provisional: [], items: [] },
+    "/bot-deletions": () => {
+      if (!committed) return stale.promise;
+      if (++checks === 1) throw new Error("status unavailable");
+      return [];
+    },
+    "DELETE /bots/drafts": async () => {
+      committed = true;
+      if (switched) initializeConnection({ ...await daemonBootstrap(), connectionGeneration: "1" });
+      return new Response(null, { status: 204 });
+    },
+  }, async (browser, start) => {
+    const bootstrap = await daemonBootstrap();
+    initializeConnection(bootstrap);
+    await start(["en"]);
+    await waitForSettingsElement(browser, 'h1[title="Drafts"]');
+    await act(async () => setBotAction({ kind: "delete", bot }));
+    try {
+      const dialog = await waitForSettingsElement(browser, '[role="alertdialog"]');
+      const confirm = [...dialog.querySelectorAll("button")].find(button => button.textContent?.includes("Delete Bot permanently"))!;
+      await act(async () => confirm.click());
+      await act(async () => stale.resolve([]));
+      expect(committed).toBeTrue();
+      expect(browser.document.body.textContent).not.toContain("Permanent deletion complete");
+      if (switched) {
+        expect(checks).toBe(0);
+        return;
+      }
+      const check = await waitForSettingsElement(browser, 'button[aria-label="Check deletion status"]') as BrowserButton;
+      await act(async () => check.click());
+      const done = await waitForSettingsElement(browser, 'main [role="status"] button[aria-label="Close"]');
+      expect(done.closest('[role="status"]')?.textContent).toContain("Permanent deletion complete");
+    } finally {
+      initializeConnection(bootstrap);
+      await act(async () => setBotAction(undefined));
+    }
+  }, workspace(), 19);
+});
+
+test("a reconnected desktop can retry a failed deletion even with no Bots left", async () => {
+  let pending = true;
+  await withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 19 },
+    "/settings": configuredSettings, "/spaces": [], "/bots": [],
+    "/bot-deletions": () => pending ? [{ bot: "gone", state: "failed" }] : [],
+    "POST /bot-deletions/gone/retry": () => {
+      pending = false;
+      throw new Error("lost response");
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const retry = await waitForSettingsElement(browser, 'main [role="alert"] button[aria-label="Retry cleanup"]') as BrowserButton;
+    expect(retry.closest('[role="alert"]')?.textContent).toContain("Local data may remain");
+    await act(async () => retry.click());
+    const done = await waitForSettingsElement(browser, 'main [role="status"] button[aria-label="Close"]');
+    expect(done.closest('[role="status"]')?.textContent).toContain("Permanent deletion complete");
+    expect(pending).toBeFalse();
+  }, workspace(), 19);
 });
 
 test("actionable notification destinations select the correct Bot and drawer", async () => {
