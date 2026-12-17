@@ -314,7 +314,9 @@ function chatWaitLabel(wait: ChatWait, bot: AgentBot, rows: ReturnType<typeof us
       continue;
     }
     if (row.kind === "computer_help") {
-      if (row.help.status === "waiting_for_handback" && isBlocker(row.kind, row.help.id)) return "conversation.chatWait.handback";
+      if (!isBlocker(row.kind, row.help.id)) continue;
+      if (row.help.status === "waiting_for_handback") return "conversation.chatWait.handback";
+      if (row.help.status === "pending") return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";
       continue;
     }
     const request = row.kind === "approval" ? row.approval : row.request;

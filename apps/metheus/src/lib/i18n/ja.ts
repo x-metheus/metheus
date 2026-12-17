@@ -542,6 +542,7 @@ export const ja = {
   "conversation.approval.legacyAttach": "Bot のコンピューターからこの会話に {path} を送信する",
   "conversation.approval.write": "共有デスクトップアカウントで {path} を置き換える（{bytes} バイト）",
   "conversation.approval.edit": "共有デスクトップアカウントで {path} を編集する",
+  "conversation.approval.hostShellTimeout": "タイムアウト {seconds} 秒",
   "conversation.approval.shell": "共有デスクトップアカウントで {cwd} 内のコマンド {command} を実行します。既定の実行環境が変わる可能性があります。",
   "conversation.approval.install": "{command} で {cwd} 配下の新しい .packages ディレクトリに wheel パッケージをインストールする",
   "conversation.approval.serve": "停止するまで、共有デスクトップアカウントに {cwd} のファイルを 127.0.0.1:{port} で公開する（{command}）",

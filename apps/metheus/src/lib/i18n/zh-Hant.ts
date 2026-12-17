@@ -542,6 +542,7 @@ export const zhHant = {
   "conversation.approval.legacyAttach": "將 Bot 電腦上的 {path} 傳送到這段對話",
   "conversation.approval.write": "使用共用桌面帳號取代 {path}（{bytes} 位元組）",
   "conversation.approval.edit": "使用共用桌面帳號編輯 {path}",
+  "conversation.approval.hostShellTimeout": "逾時時間為 {seconds} 秒",
   "conversation.approval.shell": "使用共用桌面帳號在 {cwd} 中執行 {command}。這可能會變更預設執行環境。",
   "conversation.approval.install": "使用 {command} 在 {cwd} 下新建的 .packages 目錄中安裝 wheel 套件",
   "conversation.approval.serve": "透過 127.0.0.1:{port} 將 {cwd} 中的檔案提供給共用桌面帳號，直到服務停止（{command}）",

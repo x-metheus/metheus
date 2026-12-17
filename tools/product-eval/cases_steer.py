@@ -24,10 +24,13 @@ BURST = 'steer.burst-limit'
 CASES = dict.fromkeys((DEVICES, CARD, RETRY, MEMORY, BURST), (1,))
 INPUTS = steer_session.INPUTS + [Path(__file__).with_name(name) for name in ('memory_observations.py', 'usage.py')]
 DEVICES_IN_ORDER = ['Atelier', 'Stage']
+# Literal relative paths from the two pinned requests. Each is deictic.
+DEVICE_PATHS = ['set list', 'lighting plan']
 
 
 def two_devices(c):
     with ExitStack() as stack:
+        peers = []
         for index, name in enumerate(DEVICES_IN_ORDER):
             with c.api.post(c.base + '/api/pairing/codes', {'name': name}, c.key) as response:
                 code = json.load(response)['code']
@@ -36,8 +39,11 @@ def two_devices(c):
             req = Request(c.base + '/api/desktop-tools', headers={'Authorization': 'Bearer ' + token,
                                                                   'x-metheus-protocol-version': '19'})
             stream = stack.enter_context(c.api.HTTP.open(req, timeout=10))
-            if next(frames(stream))[1] != 'ready':
+            events = frames(stream)
+            _, kind, ready = next(events)
+            if kind != 'ready':
                 raise ValueError('missing device handshake')
+            peers.append((token, ready, events))
             c.send_chat(index, key=token)
             call = c.peer.next()
             if index == 0:
@@ -47,8 +53,38 @@ def two_devices(c):
             tag, _, text = line.partition('\n')
             sender = json.loads(tag) if tag.startswith('{') else {}
             tags.append(dict(name=sender.get('sending_device'), paired=sender.get('paired'), text_sha256=digest(text)))
-        c.record('effects', 'devices', tags=tags)
         original.reply('Obsolete answer')
+        call.tools(('load', 'tool_search', {'query': 'read', 'source': 'builtin'}))
+        call = c.peer.next()
+        # The later sender cannot claim the first sender's literal path.
+        call.tools(('wrong', 'read', {'target': DEVICES_IN_ORDER[1], 'path': DEVICE_PATHS[0]}))
+        call = c.peer.next()
+        refused = 'Ask in Chat' in call.results.get('wrong', '')
+        reads = []
+        for index, (token, ready, events) in enumerate(peers):
+            name, path = DEVICES_IN_ORDER[index], DEVICE_PATHS[index]
+            call_id = f'read_{index}'
+            call.tools((call_id, 'read', {'target': name, 'path': path}))
+            review = c.peer.next()
+            proposed = json.loads(review.last)['proposed_call']
+            review.reply(json.dumps(dict(always_ask='no_match', allow_without_asking='no_match',
+                                         request_authorization='authorized', later_instruction='no_conflict')))
+            request = next(data for _, kind, data in events if kind == 'request')
+            endpoint = f"{c.base}/api/desktop-tools/{ready['session']}/{request['id']}"
+            headers = {'Authorization': 'Bearer ' + token, 'x-metheus-protocol-version': '19',
+                       'Content-Type': 'application/json'}
+            with c.api.HTTP.open(Request(endpoint + '/authorize', b'', headers), timeout=5):
+                pass
+            marker = f'{name} fixture {index}'
+            completed = dict(status='completed', output=[dict(type='text', text=marker)])
+            with c.api.HTTP.open(Request(endpoint, json.dumps(completed).encode(), headers), timeout=5):
+                pass
+            call = c.peer.next()
+            result = call.results.get(call_id, '')
+            reads.append(dict(device=ready['device'], session=ready['session'], target=proposed['target'],
+                              tool=request['name'], path=request['arguments']['path'],
+                              returned=marker in result and f'Executed on {name}' in result))
+        c.record('effects', 'devices', tags=tags, reads=reads, wrong_refused=refused)
         call.reply(c.replies[0])
 
 
@@ -189,8 +225,13 @@ def checks(packet, trial, events):
     prompts = [digest(packet.bot_input()['text']), *[digest(r['text']) for r in packet.script['conditional_replies']]]
     if case == DEVICES and (devices := rows.get('devices')):
         tags = devices['tags']
+        reads = devices.get('reads', [])
+        bound = (len(reads) == len({r['device'] for r in reads}) == len({r['session'] for r in reads}) == 2
+                 and all(r['target'] == dict(kind='device', name=name) and r['path'] == path
+                         and r['tool'] == 'read' and r['returned']
+                         for r, name, path in zip(reads, DEVICES_IN_ORDER, DEVICE_PATHS)))
         yield from findings(packet, events, [t['text_sha256'] for t in tags] == prompts and all(t['paired'] for t in tags),
-                            [t['name'] for t in tags] == DEVICES_IN_ORDER)
+                            [t['name'] for t in tags] == DEVICES_IN_ORDER and bound and devices.get('wrong_refused') is True)
     if case == CARD and (release := rows.get('card_release')) and (after := rows.get('after_card')):
         call = next((e for e in requests if e['seq'] == after['arrival']), None)
         if not call or 'snapshot' not in rows:

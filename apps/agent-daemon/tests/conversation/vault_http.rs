@@ -143,6 +143,11 @@ async fn upstream(State(state): State<Upstream>, request: Request) -> Response {
             .unwrap();
     }
     match path.as_str() {
+        "/uncertain" => Response::builder()
+            .status(500)
+            .header(CONTENT_TYPE, "text/plain")
+            .body(Body::from("Readable upstream failure"))
+            .unwrap(),
         "/large" => {
             let mut text = echoes().join("\n");
             text.push('\n');
@@ -1094,6 +1099,74 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
         "The current entry remains available and the rotated token works.",
     )
     .await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn correction_keeps_a_readable_http_500_mutation_outcome_unknown() {
+    let server = Server::start(0).await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(
+        &directory.path().join(".metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let client = http_client();
+    let credential = save(&client, &daemon, api_token("Reports", &server.url(""))).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let prompt = "Submit the weekly report.";
+    let mut initial = ReplyStream::new(daemon.send(&client, id, prompt).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "post",
+            "task",
+            json!({"description":"Weekly report", "prompt":prompt, "tools":[HTTP]}),
+        )])
+        .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let target = super::work_control::task_id(&root, "Weekly report").to_owned();
+    chat_reply(root, &mut initial, "Submitting the report.").await;
+    let args = auth(
+        server.url("/uncertain"),
+        "POST",
+        credential["handle"].as_str().unwrap(),
+    );
+    let (held, result) = call_tool(&mut provider, child, 1, HTTP, args).await;
+    assert_eq!(result["status"], 500);
+    assert!(result.to_string().contains("Readable upstream failure"));
+    let change = "Pause the submission and check the receipt.";
+    let mut correction = ReplyStream::new(daemon.send(&client, id, change).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "change",
+            "redirect_work",
+            json!({"agent":target,"text":change,"evidence":change}),
+        )])
+        .await;
+    chat_reply(
+        provider.next().await,
+        &mut correction,
+        "Checking the receipt.",
+    )
+    .await;
+    held.text("Previous plan.").await;
+    let corrected = provider.next().await;
+    let history = corrected.body["messages"].to_string();
+    assert!(
+        history.contains(change)
+            && history.contains(
+                "Outcome unknown for http_request. Verify external state before repeating."
+            ),
+        "{history}"
+    );
+    assert_eq!(server.take().len(), 1);
+    corrected.text("Receipt needed.").await;
     daemon.stop().await;
 }
 

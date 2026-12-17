@@ -60,7 +60,12 @@ test("only a matching, actionable root request can replace the generic ChatWait"
   expect(render([edit], [{ ...approval, approval: { ...approval.approval, bot: "other" } }, message])).toContain(generic);
   expect(render([edit], [{ ...approval, approval: { ...approval.approval, status: "allowed" } }, message])).toContain(generic);
   expect(render([login], [{ ...credential, request: { ...credential.request, status: "fulfilled" } }, message])).toContain(generic);
-  for (const status of ["pending", "handed_back", "cancelled", "stale"] as const) {
+  const pendingHelp: Row = { ...help, help: { ...help.help, status: "pending" } };
+  expect(render([screen], [pendingHelp, message])).toContain("Respond to the request above so Ada can continue");
+  expect(render([screen], [message], [pendingHelp])).toContain("Respond to the request below so Ada can continue");
+  expect(render([screen], [message])).toContain(generic);
+  expect(render([{ ...screen, requestId: "other" }], [pendingHelp, message])).toContain(generic);
+  for (const status of ["handed_back", "cancelled", "stale"] as const) {
     expect(render([screen], [{ ...help, help: { ...help.help, status } }, message])).toContain(generic);
   }
 });

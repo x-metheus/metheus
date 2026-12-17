@@ -168,6 +168,9 @@ fn answer(result: Option<Result<Value, Failure>>) -> ToolResult {
         Ok(value) => ToolResult::success(value.to_string().into()),
         Err(failure) => ToolResult::failed(match &failure.guard {
             Some(error) => super::tool_errors::dispatch_error(error).with_source(failure),
+            None if failure.approval_denied() => {
+                ToolExecutionError::refused(failure.diagnostic.message).with_source(failure)
+            }
             None => ToolExecutionError::other(failure.diagnostic.message).with_source(failure),
         }),
     }

@@ -243,6 +243,34 @@ async fn delivered_user_input_and_subagent_corrections_restart_the_streak() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn relevant_report_steered_between_results_preserves_the_streak() {
+    let mut rig = frames();
+    let root = rig.root;
+    rig.start(root, "Write a label.");
+    for attempt in 1..=3 {
+        rig.answer(root, vec![write(&attempt.to_string(), json!({}))]);
+        rig.app.update();
+        let call = running(&mut rig);
+        if attempt == 2 {
+            rig.world().spawn((
+                Incoming::new("Found the file.", DeliveryMode::Steer)
+                    .with_author(Author::agent("reader", Some(RequestId("read".into())))),
+                ForAgent(root),
+            ));
+            rig.app.update();
+        }
+        rig.release(call, "ok");
+        rig.pass();
+        let result = rig.world().get::<Outcome>(call).unwrap().tool_result();
+        assert_eq!(
+            result.output().render().contains("repeated_tool_call"),
+            attempt == 3
+        );
+        rig.app.update();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn third_identical_result_warns_once_despite_changing_call_metadata() {
     let mut rig = frames();
     let root = rig.root;

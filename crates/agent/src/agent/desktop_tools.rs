@@ -84,7 +84,8 @@ impl ModelUserInput {
         &self,
         device: &ResolvedDevice,
         function: &ToolFunction,
-    ) -> Option<UserMessageOrigin> {
+        devices: &[Device],
+    ) -> Option<DesktopSource> {
         let argument = function
             .arguments
             .get("command")
@@ -94,14 +95,38 @@ impl ModelUserInput {
         let mut named = false;
         let mut same_device = None;
         for message in self.messages.iter().rev() {
-            let matches = message.text().is_some_and(|text| text.contains(argument));
-            named |= matches;
-            if message.desktop.is_some_and(|d| d.0 == device.id()) {
-                let origin = UserMessageOrigin(message.source);
-                if matches {
-                    return Some(origin);
+            let Some(sender) = message.desktop else {
+                continue;
+            };
+            if sender.0 == device.id() {
+                same_device.get_or_insert(sender);
+            }
+            let Some(text) = message.text().filter(|text| text.contains(argument)) else {
+                continue;
+            };
+            named = true;
+            // Validate the model's selector against this same instruction. A
+            // device name inside a path or command is not a destination.
+            let context = text.replace(argument, " ").to_lowercase();
+            let matches = if context.contains("this computer") || context.contains("this device") {
+                sender.0 == device.id()
+            } else {
+                let mut targets = devices.iter().filter(|candidate| {
+                    candidate.revoked_at.is_none()
+                        && context
+                            .match_indices(&candidate.name.to_lowercase())
+                            .any(|(i, name)| {
+                                !context[..i].ends_with(char::is_alphanumeric)
+                                    && !context[i + name.len()..].starts_with(char::is_alphanumeric)
+                            })
+                });
+                match targets.next() {
+                    Some(target) => target.id == device.id() && targets.next().is_none(),
+                    None => sender.0 == device.id(),
                 }
-                same_device.get_or_insert(origin);
+            };
+            if matches {
+                return Some(sender);
             }
         }
         if named { None } else { same_device }
@@ -147,8 +172,7 @@ struct Desktops {
 
 pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
     transfer::install(app);
-    app.add_observer(super::approvals::track_input)
-        .insert_resource(Desktops { sessions, store })
+    app.insert_resource(Desktops { sessions, store })
         .add_systems(
             AgentPass,
             // Append target guidance after reply guidance on every daemon start.
@@ -369,7 +393,6 @@ fn select_target(
         };
         // Record the source before a refusal so transfer consent also sees failed reads.
         call.insert(target.clone());
-        let mut approval_origin = origin.copied();
         match &target.place {
             Place::Host(_) => {
                 let Some(root) = host.root.as_ref().filter(|root| root.available()) else {
@@ -390,12 +413,11 @@ fn select_target(
                     let devices = desktops.store.desktop_device_snapshot();
                     let sender = if let Some(input) = input.filter(|input| input.multiple_senders())
                     {
-                        approval_origin = input.device_origin(device, function);
-                        Some(DesktopSource(device.id()))
+                        input.device_origin(device, function, &devices)
                     } else {
                         source.copied()
                     };
-                    if !approval_origin.is_some_and(|origin| origin.0.bot == bot)
+                    if !origin.is_some_and(|origin| origin.0.bot == bot)
                         || !sender.is_some_and(|s| s.paired(&devices))
                     {
                         call.insert(Outcome::refused(
@@ -432,7 +454,7 @@ fn select_target(
             sessions: desktops.sessions.clone(),
             host: host.instance.0,
             bot,
-            // Device eligibility was checked against the destination's sender above.
+            // Eligibility was checked against the paired author of the instruction.
             // Review still needs the entire step, including later instructions from other senders.
             source: scopes.approval_source(entity, agent, bot, origin),
             owner: owners.for_call(entity, agent, scope),

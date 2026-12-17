@@ -76,11 +76,15 @@ impl WorkspaceShell {
         shell().with_timeout_ceiling(Duration::from_secs(self.effective_timeout_secs()))
     }
 
-    pub fn approval_operation(&self, canonical: &Path) -> String {
-        format!(
-            "{canonical:?} (timeout {}s)\n{}",
-            self.effective_timeout_secs(),
-            self.0.command
+    pub fn approval_operation(
+        &self,
+        canonical: &Path,
+    ) -> (String, crate::approvals::ApprovalDisplay) {
+        let timeout_secs =
+            u32::try_from(self.effective_timeout_secs()).expect("shell ceiling fits u32");
+        (
+            format!("{canonical:?}\n{}", self.0.command),
+            crate::approvals::ApprovalDisplay::HostShell { timeout_secs },
         )
     }
 

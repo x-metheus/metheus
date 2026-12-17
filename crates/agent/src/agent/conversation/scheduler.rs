@@ -145,6 +145,7 @@ fn release_at(world: &mut World, root: Entity, now: Instant) {
     });
     let foreground = TurnKind::foreground(world, root);
     let mut bot = world.entity_mut(root);
+    let mut standalone = None;
     if !chat {
         let mut reports = bot.get_mut::<DeferredReports>().expect("pending reports");
         if foreground.is_some() {
@@ -163,17 +164,40 @@ fn release_at(world: &mut World, root: Entity, now: Instant) {
             }
             return;
         }
+        standalone = reports
+            .pending
+            .iter()
+            .position(|(_, message)| message.mode != DeliveryMode::Inform);
     }
+    // A standalone report acquires the root here. Reports joining chat
+    // share that turn's pinned connection, even after a settings change.
+    if standalone.is_some()
+        && let Some(journal) = world.get_resource::<Journal>()
+    {
+        let snapshot = match agent_wait("foreground_model", || journal.store.foreground_model()) {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => return,
+            Err(error) => {
+                metheus_daemon_core::logging::failure(
+                    "foreground_model",
+                    "Could not load the report model",
+                    &error,
+                );
+                world.write_message(rig_harness::AppExit::error());
+                return;
+            }
+        };
+        let Some(model) = super::resolve_model(world, &snapshot) else {
+            return;
+        };
+        super::refresh_connection(world, root, model);
+    }
+    let mut bot = world.entity_mut(root);
     bot.remove::<(WakeAt, Due)>();
     let mut batch = bot.take::<DeferredReports>().expect("pending reports");
     // Rig delivers a leading Inform outside the turn. Let the first
     // turn-starting report lead, retaining the original stopped notes.
-    if !chat
-        && let Some(start) = batch
-            .pending
-            .iter()
-            .position(|(_, message)| message.mode != DeliveryMode::Inform)
-    {
+    if let Some(start) = standalone {
         batch.pending[..=start].rotate_right(1);
     }
     for (report, mut message) in batch.pending {
@@ -344,14 +368,27 @@ impl Conversations {
         blocked: &mut HashMap<Uuid, Block>,
     ) -> anyhow::Result<Option<Ready>> {
         let bot = command_bot(&command);
-        if matches!(blocked.get(&bot), Some(Block::All)) {
-            self.deferred.push_back(command);
-            return Ok(None);
-        }
         let active = self
             .roots
             .get(&bot)
             .and_then(|&root| TurnKind::foreground(world, root).map(|kind| (root, kind)));
+        // A queued retry orders new starts. Steering uses the existing turn.
+        let command = match (active, command) {
+            (Some((root, TurnKind::InteractiveChat)), RuntimeCommand::Message(request))
+                if request.card_response.is_none() && request.continuation.is_none() =>
+            {
+                return Ok(Some(Ready {
+                    request,
+                    target: Target::Steer(root),
+                    inform: Block::chat_note(blocked.get_mut(&bot)),
+                }));
+            }
+            (_, command) => command,
+        };
+        if matches!(blocked.get(&bot), Some(Block::All)) {
+            self.deferred.push_back(command);
+            return Ok(None);
+        }
         if let RuntimeCommand::Message(request) = &command
             && request.card_response.is_some()
             && request.continuation.is_none()
@@ -365,15 +402,6 @@ impl Conversations {
         }
         let store = &world.resource::<Journal>().store;
         let held = match (active, command) {
-            (Some((root, TurnKind::InteractiveChat)), RuntimeCommand::Message(request))
-                if request.card_response.is_none() && request.continuation.is_none() =>
-            {
-                return Ok(Some(Ready {
-                    request,
-                    target: Target::Steer(root),
-                    inform: Block::chat_note(blocked.get_mut(&bot)),
-                }));
-            }
             (None, RuntimeCommand::Message(request)) => {
                 if let Some(snapshot) = agent_wait("foreground_model", || store.foreground_model())?
                 {

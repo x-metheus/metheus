@@ -19,9 +19,7 @@ mod root_wait_owners;
 use super::Store;
 use crate::stream_event::StreamEvent;
 pub(crate) use root_wait_owners::RootWait;
-pub use root_wait_owners::{
-    RootApprovalInput, RootBlockerKind, RootBlockingRequest, RootToolCall, RootWaitOwner,
-};
+pub use root_wait_owners::{RootBlockerKind, RootBlockingRequest, RootToolCall, RootWaitOwner};
 
 pub struct ConversationEvent {
     pub id: i64,

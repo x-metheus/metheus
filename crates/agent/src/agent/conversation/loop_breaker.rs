@@ -38,16 +38,16 @@ pub(super) fn install(app: &mut App) {
 
 fn reset_on_input(
     delivered: On<Add<DeliveredIn>>,
-    incoming: Query<(&DeliveredIn, &Incoming)>,
+    incoming: Query<(
+        &DeliveredIn,
+        &Incoming,
+        Has<crate::agent::redirect::Correction>,
+    )>,
     mut turns: Query<&mut Tracker>,
 ) {
-    let Ok((&DeliveredIn(turn), message)) = incoming.get(delivered.entity) else {
+    let Ok((&DeliveredIn(turn), message, correction)) = incoming.get(delivered.entity) else {
         return;
     };
-    // redirect_work delivers a Correction as a parent-authored Steer. A
-    // Subagent report (Inform) must not reset a polling loop.
-    let correction =
-        message.author.kind == AuthorKind::Agent && message.mode == DeliveryMode::Steer;
     if (message.author.kind == AuthorKind::User || correction)
         && let Ok(mut tracker) = turns.get_mut(turn)
     {
@@ -132,9 +132,16 @@ struct Streak {
 }
 
 #[derive(PartialEq)]
+enum Disposition {
+    Success,
+    Error(ToolErrorKind),
+    Refused,
+    Skipped,
+}
+
+#[derive(PartialEq)]
 struct Signature {
-    disposition: &'static str,
-    error: Option<ToolErrorKind>,
+    disposition: Disposition,
     output: ToolOutput,
 }
 
@@ -158,8 +165,15 @@ impl Tracker {
     fn record(&mut self, function: ToolFunction, outcome: &mut Outcome) {
         let result = outcome.tool_result();
         let signature = Signature {
-            disposition: result.status_name(),
-            error: result.error().map(|error| error.kind()),
+            disposition: if let Some(error) = result.error() {
+                Disposition::Error(error.kind())
+            } else if result.is_refused() {
+                Disposition::Refused
+            } else if result.is_skipped() {
+                Disposition::Skipped
+            } else {
+                Disposition::Success
+            },
             output: result.output().clone(),
         };
         let count = self

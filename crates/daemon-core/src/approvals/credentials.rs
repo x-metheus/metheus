@@ -6,7 +6,7 @@ use reqwest::Method;
 use url::{Position, Url};
 use uuid::Uuid;
 
-use super::{Check, CredentialDetail, Event, OutcomeUnknown, Status, Target, ask};
+use super::{ApprovalDisplay, Check, CredentialDetail, Event, OutcomeUnknown, Status, Target, ask};
 use crate::activity_problems::problem;
 use crate::host_tools::SHELL;
 use crate::store::Store;
@@ -26,7 +26,16 @@ async fn shell_and_http_credentials_block_only_the_direct_caller() {
         call_id: Uuid::new_v4(),
     };
     let mut changes = store.watch_root_waits(bot).unwrap();
-    let shell = || CredentialApproval::shell(Uuid::new_v4(), "read releases".into(), false);
+    let shell = || {
+        CredentialApproval::shell(
+            Uuid::new_v4(),
+            (
+                "read releases".into(),
+                ApprovalDisplay::HostShell { timeout_secs: 600 },
+            ),
+            false,
+        )
+    };
     let http = HttpUse {
         card_response: false,
         unattended: false,
@@ -108,6 +117,7 @@ enum Operation {
     Shell {
         host: Uuid,
         description: String,
+        display: ApprovalDisplay,
     },
 }
 
@@ -153,9 +163,17 @@ impl HttpUse {
 }
 
 impl CredentialApproval {
-    pub fn shell(host: Uuid, description: String, outcome_unknown: bool) -> Self {
+    pub fn shell(
+        host: Uuid,
+        (description, display): (String, ApprovalDisplay),
+        outcome_unknown: bool,
+    ) -> Self {
         Self {
-            operation: Operation::Shell { host, description },
+            operation: Operation::Shell {
+                host,
+                description,
+                display,
+            },
             reason: problem(
                 Problem::ApprovalPlaintextCredentialAccess,
                 "This command can read the attached plaintext. It can copy the secret or return it to the Bot beyond the file's lifetime.",
@@ -172,7 +190,7 @@ impl CredentialApproval {
         field_names: Vec<String>,
         check: Check,
     ) -> Result<bool> {
-        let (tool, target, operation, detail) = match self.operation {
+        let (tool, target, operation, display, detail) = match self.operation {
             Operation::Http {
                 origin,
                 host,
@@ -181,6 +199,7 @@ impl CredentialApproval {
                 HTTP_REQUEST,
                 Target::Label(origin),
                 method.clone(),
+                None,
                 CredentialDetail {
                     credential_labels,
                     field_names,
@@ -189,10 +208,15 @@ impl CredentialApproval {
                     plaintext_command_access: false,
                 },
             ),
-            Operation::Shell { host, description } => (
+            Operation::Shell {
+                host,
+                description,
+                display,
+            } => (
                 SHELL,
                 Target::daemon_host(host),
                 description,
+                Some(display),
                 CredentialDetail {
                     credential_labels,
                     field_names,
@@ -203,7 +227,7 @@ impl CredentialApproval {
             ),
         };
         let event = Event {
-            display: None,
+            display,
             id: Uuid::new_v4(),
             bot,
             bot_name: store.approval_bot_name(bot).await?,

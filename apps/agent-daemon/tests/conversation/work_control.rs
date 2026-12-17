@@ -266,7 +266,7 @@ async fn pair(provider: &mut Provider) -> (ProviderCall, ProviderCall, ProviderC
     (root.unwrap(), primary.unwrap(), independent.unwrap())
 }
 
-fn task_id<'a>(call: &'a ProviderCall, title: &str) -> &'a str {
+pub(super) fn task_id<'a>(call: &'a ProviderCall, title: &str) -> &'a str {
     call.chat_messages()
         .iter()
         .filter(|m| m["role"] == "tool")

@@ -259,7 +259,23 @@ enum Wire {
     Custom,
 }
 
+const WIRES: [Wire; 4] = [Wire::Messages, Wire::Chat, Wire::Responses, Wire::Custom];
+
 impl Wire {
+    fn draft(self) -> Value {
+        match self {
+            Self::Messages => {
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":"text_delta","text":"draft"}})
+            }
+            Self::Chat => {
+                json!({"choices":[{"index":0,"delta":{"content":"draft"},"finish_reason":null}]})
+            }
+            Self::Responses | Self::Custom => {
+                json!({"type":"response.output_text.delta", "output_index":0, "content_index":0, "delta":"draft"})
+            }
+        }
+    }
+
     fn handler(self, endpoint: &str) -> ErasedHandler {
         match self {
             Self::Chat | Self::Messages => {
@@ -350,7 +366,7 @@ async fn a_whole_completion_preserves_usage_and_the_token_limit_stop() {
 
 #[tokio::test]
 async fn all_wires_distinguish_explicit_provider_errors_from_unfinished_streams() {
-    for wire in [Wire::Messages, Wire::Chat, Wire::Responses, Wire::Custom] {
+    for wire in WIRES {
         let unfinished = match wire {
             Wire::Messages => json!({"type":"message_stop"}),
             Wire::Chat => {
@@ -376,6 +392,156 @@ async fn all_wires_distinguish_explicit_provider_errors_from_unfinished_streams(
             error.message.contains("server unavailable"),
             "{wire:?}: {error:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn all_wires_preserve_open_failures_before_any_sse_frame() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let router = Router::new().fallback(post(|| async {
+        (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"message":"invalid key", "type":"authentication_error"}})),
+        )
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for wire in WIRES {
+        let error = wire
+            .handler(&endpoint)
+            .handle(
+                completion(CompletionRequest::new("Hello")),
+                Dispatch::new(EffectId::from_raw(1), true),
+            )
+            .await
+            .into_outcome()
+            .await
+            .unwrap_err();
+        assert_eq!(error.http_status, Some(401), "{wire:?}: {error:?}");
+        assert!(!error.retryable, "{wire:?}");
+    }
+    server.abort();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Stall {
+    FirstContent,
+    Idle,
+    HardCap,
+    Cancel,
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() {
+    use axum::body::Body;
+    use std::convert::Infallible;
+    use tokio::time::advance;
+
+    for wire in WIRES {
+        for stall in [
+            Stall::FirstContent,
+            Stall::Idle,
+            Stall::HardCap,
+            Stall::Cancel,
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+            let (opened, mut receiver) = mpsc::unbounded_channel();
+            let router = Router::new().fallback(post(move || async move {
+                let (frames, stream) =
+                    futures::channel::mpsc::unbounded::<Result<String, Infallible>>();
+                opened.send(frames).unwrap();
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }));
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let start = tokio::time::Instant::now();
+            let run = tokio::spawn(async move {
+                wire.handler(&endpoint)
+                    .handle(
+                        completion(CompletionRequest::new("Hello")),
+                        Dispatch::new(EffectId::from_raw(1), true),
+                    )
+                    .await
+                    .into_outcome()
+                    .await
+            });
+            // Keep the virtual clock stationary while loopback I/O is pending.
+            let opening = std::time::Instant::now();
+            let frames = loop {
+                if let Ok(frames) = receiver.try_recv() {
+                    break frames;
+                }
+                assert!(
+                    !run.is_finished() && opening.elapsed() < Duration::from_secs(5),
+                    "{wire:?} did not open"
+                );
+                tokio::task::yield_now().await;
+            };
+            let send = |frame: Value| {
+                frames
+                    .unbounded_send(Ok(format!("data: {frame}\n\n")))
+                    .unwrap()
+            };
+            if matches!(wire, Wire::Messages) {
+                send(
+                    json!({"type":"message_start","message":{"type":"message","id":"msg_1","role":"assistant","content":[],"usage":{"input_tokens":8}}}),
+                );
+                send(
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                );
+            }
+            if !matches!(stall, Stall::FirstContent) {
+                send(wire.draft());
+            }
+            let expiry = match stall {
+                Stall::FirstContent => 300,
+                Stall::Idle => 120,
+                Stall::HardCap => 3600,
+                Stall::Cancel => 1,
+            };
+            let mut elapsed = 0;
+            loop {
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!run.is_finished(), "{wire:?} {stall:?} at {elapsed}s");
+                if elapsed == expiry - 1 {
+                    break;
+                }
+                let step = (expiry - 1 - elapsed).min(90);
+                advance(Duration::from_secs(step)).await;
+                elapsed += step;
+                if matches!(stall, Stall::HardCap) {
+                    send(wire.draft());
+                }
+            }
+            if matches!(stall, Stall::Cancel) {
+                run.abort();
+                assert!(run.await.is_err_and(|error| error.is_cancelled()));
+            } else {
+                advance(Duration::from_secs(1)).await;
+                let error = run.await.unwrap().unwrap_err();
+                assert_eq!(
+                    start.elapsed(),
+                    Duration::from_secs(expiry),
+                    "{wire:?} {stall:?}"
+                );
+                assert_eq!(error.kind, ErrorKind::Timeout, "{wire:?} {stall:?}");
+                assert!(error.retryable);
+            }
+            let closing = std::time::Instant::now();
+            while !frames.is_closed() {
+                assert!(
+                    closing.elapsed() < Duration::from_secs(5),
+                    "{wire:?} {stall:?} transport leaked"
+                );
+                tokio::task::yield_now().await;
+            }
+            server.abort();
+        }
     }
 }
 

@@ -69,7 +69,7 @@ struct RedirectArgs {
 }
 
 #[derive(Component)]
-struct Correction;
+pub(super) struct Correction;
 
 #[derive(Component, Default)]
 struct Revisions {

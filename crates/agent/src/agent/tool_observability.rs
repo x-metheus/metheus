@@ -1,6 +1,7 @@
 //! Record tool settlements for corrections and execution activity for the daemon log.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, Settlement};
 use metheus_protocol::{Problem, ProblemKind};
@@ -21,6 +22,11 @@ use metheus_protocol::operation::OperationKind;
 /// Keep the receipts on the Agent that owns those conversation-local identities.
 #[derive(Component, Default)]
 pub(super) struct Receipts(pub(super) HashMap<CallRef, Settlement>);
+
+/// The dispatch owner can settle a mutation even when its response is
+/// useful model feedback. Keep that evidence on this invocation alone.
+#[derive(Component, Clone, Default)]
+pub(super) struct DispatchReceipt(pub(super) Arc<OnceLock<Settlement>>);
 
 fn settlement(record: &EffectRecord, interrupted: Option<&Interrupted>) -> Settlement {
     if !matches!(
@@ -77,11 +83,17 @@ fn refusal(refusal_code: Option<&str>) -> Settlement {
 }
 
 type SettledReplyCalls = (Added<Settled>, With<InReply>);
+type ReceiptEvidence = (
+    &'static Effect,
+    &'static ForAgent,
+    Option<&'static Interrupted>,
+    Option<&'static DispatchReceipt>,
+);
 
 /// Commit writes records before the next request is prepared, sometimes in this
 /// very pass. Unlike activity logging, this includes calls that never started.
 pub(super) fn capture_receipts(
-    calls: Query<(&Effect, &ForAgent, Option<&Interrupted>), SettledReplyCalls>,
+    calls: Query<ReceiptEvidence, SettledReplyCalls>,
     mut records: MessageReader<EffectRecorded>,
     mut agents: Query<&mut Receipts>,
 ) {
@@ -91,11 +103,14 @@ pub(super) fn capture_receipts(
         .filter(|EffectRecorded(record)| record.disposition != Disposition::Superseded)
         .filter_map(|EffectRecorded(record)| Some((record.id, (record.call?, record))))
         .collect();
-    for (effect, &ForAgent(agent), interrupted) in &calls {
+    for (effect, &ForAgent(agent), interrupted, dispatch) in &calls {
         if let Some(&(at, record)) = replies.get(&effect.id())
             && let Ok(mut receipts) = agents.get_mut(agent)
         {
-            receipts.0.insert(at, settlement(record, interrupted));
+            let evidence = dispatch
+                .and_then(|receipt| receipt.0.get().copied())
+                .unwrap_or_else(|| settlement(record, interrupted));
+            receipts.0.insert(at, evidence);
         }
     }
 }

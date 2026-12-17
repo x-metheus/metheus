@@ -852,6 +852,84 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
 }
 
 #[tokio::test]
+async fn steering_preserves_a_remote_device_explicitly_named_by_another_sender() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    let phone = pair(&daemon, &client, "Phone").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut peer = ReplyStream::new(client.get(&url).bearer_auth(&laptop).send().await.unwrap());
+    let ready: Ready = serde_json::from_value(peer.expect("ready").await).unwrap();
+    let mut other = super::work_control::ToolExecutor::connect(&daemon, &client, &phone).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let text = "Read Documents/label.txt on Laptop.";
+    let mut chat = ReplyStream::new(daemon.send_as(&client, id, text, &phone).await);
+    let held = provider.next().await;
+    let _later = daemon
+        .send_as(&client, id, "Include the date.", &laptop)
+        .await;
+    held.text("Checking.").await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "read").await;
+    tool(
+        call,
+        0,
+        "read",
+        json!({"target":"Laptop", "path":"Documents/label.txt"}),
+    )
+    .await;
+    let reviewed = super::host_tools::review(&mut provider,
+        r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#).await;
+    assert_eq!(
+        reviewed["original_authorization_basis"][0]["sending_device"],
+        "Phone"
+    );
+    assert_eq!(reviewed["proposed_call"]["target"]["name"], "Laptop");
+    let request = peer.expect("request").await;
+    let path = format!(
+        "{url}/{}/{}",
+        ready.session,
+        request["id"].as_str().unwrap()
+    );
+    client
+        .post(format!("{path}/authorize"))
+        .bearer_auth(&laptop)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(path)
+        .bearer_auth(&laptop)
+        .json(&json!({"status":"completed","output":[{"type":"text","text":"blue"}]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let call = provider.next().await;
+    assert!(latest_result(&call).contains("Executed on Laptop"));
+    tool(
+        call,
+        1,
+        "read",
+        json!({"target":"Phone", "path":"Documents/label.txt"}),
+    )
+    .await;
+    let call = tokio::select! {
+        _ = other.execute_next(async { Execution::Denied {} }) => panic!("Phone inherited the Laptop grant"),
+        call = provider.next() => call,
+    };
+    assert!(latest_result(&call).contains("Ask in Chat"));
+    chat_reply(call, &mut chat, "The label on Laptop is blue.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;

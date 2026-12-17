@@ -141,14 +141,18 @@ impl ModelUserInput {
         }
         for message in self.batch().iter().rev() {
             let Some(text) = message.text() else { continue };
-            if let Some((prefix, _)) = text.split_once(evidence) {
+            if text.contains(evidence) {
                 // A repeated quote inside a withdrawal is not a renewed grant.
                 if let Some(desktop) = message.desktop
                     && !desktop.paired(&store?.desktop_device_snapshot())
                 {
                     return None;
                 }
-                return (!withdraws_instruction(prefix, evidence)).then_some(message.source);
+                // Check both sides of every occurrence without treating the
+                // quoted instruction itself as a reversal (e.g. "Don't send").
+                let context = text.replace(evidence, " that ");
+                return (!withdraws_instruction(&context, evidence) && !explicit_retraction(text))
+                    .then_some(message.source);
             }
             if withdraws_instruction(text, evidence) {
                 return None;
@@ -174,6 +178,20 @@ impl AuthoredInputs<'_, '_> {
     }
 }
 
+// A model may quote the entire message, including the withdrawal itself.
+fn explicit_retraction(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "take that back",
+        "take it back",
+        "revoke that instruction",
+        "withdraw that instruction",
+        "retract that instruction",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
+}
+
 /// Fail closed on explicit reversals, even when the tool quotes the earlier
 /// instruction verbatim. The Bot must still resolve intent in context.
 fn withdraws_instruction(text: &str, evidence: &str) -> bool {
@@ -183,13 +201,15 @@ fn withdraws_instruction(text: &str, evidence: &str) -> bool {
     let text = text.to_lowercase().replace('’', "'");
     let words = text
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|word| word.trim_matches('\''))
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     let padded = format!(" {words} ");
     // A separate prohibition (e.g. don't email) does not undo a stop request.
     for marker in [" don't ", " do not ", " never "] {
-        if let Some((_, rest)) = padded.split_once(marker) {
+        for (index, _) in padded.match_indices(marker) {
+            let rest = &padded[index + marker.len()..];
             let Some(action) = rest.split_whitespace().next() else {
                 return true;
             };
@@ -216,7 +236,10 @@ fn withdraws_instruction(text: &str, evidence: &str) -> bool {
         " disregard ",
         " revoke ",
         " withdraw ",
+        " rescind ",
+        " retract ",
         " take that back ",
+        " take it back ",
         " instead ",
         " keep going ",
         " keep it running ",
@@ -767,6 +790,16 @@ fn resolve_model(world: &mut World, snapshot: &ModelAdmissionSnapshot) -> Option
     }
 }
 
+fn refresh_connection(world: &mut World, agent: Entity, model: Connection) {
+    if world
+        .get::<Connection>(agent)
+        .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
+    {
+        let choice = ModelChoice(model.spec.reference());
+        world.entity_mut(agent).insert((model, choice));
+    }
+}
+
 impl Conversations {
     fn root(
         &mut self,
@@ -776,13 +809,7 @@ impl Conversations {
         model: Connection,
     ) -> Entity {
         if let Some(&agent) = self.roots.get(&bot) {
-            if world
-                .get::<Connection>(agent)
-                .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
-            {
-                let choice = ModelChoice(model.spec.reference());
-                world.entity_mut(agent).insert((model, choice));
-            }
+            refresh_connection(world, agent, model);
             return agent;
         }
         let profile = history

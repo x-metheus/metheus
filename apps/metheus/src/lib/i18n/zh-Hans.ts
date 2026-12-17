@@ -542,6 +542,7 @@ export const zhHans = {
   "conversation.approval.legacyAttach": "将 Bot 电脑上的 {path} 发送到此对话",
   "conversation.approval.write": "使用共享桌面账号替换 {path}（{bytes} 字节）",
   "conversation.approval.edit": "使用共享桌面账号编辑 {path}",
+  "conversation.approval.hostShellTimeout": "超时时间为 {seconds} 秒",
   "conversation.approval.shell": "使用共享桌面账号在 {cwd} 中运行 {command}。这可能会更改默认运行环境。",
   "conversation.approval.install": "使用 {command} 在 {cwd} 下新建的 .packages 目录中安装 wheel 包",
   "conversation.approval.serve": "通过 127.0.0.1:{port} 向共享桌面账号提供 {cwd} 中的文件，直到服务停止（{command}）",

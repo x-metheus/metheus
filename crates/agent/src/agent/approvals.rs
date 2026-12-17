@@ -5,19 +5,16 @@ mod tests;
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use bevy_ecs::prelude::{Add, Commands, Component, On, Query, Res, With};
+use bevy_ecs::prelude::{Query, Res};
 use bevy_ecs::system::SystemParam;
 use rig_core::completion::CompletionRequest;
 use rig_core::effect::{Answered, EffectId, EffectKind};
 use rig_core::message::StopReason;
 use rig_core::serve::Dispatch;
-use rig_harness::prelude::{
-    ActiveTurn, CallOf, Entity, ForAgent, Settled, ToolRequest, TurnOf, Without,
-};
+use rig_harness::prelude::{ActiveTurn, CallOf, Entity, ForAgent, Settled, TurnOf, Without};
 use rig_harness::rig_memory::summary_text;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -30,10 +27,10 @@ use metheus_daemon_core::approvals::{
 };
 use metheus_daemon_core::settings::ModelAdmissionSnapshot;
 use metheus_daemon_core::store::Store;
-use metheus_daemon_core::store::events::{RootApprovalInput, RootWaitOwner};
+use metheus_daemon_core::store::events::{RootToolCall, RootWaitOwner};
 use metheus_protocol::operation::Operation;
 
-use super::conversation::{BotAgent, ModelUserInput, ReplyTurn, UserMessageOrigin};
+use super::conversation::{BotAgent, ModelUserInput, ReplyTurn};
 use super::recovery::Journal;
 use super::{autonomous_tasks, providers};
 
@@ -42,6 +39,7 @@ use super::{autonomous_tasks, providers};
 #[derive(SystemParam)]
 pub(super) struct RootCalls<'w, 's> {
     calls: Query<'w, 's, (&'static CallOf, &'static ForAgent)>,
+    inputs: Query<'w, 's, &'static ModelUserInput>,
     turns: Query<'w, 's, (&'static ReplyTurn, &'static TurnOf), Without<Settled>>,
     roots: Query<'w, 's, (&'static BotAgent, &'static ActiveTurn)>,
     journal: Res<'w, Journal>,
@@ -56,10 +54,15 @@ impl RootCalls<'_, '_> {
     }
 
     pub(super) fn capture(&self, call: Entity) -> RootScope {
-        RootScope(
-            self.turn(call)
-                .map(|(bot, turn)| (self.journal.store.clone(), bot, turn)),
-        )
+        match self.turn(call) {
+            Some((bot, turn)) => RootScope::Root {
+                store: self.journal.store.clone(),
+                bot,
+                turn,
+                input: self.inputs.get(call).ok().cloned(),
+            },
+            None => RootScope::NonRoot,
+        }
     }
 
     pub(super) fn scope<F: Future>(
@@ -73,128 +76,58 @@ impl RootCalls<'_, '_> {
 
 /// Bound host and device handlers outlive admission. Reserve a wait identity
 /// only when the handler starts an invocation, and release it with that future.
-pub(super) struct RootScope(Option<(Store, Uuid, Uuid)>);
+pub(super) enum RootScope {
+    Root {
+        store: Store,
+        bot: Uuid,
+        turn: Uuid,
+        input: Option<ModelUserInput>,
+    },
+    NonRoot,
+}
+
+tokio::task_local! {
+    static INPUT: Option<(Uuid, ModelUserInput)>;
+}
 
 impl RootScope {
     pub(super) fn scope<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
-        let root = self.0.as_ref().map(|(store, bot_id, turn_id)| {
-            store.root_tool_call(RootWaitOwner {
-                bot_id: *bot_id,
-                turn_id: *turn_id,
-                call_id: Uuid::new_v4(),
-            })
-        });
-        async move {
+        let (root, input) = match self {
+            Self::Root {
+                store,
+                bot,
+                turn,
+                input,
+            } => {
+                let call = store.root_tool_call(RootWaitOwner {
+                    bot_id: *bot,
+                    turn_id: *turn,
+                    call_id: Uuid::new_v4(),
+                });
+                (Some(call), input.clone().map(|input| (*bot, input)))
+            }
+            Self::NonRoot => (None, None),
+        };
+        INPUT.scope(input, async move {
             match root {
                 Some(call) => call.scope(work).await,
-                None => work.await,
+                None => RootToolCall::non_root(work).await,
             }
-        }
-    }
-}
-
-// Tool adapters carry the durable origin across the ECS/async boundary. Keep
-// its immutable step input available exactly as long as the tool entity lives.
-struct FrozenInput {
-    store: tokio::sync::watch::Receiver<u64>,
-    origin: UserMessageOrigin,
-    input: Option<ModelUserInput>,
-    _root: Option<RootApprovalInput>,
-}
-
-static LIVE_INPUTS: Mutex<Vec<Arc<FrozenInput>>> = Mutex::new(Vec::new());
-
-#[derive(Component)]
-struct InputLease(Arc<FrozenInput>);
-
-impl Drop for InputLease {
-    fn drop(&mut self) {
-        LIVE_INPUTS
-            .lock()
-            .expect("approval inputs poisoned")
-            .retain(|entry| !Arc::ptr_eq(entry, &self.0));
-    }
-}
-
-pub(super) fn track_input(
-    added: On<Add<UserMessageOrigin>>,
-    calls: Query<(&UserMessageOrigin, Option<&ModelUserInput>), With<ToolRequest>>,
-    roots: RootCalls,
-    mut commands: Commands,
-) {
-    let Ok((&origin, input)) = calls.get(added.entity) else {
-        return;
-    };
-    let entry = Arc::new(FrozenInput {
-        store: roots.journal.store.watch_events(),
-        origin,
-        input: input.cloned(),
-        _root: roots
-            .turn(added.entity)
-            .filter(|(bot, _)| *bot == origin.0.bot)
-            .map(|(_, turn)| roots.journal.store.root_approval_input(origin.0, turn)),
-    });
-    LIVE_INPUTS
-        .lock()
-        .expect("approval inputs poisoned")
-        .push(entry.clone());
-    commands.entity(added.entity).insert(InputLease(entry));
-}
-
-fn frozen_input(store: &Store, proposal: &Proposal) -> Option<ModelUserInput> {
-    let Source::User(source) = proposal.source? else {
-        return None;
-    };
-    let events = store.watch_events();
-    LIVE_INPUTS
-        .lock()
-        .expect("approval inputs poisoned")
-        .iter()
-        .find(|entry| {
-            entry.store.same_channel(&events)
-                && entry.origin.0.bot == proposal.bot
-                && source.bot == proposal.bot
-                && entry.origin.0.message_id == source.message_id
         })
-        .and_then(|entry| entry.input.clone())
+    }
 }
 
 #[tokio::test]
 async fn a_direct_host_review_blocks_but_a_subagent_review_on_the_same_bot_does_not() {
     use super::conversation::tests::steer::RecoveryHome;
     use metheus_daemon_core::approvals::{Decision, Target};
-    use metheus_daemon_core::conversation_writer;
     use metheus_daemon_core::store::{events::RootBlockerKind, work::UserMessageSource};
-    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
-    use rig_harness::prelude::spawn_root;
 
     let home = RecoveryHome::new();
     let store = home.open();
     let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
-    let mut app = crate::agent::headless_app(
-        tokio::sync::mpsc::unbounded_channel().1,
-        conversation_writer::channel().0,
-        tokio::runtime::Handle::current(),
-        home.db.parent().unwrap(),
-        &store,
-    );
-    app.add_observer(track_input);
-    let world = app.world_mut();
-    let root = spawn_root(world, BotAgent(bot)).id();
-    let turn = world.spawn(TurnOf(root)).id();
-    let turn_id = world.get::<ReplyTurn>(turn).unwrap().id;
+    let turn_id = Uuid::new_v4();
     let source = UserMessageSource { bot, message_id: 1 };
-    world.spawn((
-        CallOf(turn),
-        ForAgent(root),
-        UserMessageOrigin(source),
-        ToolRequest {
-            call: ToolCall::new(
-                CallId::from_wire("read"),
-                ToolFunction::new(ToolName::new("read").unwrap(), json!({})),
-            ),
-        },
-    ));
     let mut events = store.watch_events();
     let direct = Some(Source::User(source));
     for (origin, repeat) in [(None, false), (direct, false), (None, true), (direct, true)] {
@@ -211,13 +144,23 @@ async fn a_direct_host_review_blocks_but_a_subagent_review_on_the_same_bot_does_
                 limit: None,
             }),
         };
-        let approval = async {
+        let scope = if origin.is_some() {
+            RootScope::Root {
+                store: store.clone(),
+                bot,
+                turn: turn_id,
+                input: None,
+            }
+        } else {
+            RootScope::NonRoot
+        };
+        let approval = scope.scope(async {
             if repeat {
                 approvals::authorize_repeat(&store, proposal, Check::bot_exists(bot)).await
             } else {
                 authorize_attempt(&store, proposal, Check::bot_exists(bot)).await
             }
-        };
+        });
         tokio::pin!(approval);
         tokio::select! {
             _ = &mut approval => panic!("expected a pending approval"),
@@ -254,7 +197,11 @@ pub(super) async fn authorize_attempt(
     proposal: Proposal,
     check: Check,
 ) -> Result<Option<Authorization>> {
-    let frozen = frozen_input(store, &proposal);
+    let frozen = INPUT.try_with(|input| {
+        let (bot, input) = input.as_ref()?;
+        matches!(proposal.source, Some(Source::User(source)) if source.bot == *bot && proposal.bot == *bot)
+            .then(|| input.clone())
+    }).ok().flatten();
     // Only non-chat work (including card turns) needs a stored request lookup.
     let source = proposal.source.filter(|_| {
         frozen

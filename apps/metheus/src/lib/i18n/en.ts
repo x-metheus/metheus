@@ -540,6 +540,7 @@ export const en = {
   "conversation.approval.legacyAttach": "Send {path} from the Bot Computer to this Conversation",
   "conversation.approval.write": "Replace {path} ({bytes} bytes) using the shared desktop account",
   "conversation.approval.edit": "Edit {path} using the shared desktop account",
+  "conversation.approval.hostShellTimeout": "Timeout {seconds}s",
   "conversation.approval.shell": "Run {command} in {cwd} using the shared desktop account. This may change the default runtime.",
   "conversation.approval.install": "Install wheels in a new .packages directory under {cwd} with {command}",
   "conversation.approval.serve": "Share files from {cwd} at 127.0.0.1:{port} with the shared desktop account until stopped ({command})",

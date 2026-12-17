@@ -117,6 +117,10 @@ fn stored_display<'de, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalDisplay {
+    HostShell {
+        #[serde(rename = "timeoutSecs")]
+        timeout_secs: u32,
+    },
     // Display-only readers for persisted approvals. These tools are retired.
     Read {
         path: String,
@@ -639,8 +643,7 @@ pub async fn settle_review(
     };
     if matches!(status, Status::Pending) {
         Ok(ReviewOutcome::Settled(
-            store
-                .with_approval_input(proposal.source, ask(store, event, Some(revision), check))
+            ask(store, event, Some(revision), check)
                 .await?
                 .then_some(Authorization::Once(revision)),
         ))
@@ -713,8 +716,7 @@ pub async fn authorize_repeat(
         credential_detail: None,
         outcome_unknown: Some(OutcomeUnknown),
     };
-    Ok(store
-        .with_approval_input(proposal.source, ask(store, event, Some(revision), check))
+    Ok(ask(store, event, Some(revision), check)
         .await?
         .then_some(Authorization::Once(revision)))
 }

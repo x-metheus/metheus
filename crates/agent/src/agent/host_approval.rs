@@ -236,13 +236,14 @@ pub(super) async fn authorize_shell(
         .prepare_workspace_shell(host.call.bot, host.call.owner, shell, &[])
         .await
         .map_err(|error| dispatch_error(&error))?;
+    let (operation, display) = shell.approval_operation(&canonical);
     let proposal = Proposal {
         bot: host.call.bot,
         source: host.call.source,
         target: approvals::Target::daemon_host(host.call.host),
-        display: None,
+        display: Some(display),
         tool: SHELL.to_owned(),
-        operation: shell.approval_operation(&canonical),
+        operation,
         arguments: ReviewArguments::WorkspaceShell(shell.clone()),
     };
     let reservation = host

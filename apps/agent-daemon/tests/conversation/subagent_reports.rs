@@ -370,10 +370,23 @@ async fn quiet_reports_share_one_turn_after_the_foreground_reply() {
     let before_reply = Instant::now();
     chat_reply(foreground, &mut chat, "Noon.").await;
     let mut events = daemon.events(&client, id, chat.cursor.unwrap()).await;
+    let next_model = "gpt-4.1-mini";
+    let switched = client
+        .put(format!("{}/settings?confirmSwitch=true", daemon.url))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"provider":"openai", "model":next_model, "apiKey":super::REPLACEMENT_KEY}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        super::settings_json(switched, StatusCode::OK).await["active"]["model"],
+        next_model
+    );
     let report = tokio::time::timeout(Duration::from_secs(6), provider.next())
         .await
         .expect("quiet report turn");
     assert!(before_reply.elapsed() >= Duration::from_secs(3));
+    report.assert_request("/v1/chat/completions", next_model, super::REPLACEMENT_KEY);
     let history = report.body["messages"].to_string();
     for text in ["Alder 471", "Failed:"] {
         assert_eq!(history.matches(text).count(), 1, "{history}");

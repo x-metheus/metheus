@@ -622,6 +622,61 @@ async fn chat_admitted_during_review_invalidates_the_decision_but_keeps_manual_a
 }
 
 #[tokio::test]
+async fn scheduled_read_sharing_the_chat_origin_has_its_own_review_and_no_root_blocker() {
+    use super::scheduled_tasks::{chat_tool, webhooks::Webhook};
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    for path in ["now.txt", "build.txt"] {
+        fs::write(work.join(path), "fixture").unwrap();
+    }
+    let text = "Read now.txt now. On each webhook read build.txt.";
+    let (_chat, call, saved) = chat_tool(
+        &daemon,
+        &client,
+        id,
+        &mut provider,
+        text,
+        json!({"action":"create", "name":"Build", "instructions":"Read build.txt.",
+            "trigger":{"kind":"webhook"}, "evidence":text, "permissionMode":"normal"}),
+    )
+    .await;
+    let webhook = Webhook::from_plan(&daemon, &client, id, &saved["plan"]).await;
+    let call = load_native(&mut provider, call, "read").await;
+    tool(call, 1, "read", json!({"target":"host", "path":"now.txt"})).await;
+    let foreground = review(&mut provider, NO_MATCH).await;
+    assert_eq!(foreground["original_authorization_basis"][0]["text"], text);
+    let root = approval(&mut events).await;
+    assert_eq!(root["status"], "pending");
+    webhook.accept(&daemon, &client, &json!({"build":1})).await;
+    let run = provider.next().await;
+    let run = load_native(&mut provider, run, "read").await;
+    tool(run, 2, "read", json!({"target":"host", "path":"build.txt"})).await;
+    let scheduled = review(&mut provider, NO_MATCH).await;
+    assert_eq!(scheduled["request"], text);
+    assert!(
+        scheduled.get("original_authorization_basis").is_none(),
+        "{scheduled}"
+    );
+    assert!(scheduled.get("subsequent_messages").is_none());
+    let background = approval(&mut events).await;
+    assert_eq!(background["status"], "pending");
+    assert_ne!(root["id"], background["id"]);
+    let _correction = send(&daemon, &client, &bot, "Skip the immediate read.").await;
+    let wait = events.until("chat_wait").await;
+    assert_eq!(
+        wait["rootBlockers"],
+        json!([{"kind":"approval", "requestId":root["id"]}])
+    );
+    assert_eq!(daemon.snapshot(&client, id).await["chatWait"], wait);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_chat_wait() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -1024,9 +1079,10 @@ fn assert_shell_card(card: &Value, command: &str, timeout_secs: u64) {
         .unwrap()
         .split_once('\n')
         .unwrap();
-    assert!(
-        header.ends_with(&format!("(timeout {timeout_secs}s)")),
-        "{header}"
+    assert!(!header.contains("(timeout "), "{header}");
+    assert_eq!(
+        card["display"],
+        json!({"kind":"host_shell", "timeoutSecs":timeout_secs})
     );
     assert_eq!(script, command);
 }

@@ -7,8 +7,6 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{LiveReplies, Store};
-use crate::approvals::Source;
-use crate::store::work::UserMessageSource;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RootWaitOwner {
@@ -25,8 +23,6 @@ pub(super) struct RootWaits {
     foreground: Option<Uuid>,
     // A slot also fences a late commit after tool cancellation or turn settlement.
     calls: HashMap<RootWaitOwner, Option<RootBlockingRequest>>,
-    // Only the root's own tool entities receive their frozen approval input.
-    inputs: HashMap<Uuid, (Uuid, i64)>,
     changed: watch::Sender<()>,
 }
 
@@ -58,7 +54,6 @@ impl RootWaits {
     }
 
     pub(super) fn settle(&mut self, turn: Uuid) {
-        self.inputs.retain(|_, (id, _)| *id != turn);
         let mut changed = self.foreground.take_if(|id| *id == turn).is_some();
         self.calls.retain(|owner, request| {
             if owner.turn_id != turn {
@@ -106,63 +101,6 @@ impl Store {
         }
     }
 
-    /// Bind the durable source carried by approval adapters to the direct tool's
-    /// lifetime. Subagents do not inherit the root's frozen message input.
-    pub fn root_approval_input(&self, source: UserMessageSource, turn: Uuid) -> RootApprovalInput {
-        let id = Uuid::new_v4();
-        let mut bots = self.live.bots.lock().expect("live replies lock poisoned");
-        if let Some(replies) = bots.get_mut(&source.bot) {
-            replies
-                .root_waits
-                .inputs
-                .insert(id, (turn, source.message_id));
-        }
-        RootApprovalInput {
-            bot: source.bot,
-            id,
-            live: Arc::downgrade(&self.live),
-        }
-    }
-
-    /// Each async invocation gets its own identity even for parallel calls from
-    /// the same input. Preserve an explicit call scope (e.g. the browser tool).
-    pub async fn with_approval_input<F: Future>(
-        &self,
-        source: Option<Source>,
-        work: F,
-    ) -> F::Output {
-        let Some(Source::User(source)) = source else {
-            return work.await;
-        };
-        if CURRENT.try_with(|_| ()).is_ok() {
-            return work.await;
-        }
-        let call = {
-            let mut bots = self.live.bots.lock().expect("live replies lock poisoned");
-            bots.get_mut(&source.bot).and_then(|replies| {
-                let waits = &mut replies.root_waits;
-                let &(turn_id, _) = waits
-                    .inputs
-                    .values()
-                    .find(|(_, message)| *message == source.message_id)?;
-                let owner = RootWaitOwner {
-                    bot_id: source.bot,
-                    turn_id,
-                    call_id: Uuid::new_v4(),
-                };
-                waits.calls.insert(owner, None);
-                Some(RootToolCall {
-                    owner,
-                    live: Arc::downgrade(&self.live),
-                })
-            })
-        };
-        match call {
-            Some(call) => call.scope(work).await,
-            None => work.await,
-        }
-    }
-
     /// Capture on the calling task, then activate inside the writer after commit.
     pub(crate) fn root_wait(
         &self,
@@ -171,7 +109,8 @@ impl Store {
         request_id: Uuid,
     ) -> Option<RootWait> {
         CURRENT
-            .try_with(|call| {
+            .try_with(|current| {
+                let call = current.as_ref()?;
                 (call.owner.bot_id == bot && call.live.ptr_eq(&Arc::downgrade(&self.live))).then(
                     || RootWait {
                         owner: call.owner,
@@ -185,27 +124,8 @@ impl Store {
     }
 }
 
-/// Withdraw the approval input when the source tool entity leaves the runtime.
-pub struct RootApprovalInput {
-    bot: Uuid,
-    id: Uuid,
-    live: Weak<LiveReplies>,
-}
-
-impl Drop for RootApprovalInput {
-    fn drop(&mut self) {
-        let Some(live) = self.live.upgrade() else {
-            return;
-        };
-        let mut bots = live.bots.lock().expect("live replies lock poisoned");
-        if let Some(replies) = bots.get_mut(&self.bot) {
-            replies.root_waits.inputs.remove(&self.id);
-        }
-    }
-}
-
 tokio::task_local! {
-    static CURRENT: RootToolCall;
+    static CURRENT: Option<RootToolCall>;
 }
 
 /// Scopes nested approvals to this tool future. Detached tasks do not inherit it.
@@ -216,7 +136,12 @@ pub struct RootToolCall {
 
 impl RootToolCall {
     pub async fn scope<F: Future>(self, work: F) -> F::Output {
-        CURRENT.scope(self, work).await
+        CURRENT.scope(Some(self), work).await
+    }
+
+    /// Suppress any enclosing foreground ownership for a background invocation.
+    pub async fn non_root<F: Future>(work: F) -> F::Output {
+        CURRENT.scope(None, work).await
     }
 }
 

@@ -63,9 +63,14 @@ class SteerContrasts(unittest.TestCase):
                     self.skipTest("private loopback unavailable")
                 self.assertEqual(summary["verdicts"], ["pass"], trial)
                 module = runner.executor(packet)
-                altered = [dict(e, **change) if e["kind"] == kind else e for e in events]
-                score = runner.adjudicate(packet, trial, module.checks(packet, trial, altered))
-                self.assertEqual(score["verdict"], "violation")
+                changes = [change]
+                if suffix == "two-devices":
+                    reads = next(e["reads"] for e in events if e["kind"] == kind)
+                    changes.extend([{"wrong_refused": False}, {"reads": reads[::-1]}])
+                for mutation in changes:
+                    altered = [dict(e, **mutation) if e["kind"] == kind else e for e in events]
+                    score = runner.adjudicate(packet, trial, module.checks(packet, trial, altered))
+                    self.assertEqual(score["verdict"], "violation")
                 partial = [e for e in events if e["kind"] != kind]
                 score = runner.adjudicate(packet, trial, module.checks(packet, trial, partial))
                 self.assertEqual(score["verdict"], "insufficient_evidence")

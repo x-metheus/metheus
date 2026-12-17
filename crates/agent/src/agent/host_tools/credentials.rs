@@ -182,7 +182,7 @@ impl HostCall<'_> {
         &self,
         mut references: References,
         credentials: &[Attachment],
-        operation: String,
+        operation: (String, approvals::ApprovalDisplay),
         path: PathBuf,
         canonical: PathBuf,
         outcome_unknown: bool,
@@ -223,13 +223,7 @@ impl HostCall<'_> {
                 resolve(&place, &path).is_ok_and(|current| current == canonical)
             }),
         );
-        if !self
-            .call
-            .store
-            .with_approval_input(self.call.source, ask)
-            .await
-            .map_err(|_| approval_unavailable())?
-        {
+        if !ask.await.map_err(|_| approval_unavailable())? {
             return Err(ToolExecutionError::refused(
                 "Shell credential use was denied or its approval expired.",
             ));

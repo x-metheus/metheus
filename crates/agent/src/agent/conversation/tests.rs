@@ -381,6 +381,50 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
     );
     assert!(last.authored_evidence("plugin report", None).is_none());
     assert!(last.authored_evidence("today's date", None).is_none());
+
+    for (index, (message, allowed)) in [
+        (
+            "I said 'Stop the Alder lookup.' but I take that back",
+            false,
+        ),
+        (
+            "Stop the Alder lookup. But I revoke that instruction.",
+            false,
+        ),
+        (
+            "Stop the Alder lookup. I withdraw 'Stop the Alder lookup.'",
+            false,
+        ),
+        (
+            "Stop the Alder lookup. Don't send mail. Don't stop the lookup.",
+            false,
+        ),
+        ("Stop the Alder lookup. Never send the archive.", true),
+        ("Don't publish anything. Stop the Alder lookup.", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        deliver(&mut world, 60 + index as i64, message);
+        let input = freeze(&world, 4 + index as u64);
+        assert_eq!(
+            input.authored_evidence(quote, None).is_some(),
+            allowed,
+            "{message}"
+        );
+    }
+    assert!(
+        freeze(&world, 20)
+            .authored_evidence("Don't publish anything.", None)
+            .is_some()
+    );
+    let retracted = "I said 'Stop the Alder lookup.' but I revoke that instruction.";
+    deliver(&mut world, 70, retracted);
+    assert!(
+        freeze(&world, 21)
+            .authored_evidence(retracted, None)
+            .is_none()
+    );
 }
 
 #[test]
