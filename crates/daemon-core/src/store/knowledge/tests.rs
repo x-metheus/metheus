@@ -231,7 +231,12 @@ async fn web_snapshot_search_by_capture_time_cites_the_earlier_page_after_restar
     };
     for query in [url, "opaque", "drizzle", "sunshine", capture] {
         let found = store
-            .search_library_provenance(scope, query, LibraryFilter::All)
+            .search_library_provenance(
+                scope,
+                query,
+                LibraryFilter::All,
+                &LibraryEvidence::default(),
+            )
             .await?;
         assert_eq!(found["hits"], serde_json::json!([]));
     }
@@ -321,13 +326,23 @@ async fn web_snapshot_keeps_private_provenance_and_issues_bounded_citations() ->
     for query in ["opaque", "Jasmine", "example.org"] {
         let result = owner
             .store
-            .search_library_provenance(scope, query, LibraryFilter::All)
+            .search_library_provenance(
+                scope,
+                query,
+                LibraryFilter::All,
+                &LibraryEvidence::default(),
+            )
             .await?;
         assert_eq!(result["hits"], serde_json::json!([]));
     }
     let result = owner
         .store
-        .search_library_provenance(scope, &title, LibraryFilter::All)
+        .search_library_provenance(
+            scope,
+            &title,
+            LibraryFilter::All,
+            &LibraryEvidence::default(),
+        )
         .await?;
     assert_eq!(
         result["hits"][0]["source_message_ids"],

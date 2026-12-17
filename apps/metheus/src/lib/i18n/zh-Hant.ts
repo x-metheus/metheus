@@ -124,6 +124,7 @@ export const zhHant = {
   "library.transcription.complete": "已轉錄選取的頁面。",
   "library.save": "儲存原始檔案",
   "library.saved": "已儲存檔案。",
+  "library.openConversation": "開啟與 {bot} 的對話",
   "library.unavailable": "此來源已變更或無法再存取。",
   "library.page": "第 {number} 頁",
   "library.slide": "第 {number} 張投影片",

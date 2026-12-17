@@ -124,6 +124,7 @@ export const zhHans = {
   "library.transcription.complete": "所选页面已转录。",
   "library.save": "保存原文件",
   "library.saved": "文件已保存。",
+  "library.openConversation": "打开与 {bot} 的对话",
   "library.unavailable": "此来源已更改或不再可用。",
   "library.page": "第 {number} 页",
   "library.slide": "第 {number} 张幻灯片",

@@ -124,6 +124,7 @@ export const ja = {
   "library.transcription.complete": "選択したページの文字起こしが完了しました。",
   "library.save": "元のファイルを保存",
   "library.saved": "ファイルを保存しました。",
+  "library.openConversation": "{bot} との会話を開く",
   "library.unavailable": "このソースは変更されたか、利用できなくなりました。",
   "library.page": "{number} ページ",
   "library.slide": "スライド {number}",

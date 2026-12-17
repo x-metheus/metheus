@@ -11,7 +11,7 @@ import type { ScreenChannel } from "./screenChannel.ts";
 import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
-  ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
+  ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage, SourceLink,
   DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
@@ -436,7 +436,7 @@ export const agentDaemon = {
       const local = [...uploads.values()];
       if (!local.length || local.some(upload => upload.mayBeCommitted)) throw error;
       for (const upload of local) delete upload.assetId;
-      submission.posting = false;
+      delete submission.posting;
       await postMessage();
     }
 
@@ -514,6 +514,8 @@ export const agentDaemon = {
     const { status, outcome } = await request(`${transcriptionPath(botId, id)}/${encodeURIComponent(requestId)}`, { method: "DELETE" }, scope);
     if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
   },
+  sourceLink: (botId: string, message: number, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<SourceLink>(`${botPath(botId)}/messages/${message}/sources/${encodeURIComponent(id)}`, { signal }, scope),
   libraryMetadata: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<LibraryMetadata>(libraryItemPath(botId, id), { signal }, scope),
   libraryPassage: (botId: string, id: string, documentRevision: number, locator: LibraryLocator | undefined, signal: AbortSignal, scope: ConnectionScope) =>

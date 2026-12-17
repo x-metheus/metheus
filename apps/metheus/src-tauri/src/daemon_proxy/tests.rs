@@ -997,6 +997,37 @@ fn library_queries_use_the_authenticated_json_proxy() {
 }
 
 #[test]
+fn source_navigation_requires_an_exact_saved_reply_and_issued_id() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = uuid::Uuid::new_v4();
+    let link = uuid::Uuid::new_v4();
+    let path = format!("/bots/{bot}/messages/12/sources/{link}");
+    for request in [
+        json!({"method":"GET", "path":path.replace("/12/", "/0/")}),
+        json!({"method":"GET", "path":path.replace(&link.to_string(), "invalid")}),
+        json!({"method":"GET", "path":format!("{path}?body=true")}),
+        json!({"method":"POST", "path":path}),
+    ] {
+        assert_eq!(
+            json_request(&window, &fixture.origin, request).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.reply(format!("GET {path} HTTP/1.1"), "200 OK", "{}");
+    assert_eq!(
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":"GET","path":path})
+        )
+        .unwrap()["status"],
+        200
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn library_transcription_only_allows_scoped_status_plan_request_and_cancel() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();

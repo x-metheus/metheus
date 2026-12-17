@@ -1105,6 +1105,7 @@ mod tests {
     async fn source_library_only_exposes_visible_titles_and_recallable_links() -> anyhow::Result<()>
     {
         use metheus_protocol::library::LibraryFilter::{All, Files, Media};
+        let evidence = crate::store::knowledge::LibraryEvidence::default();
         use serde_json::json;
 
         let file = tempfile::NamedTempFile::new()?;
@@ -1150,12 +1151,14 @@ mod tests {
             ("Lamp", Files),
         ] {
             assert_eq!(
-                store.search_library_provenance(scope, query, kind).await?,
+                store
+                    .search_library_provenance(scope, query, kind, &evidence)
+                    .await?,
                 json!({"hits": []})
             );
         }
         let page = store
-            .search_library_provenance(scope, "lamp", Media)
+            .search_library_provenance(scope, "lamp", Media, &evidence)
             .await?;
         let hits = page["hits"].as_array().unwrap();
         assert_eq!(hits.len(), 1);
@@ -1177,12 +1180,16 @@ mod tests {
         assert_eq!(hit["title"], "Lamp.png");
         library.remove(doc).await?;
         assert_eq!(
-            store.search_library_provenance(scope, "Lamp", All).await?,
+            store
+                .search_library_provenance(scope, "Lamp", All, &evidence)
+                .await?,
             json!({"hits": []})
         );
         assert!(store.delete_bot(caller).await?);
         assert_eq!(
-            store.search_library_provenance(scope, "Lamp", All).await?,
+            store
+                .search_library_provenance(scope, "Lamp", All, &evidence)
+                .await?,
             json!({"hits": []})
         );
         Ok(())

@@ -2,12 +2,12 @@
 //! Even a match or a change in order could disclose an excerpt or private caption.
 
 use anyhow::Result;
-use metheus_protocol::library::LibraryFilter;
+use metheus_protocol::library::{LibraryFilter, SourceLink};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Store, VISIBLE_DOCUMENTS, media_filter};
+use super::{LibraryEvidence, ReplyReference, Store, VISIBLE_DOCUMENTS, media_filter};
 use crate::recall::RecallScope;
 use crate::store::library::Library;
 
@@ -16,7 +16,7 @@ const SEND_LIMIT: usize = 16;
 
 // Match only what we can show, including when the user renamed the document.
 pub(in crate::store) fn source_title(raw: &str) -> String {
-    if raw.contains("://") || raw.contains("[[cite:") {
+    if raw.contains("://") || raw.contains("[[cite:") || raw.contains("[[source:") {
         return String::new();
     }
     raw.rsplit(['/', '\\'])
@@ -33,6 +33,7 @@ struct Provenance {
     title: String,
     kind: String,
     created_at: i64,
+    revision: i64,
     messages: Vec<(i64, i64)>,
 }
 
@@ -44,6 +45,7 @@ impl Store {
         scope: RecallScope,
         query: &str,
         filter: LibraryFilter,
+        evidence: &LibraryEvidence,
     ) -> Result<Value> {
         let query = query.trim().to_lowercase();
         let time = self.library_local_time();
@@ -63,7 +65,7 @@ impl Store {
                 db.library.access(main, owner, |library, _, _| {
                     let mut documents = library.prepare_cached(&format!(
                         "SELECT d.document_id, d.title, substr(d.kind, 1, 32), d.created_at,
-                                d.origin IN ('chat_upload', 'bot_reply')
+                                d.origin IN ('chat_upload', 'bot_reply'), d.document_revision
                          FROM documents d LEFT JOIN library_assets a
                            ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id
                          {VISIBLE_DOCUMENTS} AND d.source_status = 'available' AND d.authorization_revoked = 0
@@ -87,7 +89,7 @@ impl Store {
                         if messages.is_empty() && doc.get::<_, bool>(4)? {
                             continue;
                         }
-                        let hit = Provenance { owner, document, title, kind: doc.get(2)?, created_at, messages };
+                        let hit = Provenance { owner, document, title, kind: doc.get(2)?, created_at, revision: doc.get(5)?, messages };
                         ranked.insert(pos, (rank, hit, row.get::<_, String>(1)?));
                         ranked.truncate(HIT_LIMIT);
                     }
@@ -112,7 +114,14 @@ impl Store {
                 ids.push(id);
                 dates.push(time(at)?);
             }
+            let link = SourceLink {
+                id: Uuid::new_v4(),
+                bot_id: hit.owner,
+                bot_name: name.clone(),
+                message_id: ids.first().copied(),
+            };
             hits.push(json!({
+                "source_link": evidence.issue_source(scope.bot_id, hit.document, hit.revision, link),
                 "bot_id": hit.owner, "bot_name": name, "document_id": hit.document,
                 "title": hit.title, "kind": hit.kind, "created_at": time(hit.created_at)?,
                 "locator": hit.title.chars().take(80).collect::<String>(),
@@ -120,6 +129,68 @@ impl Store {
             }));
         }
         Ok(json!({"hits": hits}))
+    }
+}
+
+impl ReplyReference {
+    pub(super) fn verified_source(
+        &self,
+        bot: Uuid,
+        main: &Connection,
+        library: &mut Library,
+    ) -> Result<Option<SourceLink>> {
+        let Self::Source {
+            link,
+            reader,
+            document,
+            revision,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let owner = link.bot_id;
+        if bot != *reader
+            || bot == owner
+            || !Library::is_live(main, bot)?
+            || !Library::is_live(main, owner)?
+        {
+            return Ok(None);
+        }
+        library.access(main, owner, |db, _, _| {
+            let visible: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM documents WHERE bot_id = ?1 AND document_id = ?2 AND document_revision = ?3
+                 AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0)",
+                params![owner.as_bytes(), document.as_bytes(), revision], |row| row.get(0))?;
+            if !visible { return Ok(None); }
+            if let Some(message) = link.message_id && source_messages(main, db, owner, *document, message)?.first().map(|entry| entry.0) != Some(message) {
+                return Ok(None);
+            }
+            Ok(Some(link.clone()))
+        })
+    }
+}
+
+impl Store {
+    /// Resolve only a link issued in this visible reply. Never return a foreign document or its body.
+    pub async fn resolve_source_link(
+        &self,
+        bot: Uuid,
+        message: i64,
+        id: Uuid,
+    ) -> Result<Option<SourceLink>> {
+        self.run(move |db| {
+            let main = &db.connection;
+            let saved: Option<String> = main.query_row(
+                "SELECT c.citations FROM message_citations c JOIN conversation_messages m ON m.id = c.message_id
+                 WHERE m.bot_id = ?1 AND m.id = ?2", params![bot.as_bytes(), message], |row| row.get(0)).optional()?;
+            let Some(saved) = saved else { return Ok(None); };
+            for reference in serde_json::from_str::<Vec<ReplyReference>>(&saved)? {
+                if let ReplyReference::Source { link, .. } = &reference && link.id == id {
+                    return reference.verified_source(bot, main, &mut db.library);
+                }
+            }
+            Ok(None)
+        }).await
     }
 }
 

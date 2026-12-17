@@ -18,6 +18,7 @@ mod embeddings;
 mod evidence;
 pub use embeddings::EmbeddingProvider;
 pub use evidence::LibraryEvidence;
+pub(super) use evidence::ReplyReference;
 mod jobs;
 pub(super) mod links;
 pub(super) mod ocr;

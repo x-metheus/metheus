@@ -25,6 +25,11 @@ pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.both(Shared::Device, "/bots/{bot}/library", get(list));
     routes.both(
         Shared::Device,
+        "/bots/{bot}/messages/{message}/sources/{id}",
+        get(source_link),
+    );
+    routes.both(
+        Shared::Device,
         "/bots/{bot}/library/{document}/transcription/plan",
         post(plan),
     );
@@ -301,6 +306,19 @@ async fn preview(
         .store
         .knowledge_index(bot)
         .preview_text(document, input.document_revision, input.locator)
+        .await
+        .map_err(store_error)?
+        .map(Json)
+        .ok_or_else(document_not_found)
+}
+
+async fn source_link(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, message, id)): RequestPath<(Uuid, i64, Uuid)>,
+) -> Result<Json<metheus_protocol::library::SourceLink>, ApiError> {
+    daemon
+        .store
+        .resolve_source_link(bot, message, id)
         .await
         .map_err(store_error)?
         .map(Json)

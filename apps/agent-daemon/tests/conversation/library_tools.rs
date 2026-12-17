@@ -259,11 +259,15 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
     let page: Value = serde_json::from_str(&output(&call, "locate"))?;
     let messages = &history["messages"];
     let hit = &page["hits"][0];
+    let link = hit["source_link"].as_str().expect("navigation marker");
+    assert!(link.starts_with("[[source:"));
+    assert!(hit.get("citation").is_none());
     assert_eq!(
         page,
         json!({"hits":[{
             "document_id":first, "bot_id":bot, "bot_name":owner["name"], "kind":"file",
             "title":"north.md", "locator":"north.md", "created_at":hit["created_at"],
+            "source_link":link,
             "source_message_ids":[messages[2]["id"], messages[0]["id"]],
             "source_message_created_at":hit["source_message_created_at"],
         }]})
@@ -273,7 +277,37 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         2
     );
     assert!(hit["created_at"].is_string());
-    chat_reply(call, &mut provenance, "发过两次。").await;
+    call.text(&format!(
+        "发过两次。{link}[[source:{}]]{}",
+        Uuid::new_v4(),
+        link.replace("source:", "cite:")
+    ))
+    .await;
+    let committed = provenance.until("committed").await;
+    assert_eq!(committed["text"], "发过两次。");
+    assert!(committed.get("citations").is_none());
+    let links = committed["sourceLinks"].as_array().unwrap();
+    assert_eq!(links.len(), 1);
+    let target = &links[0];
+    assert_eq!(target["botId"], bot);
+    assert_eq!(target["messageId"], messages[2]["id"]);
+    let source_path = format!(
+        "{}/bots/{}/messages/{}/sources/{}",
+        daemon.url,
+        bot_id(&reader),
+        committed["id"],
+        target["id"].as_str().unwrap()
+    );
+    let resolve = || client.get(&source_path).bearer_auth(&token).send();
+    assert_eq!(
+        resolve().await?.error_for_status()?.json::<Value>().await?,
+        *target
+    );
+    assert!(!target.to_string().contains("Kestrel"));
+    assert_eq!(
+        daemon.read(&client, bot_id(&reader)).await["messages"][1]["sourceLinks"],
+        committed["sourceLinks"]
+    );
 
     let mut stream = ReplyStream::new(
         daemon
@@ -330,6 +364,7 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         .send()
         .await?
         .error_for_status()?;
+    assert_eq!(resolve().await?.status(), reqwest::StatusCode::NOT_FOUND);
     let mut check = ReplyStream::new(daemon.send(&client, bot_id(&reader), "现在还在吗？").await);
     let call = provider.next().await;
     let call = load_native(&mut provider, call, "library_search").await;

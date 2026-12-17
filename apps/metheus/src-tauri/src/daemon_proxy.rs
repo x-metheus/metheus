@@ -489,6 +489,12 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("POST", ["settings", "mcp", _, "authorization"], None)
         | ("GET" | "DELETE", ["settings", "mcp", "authorization", _], None)
         | ("POST", ["settings", "mcp", "authorization", _, "callback"], None) => true,
+        ("GET", ["bots", bot, "messages", message, "sources", link], None) => {
+            uuid::Uuid::parse_str(bot).is_ok()
+                && uuid::Uuid::parse_str(link).is_ok()
+                && !message.starts_with(['+', '0'])
+                && message.parse::<i64>().is_ok_and(|id| id > 0)
+        }
         ("GET", ["bots", _, "library", document], None) => uuid::Uuid::parse_str(document).is_ok(),
         ("DELETE", ["bots", bot, "library", document, "transcription", request], None) => {
             [bot, document, request]

@@ -431,6 +431,12 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         <div className="relative min-h-0 flex-1">
           <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} detailsButton={detailsButton} />
           {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
+            onSource={(id, message) => {
+              const owner = queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(entry => entry.id === id);
+              if (!owner || !isCurrentConnection(scope) || activeBotId.current !== bot.id) return false;
+              selectAcrossSpaces(owner, message, "conversation");
+              return true;
+            }}
             unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
             onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
             <div className="grid h-full place-items-center overflow-auto p-4">

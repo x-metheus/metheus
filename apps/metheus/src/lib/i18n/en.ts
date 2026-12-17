@@ -122,6 +122,7 @@ export const en = {
   "library.transcription.complete": "Selected pages transcribed.",
   "library.save": "Save original",
   "library.saved": "File saved.",
+  "library.openConversation": "Open conversation with {bot}",
   "library.unavailable": "This source has changed or is no longer available.",
   "library.page": "Page {number}",
   "library.slide": "Slide {number}",

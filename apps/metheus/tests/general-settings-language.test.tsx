@@ -1592,6 +1592,39 @@ test("a cited passage displays only after rechecking permissions and is revalida
   }, citedReply(passage), 19);
 });
 
+test.each([true, false])("a saved source link navigates only to a verified owner and message (visible %s)", async visible => {
+  const owner = { ...planner, id: "owner", name: "Archivist" };
+  const source = { id: "issued", botId: owner.id, botName: owner.name, messageId: 27 };
+  const message = { id: 9, role: "assistant", text: "Sent to Archivist. [[source:forged]]", sourceLinks: [source] };
+  let resolutions = 0;
+  let opens = 0;
+  await withSettingsResponses({
+    "/health": daemonHealth, "/bots": [planner, owner], "/settings": configuredSettings,
+    "/bots/planner": { ...plannerConversation, work: [], items: [{ kind: "message", position: "1", settled: true, message }] },
+    "/bots/planner/events": openEventStream, "/bots/planner/credential-requests": [],
+    "/bots/owner/events": openEventStream, "/bots/owner/credential-requests": [], "/conversations/events": openEventStream,
+    "/bots/planner/messages/9/sources/issued": () => { resolutions++; return visible ? source : new Response(null, { status: 404 }); },
+    "/bots/owner": () => {
+      opens++;
+      return { ...plannerConversation, work: [], bot: owner, items: [{ kind: "message", position: "1", settled: true,
+        message: { id: 27, role: "user", text: "Original send" } }] };
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    selectBot(baseUrl, planner.id);
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Open conversation with Archivist");
+    expect(resolutions).toBe(0);
+    await act(async () => buttonText(browser, "Open conversation with Archivist").click());
+    await waitForText(text, visible ? "Original send" : "This source has changed");
+    expect(resolutions).toBe(1);
+    expect(opens).toBe(visible ? 1 : 0);
+    if (visible) expect(browser.document.activeElement?.id).toBe("27");
+  }, workspace(), 19);
+});
+
 test("a foreign Bot citation cannot request metadata or a body", async () => {
   let reads = 0;
   await withSettingsResponses({

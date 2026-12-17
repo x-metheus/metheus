@@ -533,6 +533,7 @@ export type Message = {
 	text: string,
 	attachments?: Metadata[],
 	citations?: LibraryCitation[],
+	sourceLinks?: SourceLink[],
 	cards?: CardPart[],
 	cardResponse?: CardResponse,
 };
@@ -799,6 +800,17 @@ export type Selection = SingleSelection | QuestionSelection[] | ActionSelection;
 export type SingleSelection = {
 	questionId: string,
 	optionId: string,
+};
+
+/**
+ *  A navigation-only reference to a visible Bot and an optional eligible send.
+ *  Resolve the saved link again before navigating. It grants no document access.
+ */
+export type SourceLink = {
+	id: string,
+	botId: string,
+	botName: string,
+	messageId: number | null,
 };
 
 /**  A named Space. Home is represented by an absent Space on a Bot. */
