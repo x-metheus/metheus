@@ -116,25 +116,32 @@ async fn late_image_ocr_cannot_replace_a_retry_or_resurrect_a_deleted_bot() -> R
     Ok(())
 }
 
-#[tokio::test]
-async fn blank_scan_preserves_search_on_both_sides_and_stays_unresolved_after_reopen() -> Result<()>
-{
-    use markdown::ExtractionMethod::{OsOcr, Parser};
-    use std::sync::Arc;
-
-    let (_dir, mut home, mut owner) = private_library().await?;
-    let responses = ["Northwind", " \n\t", "Southport"];
-    let calls = Arc::new(tokio::sync::Mutex::new(0));
+/// Holding the call counter delays the first response until the test is ready.
+fn scripted_ocr<const N: usize>(
+    owner: &mut BotLibrary,
+    responses: [&'static str; N],
+) -> std::sync::Arc<tokio::sync::Mutex<usize>> {
+    let calls = std::sync::Arc::new(tokio::sync::Mutex::new(0));
     let count = calls.clone();
-    let recognize = Arc::new(move |bytes: &[u8]| {
+    owner.store.library_ocr = Some(std::sync::Arc::new(move |bytes| {
         let mut count = count.blocking_lock();
         let index = *count;
         *count += 1;
         assert_eq!(image::guess_format(bytes)?, image::ImageFormat::Png);
         ensure!(index < responses.len(), "unexpected extra OCR request");
         Ok(responses[index].into())
-    });
-    owner.store.library_ocr = Some(recognize.clone());
+    }));
+    calls
+}
+
+#[tokio::test]
+async fn blank_scan_preserves_search_on_both_sides_and_stays_unresolved_after_reopen() -> Result<()>
+{
+    use markdown::ExtractionMethod::{OsOcr, Parser};
+
+    let (_dir, mut home, mut owner) = private_library().await?;
+    let responses = ["Northwind", " \n\t", "Southport"];
+    let calls = scripted_ocr(&mut owner, responses);
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf");
     let bytes = pdf_oxide::api::merge_pdfs(
         &["scan.pdf", "scan.pdf", "scan.pdf", "columns.pdf"].map(|name| fixtures.join(name)),
@@ -159,9 +166,10 @@ async fn blank_scan_preserves_search_on_both_sides_and_stays_unresolved_after_re
     assert_eq!(partial.ocr_status, "ready");
     assert_eq!(partial.parse_status, ParseStatus::NeedsOcr);
     let bot = owner.bot;
+    let recognize = owner.store.library_ocr.take();
     drop(owner);
     let mut owner = open_private_store(&mut home).await?.knowledge_index(bot);
-    owner.store.library_ocr = Some(recognize);
+    owner.store.library_ocr = recognize;
     owner.store.recover_library_jobs().await?;
     owner.store.recover_uploads().await?;
     let pages = owner.pdf_pages(doc.id, 1).await?;
@@ -194,19 +202,19 @@ async fn partial_ocr_invalidates_a_racing_embedding_claim_and_backfills() -> Res
     check_embedding_race("", ParseStatus::NeedsOcr).await
 }
 
-async fn check_embedding_race(last_page: &str, expected: ParseStatus) -> Result<()> {
+async fn check_embedding_race(last_page: &'static str, expected: ParseStatus) -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;
-    let mut requests = controlled_ocr(&mut owner);
+    let responses = ["Portage", last_page];
+    let calls = scripted_ocr(&mut owner, responses);
+    // OCR must already be running and can publish only inside the embedding claim.
+    let hold_ocr = calls.lock().await;
     let doc = upload_pdf(&owner, "ledger.pdf").await?;
-    let first = timeout(DEADLINE, requests.recv()).await?.unwrap();
+    wait_for_ocr(&owner, doc.id, "running").await?;
     let progress = owner
         .run_next(Stage::Embed, pdf::VERSION, |_| async {
-            first.send("Portage".into())?;
-            timeout(DEADLINE, requests.recv())
-                .await?
-                .unwrap()
-                .send(last_page.into())?;
+            drop(hold_ocr);
             wait_for_ocr(&owner, doc.id, "ready").await?;
+            assert_eq!(*calls.lock().await, responses.len());
             // Leave a second claim running for the same revision. The stale
             // completion must not mark the expanded chunk set as embedded.
             let (started, active) = oneshot::channel();
