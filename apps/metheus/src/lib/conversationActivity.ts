@@ -1,5 +1,5 @@
 import type { AvatarFrame, AvatarState } from "@metheus/avatar";
-import { itemWork, workNeedsProvider, type AgentWork, type ConversationFrame, type ConversationItem } from "./agentDaemon.ts";
+import { itemWork, workNeedsProvider, type AgentWork, type ChatWait, type ConversationFrame, type ConversationItem } from "./agentDaemon.ts";
 import type { ConversationFeed } from "./conversationSession.ts";
 
 function active(work: AgentWork) {
@@ -13,7 +13,8 @@ function failed(work: AgentWork) {
 /** One continuous stream. Observe accepted items before React can batch several deliveries into one render. */
 export class ConversationActivity {
   private readonly pending = new Set<number>();
-  private caughtUp = false;
+  private replaying = true;
+  get caughtUp() { return !this.replaying; }
   // Only the first placements awaiting this stream's next React commit.
   readonly arrivals = new Set<string | number>();
   private eligible = false;
@@ -21,7 +22,7 @@ export class ConversationActivity {
   private failed: boolean;
   cue: AvatarFrame["cue"];
 
-  constructor(private readonly feed: ConversationFeed) {
+  constructor(private readonly feed: ConversationFeed, public chatWait: ChatWait | null = null) {
     // A snapshot can restore a pose but cannot establish how the batch began.
     let latest: AgentWork | undefined;
     for (const item of feed.work.values()) {
@@ -36,7 +37,8 @@ export class ConversationActivity {
   }
 
   observe(frame: ConversationFrame): string | undefined {
-    if (frame.event === "caught_up" && frame.id === undefined) this.caughtUp = true;
+    if (frame.event === "caught_up" && frame.id === undefined) this.replaying = false;
+    if (frame.event === "chat_wait" && frame.id === undefined) this.chatWait = frame.data;
     if (frame.event === "error") {
       this.cue = undefined;
       this.eligible = false;

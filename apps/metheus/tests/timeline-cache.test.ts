@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { ConversationItem } from "../src/lib/agentDaemon.ts";
+import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
+import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const key = { daemon: "https://daemon.example", bot: "bot" };
@@ -9,6 +11,23 @@ const protocolVersion = () => 7;
 function message(position: number, settled = true): ConversationItem {
   return { kind: "message", position: String(position), settled, message: { id: position, role: "user", text: String(position) } };
 }
+
+test("ChatWait never crosses the IndexedDB Timeline cache boundary", async () => {
+  const timeline = new TimelineCache(memoryTimelineCacheStore(), () => 19).forBot(key);
+  const items = [message(4)];
+  const snapshot = { ...conversationSnapshot, items, hasEarlier: false };
+  expect(snapshot.chatWait).toBeDefined();
+  const saved: unknown[] = [];
+  reconcileConversationSnapshot(createConversationFeed(), snapshot, {
+    ...timeline,
+    saveSnapshot: page => {
+      saved.push(page);
+      return timeline.saveSnapshot(page);
+    },
+  });
+  expect(saved).toEqual([{ items, unsettled: [], hasEarlier: false }]);
+  expect(await timeline.readBefore("5", 10)).toEqual({ items, hasEarlier: false });
+});
 
 test("overlapping and touching Timeline pages merge when the gap is filled", async () => {
   const cache = new TimelineCache(memoryTimelineCacheStore(), protocolVersion);
