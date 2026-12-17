@@ -16,7 +16,7 @@ use super::approvals::authorize_attempt;
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::Host;
-use super::host_tools::WorkspaceRoot;
+use super::host_tools::{WorkspaceRoot, workspace_file_error};
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::approvals::{self, ApprovalDisplay, Proposal, ReviewArguments, Source};
@@ -24,7 +24,7 @@ use metheus_daemon_core::attachments::MAX_REPLY_FILES;
 use metheus_daemon_core::execution_scope::ExecutionScope;
 use metheus_daemon_core::host_tools::READ;
 use metheus_daemon_core::store::Store;
-use metheus_daemon_core::store::knowledge::assets::{StagedFile, UploadError};
+use metheus_daemon_core::store::knowledge::assets::StagedFile;
 use metheus_daemon_core::workspace_path;
 
 // Preserve the tool name used by saved plans and ongoing Conversations.
@@ -269,17 +269,7 @@ async fn load_files(
         let file = index
             .stage_workspace_file(root, path.clone())
             .await
-            .map_err(|error| {
-                let reason = match error.downcast_ref::<UploadError>() {
-                    Some(UploadError::TooLarge) => "exceeds the Library file size limit",
-                    Some(UploadError::Quota) => "exceeds the Bot Library quota",
-                    Some(_) => "is invalid or unsupported by the Library",
-                    None => {
-                        "must be a readable regular file without symlinks in the Agent Workspace"
-                    }
-                };
-                format!("{path:?} {reason}.")
-            })?;
+            .map_err(|error| workspace_file_error(&path, &error))?;
         files.push(file);
     }
     Ok(files)

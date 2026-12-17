@@ -401,6 +401,70 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
 }
 
 #[tokio::test]
+async fn failed_and_cancelled_workspace_snapshots_release_the_private_stage() -> Result<()> {
+    let (dir, home, owner) = private_library().await?;
+    let original = dir.path().join("workspace/notes.md");
+    std::fs::write(&original, "Unpublished draft")?;
+    let stage = async || {
+        owner
+            .stage_workspace_file(home.directory().open_dir("workspace")?, "notes.md".into())
+            .await
+    };
+    let cancelled = stage().await?;
+    let failed = stage().await?;
+    let ids = [cancelled.id(), failed.id()];
+    let (entered, busy) = oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let worker = owner.store.clone();
+    let blocking = tokio::spawn(async move {
+        worker
+            .with_connection(move |_| {
+                entered.send(()).unwrap();
+                resume.recv_timeout(DEADLINE)?;
+                Ok(())
+            })
+            .await
+    });
+    busy.await?;
+    {
+        let mut saving = std::pin::pin!(cancelled.save_snapshot(None));
+        assert!(futures::poll!(&mut saving).is_pending());
+    }
+    release.send(())?;
+    blocking.await??;
+    owner
+        .store
+        .with_library_state(owner.bot, |_, db, _, _| {
+            db.execute_batch(
+                "CREATE TEMP TRIGGER reject_snapshot AFTER INSERT ON documents
+            BEGIN SELECT RAISE(ABORT, 'snapshot rollback'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    let error = failed.save_snapshot(None).await.unwrap_err();
+    assert!(format!("{error:#}").contains("snapshot rollback"));
+    for id in ids {
+        let path = dir
+            .path()
+            .join(crate::instance::LIBRARY_ASSETS)
+            .join(owner.bot.to_string())
+            .join(format!("{id}.original"));
+        timeout(DEADLINE, async {
+            while path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(owner.asset(id).await?.is_none());
+    }
+    let page = owner.search("notes", 10).await?;
+    assert!(page.documents.is_empty());
+    assert_eq!(std::fs::read_to_string(original)?, "Unpublished draft");
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_reply_transactions_discard_private_files_without_publishing() -> Result<()> {
     use crate::store::{Reply, ReplyParts, work::Settlement};
     let (dir, home, owner) = private_library().await?;
