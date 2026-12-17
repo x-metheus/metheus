@@ -127,20 +127,75 @@ fn open_copy(
         json!({"expectedOrigin":fixture.origin, "connectionGeneration":"0"}),
     )
     .unwrap();
-    let mut copy = None;
+    let (send, copy) = mpsc::channel();
     tauri::async_runtime::block_on(attachments::open_with(
         window.as_ref(),
         scope,
         path.into(),
         None,
-        |path| {
-            copy = Some(path.to_owned());
+        move |path| {
+            send.send(path.to_owned()).unwrap();
             Ok(())
         },
     ))
     .unwrap();
     server.join().unwrap();
-    copy.unwrap()
+    copy.try_recv().unwrap()
+}
+
+#[test]
+fn a_held_launcher_does_not_block_cancellation_or_deletion() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = desktop(&fixture, fixture.home.path());
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "private bytes");
+    });
+    let handle: CancellationHandle = serde_json::from_value(json!({
+        "expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4(),
+    })).unwrap();
+    let proxy = window.state::<CurrentProxy>().get();
+    proxy.register(handle.clone()).unwrap();
+    let (started, opened) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let scope = handle.scope.clone();
+    let running = window.clone();
+    let open = thread::spawn(move || {
+        tauri::async_runtime::block_on(attachments::open_with(
+            running.as_ref(),
+            scope,
+            ATTACHMENT_PATH.into(),
+            Some(handle.cancellation_id),
+            move |path| {
+                started.send(path.to_owned()).unwrap();
+                wait.recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                Ok(())
+            },
+        ))
+    });
+    let copy = opened
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let (done, finished) = mpsc::channel();
+    let deletion = fixture.reply(DELETE, "204 No Content", "");
+    let origin = fixture.origin.clone();
+    let cleanup = thread::spawn(move || {
+        proxy.cancel(&handle);
+        json_request(
+            &window,
+            &origin,
+            json!({"method":"DELETE", "path":"/bots/ab193370-7814-45b9-9f33-6af3cf97818b"}),
+        )
+        .unwrap();
+        done.send(!copy.exists()).unwrap();
+    });
+    let removed = finished.recv_timeout(std::time::Duration::from_secs(2));
+    release.send(()).unwrap();
+    cleanup.join().unwrap();
+    server.join().unwrap();
+    deletion.join().unwrap();
+    assert_eq!(removed, Ok(true));
+    assert!(open.join().unwrap().is_err());
 }
 
 #[test]
@@ -164,18 +219,18 @@ fn deletion_observed_during_an_open_prevents_publication() {
         .unwrap();
         let running = window.clone();
         let opening = thread::spawn(move || {
-            let mut published = false;
+            let (send, published) = mpsc::channel();
             let result = tauri::async_runtime::block_on(attachments::open_with(
                 running.as_ref(),
                 scope,
                 ATTACHMENT_PATH.into(),
                 None,
-                |_| {
-                    published = true;
+                move |_| {
+                    send.send(()).unwrap();
                     Ok(())
                 },
             ));
-            (published, result)
+            (published.try_recv().is_ok(), result)
         });
         requested
             .recv_timeout(std::time::Duration::from_secs(5))

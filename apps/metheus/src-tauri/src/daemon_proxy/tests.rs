@@ -451,22 +451,22 @@ fn remote_attachment_open_uses_a_private_copy_of_the_paired_bytes_until_retireme
         json!({"expectedOrigin":fixture.origin, "connectionGeneration":"0"}),
     )
     .unwrap();
-    let mut opened = None;
+    let (send, opened) = mpsc::channel();
     tauri::async_runtime::block_on(attachments::open_with(
         window.as_ref(),
         scope,
         ATTACHMENT_PATH.into(),
         None,
-        |path| {
+        move |path| {
             assert_eq!(path.extension().unwrap(), "pdf");
             assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.7");
-            opened = Some(path.to_owned());
+            send.send(path.to_owned()).unwrap();
             Ok(())
         },
     ))
     .unwrap();
     server.join().unwrap();
-    let copy = opened.expect("opened the downloaded copy");
+    let copy = opened.try_recv().expect("opened the downloaded copy");
     assert!(copy.exists());
     window.state::<CurrentProxy>().get().retire();
     assert!(!copy.exists());
