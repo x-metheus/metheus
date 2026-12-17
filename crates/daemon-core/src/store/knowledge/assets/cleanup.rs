@@ -27,7 +27,9 @@ impl Store {
             index.sweep(Sweep::Startup).await?;
             let pending = self.with_library(bot, move |db, _, _| {
                 Ok(db.prepare("SELECT document_id FROM documents WHERE bot_id = ?1 AND storage_mode = 'private_asset'
-                    AND removed_from_library = 0 AND parse_status = 'pending' ORDER BY created_at, id")?
+                    AND removed_from_library = 0 AND (parse_status = 'pending'
+                        OR (parse_status = 'needs_ocr' AND ocr_status IN ('not_requested', 'pending')))
+                    ORDER BY created_at, id")?
                     .query_map([bot.as_bytes()], |row| row.get(0).map(Uuid::from_bytes))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
             }).await?;
