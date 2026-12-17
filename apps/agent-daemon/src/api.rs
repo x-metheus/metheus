@@ -43,7 +43,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
+use crate::attachments::{MAX_ATTACHMENTS, Submission};
 use crate::conversation_writer::{ConversationWriter, MessageOutcome, ReplySink, WriterError};
 use crate::desktop_tools::TargetDevices;
 use crate::recall::{Availability, Recall};
@@ -533,7 +533,7 @@ struct SendMessage {
     text: String,
     request_id: Option<Uuid>,
     #[serde(default)]
-    attachments: Vec<AttachmentInput>,
+    attachments: Vec<Submission>,
 }
 
 impl SendMessage {
@@ -553,14 +553,6 @@ impl SendMessage {
                     max_count: MAX_ATTACHMENTS,
                 },
                 "too many attachments in this message",
-                "attachments",
-            ));
-        }
-        if !self.attachments.iter().all(AttachmentInput::valid_metadata) {
-            return Err(ApiError::field(
-                StatusCode::BAD_REQUEST,
-                DaemonProblem::AttachmentMetadataInvalid,
-                "an attachment has an invalid name or media type",
                 "attachments",
             ));
         }
@@ -589,20 +581,8 @@ async fn send_message(
     let SendMessage {
         text,
         request_id,
-        attachments,
+        attachments: submissions,
     } = input;
-    let submissions = if attachments.is_empty() {
-        Vec::new()
-    } else {
-        tokio::task::spawn_blocking(move || {
-            attachments
-                .into_iter()
-                .map(AttachmentInput::prepare)
-                .collect()
-        })
-        .await
-        .map_err(|_| UNAVAILABLE)?
-    };
     let (events, stream) = mpsc::channel(64);
     let receipt = admit_message(
         &daemon,

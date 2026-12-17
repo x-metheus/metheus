@@ -25,7 +25,10 @@ pub(super) struct Format {
 
 impl Format {
     pub fn for_upload(upload: &Upload) -> Result<Self> {
-        let name = &upload.filename;
+        Self::for_file(&upload.filename, upload.media_type.as_deref())
+    }
+
+    pub(super) fn for_file(name: &str, declared: Option<&str>) -> Result<Self> {
         ensure!(
             name.len() <= 255
                 && !name.contains(['/', '\\', ':'])
@@ -58,7 +61,7 @@ impl Format {
             "webp" => "image/webp",
             _ => return Err(UploadError::Invalid.into()),
         };
-        if let Some(declared) = &upload.media_type {
+        if let Some(declared) = declared {
             let mime = declared
                 .parse::<mime::Mime>()
                 .map_err(|_| UploadError::Invalid)?;
