@@ -1233,37 +1233,95 @@ test("the drawer reuses one pending Conversation approval and can stop a paired 
   }, workspace(), 19).finally(() => closeBotDetails());
 });
 
-test.each(["drawer", "preview"])("%s retains cancellation while a replacement model publishes page one", async entry => {
+test.each([
+  { entry: "drawer", search: false }, { entry: "preview", search: false },
+  { entry: "drawer", search: true }, { entry: "preview", search: true },
+])("$entry retains cancellation while a replacement model publishes page one (search $search)", async ({ entry, search }) => {
   let revision = 1;
-  let active = true;
+  let active = !search;
+  const request = Promise.withResolvers<Response>();
   const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
     connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } },
   } });
   const item = () => ({ ...scan, document_revision: revision });
   try {
     await withSettingsResponses({
-      "/bots/planner/library": () => ({ ...libraryPage, items: [item()] }),
+      "/bots/planner/library": () => ({ ...libraryPage, items: search ? [] : [item()] }),
+      "POST /bots/planner/library/search": () => ({ ...libraryPage, library_revision: revision, items: revision === 1 ? [item()] : [] }),
       "/bots/planner/library/doc": () => ({ bot_id: "planner", item: item() }),
       [scanPath]: () => ({ ...scanStatus, completed_pages: revision === 1 ? [1] : [1, 2, 3], document_revision: revision, active_requests: active ? ["model-b"] : [] }),
-      [`DELETE ${scanPath}/model-b`]: () => { active = false; return new Response(null, { status: 204 }); },
+      [`POST ${scanPath}/plan`]: { ...scanPlan, send_pages: [1, 2, 3], cached_pages: [] },
+      [`POST ${scanPath}`]: () => { active = true; return request.promise; },
+      [`DELETE ${scanPath}/model-b`]: () => {
+        active = false;
+        request.resolve(new Response(null, { status: 409 }));
+        return new Response(null, { status: 204 });
+      },
     }, async (browser, start, client) => {
       initializeConnection(await daemonBootstrap());
       await start(["en"]);
       const text = () => browser.document.body.textContent;
+      if (search) {
+        const field = await waitForSettingsElement(browser, 'input[type="search"]') as BrowserInput;
+        await act(async () => changeInput(browser, field, "old model term"));
+      }
       const trigger = await waitForSettingsElement(browser, entry === "preview" ? 'button[title="Scan"]' : 'button[aria-label="Transcribe Scan"]') as BrowserButton;
       await act(async () => trigger.click());
       if (entry === "preview") {
         await waitForText(text, "Transcribe");
         await act(async () => buttonText(browser, "Transcribe").click());
       }
+      if (search) {
+        await waitForText(text, "Request approval");
+        await act(async () => buttonText(browser, "Page or range").click());
+        const range = browser.document.querySelector<BrowserInput>('input[placeholder="4, 6-8"]')!;
+        await act(async () => changeInput(browser, range, "1-3"));
+        await waitForText(text, "Request approval");
+        await act(async () => buttonText(browser, "Request approval").click());
+        await act(async () => { await refreshBotLibraries(client, scope); });
+      }
       await waitForText(text, "Cancel request model-b");
+      const cancel = buttonText(browser, "Cancel request model-b");
+      await act(async () => cancel.focus());
       revision++;
       await act(async () => { await refreshBotLibraries(client, scope); });
+      if (search) await waitForText(text, "No matching items.");
       await waitForText(text, "3 of 27 pages");
+      expect(browser.document.activeElement).toBe(cancel);
       await act(async () => buttonText(browser, "Cancel request model-b").click());
       expect(active).toBe(false);
       await waitForText(text, "This source has changed");
       expect(text()).not.toContain("Request approval");
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally { request.resolve(new Response(null, { status: 409 })); preview.mockRestore(); }
+});
+
+test("paired removal revokes both the open preview and its transcription controls", async () => {
+  let removed = false;
+  const gone = () => Response.json({ code: "library_document_not_found", message: "removed" }, { status: 404 });
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } },
+  } });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": () => ({ ...libraryPage, items: removed ? [] : [scan] }),
+      "/bots/planner/library/doc": () => removed ? gone() : { bot_id: "planner", item: scan },
+      [scanPath]: () => removed ? gone() : { ...scanStatus, active_requests: ["remote"] },
+    }, async (browser, start, client) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const trigger = await waitForSettingsElement(browser, 'button[title="Scan"]') as BrowserButton;
+      await act(async () => trigger.click());
+      await waitForText(text, "Transcribe");
+      await act(async () => buttonText(browser, "Transcribe").click());
+      await waitForText(text, "Cancel request remote");
+      removed = true;
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "This source has changed");
+      expect(text()).not.toContain("Cancel request");
+      expect(text()).not.toContain("Request approval");
+      expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
     }, <BotLibrary scope={scope} botId="planner" />, 19);
   } finally { preview.mockRestore(); }
 });

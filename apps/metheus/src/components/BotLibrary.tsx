@@ -23,7 +23,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { isCurrentConnection } from "../lib/pairing.ts";
 import { problemFromError } from "../lib/problems.ts";
 import { TranscriptionDialog } from "./TranscriptionDialog.tsx";
-import { LibraryPreview } from "./LibraryPreview.tsx";
+import { LibraryPreviews, LibraryPreviewTrigger } from "./LibraryPreview.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
 type LibraryProps = { scope: ConnectionScope; botId: string };
@@ -123,13 +123,15 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
         </AlertDialogContent>
       </AlertDialog>}
     </div>
-    {groups.map(([day, items]) => <section key={day} className="flex min-w-0 flex-col gap-1">
-      {day !== "results" && <h2 className="text-xs font-medium text-muted-foreground">{translate(locale, `library.${day}`)}</h2>}
-      <ItemGroup>
-        {items.map(item => <LibraryRow key={item.document_id} item={item} scope={scope} botId={botId}
-          busy={!!pending} onTranscribe={() => setTranscription(item)} onRemove={() => setConfirm(item)} onDisconnect={() => void change({ disconnect: item.document_id })} />)}
-      </ItemGroup>
-    </section>)}
+    <LibraryPreviews scope={scope} botId={botId}>
+      {groups.map(([day, items]) => <section key={day} className="flex min-w-0 flex-col gap-1">
+        {day !== "results" && <h2 className="text-xs font-medium text-muted-foreground">{translate(locale, `library.${day}`)}</h2>}
+        <ItemGroup>
+          {items.map(item => <LibraryRow key={item.document_id} item={item} scope={scope} botId={botId}
+            busy={!!pending} onTranscribe={() => setTranscription(item)} onRemove={() => setConfirm(item)} onDisconnect={() => void change({ disconnect: item.document_id })} />)}
+        </ItemGroup>
+      </section>)}
+    </LibraryPreviews>
     {library.isPending || library.isFetchingNextPage ? <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
       <Spinner />{translate(locale, "library.loading")}
     </p> : library.isError ? <Alert>
@@ -211,7 +213,7 @@ function LibraryRow({ item, scope, botId, busy, onTranscribe, onRemove, onDiscon
     <ItemContent className="min-w-0">
       <ItemTitle className="max-w-full">
         {item.source_status === "available" && item.available_actions?.includes("preview")
-          ? <LibraryPreview scope={scope} botId={botId} source={{ botId, documentId: item.document_id,
+          ? <LibraryPreviewTrigger source={{ botId, documentId: item.document_id,
               documentRevision: item.document_revision, title: item.title }} />
           : <span className="truncate" title={item.title} dir="auto">{item.title}</span>}
       </ItemTitle>
