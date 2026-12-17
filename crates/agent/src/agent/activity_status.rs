@@ -46,6 +46,7 @@ fn tool(name: &str) -> Option<(ActivityKind, bool)> {
         host_tools::SHELL => (RunningCommand, true),
         mcp::CALL => (UsingApp, true),
         http_request::REQUEST => (ContactingService, true),
+        super::library::TRANSCRIBE => (ContactingService, false),
         TASK => (Delegating, true),
         MESSAGE | WAIT => (Delegating, false),
         name if bot_computer::is_computer_tool(name) => (UsingComputer, true),

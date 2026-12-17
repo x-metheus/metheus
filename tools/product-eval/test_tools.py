@@ -174,6 +174,99 @@ class ToolCases(unittest.TestCase):
                     self.assertNotIn("citation", result)
         self.assertEqual(cleanup, [True])
 
+    def test_visual_figures_require_verification_but_parser_text_does_not(self):
+        """#635 exercises real approval and evidence. Live judgment and accuracy are unmeasured."""
+        import base64
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        from urllib.request import Request
+        import uuid
+        from offline import fixture, LIMITS
+
+        images, requests, steps, cleanup = [], [], [], []
+
+        def record(channel, kind, **fields):
+            if channel == "cleanup":
+                cleanup.append(fields["verified"])
+
+        def respond(request, kind):
+            if kind != "main":
+                return api.script_reply([], kind, None, None)
+            if not request["tools"] and request.get("max_completion_tokens") == 4096:
+                images.append(request)
+                return {"content": json.dumps({"title": "Expense report", "markdown": "Balance QuayDue GBP 735"})}, "stop"
+            requests.append(request)
+            if steps:
+                return api.script_reply([], kind, None, steps.pop(0))
+            return {"content": "Done."}, "stop"
+
+        model = "gpt-4.1-mini"
+        metadata = {"scripted-model": LIMITS, model: LIMITS}
+        with fixture(DAEMON, record, respond, metadata=metadata) as (start, switch), start() as (api, base, key, _):
+            switch(base, key, model)
+            with api.post(base + "/bots", {"name": "Expenses"}, key) as response:
+                bot = json.load(response)["id"]
+            with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
+                code = json.load(response)["code"]
+            with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
+                token = json.load(response)["token"]
+            path = f"/bots/{bot}"
+            headers = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "19"}
+            pdf = Path(__file__).resolve().parents[2] / "crates/daemon-core/tests/fixtures/pdf/columns.pdf"
+            upload = {**headers, "Content-Type": "application/octet-stream", "Idempotency-Key": str(uuid.uuid4()),
+                      "X-Metheus-Filename": base64.urlsafe_b64encode(pdf.name.encode()).decode().rstrip("=")}
+            with api.HTTP.open(Request(base + path + "/uploads?target=library", pdf.read_bytes(), upload), timeout=10) as response:
+                doc = json.load(response)["document_id"]
+            url = f"{base}{path}/library/{doc}"
+            deadline = time.monotonic() + 10
+            while True:
+                with api.HTTP.open(Request(url, headers=headers), timeout=10) as response:
+                    if json.load(response)["item"]["parse_status"] == "ready":
+                        break
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+
+            def lookup(name, args, prompt):
+                steps.extend([{"id": "discover", "name": "tool_search", "arguments": {"query": name, "source": "builtin"}},
+                              {"id": "inspect", "name": name, "arguments": args}])
+                self.assertEqual(api.send_turn(base, bot, key, prompt)["answer"], "Done.")
+                result = next(m for m in reversed(requests[-1]["messages"]) if m.get("tool_call_id") == "inspect")
+                return json.loads(api.text(result["content"]))
+
+            original = lookup("library_read", {"document_id": doc}, "What does the opening section say?")
+            self.assertEqual(original["chunks"][0]["extraction_method"], "parser")
+            self.assertNotIn("verification", original["chunks"][0])
+            self.assertEqual(images, [])
+            body = json.dumps({"document_revision": 1, "selection": {"kind": "current", "value": 1}}).encode()
+            action = Request(url + "/transcription", body, {**headers, "Content-Type": "application/json"})
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(api.HTTP.open, action, timeout=15)
+                deadline = time.monotonic() + 10
+                while True:
+                    if pending.done():
+                        self.fail(f"Request ended before approval: {pending.exception()}")
+                    snapshot = api.get_json(base, path, key)
+                    items = snapshot["items"] + snapshot["unsettled"]
+                    if any(item["kind"] == "approval" for item in items):
+                        break
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                approval = next(item["approval"] for item in items if item["kind"] == "approval")
+                self.assertEqual(approval["display"]["plan"]["send_pages"], [1])
+                self.assertEqual(images, [])
+                with api.post(f"{base}{path}/approvals/{approval['id']}", {"decision": "approve"}, key):
+                    pass
+                with pending.result() as response:
+                    self.assertEqual(json.load(response)["completed_pages"], [1])
+            for prompt in ["Can I transfer exactly the QuayDue amount?", "这份报销单上要付的金额准确吗？"]:
+                hit = lookup("library_search", {"query": "QuayDue"}, prompt)["hits"][0]
+                self.assertEqual(hit["extraction_method"], "vlm")
+                self.assertIn("735", hit["snippet"])
+                self.assertIn("original image", hit["verification"])
+                self.assertIn("uncertain", hit["verification"])
+            self.assertEqual(len(images), 1)
+        self.assertEqual(cleanup, [True])
+
     def test_browsing_and_explicit_web_archive_share_public_destination_checks(self):
         """Script tool choices without Workspace access. Neither may reach the local daemon."""
         from urllib.request import Request

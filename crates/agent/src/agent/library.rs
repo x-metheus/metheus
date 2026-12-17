@@ -6,7 +6,7 @@ use bevy_ecs::system::SystemParam;
 use metheus_daemon_core::recall::{LookupScope, RecallScope};
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::knowledge::{LibraryEvidence, ReadTarget};
-use metheus_protocol::library::LibraryFilter;
+use metheus_protocol::library::{LibraryFilter, TranscriptionRequest, TranscriptionSelection};
 use rig_core::tool::{Scope, ToolExecutionError, ToolOutput, ToolResult};
 use rig_harness::prelude::{
     App, AppToolsExt, CallOf, Commands, Entity, On, Outcome, Query, Res, TokioRuntime, ToolCalled,
@@ -25,6 +25,19 @@ use super::tool_discovery::{Loading, Native};
 
 pub(super) const SEARCH: &str = "library_search";
 pub(super) const READ: &str = "library_read";
+pub(super) const TRANSCRIBE: &str = "library_transcribe";
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Transcribe {
+    #[schemars(with = "String")]
+    document_id: Uuid,
+    document_revision: i64,
+    pages: Option<Vec<u32>>,
+    #[serde(default)]
+    whole_file: bool,
+    max_tokens: Option<u32>,
+}
 
 #[derive(Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +111,32 @@ pub(super) fn register(app: &mut App) {
         "查看章节",
     ])
     .register(app);
+    Native::root_only(
+        Loading::Deferred,
+        TRANSCRIBE,
+        "Request approval to visually transcribe a Library scan, image or PDF",
+    )
+    .aliases(&[
+        "visual transcription",
+        "read scanned pages",
+        "OCR",
+        "转录扫描件",
+        "图片文字识别",
+        "识别扫描件",
+    ])
+    .register(app);
+    app.add_open_tool(
+        TRANSCRIBE,
+        "Current Bot only. On the user's explicit request, ask for human approval to send Library \
+         page images to the active vision model. Use the document_revision from library_search. \
+         Pass one-based pages (up to 20), or whole_file only when explicitly requested. Defaults \
+         to the first three. Never retry automatically. Then use library_read or library_search \
+         for evidence. Verify critical figures visually or explicitly warn of uncertainty.",
+        ToolOptions {
+            footprint: Some(Touches::Writes(Scope::Anything)),
+        },
+        called::<Transcribe>,
+    );
     let options = || ToolOptions {
         footprint: Some(Touches::Reads(Scope::Anything)),
     };
@@ -107,7 +146,8 @@ pub(super) fn register(app: &mut App) {
          specified file, then effective date or version. Upload order alone cannot establish currency. \
          Use library_read to verify details. Metadata alone cannot support content claims. Append \
          each exact citation marker immediately after the claim it supports. Cite conflicting \
-         sources separately and ask which applies if material. For file attribution, search by title \
+         sources separately and ask which applies if material. For vlm evidence, verify critical \
+         figures visually or explicitly warn of uncertainty. For file attribution, search by title \
          with scope source_bot for other Bots' metadata only. Check source_message_ids with recall \
          (scope source_bot, context_window 2) for the conversation and actual sends. Cite the owning \
          Bot and each send's date (source_message_created_at follows the IDs, latest 16 first). \
@@ -130,7 +170,8 @@ pub(super) fn register(app: &mut App) {
          Distinguish historical discussion from verified file contents. Prefer the specified file \
          and its effective version over upload order. Append the exact citation marker from each \
          supporting chunk or range immediately after each claim. Cite both conflicting figures and ask \
-         which applies if material.",
+         which applies if material. For vlm evidence, verify critical figures visually or explicitly \
+         warn of uncertainty.",
         options(),
         called::<Read>,
     );
@@ -143,6 +184,39 @@ trait Lookup: Clone + Send + Sync + 'static {
         scope: RecallScope,
         evidence: LibraryEvidence,
     ) -> impl Future<Output = anyhow::Result<Option<Value>>> + Send;
+}
+
+impl Lookup for Transcribe {
+    async fn execute(
+        self,
+        store: Store,
+        scope: RecallScope,
+        _: LibraryEvidence,
+    ) -> anyhow::Result<Option<Value>> {
+        let library = store.knowledge_index(scope.bot_id);
+        let selection = match (self.pages, self.whole_file) {
+            (None, false) => TranscriptionSelection::First,
+            (None, true) => TranscriptionSelection::Whole,
+            (Some(pages), false) => TranscriptionSelection::Pages(pages),
+            (Some(_), true) => return Ok(None),
+        };
+        let request = TranscriptionRequest {
+            document_revision: self.document_revision,
+            selection,
+            max_tokens: self.max_tokens,
+        };
+        let provider = super::providers::VisualTranscription;
+        let output = match library
+            .request_transcription(self.document_id, request, &provider)
+            .await
+        {
+            Ok(status) => serde_json::to_value(status)?,
+            Err(_) => {
+                serde_json::json!({"error":"Transcription unavailable, declined or interrupted. Do not retry automatically. Check Library coverage before requesting further approval."})
+            }
+        };
+        Ok(Some(output))
+    }
 }
 
 impl Lookup for Search {

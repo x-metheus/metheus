@@ -1,6 +1,8 @@
 //! Rig transports and model connections for configured providers.
 
 mod responses;
+mod transcription;
+pub use transcription::VisualTranscription;
 #[cfg(test)]
 mod tests;
 
@@ -213,7 +215,7 @@ fn provider_http() -> anyhow::Result<ProviderHttp> {
         .map_err(|_| anyhow::anyhow!("could not initialize custom provider transport"))
 }
 
-fn client(target: &DiscoveryTarget, http: ProviderHttp) -> OpenAI {
+fn client(target: &DiscoveryTarget, http: impl HttpClientExt + 'static) -> OpenAI {
     let config = match target.api_key() {
         Some(key) => OpenAIConfig::new(key.expose()),
         None => OpenAIConfig::new("").with_auth(Auth::OptionalBearer),
@@ -380,15 +382,27 @@ fn connect_responses(
     revision: i64,
     limits: ModelTokenLimits,
 ) -> anyhow::Result<RigConnection> {
-    let model = client(target, provider_http()?).responses(model_id);
-    let accepts = model.wire.accepts(model_id);
-    Ok(model_connection(
-        Provider::OpenAi,
+    Ok(responses_with_http(
+        client(target, provider_http()?),
         model_id,
-        accepts,
+        id,
+        revision,
         limits,
-        |label| ResponsesHandler::new(ModelAdapter::new(label, model), id, revision),
     ))
+}
+
+fn responses_with_http(
+    client: OpenAI,
+    model_id: &str,
+    id: Uuid,
+    revision: i64,
+    limits: ModelTokenLimits,
+) -> RigConnection {
+    let model = client.responses(model_id);
+    let accepts = model.wire.accepts(model_id);
+    model_connection(Provider::OpenAi, model_id, accepts, limits, |label| {
+        ResponsesHandler::new(ModelAdapter::new(label, model), id, revision)
+    })
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -415,7 +429,17 @@ fn connect_builtin(
     key: &SecretValue,
     limits: ModelTokenLimits,
 ) -> anyhow::Result<RigConnection> {
-    let http = builtin_http()?;
+    builtin_with_http(provider, model_id, endpoint, key, limits, builtin_http()?)
+}
+
+fn builtin_with_http(
+    provider: Provider,
+    model_id: &str,
+    endpoint: Option<&str>,
+    key: &SecretValue,
+    limits: ModelTokenLimits,
+    http: http_client::DynHttpClient,
+) -> anyhow::Result<RigConnection> {
     let (model, accepts): (DynModel<Completion>, Accepts) = match provider {
         Provider::OpenAi => {
             let mut config = OpenAIConfig::new(key.expose());

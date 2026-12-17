@@ -31,6 +31,27 @@ test("historical Bot Computer operations retain localized details in every catal
   expect(labels.size).toBe(4);
 });
 
+test("visual transcription approval identifies the host disclosure and budget in every catalog", () => {
+  const plan = {
+    bot_id: "proofreader", document_id: "invoice-id", document_revision: 19, filename: "statement.pdf",
+    provider: "Vision endpoint", model: "Model Z", total_pages: 80, selected_pages: [2, 3, 4],
+    cached_pages: [2], send_pages: [3, 4], retry_pages: [3], max_tokens: 12000,
+    remaining_tokens: 20000, document_page_limit: 100,
+  };
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
+    const label = approvalOperation(locale, {
+      id: "scan", bot: "proofreader", botName: "Reader", target: "Vision endpoint", tool: "library_transcribe",
+      operation: "", status: "pending", reason: "Ask", display: { kind: "library_transcription", plan },
+    });
+    for (const detail of ["proofreader", "invoice-id", "19", "statement.pdf", "Vision endpoint", "Model Z", "2, 3, 4", "(3, 4)", "12,000", "(3)"]) {
+      expect(label.normalize("NFKC")).toContain(detail);
+    }
+    labels.add(label);
+  }
+  expect(labels.size).toBe(4);
+});
+
 test("an older pending approval stays visible without being cached and reflects another client's decision", async () => {
   const feed = createConversationFeed();
   const pending = {

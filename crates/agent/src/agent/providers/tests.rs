@@ -77,6 +77,52 @@ pub(crate) async fn override_model(
 }
 
 #[tokio::test]
+async fn transcription_sends_one_bounded_image_and_no_chat_or_tools() -> anyhow::Result<()> {
+    use metheus_daemon_core::store::knowledge::transcription::Vision;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (send, mut received) = mpsc::unbounded_channel();
+    let router = Router::new().route("/responses", post(move |Json(body): Json<serde_json::Value>| async move {
+        send.send(body).unwrap();
+        Json(json!({"id":"resp_demo","object":"response","created_at":1,"status":"completed","model":"gpt-4.1-mini",
+            "output":[{"type":"message","id":"msg_demo","role":"assistant","status":"completed","content":[{"type":"output_text","annotations":[],"text":"{\"title\":\"Ledger\",\"markdown\":\"Balance 12\"}"}]}],
+            "usage":{"input_tokens":101,"output_tokens":21,"total_tokens":122}}))
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let file = tempfile::NamedTempFile::new()?;
+    let db = schema::open(file.path())?;
+    let id = Uuid::new_v4();
+    db.execute("INSERT INTO provider_configurations(id,name,base_url,model,api_key) VALUES (?1,'Visual',?2,'gpt-4.1-mini','fixture')",params![id.as_bytes(),endpoint])?;
+    db.execute(
+        "INSERT INTO current_provider_configuration VALUES (1,?1)",
+        [id.as_bytes()],
+    )?;
+    let snapshot = Settings::load(&db)?.admission_snapshot().unwrap();
+    let provider = super::VisualTranscription;
+    for model in ["unknown-vision-alias", "gpt-3.5-turbo"] {
+        db.execute("UPDATE provider_configurations SET model=?1", [model])?;
+        let unsupported = Settings::load(&db)?.admission_snapshot().unwrap();
+        assert!(provider.limits(&unsupported).is_err());
+    }
+    let limit = provider.limits(&snapshot)?;
+    let response = provider
+        .transcribe(&snapshot, 2, vec![1, 2, 3], limit.output)
+        .await;
+    server.abort();
+    let request = received.try_recv()?;
+    assert_eq!(request["max_output_tokens"], 4096);
+    assert_eq!(request["input"].as_array().unwrap().len(), 2);
+    assert_eq!(request["store"], false);
+    assert_eq!(
+        request["input"][1]["content"][0]["image_url"],
+        "data:image/png;base64,AQID"
+    );
+    assert!(request.get("tools").is_none());
+    assert_eq!(response?.title, "Ledger");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_whole_completion_preserves_usage_and_the_token_limit_stop() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());

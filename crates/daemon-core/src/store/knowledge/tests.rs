@@ -10,6 +10,7 @@ mod links;
 mod ocr;
 mod pptx;
 mod spreadsheet;
+mod transcription;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 

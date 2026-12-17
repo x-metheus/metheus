@@ -28,6 +28,99 @@ pub struct UploadReceipt {
 pub const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
+/// Physical page numbers are one-based. Whole-file consent is explicit.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Type)]
+#[serde(
+    rename_all = "snake_case",
+    tag = "kind",
+    content = "value",
+    deny_unknown_fields
+)]
+pub enum TranscriptionSelection {
+    #[default]
+    First,
+    Current(u32),
+    Pages(Vec<u32>),
+    Whole,
+}
+
+impl TranscriptionSelection {
+    pub fn pages(&self, total: u32) -> Option<Vec<u32>> {
+        let mut pages = match self {
+            Self::First => (1..=total.min(3)).collect(),
+            Self::Current(page) => vec![*page],
+            Self::Pages(pages) if pages.len() <= 20 => pages.clone(),
+            Self::Whole if total <= 20 => (1..=total).collect(),
+            _ => return None,
+        };
+        pages.sort_unstable();
+        (!pages.is_empty()
+            && pages[0] > 0
+            && pages.last()? <= &total
+            && pages.windows(2).all(|pair| pair[0] != pair[1]))
+        .then_some(pages)
+    }
+}
+
+/// A request can open the Daemon's manual approval. It cannot authorize a send.
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptionRequest {
+    #[specta(type = Number)]
+    pub document_revision: i64,
+    #[serde(default)]
+    pub selection: TranscriptionSelection,
+    /// An optional lower ceiling for this approval, including input and output.
+    pub max_tokens: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Type)]
+pub struct TranscriptionPlan {
+    pub bot_id: Uuid,
+    pub document_id: Uuid,
+    #[specta(type = Number)]
+    pub document_revision: i64,
+    pub filename: String,
+    pub provider: String,
+    pub model: String,
+    pub total_pages: u32,
+    pub selected_pages: Vec<u32>,
+    pub send_pages: Vec<u32>,
+    pub retry_pages: Vec<u32>,
+    pub cached_pages: Vec<u32>,
+    pub max_tokens: u32,
+    pub document_page_limit: u32,
+    pub remaining_tokens: u32,
+}
+
+/// Reconnect by document. Published coverage survives a provider switch or restart.
+#[derive(Debug, Serialize, Type)]
+pub struct TranscriptionStatus {
+    #[specta(type = Number)]
+    pub document_revision: i64,
+    pub total_pages: u32,
+    pub active_requests: Vec<Uuid>,
+    pub completed_pages: Vec<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcription_never_expands_a_page_request_or_silently_splits_consent() {
+        use TranscriptionSelection::*;
+        assert_eq!(First.pages(24), Some(vec![1, 2, 3]));
+        assert_eq!(First.pages(1), Some(vec![1]));
+        assert_eq!(Current(7).pages(8), Some(vec![7]));
+        assert_eq!(Whole.pages(20).unwrap().len(), 20);
+        assert_eq!(Whole.pages(21), None);
+        for pages in [vec![], vec![0], vec![1, 1], vec![21], (1..=21).collect()] {
+            assert_eq!(Pages(pages).pages(20), None);
+        }
+    }
+}
+
 /// Applied before ranking or paging a Bot's Library.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -77,6 +170,7 @@ pub enum LibraryAction {
     Open,
     Disconnect,
     Remove,
+    Transcribe,
 }
 
 /// Public metadata only. Asset paths, content hashes and Workspace authorization stay private.

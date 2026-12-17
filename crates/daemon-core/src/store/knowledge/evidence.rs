@@ -179,6 +179,11 @@ impl LibraryEvidence {
         item["row_start"] = json!(locator.row_start);
         item["row_end"] = json!(locator.row_end);
         item["extraction_method"] = json!(chunk.extraction_method.as_str());
+        if chunk.extraction_method == super::markdown::ExtractionMethod::Vlm {
+            item["verification"] = json!(
+                "Visual transcription can misread figures. Verify critical figures against the original image or explicitly warn that they are uncertain."
+            );
+        }
         item["citation"] = json!(self.issue(bot, doc, locator));
     }
 

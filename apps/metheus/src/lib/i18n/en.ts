@@ -587,6 +587,7 @@ export const en = {
   "conversation.approval.controls": "Inspect application controls",
   "conversation.approval.click": "Click a button",
   "conversation.approval.append": "Append text",
+  "conversation.approval.transcribe": "Visually transcribe {filename} with {provider} / {model}. Selected pages {selected} of {total}. Send {count} page images off this host ({send}). Maximum {tokens} input and output tokens combined. Previously attempted pages ({retry}) may cost extra. Document {document}, revision {revision}, Bot {bot}.",
   "conversation.approval.attach": "Send {paths} from the Agent Workspace to this Conversation",
   "conversation.approval.windows": "List window titles",
   "conversation.approval.capture": "Capture the screen",

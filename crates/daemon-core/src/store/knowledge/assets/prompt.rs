@@ -92,9 +92,12 @@ impl Budget {
 
 fn summary(db: &Connection, bot: Uuid, asset: &Asset, text: Option<&str>) -> Result<PromptContent> {
     let metadata = &asset.metadata;
+    // Keep visual evidence on the Library tool path, which supplies its
+    // provenance, citation and verification warning together with the text.
     let document = db.query_row(
         "SELECT document_id, CASE WHEN removed_from_library THEN 'removed' ELSE parse_status END,
-                (SELECT substr(text, 1, ?3) FROM document_chunks WHERE document_id = d.document_id
+                (SELECT CASE WHEN extraction_method <> 'vlm' THEN substr(text, 1, ?3) END
+                 FROM document_chunks WHERE document_id = d.document_id
                  AND d.removed_from_library = 0 ORDER BY chunk_index LIMIT 1)
          FROM documents d WHERE bot_id = ?1 AND asset_id = ?2",
         params![bot.as_bytes(), metadata.id.as_bytes(), EXCERPT_CHARS],

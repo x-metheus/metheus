@@ -59,7 +59,7 @@ export type AgentSettings = {
 };
 
 /**  Only arguments already disclosed by the approval may appear here. */
-export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
+export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "library_transcription"; plan: TranscriptionPlan } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
 
 export type ApprovalExecutionTarget = { kind: "daemon_host"; id: string } | { kind: "device"; name: string };
 
@@ -360,7 +360,7 @@ export type Item = {
 } & Content;
 
 /**  Operations supported by the current source, independent of indexing progress. */
-export type LibraryAction = "preview" | "open" | "disconnect" | "remove";
+export type LibraryAction = "preview" | "open" | "disconnect" | "remove" | "transcribe";
 
 /**  Invalidate the matching Bot's Library after a committed mutation. */
 export type LibraryChanged = {
@@ -813,6 +813,42 @@ export type StoredCredentials = {
 };
 
 export type SurfaceMessage = ({ version: string; createSurface: CreateSurface }) & { updateComponents?: never; updateDataModel?: never } | ({ version: string; updateComponents: UpdateComponents }) & { createSurface?: never; updateDataModel?: never } | ({ version: string; updateDataModel: UpdateDataModel }) & { createSurface?: never; updateComponents?: never };
+
+export type TranscriptionPlan = {
+	bot_id: string,
+	document_id: string,
+	document_revision: number,
+	filename: string,
+	provider: string,
+	model: string,
+	total_pages: number,
+	selected_pages: number[],
+	send_pages: number[],
+	retry_pages: number[],
+	cached_pages: number[],
+	max_tokens: number,
+	document_page_limit: number,
+	remaining_tokens: number,
+};
+
+/**  A request can open the Daemon's manual approval. It cannot authorize a send. */
+export type TranscriptionRequest = {
+	document_revision: number,
+	selection: TranscriptionSelection,
+	/**  An optional lower ceiling for this approval, including input and output. */
+	max_tokens: number | null,
+};
+
+/**  Physical page numbers are one-based. Whole-file consent is explicit. */
+export type TranscriptionSelection = { kind: "first" } | { kind: "current"; value: number } | { kind: "pages"; value: number[] } | { kind: "whole" };
+
+/**  Reconnect by document. Published coverage survives a provider switch or restart. */
+export type TranscriptionStatus = {
+	document_revision: number,
+	total_pages: number,
+	active_requests: string[],
+	completed_pages: number[],
+};
 
 export type TransferLocation = { kind: "computer" } | { kind: "workspace" } | { kind: "device"; name: string };
 

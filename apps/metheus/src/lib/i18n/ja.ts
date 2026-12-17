@@ -589,6 +589,7 @@ export const ja = {
   "conversation.approval.controls": "アプリの操作項目を確認する",
   "conversation.approval.click": "ボタンをクリックする",
   "conversation.approval.append": "テキストを追記する",
+  "conversation.approval.transcribe": "{provider} / {model} で {filename} を画像から文字起こしします。全 {total} ページのうち {selected} を選択しました。ホスト外に送信するページ画像は {count} 枚（{send}）です。入出力は合計で最大 {tokens} トークンです。試行済みのページ（{retry}）は再度課金される場合があります。文書 {document}、リビジョン {revision}、Bot {bot}。",
   "conversation.approval.attach": "Agent ワークスペースからこの会話に {paths} を送信する",
   "conversation.approval.windows": "ウィンドウのタイトルを一覧表示する",
   "conversation.approval.capture": "スクリーンショットを撮る",

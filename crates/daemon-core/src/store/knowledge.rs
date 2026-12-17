@@ -25,6 +25,7 @@ mod pdf;
 mod provenance;
 mod read;
 mod search;
+pub mod transcription;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
 pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
 pub use pdf::PdfPage;
@@ -519,6 +520,10 @@ fn reindex_document(
 }
 
 fn clear_chunks(tx: &Transaction<'_>, id: Uuid) -> Result<()> {
+    tx.execute(
+        "UPDATE vlm_usage SET published_attempt = NULL WHERE document_id = ?1",
+        [id.as_bytes()],
+    )?;
     tx.execute(
         "DELETE FROM pdf_pages WHERE document_id = ?1",
         [id.as_bytes()],
