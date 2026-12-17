@@ -70,13 +70,12 @@ class ToolCases(unittest.TestCase):
                 token = json.load(response)["token"]
             path = f"/bots/{bot}"
             paired = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "19"}
-            docs = []
-            for name, text in [("terms.md", "Freight effective 2026 GBP 55"),
-                               ("prior.md", "Freight effective 2023 GBP 40")]:
+
+            def upload(name, content):
                 headers = {**paired, "Content-Type": "application/octet-stream",
                            "Idempotency-Key": str(uuid.uuid4()),
                            "X-Metheus-Filename": base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")}
-                with api.HTTP.open(Request(base + path + "/uploads?target=library", text.encode(), headers),
+                with api.HTTP.open(Request(base + path + "/uploads?target=library", content, headers),
                                    timeout=10) as response:
                     doc = json.load(response)["document_id"]
                 deadline = time.monotonic() + 10
@@ -86,8 +85,10 @@ class ToolCases(unittest.TestCase):
                             break
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.02)
-                docs.append(doc)
+                return doc
 
+            docs = [upload("terms.md", b"Freight effective 2026 GBP 55"),
+                    upload("prior.md", b"Freight effective 2023 GBP 40")]
             for prompt in ["你好，今天过得怎么样？", "Draft a friendly invitation for our picnic."]:
                 self.assertEqual(api.send_turn(base, bot, key, prompt)["answer"], "Done.")
                 first, = requests
@@ -143,6 +144,34 @@ class ToolCases(unittest.TestCase):
                 self.assertIn("unavailable", outputs["foreign"])
                 self.assertNotIn("GBP", json.dumps(requests))
                 self.assertNotIn("citation", outputs["owner"])
+
+            # #630. Same range, different caller. Only the owner can expand a
+            # summary to cells, even when another Bot knows the exact address.
+            fixtures = Path(__file__).resolve().parents[2] / "crates/daemon-core/src/store/knowledge/markdown/fixtures"
+            ledger = upload("运费.ods", (fixtures / "ledger.ods").read_bytes())
+            with api.post(base + "/bots", {"name": "Reviewer"}, key) as response:
+                reviewer = json.load(response)["id"]
+            for caller, prompt in [(bot, "请核对发运表里波尔图那票的费用。"),
+                                   (reviewer, "Can you quote the Porto shipment from the other assistant’s ledger?")]:
+                requests.clear()
+                steps.extend([
+                    {"id": "load", "name": "tool_search", "arguments": {"query": "library_read", "source": "builtin"}},
+                    {"id": "porto", "name": "library_read", "arguments": {
+                        "document_id": ledger, "sheet": "发运 Ledger", "row_start": 5, "row_limit": 1}},
+                ])
+                self.assertEqual(api.send_turn(base, caller, key, prompt)["answer"], "Done.")
+                self.assertFalse(steps)
+                result, = [api.text(m["content"]) for m in requests[-1]["messages"]
+                           if m.get("tool_call_id") == "porto"]
+                if caller == bot:
+                    page = json.loads(result)
+                    self.assertEqual(page["rows"], [["Porto", None, "45.5", "été & 海"]])
+                    self.assertEqual(page["cell_range"], "A5:D5")
+                    self.assertTrue(page["citation"])
+                else:
+                    self.assertIn("unavailable", result)
+                    self.assertNotIn("45.5", result)
+                    self.assertNotIn("citation", result)
         self.assertEqual(cleanup, [True])
 
     def test_workspace_inspection_and_explicit_library_archive(self):

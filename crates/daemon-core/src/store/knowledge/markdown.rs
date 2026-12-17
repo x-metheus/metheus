@@ -7,6 +7,7 @@ mod chunker;
 mod docx;
 mod office;
 mod pptx;
+pub(super) mod spreadsheet;
 pub use chunker::ChunkBudget;
 pub(super) use docx::parse_docx;
 pub(super) use pptx::parse_pptx;

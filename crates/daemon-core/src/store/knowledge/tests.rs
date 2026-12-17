@@ -8,8 +8,33 @@ use super::*;
 mod docx;
 mod ocr;
 mod pptx;
+mod spreadsheet;
 
 const DEADLINE: Duration = Duration::from_secs(5);
+
+fn replace_xml(bytes: &[u8], part: &str, from: &str, to: &str) -> Result<Vec<u8>> {
+    use std::io::{Cursor, Read, Write};
+    use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut changed = false;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        if entry.name()? == part {
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml)?;
+            assert!(xml.contains(from));
+            out.start_file(part, SimpleFileOptions::default())?;
+            out.write_all(xml.replacen(from, to, 1).as_bytes())?;
+            changed = true;
+        } else {
+            out.raw_copy_file(entry)?;
+        }
+    }
+    assert!(changed);
+    Ok(out.finish()?.into_inner())
+}
 
 async fn private_library() -> Result<(
     tempfile::TempDir,

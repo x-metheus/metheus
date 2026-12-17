@@ -299,6 +299,92 @@ async fn library_save_refuses_unsafe_files_and_unrecognized_modes() -> anyhow::R
 }
 
 #[tokio::test]
+async fn spreadsheet_attachment_returns_exact_later_rows_and_binds_their_range()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let bytes = include_bytes!(
+        "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.xlsx"
+    );
+    let file =
+        attachments::stage(&daemon, &client, bot, &token, "运费.xlsx", bytes.as_slice()).await;
+    let mut stream = ReplyStream::new(
+        attachments::send(
+            &daemon,
+            &client,
+            bot,
+            json!({"text":"What did the last outbound shipment cost?", "attachments":[file]}),
+        )
+        .await,
+    );
+    let call = provider.next().await;
+    let summary: Value = serde_json::from_str(
+        call.chat_messages().last().unwrap()["content"][1]["text"]
+            .as_str()
+            .unwrap(),
+    )?;
+    let id: Uuid = serde_json::from_value(summary["document_id"].clone())?;
+    assert!(!summary.to_string().contains("Rotterdam"));
+    attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    let call = load_native(&mut provider, call, "library_search").await;
+    call.tools(&[("find", "library_search", json!({"query":"Ledger"}))])
+        .await;
+    let call = provider.next().await;
+    let search: Value = serde_json::from_str(&output(&call, "find"))?;
+    let hit = &search["hits"][0];
+    assert_eq!(hit["sheet"], "发运 Ledger");
+    assert!(!hit.to_string().contains("Rotterdam"));
+    let call = load_native(&mut provider, call, "library_read").await;
+    let range = json!({"document_id":id,"document_revision":hit["document_revision"],"sheet":hit["sheet"],"row_start":6,"row_limit":1});
+    let mut foreign_scope = range.clone();
+    foreign_scope["scope"] = json!("source_bot");
+    let mut mixed = range.clone();
+    mixed["chunk_index"] = json!(0);
+    call.tools(&[
+        ("cells", "library_read", range),
+        ("scope", "library_read", foreign_scope),
+        ("mixed", "library_read", mixed),
+    ])
+    .await;
+    let call = provider.next().await;
+    for refused in ["scope", "mixed"] {
+        assert!(!output(&call, refused).contains("Rotterdam"));
+    }
+    let cells = output(&call, "cells");
+    let data: Value = serde_json::from_str(&cells)
+        .unwrap_or_else(|e| panic!("expected structured row evidence, got {cells}: {e}"));
+    assert_eq!(
+        data["rows"],
+        json!([["Rotterdam", "NL-9", "99.25", "quarantine"]])
+    );
+    let citation = data["citation"].as_str().unwrap();
+    call.text(&format!("€99.25{citation}")).await;
+    let committed = stream.until("committed").await;
+    let bound = &committed["citations"][0];
+    assert_eq!(bound["documentId"], id.to_string());
+    assert_eq!(bound["documentRevision"], hit["document_revision"]);
+    assert_eq!(bound["locator"]["sheet"], "发运 Ledger");
+    assert_eq!(bound["locator"]["rowStart"], 6);
+    assert_eq!(bound["locator"]["rowEnd"], 6);
+    assert_eq!(bound["locator"]["cellRange"], "A6:D6");
+    assert!(bound["locator"]["chunkIndex"].is_null());
+    assert!(
+        std::fs::read_dir(super::daemon_home(&path).join("workspace"))?
+            .next()
+            .is_none()
+    );
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(".metheus/metheus.sqlite3");
