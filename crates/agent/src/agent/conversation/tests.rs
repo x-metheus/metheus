@@ -934,6 +934,13 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .authored_evidence(reply_quote, None)
             .is_none()
     );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 153, quote);
+    deliver(&mut world, 154, "Cancel that stop request instantly.");
+    assert!(freeze(&world, 61).authored_evidence(quote, None).is_none());
 }
 
 #[test]

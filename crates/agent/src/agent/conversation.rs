@@ -392,22 +392,31 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
             {
                 return true;
             }
-            // Every word in the immediate cancel/forget phrase (up to any
-            // conjunction) must refer to the prior instruction or be a
-            // modifier/meta-noun so an unrelated target ("Birch purchase
-            // order", "request for the Birch lookup", "Forget that my
-            // preferred name is Élodie.") is never misclassified as a
-            // retraction.
-            if !head.iter().all(|&word| refers_to_prior(word)) {
-                continue;
-            }
+            // Validate words before the matched meta-noun/verb (blocking
+            // "Birch purchase order") and any target-introducing phrase after
+            // it ("for Emily", "for the Birch lookup", "to Bob"), while
+            // accepting arbitrary trailing adverbs ("instantly", "at once").
+            let matches_head_at = |pos: usize| {
+                let prefix_ok = head[..pos].iter().all(|&word| refers_to_prior(word));
+                let suffix = &head[pos + 1..];
+                let target_phrase = suffix.first().is_some_and(|word| {
+                    matches!(*word, "for" | "about" | "of" | "regarding" | "on" | "to")
+                });
+                let suffix_ok = !target_phrase || suffix.iter().all(|&word| refers_to_prior(word));
+                prefix_ok && suffix_ok
+            };
             let meta_retraction = head
                 .iter()
-                .any(|word| META_INSTRUCTION_NOUNS.contains(word));
+                .enumerate()
+                .any(|(pos, word)| META_INSTRUCTION_NOUNS.contains(word) && matches_head_at(pos));
             let verb_retraction = instruction_clauses.iter().any(|orig| {
                 orig.trim() != trimmed
                     && !NEGATIONS.iter().any(|neg| orig.contains(neg))
-                    && leading_imperative_word(orig).is_some_and(|verb| head.contains(&verb))
+                    && leading_imperative_word(orig).is_some_and(|verb| {
+                        head.iter()
+                            .enumerate()
+                            .any(|(pos, &word)| word == verb && matches_head_at(pos))
+                    })
             });
             if meta_retraction || verb_retraction {
                 return true;
