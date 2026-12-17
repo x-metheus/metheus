@@ -33,6 +33,7 @@ pub use workspace::StagedFile;
 const DOCX_PARSER_VERSION: &str = "docx-v1";
 const PPTX_PARSER_VERSION: &str = "pptx-v1";
 const IMAGE_VERSION: &str = "image-v1";
+pub(super) const IMAGE_DIMENSION: u32 = 4096;
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -257,7 +258,7 @@ impl BotLibrary {
         };
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let image = decode_static_image(format, &asset.content, format::IMAGE_DIMENSION)
+            let image = decode_static_image(format, &asset.content, IMAGE_DIMENSION)
                 .ok_or(UploadError::Invalid)?;
             let mut png = std::io::Cursor::new(Vec::new());
             image

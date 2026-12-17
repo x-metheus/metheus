@@ -18,7 +18,7 @@ fn screenshot() -> Result<Vec<u8>> {
 }
 
 pub(super) async fn wait_for_ocr(owner: &BotLibrary, id: Uuid, expected: &str) -> Result<Document> {
-    // Vision can take several seconds on a cold macOS runner.
+    // Native recognition can take several seconds on a cold runner.
     timeout(Duration::from_secs(30), async {
         loop {
             let (_, doc) = owner.document(id).await?.unwrap();
@@ -221,22 +221,85 @@ async fn failed_ocr_keeps_parser_search_and_can_retry_a_new_revision() -> Result
     Ok(())
 }
 
+async fn upload_receipt(owner: &BotLibrary) -> Result<[(Uuid, Option<u32>); 2]> {
+    let scan = upload_pdf(owner, "scan.pdf").await?;
+    let png = owner
+        .render_pdf_page(scan.id, scan.document_revision, 1)
+        .await?
+        .unwrap();
+    let image = upload_image(owner, png).await?;
+    Ok([(scan.id, Some(1)), (image, None)])
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_ocr_reads_uploaded_receipt_and_scanned_pdf() -> Result<()> {
+    let installed = super::super::ocr::winrt::installed_languages()?;
+    verify_receipt_ocr(&installed).await
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[tokio::test]
+async fn headless_host_preserves_uploaded_receipt_and_scanned_pdf_metadata() -> Result<()> {
+    verify_receipt_ocr(&[]).await
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn verify_receipt_ocr(installed: &[String]) -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    let mut queries = Vec::new();
+    for (prefix, query) in [("en", "receipt"), ("zh", "收款")] {
+        if installed.iter().any(|tag| {
+            tag.split('-')
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        }) {
+            queries.push(query);
+        }
+    }
+    owner.store.library_ocr = super::super::ocr::detect();
+    assert_eq!(
+        owner.store.library_ocr.is_some(),
+        !queries.is_empty(),
+        "{installed:?}"
+    );
+    let uploads = upload_receipt(&owner).await?;
+    if queries.is_empty() {
+        for ((id, _), name) in uploads.into_iter().zip(["scan.pdf", "snapshot.png"]) {
+            let doc = wait_for_ocr(&owner, id, "unavailable").await?;
+            assert_eq!(doc.parse_status, ParseStatus::NeedsOcr);
+            assert_eq!(owner.search(name, 1).await?.documents[0].id, id);
+        }
+        return Ok(());
+    }
+    for (id, _) in uploads {
+        wait_for_ocr(&owner, id, "ready").await?;
+    }
+    for query in queries {
+        let hits = owner.search_chunks(query, 5).await?;
+        for (id, page) in uploads {
+            assert!(
+                hits.iter().any(|hit| hit.document_id == id
+                    && hit.page_number == page
+                    && hit.extraction_method == markdown::ExtractionMethod::OsOcr),
+                "{installed:?} {query}: {hits:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn macos_vision_reads_uploaded_receipt_and_scanned_pdf() -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;
     owner.store.library_ocr = Some(super::super::ocr::detect().expect("Vision language support"));
-    let scan = upload_pdf(&owner, "scan.pdf").await?;
-    let png = owner
-        .render_pdf_page(scan.id, scan.document_revision, 1)
-        .await?
-        .unwrap();
-    let image = upload_image(&owner, png).await?;
-    for id in [scan.id, image] {
+    let uploads = upload_receipt(&owner).await?;
+    for (id, _) in uploads {
         wait_for_ocr(&owner, id, "ready").await?;
     }
     let hits = owner.search_chunks("receipt", 3).await?;
-    for (id, page) in [(scan.id, Some(1)), (image, None)] {
+    for (id, page) in uploads {
         assert!(
             hits.iter().any(|hit| hit.document_id == id
                 && hit.page_number == page

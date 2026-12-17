@@ -16,11 +16,17 @@ pub(in crate::store) type HostOcr = Arc<dyn Fn(&[u8]) -> Result<String> + Send +
 
 #[cfg(target_os = "macos")]
 mod vision;
+#[cfg(any(windows, test))]
+pub(super) mod winrt;
 
 pub(in crate::store) fn detect() -> Option<HostOcr> {
     #[cfg(target_os = "macos")]
     if vision::available() {
         return Some(Arc::new(vision::recognize));
+    }
+    #[cfg(windows)]
+    if let Some(recognize) = winrt::detect() {
+        return Some(recognize);
     }
     None
 }
