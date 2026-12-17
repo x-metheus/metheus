@@ -122,6 +122,39 @@ fn open_v1(path: &Path) -> Connection {
 }
 
 #[test]
+fn legacy_queued_work_is_not_awaiting_first_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metheus.sqlite3");
+    let v1 = open_v1(&path);
+    v1.execute_batch(
+        "INSERT INTO bots (id, name) VALUES (x'01', 'Bot');
+         INSERT INTO messages VALUES (1, x'01', 0, 'legacy', 123);
+         INSERT INTO conversation_work (message_id, status) VALUES (1, 'queued');",
+    )
+    .unwrap();
+    drop(v1);
+
+    let db = open(&path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT awaiting_first_dispatch FROM conversation_work WHERE message_id = 1",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        0
+    );
+    assert!(
+        db.execute(
+            "UPDATE conversation_work SET awaiting_first_dispatch = 2",
+            []
+        )
+        .is_err()
+    );
+    assert_eq!(backup_paths(&directory.path().join("backups")).len(), 1);
+}
+
+#[test]
 fn fresh_and_wal_upgrade_share_a_lossless_migration_sequence() {
     let directory = tempfile::tempdir().unwrap();
     let existing = directory.path().join("metheus.sqlite3");

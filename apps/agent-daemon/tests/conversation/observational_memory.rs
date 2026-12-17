@@ -525,8 +525,10 @@ async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
             .await
             .is_err()
     );
+    super::activity_status::expect_running_dispatch(&db, true).await;
     observer.text("Recorded label G-17.").await;
     let chat = provider.next().await;
+    super::activity_status::expect_running_dispatch(&db, false).await;
     assert!(system_prompt(&chat).contains("Recorded label G-17."));
     let raw = chat.body["messages"].to_string();
     assert_eq!(raw.matches(tail.trim_end()).count(), 1);

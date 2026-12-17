@@ -828,6 +828,11 @@ impl Store {
             .await
     }
 
+    pub async fn pending_dispatch(&self, bot: Uuid) -> Result<Option<work::PendingDispatch>> {
+        self.run(move |db| work::pending_dispatch(&db.connection, bot))
+            .await
+    }
+
     pub async fn accept_message(
         &self,
         bot: Uuid,

@@ -37,6 +37,7 @@ use metheus_daemon_core::store::{
 };
 use metheus_protocol::conversation::ReplySegment;
 
+pub(crate) mod first_dispatch;
 mod loop_breaker;
 pub(crate) mod scheduler;
 mod unpublished_drafts;
@@ -428,6 +429,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
             }));
         }
     }
+    first_dispatch::install(app);
     loop_breaker::install(app);
     app.init_resource::<ConversationTools>();
     Native::shared(Loading::Core, TASK, "Delegate work to a Subagent")
@@ -1222,7 +1224,7 @@ fn on_settled(
 }
 
 #[derive(Component)]
-struct InterimReplySaveFailed;
+struct TurnSaveFailed(TurnFailure);
 
 /// Rig adds InReply to the siblings in Commit, after appending their accepted
 /// assistant entry. BetweenStages runs before Admit builds or gates any of those calls.
@@ -1286,9 +1288,10 @@ fn commit_interim_replies(
                             .try_insert_if_new(Outcome::refused(reason));
                     }
                 }
-                commands
-                    .entity(turn_entity)
-                    .insert((InterimReplySaveFailed, TurnOutcome::Failed(reason.into())));
+                commands.entity(turn_entity).insert((
+                    TurnSaveFailed(TurnFailure::InterimReplyUnsaved),
+                    TurnOutcome::Failed(reason.into()),
+                ));
             }
         }
     }
@@ -1398,8 +1401,8 @@ fn finish_turns(world: &mut World) {
                 _ => None,
             };
             let answer = answer.ok_or_else(|| {
-                if settled.contains::<InterimReplySaveFailed>() {
-                    return TurnFailure::InterimReplyUnsaved;
+                if let Some(failure) = settled.get::<TurnSaveFailed>() {
+                    return failure.0;
                 }
                 if let Some(context) = settled.get::<ContextRefusal>() {
                     return match context {
@@ -1439,7 +1442,7 @@ fn finish_turns(world: &mut World) {
                 || undelivered.is_some()
                 || !reports.is_empty()
                 || turn.as_ref().is_some_and(ReplyTurn::has_interim_reply)
-                || settled.contains::<InterimReplySaveFailed>()
+                || settled.contains::<TurnSaveFailed>()
             {
                 world.resource::<Writer>().0.settled(SettledTurn {
                     bot,
