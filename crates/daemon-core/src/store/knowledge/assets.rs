@@ -4,12 +4,13 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, Result, ensure};
 use cap_std::fs::{Dir, OpenOptions};
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures::{Stream, StreamExt};
 use metheus_private_fs::is_singly_linked_file;
 use metheus_protocol::library::{MAX_DOCUMENT_BYTES, UploadReceipt, UploadTarget};
 use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
+use url::Url;
 use uuid::Uuid;
 
 use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text, spreadsheet};
@@ -59,7 +60,60 @@ pub struct Upload {
     pub media_type: Option<String>,
 }
 
+pub(super) struct WebCapture {
+    url: Url,
+    captured_at: DateTime<Utc>,
+}
+
+impl WebCapture {
+    pub(super) fn timestamp(&self) -> String {
+        self.captured_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+    }
+
+    pub(super) fn header(&self) -> String {
+        format!("Source: {}\nCaptured: {}\n\n", self.url, self.timestamp())
+    }
+}
+
+impl Document {
+    pub(super) fn web_capture(&self) -> Option<WebCapture> {
+        if self.origin != AssetOrigin::WebSnapshot.as_str() {
+            return None;
+        }
+        Some(WebCapture {
+            url: Url::parse(self.source_uri.as_deref()?).ok()?,
+            captured_at: DateTime::from_timestamp_millis(self.created_at)?,
+        })
+    }
+}
+
 impl BotLibrary {
+    /// Archive an approved public page in the same transaction as its private
+    /// original. Only the document carries provenance into retrieval. A title
+    /// can cross Bot boundaries, so derive it from neither the URI nor page text.
+    pub async fn save_web_snapshot(&self, url: Url, markdown: String) -> Result<(Uuid, String)> {
+        let captured_at = Utc::now();
+        let upload = Upload {
+            target: UploadTarget::Library,
+            key: Uuid::new_v4(),
+            filename: format!(
+                "Web snapshot {} UTC.md",
+                captured_at.format("%Y-%m-%d %H%M%S%.3f")
+            ),
+            media_type: Some("text/markdown".into()),
+        };
+        let capture = WebCapture { url, captured_at };
+        let body = futures::stream::iter([Ok::<_, ()>(capture.header()), Ok(markdown)]);
+        let receipt = self
+            .ingest(upload, body, Some(capture), std::convert::identity)
+            .await?;
+        Ok((
+            receipt.document_id.context("missing web snapshot")?,
+            receipt.filename,
+        ))
+    }
+
     /// Consume raw frames under a shared memory bound. Disconnect, deletion or a
     /// failed check drops the buffer without leaving any unverified file behind.
     pub async fn upload<B: AsRef<[u8]>, E>(
@@ -67,7 +121,8 @@ impl BotLibrary {
         upload: Upload,
         body: impl Stream<Item = Result<B, E>> + Unpin,
     ) -> Result<UploadReceipt> {
-        self.ingest(upload, body, std::convert::identity).await
+        self.ingest(upload, body, None, std::convert::identity)
+            .await
     }
 
     // Construct the owner on the Store worker. Cancellation between the file
@@ -76,6 +131,7 @@ impl BotLibrary {
         &self,
         upload: Upload,
         mut body: impl Stream<Item = Result<B, E>> + Unpin,
+        capture: Option<WebCapture>,
         finish: impl FnOnce(UploadReceipt) -> T + Send + 'static,
     ) -> Result<T> {
         let format = Format::for_upload(&upload)?;
@@ -136,7 +192,14 @@ impl BotLibrary {
                 params![id.as_bytes(), bot.as_bytes(), receipt.filename, receipt.media_type, receipt.byte_size,
                     hash.as_ref(), upload.key.to_string(), Utc::now().timestamp_millis()])?;
             if let Some(document) = receipt.document_id {
-                insert_document(&tx, bot, format.document(document, id, receipt.filename.clone(), AssetOrigin::LibraryUpload))?;
+                let title = receipt.filename.clone();
+                if let Some(capture) = capture {
+                    let mut doc = format.document(document, id, title, AssetOrigin::WebSnapshot);
+                    doc.source_uri = Some(capture.url.into());
+                    super::insert_document_at(&tx, bot, doc, capture.captured_at.timestamp_millis())?;
+                } else {
+                    insert_document(&tx, bot, format.document(document, id, title, AssetOrigin::LibraryUpload))?;
+                }
             }
             publish(directory()?, id, &bytes, || {
                 ensure!(!request.is_closed(), "upload cancelled");
@@ -199,6 +262,16 @@ impl BotLibrary {
         let parser = match version {
             TEXT_PARSER_VERSION => Parser::Blocking(|doc, bytes| {
                 let name = doc.filename.as_deref().context("missing source filename")?;
+                // Keep the exact source URL in the private original and metadata
+                // index. Never copy its path or query into model-visible chunks.
+                let bytes = if doc.origin == AssetOrigin::WebSnapshot.as_str() {
+                    let capture = doc.web_capture().context("missing web provenance")?;
+                    bytes
+                        .strip_prefix(capture.header().as_bytes())
+                        .context("web provenance changed")?
+                } else {
+                    bytes
+                };
                 prepare_markdown([parse_text(name, bytes)?], ChunkBudget::default())
             }),
             DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {

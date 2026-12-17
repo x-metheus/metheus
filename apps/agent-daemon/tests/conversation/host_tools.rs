@@ -1812,9 +1812,7 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     .await;
     assert_eq!(result["status"], "no_match");
     assert!(tool_definition(&call, "attach_images").is_none());
-    let call =
-        super::tool_discovery_search::external::unavailable(&mut provider, call, "library_save")
-            .await;
+    let call = load_native(&mut provider, call, "library_save").await;
     tool(call, 1, "attach_images", json!({"paths":["first.png"]})).await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("attach_images"));

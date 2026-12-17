@@ -308,6 +308,9 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
+    WebSnapshot {
+        url: String,
+    },
     BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
     WorkspaceLink,

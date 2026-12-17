@@ -445,6 +445,15 @@ async fn library_save_refuses_unsafe_files_and_unrecognized_modes() -> anyhow::R
     let mut call = load_native(&mut provider, first, "library_save").await;
     let mut invalid = vec![
         (
+            json!({"mode":"workspace_link","path":"../outside.txt"}),
+            "relative file path",
+        ),
+        (
+            json!({"mode":"workspace_link","url":"https://example.org","path":"valid.txt"}),
+            "only path",
+        ),
+        (json!({"mode":"workspace_link"}), "only path"),
+        (
             json!({"mode":"snapshot","path":"../outside.txt"}),
             "relative file path",
         ),

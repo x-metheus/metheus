@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
+import { decodeAttachmentText, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { problemFromError, shellNotice } from "../lib/problems.ts";
@@ -55,7 +55,8 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
         if (signal.aborted) return;
         const data = new Uint8Array(bytes);
         if (isText) {
-          show({ kind: "text", value: new TextDecoder().decode(data) });
+          const value = decodeAttachmentText(data);
+          show(value === undefined ? { kind: "unavailable" } : { kind: "text", value });
         } else {
           url = URL.createObjectURL(new Blob([data], { type: contentType }));
           show({ kind: "image", value: url });
