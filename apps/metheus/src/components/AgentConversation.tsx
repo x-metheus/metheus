@@ -57,7 +57,10 @@ function activityLabel(locale: Locale, status: ConversationFeed["activityStatus"
 
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached }: {
+type OpenSource = (bot: string, message?: string) => boolean;
+
+export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached, onSource }: {
+  onSource?: OpenSource;
   bot: AgentBot;
   scope: ConnectionScope;
   feed: ConversationFeed;
@@ -136,7 +139,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
                 {connection !== "offline" && <Spinner />} {translate(locale, connection === "offline" ? "conversation.waitingForConnection" : "conversation.loading")}
               </p>}
             </MessageScrollerItem>}
-            <ConversationRows session={session} bot={bot} scope={scope} providerMissing={unconfiguredSettings !== undefined} />
+            <ConversationRows session={session} bot={bot} scope={scope} onSource={onSource} providerMissing={unconfiguredSettings !== undefined} />
           </MessageScrollerContent>
           {target && targetAnchor && <ConversationTarget target={target} anchorId={targetAnchor} onReached={onTargetReached} />}
         </MessageScrollerViewport>
@@ -204,7 +207,8 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   </section>;
 }
 
-export function ConversationRows({ session, bot, scope, providerMissing = false }: {
+export function ConversationRows({ session, bot, scope, onSource, providerMissing = false }: {
+  onSource?: OpenSource | undefined;
   session: ReturnType<typeof useConversationSession>;
   bot: AgentBot;
   scope: ConnectionScope;
@@ -269,7 +273,7 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
         const work = session.work.get(message.id);
         return <TimelineItem key={message.id} messageId={String(message.id)} live={live} id={String(message.id)} tabIndex={-1}
           className="relative rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-          <ConversationMessage message={message} attachmentContext={{
+          <ConversationMessage message={message} onSource={onSource} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
@@ -328,7 +332,41 @@ function ConversationTarget({ target, anchorId, onReached }: {
   return null;
 }
 
-export function ConversationMessage({ message, children, attachmentContext }: {
+function SourceButton({ context, message, link, navigate }: {
+  context: Omit<MessageAttachmentContext, "message">;
+  message: number;
+  link: NonNullable<AgentMessage["sourceLinks"]>[number];
+  navigate: OpenSource;
+}) {
+  const { locale } = useDisplayLanguage();
+  const [state, setState] = useState<"busy" | "unavailable">();
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  async function open() {
+    if (active.current || !context.connected) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setState("busy");
+    try {
+      const current = await agentDaemon.sourceLink(context.botId, message, link.id, controller.signal, context.scope);
+      if (controller.signal.aborted) return;
+      if (current.id !== link.id || current.botId !== link.botId || current.messageId !== link.messageId || current.botId === context.botId
+        || !navigate(current.botId, current.messageId?.toString())) setState("unavailable");
+      else setState(undefined);
+    } catch {
+      if (!controller.signal.aborted) setState("unavailable");
+    } finally { active.current = null; }
+  }
+  return <>
+    <Button variant="secondary" size="sm" disabled={!context.connected || state === "busy"} onClick={() => void open()}>
+      <BotIcon />{translate(locale, "library.openConversation", { bot: link.botName })}
+    </Button>
+    {state === "unavailable" && <p role="status">{translate(locale, "library.unavailable")}</p>}
+  </>;
+}
+
+export function ConversationMessage({ message, children, attachmentContext, onSource }: {
+  onSource?: OpenSource | undefined;
   message: AgentMessage | { role: "assistant"; text: string };
   children?: ReactNode;
   attachmentContext?: Omit<MessageAttachmentContext, "message">;
@@ -348,6 +386,8 @@ export function ConversationMessage({ message, children, attachmentContext }: {
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
+      {!fromUser && onSource && attachmentContext && "id" in message && message.sourceLinks?.map(link =>
+        <SourceButton key={link.id} context={attachmentContext} message={message.id} link={link} navigate={onSource} />)}
       {children}
     </MessageContent>
   </Message>;

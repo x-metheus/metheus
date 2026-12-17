@@ -154,6 +154,8 @@ pub struct Message {
     pub attachments: Vec<Metadata>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<metheus_protocol::library::LibraryCitation>,
+    #[serde(rename = "sourceLinks", skip_serializing_if = "Vec::is_empty")]
+    pub source_links: Vec<metheus_protocol::library::SourceLink>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<CardPart>,
     #[serde(rename = "cardResponse", skip_serializing_if = "Option::is_none")]
@@ -168,6 +170,16 @@ impl Message {
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         let id = row.get(0)?;
+        let mut citations = Vec::new();
+        let mut source_links = Vec::new();
+        for reference in
+            card_responses::read_json::<Vec<knowledge::ReplyReference>>(row, 5)?.unwrap_or_default()
+        {
+            match reference {
+                knowledge::ReplyReference::Citation(citation) => citations.push(citation),
+                knowledge::ReplyReference::Source { link, .. } => source_links.push(link),
+            }
+        }
         Ok(Self {
             id,
             role: row.get(1)?,
@@ -175,7 +187,8 @@ impl Message {
             attachments: Vec::new(),
             cards: card_responses::read_cards(row, 3, id)?.unwrap_or_default(),
             card_response: card_responses::read_json(row, 4)?,
-            citations: card_responses::read_json(row, 5)?.unwrap_or_default(),
+            citations,
+            source_links,
         })
     }
 
@@ -188,6 +201,7 @@ impl Message {
             cards: Vec::new(),
             card_response: Some(response),
             citations: Vec::new(),
+            source_links: Vec::new(),
         }
     }
 

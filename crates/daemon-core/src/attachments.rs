@@ -30,6 +30,8 @@ pub struct Metadata {
 /// Only the bounded, originating-turn representation crosses into the model runtime.
 pub struct PromptAttachment {
     pub id: Uuid,
+    /// Inline bodies need a separate reference. Indexed summaries already carry theirs.
+    pub inline_document_id: Option<Uuid>,
     pub name: String,
     pub content: PromptContent,
 }

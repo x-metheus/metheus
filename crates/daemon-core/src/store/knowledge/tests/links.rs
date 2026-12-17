@@ -6,6 +6,58 @@ use super::*;
 use crate::approvals::Authorization;
 
 #[tokio::test]
+async fn linked_visuals_preview_and_recognize_live_bytes_without_private_assets() -> Result<()> {
+    let (dir, _home, mut owner) = private_library().await?;
+    let root = dir.path().canonicalize()?.join("linked");
+    fs::create_dir(&root)?;
+    fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf/ledger.pdf"),
+        root.join("ledger.pdf"),
+    )?;
+    let png = ocr::screenshot()?;
+    fs::write(root.join("bill.png"), &png)?;
+    owner.store.library_ocr = Some(std::sync::Arc::new(|bytes| {
+        assert_eq!(image::guess_format(bytes)?, image::ImageFormat::Png);
+        Ok("LinkedMariner".into())
+    }));
+    owner
+        .store
+        .bind_library_workspace(Some(root.clone()))
+        .await?;
+    owner.store.recover_library_jobs().await?;
+    for name in ["ledger.pdf", "bill.png"] {
+        let (id, _) = owner
+            .link_workspace(
+                open_absolute_dir(&root)?,
+                name.into(),
+                Authorization::WorkspaceLink(0),
+            )
+            .await?;
+        let doc = ocr::wait_for_ocr(&owner, id, "ready").await?;
+        assert!(doc.asset_id.is_none());
+        assert!(!doc.supports_transcription());
+        assert!(
+            owner
+                .search_chunks("LinkedMariner", 8)
+                .await?
+                .iter()
+                .any(|hit| hit.document_id == id)
+        );
+        let version = doc.document_revision;
+        if name.ends_with("pdf") {
+            assert!(owner.render_pdf_page(id, version, 1).await?.is_some());
+            assert!(owner.render_pdf_page(id, version + 1, 1).await?.is_none());
+        } else {
+            assert_eq!(owner.linked_image(id, version).await?.unwrap().1, png);
+        }
+        owner.revoke_workspace_link(id).await?.unwrap();
+        assert!(owner.render_pdf_page(id, version, 1).await?.is_none());
+        assert!(owner.linked_image(id, version).await?.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_link_edits_replace_the_index_once_and_disconnect_on_move() -> Result<()> {
     let (dir, _home, owner) = private_library().await?;
     let root = dir.path().canonicalize()?.join("linked");

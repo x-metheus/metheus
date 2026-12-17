@@ -259,11 +259,15 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
     let page: Value = serde_json::from_str(&output(&call, "locate"))?;
     let messages = &history["messages"];
     let hit = &page["hits"][0];
+    let link = hit["source_link"].as_str().expect("navigation marker");
+    assert!(link.starts_with("[[source:"));
+    assert!(hit.get("citation").is_none());
     assert_eq!(
         page,
         json!({"hits":[{
             "document_id":first, "bot_id":bot, "bot_name":owner["name"], "kind":"file",
             "title":"north.md", "locator":"north.md", "created_at":hit["created_at"],
+            "source_link":link,
             "source_message_ids":[messages[2]["id"], messages[0]["id"]],
             "source_message_created_at":hit["source_message_created_at"],
         }]})
@@ -273,7 +277,37 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         2
     );
     assert!(hit["created_at"].is_string());
-    chat_reply(call, &mut provenance, "发过两次。").await;
+    call.text(&format!(
+        "发过两次。{link}[[source:{}]]{}",
+        Uuid::new_v4(),
+        link.replace("source:", "cite:")
+    ))
+    .await;
+    let committed = provenance.until("committed").await;
+    assert_eq!(committed["text"], "发过两次。");
+    assert!(committed.get("citations").is_none());
+    let links = committed["sourceLinks"].as_array().unwrap();
+    assert_eq!(links.len(), 1);
+    let target = &links[0];
+    assert_eq!(target["botId"], bot);
+    assert_eq!(target["messageId"], messages[2]["id"]);
+    let source_path = format!(
+        "{}/bots/{}/messages/{}/sources/{}",
+        daemon.url,
+        bot_id(&reader),
+        committed["id"],
+        target["id"].as_str().unwrap()
+    );
+    let resolve = || client.get(&source_path).bearer_auth(&token).send();
+    assert_eq!(
+        resolve().await?.error_for_status()?.json::<Value>().await?,
+        *target
+    );
+    assert!(!target.to_string().contains("Kestrel"));
+    assert_eq!(
+        daemon.read(&client, bot_id(&reader)).await["messages"][1]["sourceLinks"],
+        committed["sourceLinks"]
+    );
 
     let mut stream = ReplyStream::new(
         daemon
@@ -330,6 +364,7 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         .send()
         .await?
         .error_for_status()?;
+    assert_eq!(resolve().await?.status(), reqwest::StatusCode::NOT_FOUND);
     let mut check = ReplyStream::new(daemon.send(&client, bot_id(&reader), "现在还在吗？").await);
     let call = provider.next().await;
     let call = load_native(&mut provider, call, "library_search").await;
@@ -396,6 +431,12 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
         assert_eq!(pending["tool"], "library_save");
+        let kind = if mode == "snapshot" {
+            "workspace_snapshot"
+        } else {
+            "workspace_link"
+        };
+        assert_eq!(pending["display"], json!({"kind":kind, "path":"draft.txt"}));
         let operation = pending["operation"].as_str().unwrap();
         assert!(operation.contains("draft.txt"));
         assert!(operation.contains(if mode == "snapshot" {
@@ -431,6 +472,84 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
         .await?;
     assert_eq!(page["items"], json!([]));
     assert_eq!(page["library_revision"], 0);
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn paired_link_previews_use_the_live_revision_and_stop_on_revocation() -> anyhow::Result<()> {
+    use base64::Engine;
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        host_tools::start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Viewer").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let png = base64::engine::general_purpose::STANDARD.decode(attachments::PNG)?;
+    std::fs::write(workspace.join("receipt.png"), &png)?;
+    std::fs::write(
+        workspace.join("scan.pdf"),
+        include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/scan.pdf"),
+    )?;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Follow changes to both scans in my Library.")
+            .await,
+    );
+    let first = provider.next().await;
+    let mut call = load_native(&mut provider, first, "library_save").await;
+    for (name, suffix) in [("receipt.png", "image"), ("scan.pdf", "pages/1")] {
+        call.tools(&[(
+            name,
+            "library_save",
+            json!({"mode":"workspace_link", "path":name}),
+        )])
+        .await;
+        let pending = host_tools::approval(&mut events).await;
+        assert_eq!(
+            pending["display"],
+            json!({"kind":"workspace_link", "path":name})
+        );
+        client
+            .post(format!(
+                "{url}/approvals/{}",
+                pending["id"].as_str().unwrap()
+            ))
+            .bearer_auth(&token)
+            .json(&json!({"decision":"approve"}))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(host_tools::approval(&mut events).await["status"], "allowed");
+        call = provider.next().await;
+        let saved: Value = serde_json::from_str(&output(&call, name))?;
+        let item = format!("{url}/library/{}", saved["document_id"].as_str().unwrap());
+        let preview = || {
+            client
+                .get(format!("{item}/revisions/1/{suffix}"))
+                .bearer_auth(&token)
+                .send()
+        };
+        let response = preview().await?.error_for_status()?;
+        assert_eq!(response.headers()["content-type"], "image/png");
+        let data = response.bytes().await?;
+        assert!(data.starts_with(b"\x89PNG"));
+        if suffix == "image" {
+            assert_eq!(data, png);
+        }
+        client
+            .delete(format!("{item}/authorization"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(preview().await?.status(), reqwest::StatusCode::NOT_FOUND);
+    }
+    chat_reply(call, &mut stream, "Reviewed").await;
     daemon.stop().await;
     Ok(())
 }

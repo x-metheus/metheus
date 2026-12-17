@@ -57,11 +57,11 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
     try {
       if ("upload" in action) {
         validateAttachment(action.upload);
-        await agentDaemon.uploadAttachment(botId, action.upload, "library", crypto.randomUUID(), signal, scope);
-        if (!active()) return;
-        // The new document might not match the previous search or filter.
+        // Reveal the upload without overriding choices made during transfer.
         setValue("");
         setFilter("all");
+        await agentDaemon.uploadAttachment(botId, action.upload, "library", crypto.randomUUID(), signal, scope);
+        if (!active()) return;
       } else if ("disconnect" in action) {
         await agentDaemon.disconnectWorkspaceLink(botId, action.disconnect, signal, scope);
         if (!active()) return;
@@ -211,7 +211,7 @@ function LibraryRow({ item, scope, botId, busy, onTranscribe, onRemove, onDiscon
     <ItemContent className="min-w-0">
       <ItemTitle className="max-w-full">
         {item.source_status === "available" && item.available_actions?.includes("preview")
-          ? <LibraryPreview key={item.document_revision} scope={scope} botId={botId} source={{ botId, documentId: item.document_id,
+          ? <LibraryPreview scope={scope} botId={botId} source={{ botId, documentId: item.document_id,
               documentRevision: item.document_revision, title: item.title }} />
           : <span className="truncate" title={item.title} dir="auto">{item.title}</span>}
       </ItemTitle>

@@ -115,6 +115,7 @@ pub(super) async fn download_to<R: Runtime>(
 ) -> Result<AttachmentResponse<String>, ShellError> {
     require_main(webview)?;
     let proxy = webview.state::<CurrentProxy>().get();
+    let filename = request.filename.clone();
     save_file(
         webview,
         &proxy,
@@ -128,16 +129,14 @@ pub(super) async fn download_to<R: Runtime>(
             let writer = file.reopen().map_err(save_failed)?;
             Ok((file, writer))
         },
-        |file, token| {
+        move |file| {
             let directory = file
                 .path()
                 .parent()
                 .expect("staged file has a directory")
                 .to_owned();
-            publish_file(&proxy, &scope, token, || {
-                let path = persist_attachment(file, &directory, &request.filename)?;
-                Ok(path.display().to_string())
-            })
+            let path = persist_attachment(file, &directory, &filename)?;
+            Ok(path.display().to_string())
         },
     )
     .await
@@ -169,11 +168,12 @@ pub(super) async fn open_with<R: Runtime>(
     scope: ConnectionScope,
     path: String,
     cancellation_id: Option<CancellationId>,
-    open: impl FnOnce(&Path) -> Result<(), ShellError>,
+    open: impl FnOnce(&Path) -> Result<(), ShellError> + Send + 'static,
 ) -> Result<AttachmentResponse<()>, ShellError> {
     require_main(webview)?;
     let proxy = webview.state::<CurrentProxy>().get();
     let opening = proxy.opened_files.begin(validate_path(&path)?);
+    let cancelled = opening.cancelled.clone();
     let save = save_file(
         webview,
         &proxy,
@@ -206,26 +206,22 @@ pub(super) async fn open_with<R: Runtime>(
                 .create(suffix)
                 .map_err(save_failed)
         },
-        |mut file, token| {
+        move |mut file| {
             let path = file.path().map_err(save_failed)?;
-            publish_file(&proxy, &scope, token, || {
-                opening.publish(file, || open(&path))
-            })
+            opening.publish(file, || open(&path))
         },
     );
-    proxy
-        .run_until_cancelled(&scope, &opening.cancelled, save)
-        .await
+    proxy.run_until_cancelled(&scope, &cancelled, save).await
 }
 
-async fn save_file<R: Runtime, F, T>(
+async fn save_file<R: Runtime, F: Send + 'static, T: Send + 'static>(
     webview: &Webview<R>,
-    proxy: &Proxy,
+    proxy: &std::sync::Arc<Proxy>,
     scope: &ConnectionScope,
     path: &str,
     cancellation_id: Option<CancellationId>,
     prepare: impl FnOnce(&str) -> Result<(F, std::fs::File), ShellError>,
-    publish: impl FnOnce(F, &CancellationToken) -> Result<T, ShellError>,
+    publish: impl FnOnce(F) -> Result<T, ShellError> + Send + 'static,
 ) -> Result<AttachmentResponse<T>, ShellError> {
     fetch_attachment(
         webview,
@@ -235,24 +231,25 @@ async fn save_file<R: Runtime, F, T>(
         Transfer::Read(path),
         |response, token| async move {
             let file = stage_file(response, &token, prepare).await?;
-            publish(file, &token)
+            let proxy = proxy.clone();
+            let scope = scope.clone();
+            tokio::task::spawn_blocking(move || {
+                // Reserve the irreversible handoff against retirement/cancellation
+                // on the worker, after any queue delay. Never hold the registry during I/O.
+                {
+                    let _requests = proxy.requests();
+                    proxy.paired_connection(&scope)?;
+                    if token.is_cancelled() {
+                        return Err(request_cancelled());
+                    }
+                }
+                publish(file)
+            })
+            .await
+            .map_err(|error| save_failed(std::io::Error::other(error)))?
         },
     )
     .await
-}
-
-fn publish_file<T>(
-    proxy: &Proxy,
-    scope: &ConnectionScope,
-    token: &CancellationToken,
-    publish: impl FnOnce() -> Result<T, ShellError>,
-) -> Result<T, ShellError> {
-    let _requests = proxy.requests();
-    proxy.paired_connection(scope)?;
-    if token.is_cancelled() {
-        return Err(request_cancelled());
-    }
-    publish()
 }
 
 async fn stage_file<F>(
@@ -508,8 +505,11 @@ fn validate_path(path: &str) -> Result<Uuid, ShellError> {
         Some("library") => {
             segments.next() == Some("revisions")
                 && positive(segments.next(), i64::MAX as u64)
-                && segments.next() == Some("pages")
-                && positive(segments.next(), u64::from(u32::MAX))
+                && match segments.next() {
+                    Some("image") => true,
+                    Some("pages") => positive(segments.next(), u64::from(u32::MAX)),
+                    _ => false,
+                }
         }
         _ => false,
     };

@@ -176,6 +176,53 @@ async fn approved_overlaps_share_inflight_pages_and_retain_parser_and_ocr() -> R
 }
 
 #[tokio::test]
+async fn a_replacement_request_can_stop_after_publishing_its_first_page() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    configure(&owner, "gpt-4o").await?;
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let doc = ocr::wait_for_ocr(&owner, doc.id, "unavailable").await?;
+    let first = Counting::default();
+    approve(&owner, &doc, vec![1, 2, 3], &first).await?;
+    assert_eq!(*first.0.lock().unwrap(), [1, 2, 3]);
+    configure(&owner, "alternate").await?;
+    let replacement = Paused::new(2);
+    let interrupt = async {
+        timeout(Duration::from_secs(20), replacement.started.notified()).await?;
+        let status = owner.transcription_status(doc.id).await?;
+        assert_eq!(status.document_revision, doc.document_revision + 1);
+        assert_eq!(status.completed_pages, [1, 2, 3]);
+        assert_eq!(status.active_requests.len(), 1);
+        assert!(
+            owner
+                .cancel_transcription(doc.id, status.active_requests[0])
+                .await?
+        );
+        anyhow::Ok(())
+    };
+    let (run, cancel) = tokio::join!(
+        approve(&owner, &doc, vec![1, 2, 3], &replacement),
+        interrupt
+    );
+    cancel?;
+    assert!(run.is_err());
+    assert_eq!(*replacement.provider.0.lock().unwrap(), [1, 2]);
+    assert!(
+        owner
+            .transcription_plan(doc.id, request(&doc), &replacement)
+            .await
+            .is_err()
+    );
+    let current = owner.document(doc.id).await?.unwrap().1;
+    let plan = owner
+        .transcription_plan(doc.id, request(&current), &replacement)
+        .await?;
+    assert_eq!(plan.cached_pages, [1]);
+    assert_eq!(plan.send_pages, [2, 3]);
+    assert_eq!(plan.retry_pages, [2]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancellation_keeps_commits_and_reservations_across_restart_and_requires_fresh_consent()
 -> Result<()> {
     use crate::store::{schema, vault};
@@ -505,6 +552,24 @@ async fn manual_transcription_requires_consent_and_publishes_cached_visual_evide
         .transcription_plan(doc.id, request(&doc), &provider)
         .await?;
     assert_eq!(plan.max_tokens, 0);
+    let mut next = owner.clone();
+    next.store = next.store.with_library_embeddings(ocr::SmallModel);
+    tokio::select! {
+        result = next.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = timeout(DEADLINE, async {
+            loop {
+                let current = next.document(doc.id).await?.unwrap().1;
+                if current.embed_status == "ready" {
+                    assert_eq!(current.document_revision, doc.document_revision + 1);
+                    assert_eq!(next.pdf_pages(doc.id, current.document_revision).await?[0].extraction_method, Some(markdown::ExtractionMethod::Vlm));
+                    assert_eq!(next.transcription_status(doc.id).await?.completed_pages, vec![1]);
+                    assert_eq!(next.transcription_plan(doc.id, request(&current), &provider).await?.max_tokens, 0);
+                    break Ok::<_, anyhow::Error>(());
+                }
+                tokio::task::yield_now().await;
+            }
+        }) => result??,
+    }
     assert_eq!(*provider.0.lock().unwrap(), vec![1]);
     Ok(())
 }

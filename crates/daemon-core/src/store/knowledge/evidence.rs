@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator};
+use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator, SourceLink};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use url::Url;
@@ -15,14 +15,26 @@ use super::{BotLibrary, ChunkHit, Document, ReadTarget, read::readable_document}
 use crate::store::library::Library;
 
 const MARKER: &str = "[[cite:";
+const SOURCE: &str = "[[source:";
 const MAX_EVIDENCE: usize = 256;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(in crate::store) enum ReplyReference {
+    Citation(LibraryCitation),
+    Source {
+        link: SourceLink,
+        reader: Uuid,
+        document: Uuid,
+        revision: i64,
+    },
+}
 
 /// Clones share the retrieved passages of one root turn, including concurrent
 /// tool calls. No bodies or credentials are retained in this registry.
 #[derive(Clone, Default)]
 pub struct LibraryEvidence {
-    retrieved: Arc<Mutex<HashMap<Uuid, LibraryCitation>>>,
-    pub(in crate::store) bound: Vec<LibraryCitation>,
+    retrieved: Arc<Mutex<HashMap<Uuid, ReplyReference>>>,
+    pub(in crate::store) bound: Vec<ReplyReference>,
 }
 
 impl BotLibrary {
@@ -32,10 +44,7 @@ impl BotLibrary {
         filter: LibraryFilter,
         evidence: &LibraryEvidence,
     ) -> Result<Value> {
-        let page = match filter {
-            LibraryFilter::All => self.search_hits(query, 6).await?,
-            filter => self.search_filtered_hits(query, filter, 6).await?,
-        };
+        let page = self.search_filtered_hits(query, filter, 6).await?;
         let hits = page
             .hits
             .into_iter()
@@ -202,16 +211,40 @@ impl LibraryEvidence {
         let key = Uuid::new_v4();
         registry.insert(
             key,
-            LibraryCitation {
+            ReplyReference::Citation(LibraryCitation {
                 after_utf16: 0,
                 bot_id,
                 document_id: doc.id,
                 document_revision: doc.document_revision,
                 title: title(doc),
                 locator,
-            },
+            }),
         );
         Some(format!("{MARKER}{key}]]"))
+    }
+
+    pub(super) fn issue_source(
+        &self,
+        reader: Uuid,
+        document: Uuid,
+        revision: i64,
+        link: SourceLink,
+    ) -> Option<String> {
+        let mut registry = self.retrieved.lock().ok()?;
+        if registry.len() >= MAX_EVIDENCE {
+            return None;
+        }
+        let key = link.id;
+        registry.insert(
+            key,
+            ReplyReference::Source {
+                link,
+                reader,
+                document,
+                revision,
+            },
+        );
+        Some(format!("{SOURCE}{key}]]"))
     }
 
     /// Resolve only complete markers, under the same Store lease as message publication.
@@ -223,36 +256,58 @@ impl LibraryEvidence {
         main: &Connection,
         library: &mut Library,
     ) -> Result<()> {
-        if !text.contains(MARKER) {
+        if !text.contains(MARKER) && !text.contains(SOURCE) {
             return Ok(());
         }
         let mut plain = String::with_capacity(text.len());
         let mut rest = text.as_str();
         let mut offset = 0;
         let mut pending = Vec::new();
-        while let Some((before, tail)) = rest.split_once(MARKER) {
+        let mut sources = std::collections::HashSet::new();
+        while let Some((before, suffix)) = rest.split_once("[[") {
             plain.push_str(before);
             offset += before.encode_utf16().count();
+            let Some((marker, tail)) = [MARKER, SOURCE]
+                .into_iter()
+                .find_map(|marker| suffix.strip_prefix(&marker[2..]).map(|tail| (marker, tail)))
+            else {
+                plain.push_str("[[");
+                offset += 2;
+                rest = suffix;
+                continue;
+            };
             let Some((id, after)) = tail.split_at_checked(36).and_then(|(raw, suffix)| {
                 Some((Uuid::parse_str(raw).ok()?, suffix.strip_prefix("]]")?))
             }) else {
-                plain.push_str(MARKER);
-                offset += MARKER.len();
+                plain.push_str(marker);
+                offset += marker.len();
                 rest = tail;
                 continue;
             };
             rest = after;
-            if pending.len() < MAX_EVIDENCE
-                && offset > 0
-                && let Some(mut citation) = self
-                    .retrieved
-                    .lock()
-                    .ok()
-                    .and_then(|registry| registry.get(&id).cloned())
-                && citation.bot_id == bot
-            {
-                citation.after_utf16 = u32::try_from(offset)?;
-                pending.push(citation);
+            if offset == 0 || pending.len() + self.bound.len() >= MAX_EVIDENCE {
+                continue;
+            }
+            let reference = self
+                .retrieved
+                .lock()
+                .ok()
+                .and_then(|registry| registry.get(&id).cloned());
+            match reference {
+                Some(ReplyReference::Citation(mut citation))
+                    if marker == MARKER && citation.bot_id == bot =>
+                {
+                    citation.after_utf16 = u32::try_from(offset)?;
+                    pending.push(citation);
+                }
+                Some(reference @ ReplyReference::Source { .. })
+                    if marker == SOURCE
+                        && sources.insert(id)
+                        && reference.verified_source(bot, main, library)?.is_some() =>
+                {
+                    self.bound.push(reference);
+                }
+                _ => {}
             }
         }
         plain.push_str(rest);
@@ -281,7 +336,7 @@ impl LibraryEvidence {
                     {
                         continue;
                     }
-                    self.bound.push(citation);
+                    self.bound.push(ReplyReference::Citation(citation));
                 }
                 Ok(())
             })?;

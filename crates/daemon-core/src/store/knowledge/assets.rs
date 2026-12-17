@@ -7,13 +7,13 @@ use cap_std::fs::{Dir, OpenOptions};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::{Stream, StreamExt};
 use metheus_private_fs::is_singly_linked_file;
-use metheus_protocol::library::{MAX_DOCUMENT_BYTES, UploadReceipt, UploadTarget};
+use metheus_protocol::library::{MAX_DOCUMENT_BYTES, MAX_IMAGE_BYTES, UploadReceipt, UploadTarget};
 use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text, spreadsheet};
+use super::markdown::{ChunkBudget, parse_docx, parse_pptx, spreadsheet};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
     insert_document, pdf, prepare_markdown,
@@ -204,9 +204,9 @@ impl BotLibrary {
                 if let Some(capture) = capture {
                     let mut doc = format.document(document, id, title, AssetOrigin::WebSnapshot);
                     doc.source_uri = Some(capture.url.into());
-                    super::insert_document_at(&tx, bot, doc, capture.captured_at.timestamp_millis())?;
+                    super::insert_document_at(&tx, &index, doc, capture.captured_at.timestamp_millis())?;
                 } else {
-                    insert_document(&tx, bot, format.document(document, id, title, AssetOrigin::LibraryUpload))?;
+                    insert_document(&tx, &index, format.document(document, id, title, AssetOrigin::LibraryUpload))?;
                 }
             }
             publish(directory()?, id, &bytes, || {
@@ -256,7 +256,7 @@ impl BotLibrary {
 
     async fn parse_document(&self, id: Uuid) -> Result<()> {
         enum Parser {
-            Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
+            Blocking(fn(&Document, &[u8], ChunkBudget) -> Result<IndexResult>),
             Pdf,
             Image,
         }
@@ -268,7 +268,7 @@ impl BotLibrary {
         };
         let version = document.parser_version.as_deref().unwrap_or_default();
         let parser = match version {
-            TEXT_PARSER_VERSION => Parser::Blocking(|doc, bytes| {
+            TEXT_PARSER_VERSION => Parser::Blocking(|doc, bytes, budget| {
                 let name = doc.filename.as_deref().context("missing source filename")?;
                 // Keep the exact source URL in the private original and metadata
                 // index. Never copy its path or query into model-visible chunks.
@@ -280,25 +280,23 @@ impl BotLibrary {
                 } else {
                     bytes
                 };
-                prepare_markdown([parse_text(name, bytes)?], ChunkBudget::default())
+                super::chunks::prepare_text(name, bytes, budget)
             }),
-            DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
-                prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
-            }),
-            PPTX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
-                prepare_markdown(parse_pptx(bytes)?, ChunkBudget::default())
-            }),
-            spreadsheet::VERSION => Parser::Blocking(|doc, bytes| {
+            DOCX_PARSER_VERSION => {
+                Parser::Blocking(|_, bytes, budget| prepare_markdown(parse_docx(bytes)?, budget))
+            }
+            PPTX_PARSER_VERSION => {
+                Parser::Blocking(|_, bytes, budget| prepare_markdown(parse_pptx(bytes)?, budget))
+            }
+            spreadsheet::VERSION => Parser::Blocking(|doc, bytes, budget| {
                 let sheets = spreadsheet::parse(doc.media_type.as_deref(), bytes)?;
-                prepare_markdown(
-                    sheets.iter().map(spreadsheet::Sheet::summary),
-                    ChunkBudget::default(),
-                )
+                prepare_markdown(sheets.iter().map(spreadsheet::Sheet::summary), budget)
             }),
             pdf::VERSION => Parser::Pdf,
             IMAGE_VERSION => Parser::Image,
             _ => return Ok(()),
         };
+        let budget = self.chunk_budget();
         let mut worker = self.clone();
         worker.job_document = Some(id);
         if document.parse_status == super::ParseStatus::Pending {
@@ -307,9 +305,9 @@ impl BotLibrary {
                     match parser {
                         Parser::Blocking(parse) => {
                             let bytes = self.document_bytes(&doc).await?;
-                            tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+                            tokio::task::spawn_blocking(move || parse(&doc, &bytes, budget)).await?
                         }
-                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?).await,
+                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?, budget).await,
                         Parser::Image => Ok(IndexResult::NeedsOcr),
                     }
                 })
@@ -348,6 +346,39 @@ impl BotLibrary {
             .await?
             .map(|asset| asset.content)
             .context("missing private asset")
+    }
+
+    /// Verify the live source again after decoding or rendering outside the Store.
+    pub(super) async fn visual_source(&self, id: Uuid, revision: i64) -> Result<Option<Document>> {
+        Ok(self
+            .document(id)
+            .await?
+            .map(|(_, doc)| doc)
+            .filter(|doc| doc.document_revision == revision && doc.source_status == "available"))
+    }
+
+    /// Preview an authorized image directly from the Workspace without storing a copy.
+    pub async fn linked_image(&self, id: Uuid, revision: i64) -> Result<Option<(String, Vec<u8>)>> {
+        let _permit = self.store.library_transfers.acquire().await?;
+        let Some(doc) = self.visual_source(id, revision).await? else {
+            return Ok(None);
+        };
+        let Some(mime) = doc
+            .media_type
+            .as_deref()
+            .filter(|mime| image_format(mime).is_some())
+        else {
+            return Ok(None);
+        };
+        if doc.storage_mode != "workspace_link" {
+            return Ok(None);
+        }
+        let bytes = self.document_bytes(&doc).await?;
+        ensure!(bytes.len() <= MAX_IMAGE_BYTES, "linked image exceeds limit");
+        Ok(self
+            .visual_source(id, revision)
+            .await?
+            .map(|_| (mime.to_owned(), bytes)))
     }
 
     /// Generate a bounded PNG on demand so there is no second copy to invalidate or sweep.

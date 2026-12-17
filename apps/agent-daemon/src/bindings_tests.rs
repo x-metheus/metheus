@@ -131,6 +131,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
                             id: 4,
                             role: Role::Assistant,
                             text: "One question".into(),
+                            source_links: Vec::new(),
                             citations: vec![metheus_protocol::library::LibraryCitation {
                                 after_utf16: 12,
                                 bot_id: bot,

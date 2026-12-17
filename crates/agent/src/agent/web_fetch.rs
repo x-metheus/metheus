@@ -127,7 +127,9 @@ impl Call {
         let url = network::parse(url)?;
         let check = Check::bot_exists(self.bot);
         let proposal = Proposal {
-            display: None,
+            display: Some(approvals::ApprovalDisplay::WebSnapshot {
+                url: url.to_string(),
+            }),
             bot: self.bot,
             source: self.source,
             target: "Public Web".into(),

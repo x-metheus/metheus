@@ -38,6 +38,7 @@ pub(super) enum Results {
 
 impl BotLibrary {
     /// Search current-Bot metadata and ranked body evidence together.
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn search_hits(&self, query: &str, limit: u32) -> Result<SearchHits> {
         self.search_filtered_hits(query, LibraryFilter::All, limit)
             .await
@@ -116,11 +117,12 @@ impl BotLibrary {
         let bot = self.bot;
         let model = provider.model_id().to_owned();
         let width = provider.dimensions();
+        let version = self.chunk_budget().version();
         let incomplete: bool = self.store.with_library(bot, move |db, _, _| {
             Ok(db.query_row(&format!(
                 "SELECT EXISTS (SELECT 1 FROM documents d JOIN document_chunks c ON c.document_id = d.document_id
-                 WHERE d.bot_id = ?1 AND d.removed_from_library = 0 {READABLE} AND {MISSING})"
-            ), params![bot.as_bytes(), model, width * 4], |row| row.get(0))?)
+                 WHERE d.bot_id = ?1 AND d.removed_from_library = 0 {READABLE} AND (d.chunker_version IS NOT ?4 OR {MISSING}))"
+            ), params![bot.as_bytes(), model, width * 4, version], |row| row.get(0))?)
         }).await?;
         if incomplete {
             return Ok(None);

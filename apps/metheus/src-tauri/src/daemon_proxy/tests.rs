@@ -74,6 +74,8 @@ fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
         "1/pages/2?foo",
         "1/pages/2/",
         "1/pages/../2",
+        "1/image/extra",
+        "0/image",
     ] {
         assert_eq!(
             preview(suffix).unwrap_err()["code"],
@@ -86,6 +88,15 @@ fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
     );
     assert_eq!(
         preview("1/pages/2").unwrap()["outcome"]["value"]["bytes"],
+        json!([137, 80, 78, 71])
+    );
+    server.join().unwrap();
+    let server = fixture.serve_request(
+        "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/revisions/1/image HTTP/1.1",
+        |request| request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n\x89PNG").unwrap(),
+    );
+    assert_eq!(
+        preview("1/image").unwrap()["outcome"]["value"]["bytes"],
         json!([137, 80, 78, 71])
     );
     server.join().unwrap();
@@ -451,22 +462,22 @@ fn remote_attachment_open_uses_a_private_copy_of_the_paired_bytes_until_retireme
         json!({"expectedOrigin":fixture.origin, "connectionGeneration":"0"}),
     )
     .unwrap();
-    let mut opened = None;
+    let (send, opened) = mpsc::channel();
     tauri::async_runtime::block_on(attachments::open_with(
         window.as_ref(),
         scope,
         ATTACHMENT_PATH.into(),
         None,
-        |path| {
+        move |path| {
             assert_eq!(path.extension().unwrap(), "pdf");
             assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.7");
-            opened = Some(path.to_owned());
+            send.send(path.to_owned()).unwrap();
             Ok(())
         },
     ))
     .unwrap();
     server.join().unwrap();
-    let copy = opened.expect("opened the downloaded copy");
+    let copy = opened.try_recv().expect("opened the downloaded copy");
     assert!(copy.exists());
     window.state::<CurrentProxy>().get().retire();
     assert!(!copy.exists());
@@ -983,6 +994,37 @@ fn library_queries_use_the_authenticated_json_proxy() {
         assert_eq!(response["status"], 200);
         server.join().unwrap();
     }
+}
+
+#[test]
+fn source_navigation_requires_an_exact_saved_reply_and_issued_id() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = uuid::Uuid::new_v4();
+    let link = uuid::Uuid::new_v4();
+    let path = format!("/bots/{bot}/messages/12/sources/{link}");
+    for request in [
+        json!({"method":"GET", "path":path.replace("/12/", "/0/")}),
+        json!({"method":"GET", "path":path.replace(&link.to_string(), "invalid")}),
+        json!({"method":"GET", "path":format!("{path}?body=true")}),
+        json!({"method":"POST", "path":path}),
+    ] {
+        assert_eq!(
+            json_request(&window, &fixture.origin, request).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.reply(format!("GET {path} HTTP/1.1"), "200 OK", "{}");
+    assert_eq!(
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":"GET","path":path})
+        )
+        .unwrap()["status"],
+        200
+    );
+    server.join().unwrap();
 }
 
 #[test]

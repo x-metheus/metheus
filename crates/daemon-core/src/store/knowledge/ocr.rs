@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 use tokio::sync::OwnedSemaphorePermit;
 
-use super::markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
+use super::markdown::{ExtractionMethod, Locator, MarkdownSection};
 use super::{BotLibrary, Document, IndexResult, PreparedIndex, chunks::prepare_append, pdf};
 use crate::attachments::image_format;
 
@@ -84,9 +84,10 @@ impl BotLibrary {
                 extraction_method: ExtractionMethod::OsOcr,
             });
         }
+        let budget = self.chunk_budget();
         let PreparedIndex(append) = tokio::task::spawn_blocking(move || {
             let _slot = permit;
-            prepare_append(sections, ChunkBudget::default())
+            prepare_append(sections, budget)
         })
         .await??;
         Ok(IndexResult::Prepared(PreparedIndex(Box::new(

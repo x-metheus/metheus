@@ -11,6 +11,21 @@ import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
+test("Library save consent distinguishes one-time copies from ongoing reads in every language", () => {
+  const approval = { id: "save", bot: "bot", botName: "Editor", target: "host", tool: "library_save",
+    operation: "fallback", status: "pending", reason: "Ask" } as const;
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
+    for (const display of [{ kind: "workspace_snapshot", path: "plan.md" }, { kind: "workspace_link", path: "plan.md" },
+      { kind: "web_snapshot", url: "https://example.org/report" }] as const) {
+      const label = approvalOperation(locale, { ...approval, display });
+      expect(label).toContain(display.kind === "web_snapshot" ? display.url : display.path);
+      labels.add(label);
+    }
+  }
+  expect(labels.size).toBe(12);
+});
+
 test("historical Bot Computer operations retain localized details in every catalog", () => {
   const approval = {
     id: "historical", bot: "bot", botName: "Editor", target: "bot_computer", tool: "bot_computer_write",

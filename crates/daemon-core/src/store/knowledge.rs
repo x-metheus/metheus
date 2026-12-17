@@ -18,6 +18,7 @@ mod embeddings;
 mod evidence;
 pub use embeddings::EmbeddingProvider;
 pub use evidence::LibraryEvidence;
+pub(super) use evidence::ReplyReference;
 mod jobs;
 pub(super) mod links;
 pub(super) mod ocr;
@@ -184,16 +185,17 @@ pub struct Documents {
 }
 
 /// Insert and index a document inside the caller's asset or projection transaction.
-fn insert_document(tx: &Transaction<'_>, bot: Uuid, document: NewDocument) -> Result<()> {
-    insert_document_at(tx, bot, document, Utc::now().timestamp_millis())
+fn insert_document(tx: &Transaction<'_>, index: &BotLibrary, document: NewDocument) -> Result<()> {
+    insert_document_at(tx, index, document, Utc::now().timestamp_millis())
 }
 
 fn insert_document_at(
     tx: &Transaction<'_>,
-    bot: Uuid,
+    index: &BotLibrary,
     document: NewDocument,
     created_at: i64,
 ) -> Result<()> {
+    let bot = index.bot;
     ensure!(
         !document.parser_version.is_empty(),
         "missing parser version"
@@ -233,16 +235,17 @@ fn insert_document_at(
                     document.parse_status.as_str(), document.parser_version, created_at],
                 |row| row.get(0),
             )?;
-    index_metadata(tx, row_id)
+    index_metadata(tx, row_id, index, None)
 }
 
 impl KnowledgeIndex for BotLibrary {
     async fn add(&self, document: NewDocument) -> Result<i64> {
+        let index = self.clone();
         let bot = self.bot;
         self.store
             .with_library_write(bot, move |_, db, _, commit| {
                 let tx = db.transaction()?;
-                insert_document(&tx, bot, document)?;
+                insert_document(&tx, &index, document)?;
                 commit(tx)
             })
             .await
@@ -256,8 +259,9 @@ impl KnowledgeIndex for BotLibrary {
         source_uri: Option<String>,
     ) -> Result<Option<i64>> {
         let bot = self.bot;
+        let index = self.clone();
         self.store
-            .with_library_write(bot, move |_, db, _, commit| {
+            .with_library_write(bot, move |main, db, _, commit| {
                 let tx = db.transaction()?;
                 let row_id = tx
                     .query_row(
@@ -279,7 +283,7 @@ impl KnowledgeIndex for BotLibrary {
                 let Some(row_id) = row_id else {
                     return Ok(None);
                 };
-                index_metadata(&tx, row_id)?;
+                index_metadata(&tx, row_id, &index, Some(main))?;
                 commit(tx).map(Some)
             })
             .await
@@ -472,7 +476,12 @@ fn read_document(row: &Row<'_>) -> rusqlite::Result<Document> {
     Ok(doc)
 }
 
-fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
+fn index_metadata(
+    tx: &Transaction<'_>,
+    row_id: i64,
+    index: &BotLibrary,
+    main: Option<&Connection>,
+) -> Result<()> {
     let doc = tx.query_row(
         &format!("{SELECT_DOCUMENT} WHERE d.id = ?1"),
         [row_id],
@@ -487,8 +496,40 @@ fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
         doc.source_uri,
         captured_at,
     ];
-    let tokens =
-        lexical::tokenize_for_fts(&fields.into_iter().flatten().collect::<Vec<_>>().join(" "));
+    let local = index.store.library_local_time();
+    let mut text = fields.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    text.push(' ');
+    text.push_str(&local(doc.created_at)?[..10]);
+    // Only an existing document has message links. Rebuild from the owner's
+    // committed messages so title changes and replay preserve earlier sends.
+    if let Some(main) = main {
+        let mut messages = tx.prepare_cached(
+            "SELECT message_id, attached_at FROM document_messages WHERE document_id = ?1",
+        )?;
+        let mut caption = main.prepare_cached(
+            "SELECT text FROM messages WHERE bot_id = ?1 AND id = ?2 AND role = ?3",
+        )?;
+        let mut rows = messages.query([doc.id.as_bytes()])?;
+        while let Some(row) = rows.next()? {
+            text.push(' ');
+            text.push_str(&local(row.get(1)?)?[..10]);
+            if let Some(value) = caption
+                .query_row(
+                    params![
+                        index.bot.as_bytes(),
+                        row.get::<_, i64>(0)?,
+                        super::Role::User as i64
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                text.push(' ');
+                text.push_str(&value);
+            }
+        }
+    }
+    let tokens = lexical::tokenize_for_fts(&text);
     tx.execute(
         "INSERT OR REPLACE INTO documents_fts(rowid, tokens) VALUES (?1, ?2)",
         params![row_id, tokens],

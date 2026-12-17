@@ -1,7 +1,7 @@
 //! Private copies handed to asynchronous desktop readers, scoped to a paired connection.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use reqwest::StatusCode;
 use tokio_util::sync::CancellationToken;
@@ -13,23 +13,23 @@ mod storage;
 use storage::OpenCopy;
 pub(crate) use storage::OpenDirectory;
 
-#[derive(Default)]
-pub(super) struct OpenedFiles(Mutex<HashMap<Uuid, BotFiles>>);
+#[derive(Clone, Default)]
+pub(super) struct OpenedFiles(Arc<Mutex<HashMap<Uuid, BotFiles>>>);
 
 #[derive(Default)]
 struct BotFiles {
     pending: usize,
     cancelled: CancellationToken,
-    copies: Vec<OpenCopy>,
+    copies: HashMap<Uuid, OpenCopy>,
 }
 
-pub(super) struct Opening<'a> {
-    files: &'a OpenedFiles,
+pub(super) struct Opening {
+    files: OpenedFiles,
     bot: Uuid,
     pub(super) cancelled: CancellationToken,
 }
 
-impl Opening<'_> {
+impl Opening {
     // Serialize handing off the path and retaining it with deletion. A new open for
     // the same UUID must never revive a transfer cancelled by an earlier snapshot.
     pub(super) fn publish(
@@ -37,18 +37,30 @@ impl Opening<'_> {
         file: OpenCopy,
         open: impl FnOnce() -> Result<(), ShellError>,
     ) -> Result<(), ShellError> {
-        let mut files = self.files.lock();
-        if self.cancelled.is_cancelled() {
-            return Err(request_cancelled());
+        let id = Uuid::new_v4();
+        {
+            let mut files = self.files.lock();
+            if self.cancelled.is_cancelled() {
+                return Err(request_cancelled());
+            }
+            let bot = files.get_mut(&self.bot).ok_or_else(request_cancelled)?;
+            bot.copies.insert(id, file);
         }
-        let bot = files.get_mut(&self.bot).ok_or_else(request_cancelled)?;
-        open()?;
-        bot.copies.push(file);
-        Ok(())
+        // Deletion can now unlink the reserved copy even if the OS launcher blocks.
+        let result = open();
+        if result.is_err() {
+            let failed = self
+                .files
+                .lock()
+                .get_mut(&self.bot)
+                .and_then(|bot| bot.copies.remove(&id));
+            drop(failed);
+        }
+        result
     }
 }
 
-impl Drop for Opening<'_> {
+impl Drop for Opening {
     fn drop(&mut self) {
         let mut files = self.files.lock();
         if self.cancelled.is_cancelled() {
@@ -68,12 +80,12 @@ impl OpenedFiles {
         self.0.lock().expect("opened files lock poisoned")
     }
 
-    pub(super) fn begin(&self, bot: Uuid) -> Opening<'_> {
+    pub(super) fn begin(&self, bot: Uuid) -> Opening {
         let mut files = self.lock();
         let entry = files.entry(bot).or_default();
         entry.pending += 1;
         Opening {
-            files: self,
+            files: self.clone(),
             bot,
             cancelled: entry.cancelled.clone(),
         }

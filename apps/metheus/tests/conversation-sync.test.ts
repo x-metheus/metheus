@@ -1928,6 +1928,35 @@ test.each([422, 504])("a composer retry after HTTP %d keeps the request and stag
   }
 });
 
+test.each([204, 404])("retry after a restart resolves a swept stage once with the same keys (then HTTP %d)", async status => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["source"], "source.md");
+  const old = chatReceipt(file);
+  const fresh = chatReceipt(file);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValueOnce(old).mockResolvedValue(fresh);
+  const missing = () => Response.json({ code: "attachment_not_found", field: "attachments", message: "Missing stage" }, { status: 404 });
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 422 }))
+    .mockResolvedValueOnce(missing()).mockResolvedValue(status === 404 ? missing() : new Response(null, { status }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      await act(async () => { session().setDraft("Recover"); session().attach([file]); });
+      await act(async () => session().send());
+      await act(async () => session().send());
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(upload.mock.calls[0]![3]).toBe(upload.mock.calls[1]![3]);
+      const posts = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+      expect(posts.map(post => post.attachments[0].id)).toEqual([old.asset_id, old.asset_id, fresh.asset_id]);
+      expect(new Set(posts.map(post => post.requestId)).size).toBe(1);
+      expect(session().draft).toBe(status === 404 ? "Recover" : "");
+    });
+  } finally {
+    fetcher.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
 test.each([422, 500])("removing a file after HTTP %d cancels only a definitely rejected stage", async status => {
   const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
   const file = new File(["changed"], "draft.md");

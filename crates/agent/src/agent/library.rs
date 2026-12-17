@@ -153,7 +153,8 @@ pub(super) fn register(app: &mut App) {
          Bot and each send's date (source_message_created_at follows the IDs, latest 16 first). \
          created_at dates the Library entry only. Without a message link \
          report only who holds it. Never claim ownership, read or summarize another Bot's file. \
-         Direct the user to that Bot for contents.",
+         Append the exact source_link marker to direct the user to the owning Bot and latest eligible send. \
+         It is navigation only and cannot support a content claim.",
         options(),
         called::<Search>,
     )
@@ -239,7 +240,7 @@ impl Lookup for Search {
             }
             LookupScope::SourceBot => {
                 store
-                    .search_library_provenance(scope, query, self.kind)
+                    .search_library_provenance(scope, query, self.kind, &evidence)
                     .await?
             }
         }))

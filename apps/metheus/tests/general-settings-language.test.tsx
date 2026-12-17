@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { sourceLocation } from "../src/lib/botLibrary.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotAvatar } from "../src/components/BotAvatar.tsx";
 import { BotLibrary } from "../src/components/BotLibrary.tsx";
@@ -1232,6 +1233,41 @@ test("the drawer reuses one pending Conversation approval and can stop a paired 
   }, workspace(), 19).finally(() => closeBotDetails());
 });
 
+test.each(["drawer", "preview"])("%s retains cancellation while a replacement model publishes page one", async entry => {
+  let revision = 1;
+  let active = true;
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } },
+  } });
+  const item = () => ({ ...scan, document_revision: revision });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": () => ({ ...libraryPage, items: [item()] }),
+      "/bots/planner/library/doc": () => ({ bot_id: "planner", item: item() }),
+      [scanPath]: () => ({ ...scanStatus, completed_pages: revision === 1 ? [1] : [1, 2, 3], document_revision: revision, active_requests: active ? ["model-b"] : [] }),
+      [`DELETE ${scanPath}/model-b`]: () => { active = false; return new Response(null, { status: 204 }); },
+    }, async (browser, start, client) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const trigger = await waitForSettingsElement(browser, entry === "preview" ? 'button[title="Scan"]' : 'button[aria-label="Transcribe Scan"]') as BrowserButton;
+      await act(async () => trigger.click());
+      if (entry === "preview") {
+        await waitForText(text, "Transcribe");
+        await act(async () => buttonText(browser, "Transcribe").click());
+      }
+      await waitForText(text, "Cancel request model-b");
+      revision++;
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "3 of 27 pages");
+      await act(async () => buttonText(browser, "Cancel request model-b").click());
+      expect(active).toBe(false);
+      await waitForText(text, "This source has changed");
+      expect(text()).not.toContain("Request approval");
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally { preview.mockRestore(); }
+});
+
 test("only eligible Library actions plan remote pages, enforce one approval and recover from an uncertain dispatch", async () => {
   const plans: unknown[] = [];
   const requests: unknown[] = [];
@@ -1240,7 +1276,7 @@ test("only eligible Library actions plan remote pages, enforce one approval and 
     "/bots/planner/library": { ...libraryPage, items: [scan,
       { ...scan, document_id: "txt", media_type: "text/plain" }, { ...scan, document_id: "missing", source_status: "disconnected" },
       { ...scan, document_id: "link", storage_mode: "workspace_link" }, { ...scan, document_id: "no", available_actions: ["preview"] }] },
-    [scanPath]: () => stale ? { ...scanStatus, document_revision: 2 } : scanStatus,
+    [scanPath]: () => stale ? { ...scanStatus, document_revision: 2 } : { ...scanStatus, completed_pages: [1, 2, 3] },
     [`POST ${scanPath}/plan`]: (options: RequestInit) => {
       const input = JSON.parse(String(options.body));
       plans.push(input);
@@ -1262,6 +1298,7 @@ test("only eligible Library actions plan remote pages, enforce one approval and 
     await waitForText(text, "Vision Z");
     for (const detail of ["North", "1, 2, 3", "(2, 3)", "Cached pages (1)", "5,000", "75,000", "43", "27", "20", "may cost extra"]) expect(text()).toContain(detail);
     expect(plans).toEqual([{ document_revision: 1, selection: { kind: "first" }, max_tokens: null }]);
+    expect(text()).toContain("Select only missing pages");
     await act(async () => buttonText(browser, "Whole file").click());
     await waitForText(text, "Select up to 20 pages");
     expect(plans.length).toBe(1);
@@ -1281,6 +1318,30 @@ test("only eligible Library actions plan remote pages, enforce one approval and 
     await waitForText(text, "This source has changed");
     expect(text()).not.toContain("Request approval");
   }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
+test.each([["image/png", "image"], ["application/pdf", "pages/1"]])("a linked %s uses a verified visual route and rejects disconnect during rendering", async (media_type, suffix) => {
+  const item = { ...scan, asset_id: null, storage_mode: "workspace_link", media_type, available_actions: ["preview", "disconnect", "remove"] };
+  let connected = true;
+  const preview = spyOn(commands, "previewDaemonAttachment").mockImplementation(async () => {
+    connected = false;
+    return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } } } };
+  });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": { ...libraryPage, items: [item] },
+      "/bots/planner/library/doc": () => ({ bot_id: "planner", item: connected ? item : { ...item, source_status: "disconnected" } }),
+    }, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const trigger = await waitForSettingsElement(browser, 'button[title="Scan"]') as BrowserButton;
+      await act(async () => trigger.click());
+      await waitForText(() => browser.document.body.textContent, "This source has changed");
+      expect(preview).toHaveBeenCalledWith(scope, `/bots/planner/library/doc/revisions/1/${suffix}`, expect.any(String));
+      expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
+      expect(browser.document.body.textContent).not.toContain("Transcribe");
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally { preview.mockRestore(); }
 });
 
 test("disconnecting a Workspace Link revokes access and keeps its row for removal", async () => {
@@ -1313,6 +1374,7 @@ test("Library validates files, uploads directly and refreshes indexing without s
   const sent: unknown[] = [];
   await withSettingsResponses({
     "/bots/planner/library": () => added ? libraryPage : { ...libraryPage, items: [] },
+    "POST /bots/planner/library/search": () => libraryPage,
     "POST /bots/planner/messages": (options: RequestInit) => sent.push(options.body),
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
@@ -1325,7 +1387,9 @@ test("Library validates files, uploads directly and refreshes indexing without s
       Object.defineProperty(picker!, "files", { configurable: true, value: draftFileTransfer(browser, name).files });
       picker!.dispatchEvent(new browser.Event("change", { bubbles: true }));
     });
+    const pending = Promise.withResolvers<void>();
     const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request) => {
+      await pending.promise;
       added = true;
       return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
         asset_id: "asset", document_id: "doc", filename: request.filename, byte_size: request.byteSize, media_type: "text/plain",
@@ -1336,7 +1400,14 @@ test("Library validates files, uploads directly and refreshes indexing without s
       await waitForText(text, "unsupported format");
       expect(upload).not.toHaveBeenCalled();
       await choose("notes.txt");
+      const search = browser.document.querySelector<BrowserInput>('input[type="search"]')!;
+      await act(async () => changeInput(browser, search, "notes"));
+      const files = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Files")!;
+      await act(async () => files.click());
+      await act(async () => pending.resolve());
       await waitForText(text, "Indexing");
+      expect(search.value).toBe("notes");
+      expect(files.getAttribute("aria-pressed")).toBe("true");
       expect(text()).toContain("notes.txt");
       expect(upload.mock.calls[0]?.[1]).toMatchObject({ botId: "planner", target: "library", filename: "notes.txt" });
       expect(sent).toEqual([]);
@@ -1465,8 +1536,15 @@ test("a clicked claim opens its cited physical page, then loses access after pai
   }
 });
 
+test("citation labels omit parser-generated slide and sheet sections but keep real headings", () => {
+  expect(sourceLocation("ja", { ...passage, slideNumber: 4, sectionPath: "Slide 4" })).toBe("スライド 4");
+  expect(sourceLocation("ja", { ...passage, slideNumber: 4 })).toBe("スライド 4 · Terms");
+  expect(sourceLocation("ja", { ...passage, sheet: "Cost", sectionPath: "Cost", cellRange: "A2:D5" })).toBe("Cost · A2:D5");
+});
+
 test.each([
   ["Terms", passage],
+  ["Slide 4", { ...passage, slideNumber: 4, sectionPath: "Slide 4" }],
   ["Slide 4", { ...passage, slideNumber: 4, sectionPath: null }],
   ["Cost · A2:D5", { ...passage, chunkIndex: null, sectionPath: null, sheet: "Cost", rowStart: 2, rowEnd: 5, cellRange: "A2:D5" }],
 ] as const)("a claim requests only its exact %s locator and rejects a changed revision during transfer", async (label, locator) => {
@@ -1514,6 +1592,39 @@ test("a cited passage displays only after rechecking permissions and is revalida
   }, citedReply(passage), 19);
 });
 
+test.each([true, false])("a saved source link navigates only to a verified owner and message (visible %s)", async visible => {
+  const owner = { ...planner, id: "owner", name: "Archivist" };
+  const source = { id: "issued", botId: owner.id, botName: owner.name, messageId: 27 };
+  const message = { id: 9, role: "assistant", text: "Sent to Archivist. [[source:forged]]", sourceLinks: [source] };
+  let resolutions = 0;
+  let opens = 0;
+  await withSettingsResponses({
+    "/health": daemonHealth, "/bots": [planner, owner], "/settings": configuredSettings,
+    "/bots/planner": { ...plannerConversation, work: [], items: [{ kind: "message", position: "1", settled: true, message }] },
+    "/bots/planner/events": openEventStream, "/bots/planner/credential-requests": [],
+    "/bots/owner/events": openEventStream, "/bots/owner/credential-requests": [], "/conversations/events": openEventStream,
+    "/bots/planner/messages/9/sources/issued": () => { resolutions++; return visible ? source : new Response(null, { status: 404 }); },
+    "/bots/owner": () => {
+      opens++;
+      return { ...plannerConversation, work: [], bot: owner, items: [{ kind: "message", position: "1", settled: true,
+        message: { id: 27, role: "user", text: "Original send" } }] };
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    selectBot(baseUrl, planner.id);
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Open conversation with Archivist");
+    expect(resolutions).toBe(0);
+    await act(async () => buttonText(browser, "Open conversation with Archivist").click());
+    await waitForText(text, visible ? "Original send" : "This source has changed");
+    expect(resolutions).toBe(1);
+    expect(opens).toBe(visible ? 1 : 0);
+    if (visible) expect(browser.document.activeElement?.id).toBe("27");
+  }, workspace(), 19);
+});
+
 test("a foreign Bot citation cannot request metadata or a body", async () => {
   let reads = 0;
   await withSettingsResponses({
@@ -1526,6 +1637,29 @@ test("a foreign Bot citation cannot request metadata or a body", async () => {
     await waitForText(() => browser.document.body.textContent, "This source has changed");
     expect(reads).toBe(0);
   }, citedReply(passage, "other"), 19);
+});
+
+test.each([
+  ["invoice.pdf", "application/pdf"],
+  ["agreement.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+])("Timeline saves a retained %s without a Library entry or inline preview", async (name, mediaType) => {
+  const save = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: name },
+  } });
+  try {
+    await withSettingsResponses({}, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const button = await waitForSettingsElement(browser, `button[title="View ${name}"]`) as BrowserButton;
+      await act(async () => button.click());
+      await waitForText(() => browser.document.body.textContent, "Save submitted content");
+      await act(async () => [...browser.document.querySelectorAll("button")].find(b => b.textContent === "Save submitted content")!.click());
+      expect(save).toHaveBeenCalledWith(scope, { path: "/bots/planner/attachments/retained", filename: name }, null);
+    }, <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
+      message={{ id: 1, role: "user", text: "Read this.", attachments: [{ id: "retained", name, mediaType, available: true }] }} />, 19);
+  } finally {
+    save.mockRestore();
+  }
 });
 
 for (const surface of ["Library", "Conversation"]) {
@@ -1573,6 +1707,44 @@ for (const surface of ["Library", "Conversation"]) {
     }
   });
 }
+
+test("Library keeps an original transfer across unrelated refreshes and cancels on revocation", async () => {
+  const pending = Promise.withResolvers<void>();
+  const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const save = spyOn(commands, "downloadDaemonAttachment").mockImplementation(async () => {
+    await pending.promise;
+    return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: "notes.txt" } } };
+  });
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "text/plain", bytes: [65] } },
+  } });
+  let removed = false;
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": libraryPage,
+      "/bots/planner/library/doc": () => removed ? new Response(null, { status: 404 }) : { bot_id: "planner", item: libraryFile },
+    }, async (browser, start, client) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const click = (label: string) => act(async () => [...browser.document.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+      await waitForText(text, "notes.txt");
+      await click("notes.txt");
+      await waitForText(text, "Save original");
+      await click("Save original");
+      const id = save.mock.calls[0]![2];
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "Save original");
+      expect(cancel.mock.calls.some(([request]) => request.cancellationId === id)).toBe(false);
+      removed = true;
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "This source has changed");
+      expect(cancel.mock.calls.some(([request]) => request.cancellationId === id)).toBe(true);
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally {
+    pending.resolve(); save.mockRestore(); cancel.mockRestore(); preview.mockRestore();
+  }
+});
 
 test("Library previews the native original and checks the document again before saving or opening", async () => {
   let item = libraryFile;

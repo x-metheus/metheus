@@ -59,7 +59,7 @@ export type AgentSettings = {
 };
 
 /**  Only arguments already disclosed by the approval may appear here. */
-export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "library_transcription"; plan: TranscriptionPlan } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
+export type ApprovalDisplay = { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "workspace_snapshot"; path: string } | { kind: "workspace_link"; path: string } | { kind: "web_snapshot"; url: string } | { kind: "library_transcription"; plan: TranscriptionPlan } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
 
 export type ApprovalExecutionTarget = { kind: "daemon_host"; id: string } | { kind: "device"; name: string };
 
@@ -533,6 +533,7 @@ export type Message = {
 	text: string,
 	attachments?: Metadata[],
 	citations?: LibraryCitation[],
+	sourceLinks?: SourceLink[],
 	cards?: CardPart[],
 	cardResponse?: CardResponse,
 };
@@ -799,6 +800,17 @@ export type Selection = SingleSelection | QuestionSelection[] | ActionSelection;
 export type SingleSelection = {
 	questionId: string,
 	optionId: string,
+};
+
+/**
+ *  A navigation-only reference to a visible Bot and an optional eligible send.
+ *  Resolve the saved link again before navigating. It grants no document access.
+ */
+export type SourceLink = {
+	id: string,
+	botId: string,
+	botName: string,
+	messageId: number | null,
 };
 
 /**  A named Space. Home is represented by an absent Space on a Bot. */

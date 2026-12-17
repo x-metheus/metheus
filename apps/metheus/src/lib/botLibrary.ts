@@ -12,7 +12,9 @@ export function sourceLocation(locale: Locale, at: LibraryLocator) {
   const labels = [];
   if (at.pageNumber) labels.push(translate(locale, "library.page", { number: format.format(at.pageNumber) }));
   if (at.slideNumber) labels.push(translate(locale, "library.slide", { number: format.format(at.slideNumber) }));
-  if (at.sectionPath && !labels.includes(at.sectionPath)) labels.push(at.sectionPath);
+  // Keep the exact parser locator for preview, but render synthetic sections only once.
+  const slideSection = at.slideNumber && at.sectionPath === `Slide ${at.slideNumber}`;
+  if (at.sectionPath && !slideSection && at.sectionPath !== at.sheet && !labels.includes(at.sectionPath)) labels.push(at.sectionPath);
   if (at.sheet) labels.push(at.sheet);
   if (at.cellRange) labels.push(at.cellRange);
   else if (at.rowStart) labels.push(translate(locale, "library.rows", { range: format.formatRange(at.rowStart, at.rowEnd ?? at.rowStart) }));
@@ -66,7 +68,7 @@ export async function authorizedSource(scope: ConnectionScope, botId: string, so
 export async function loadLibraryPreview(scope: ConnectionScope, botId: string, source: LibrarySource, signal: AbortSignal) {
   const item = await authorizedSource(scope, botId, source, signal);
   const { documentId, documentRevision, locator } = source;
-  const pdf = !!item.asset_id && item.media_type === "application/pdf";
+  const pdf = item.media_type === "application/pdf";
   const page = pdf ? (locator ? locator.pageNumber : 1) : undefined;
   let image: Blob | undefined;
   let text: string | undefined;
@@ -75,8 +77,10 @@ export async function loadLibraryPreview(scope: ConnectionScope, botId: string, 
       const { bytes, contentType } = await agentDaemon.libraryPdfPage(botId, documentId, documentRevision, page, signal, scope);
       if (contentType !== "image/png") throw unavailable();
       image = new Blob([new Uint8Array(bytes)], { type: contentType });
-    } else if (!locator && item.asset_id && item.media_type && (isAttachmentImage(item.media_type) || item.media_type.startsWith("text/"))) {
-      const { bytes, contentType } = await agentDaemon.attachment(botId, item.asset_id, signal, scope);
+    } else if (!locator && item.media_type && (isAttachmentImage(item.media_type) || (item.asset_id && item.media_type.startsWith("text/")))) {
+      const { bytes, contentType } = item.asset_id
+        ? await agentDaemon.attachment(botId, item.asset_id, signal, scope)
+        : await agentDaemon.libraryLinkedImage(botId, documentId, documentRevision, signal, scope);
       if (contentType.split(";", 1)[0] !== item.media_type) throw unavailable();
       if (isAttachmentImage(item.media_type)) image = new Blob([new Uint8Array(bytes)], { type: item.media_type });
       else text = decodeAttachmentText(new Uint8Array(bytes));

@@ -131,6 +131,18 @@ pub enum LibraryFilter {
     Files,
 }
 
+/// A navigation-only reference to a visible Bot and an optional eligible send.
+/// Resolve the saved link again before navigating. It grants no document access.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceLink {
+    pub id: Uuid,
+    pub bot_id: Uuid,
+    pub bot_name: String,
+    #[specta(type = Option<Number>)]
+    pub message_id: Option<i64>,
+}
+
 /// A reference to evidence retrieved in this reply's turn. Recheck Bot access and
 /// the exact revision before opening. The reference conveys no file access.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]

@@ -11,7 +11,7 @@ import type { ScreenChannel } from "./screenChannel.ts";
 import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
-  ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
+  ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage, SourceLink,
   DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
@@ -425,59 +425,76 @@ export const agentDaemon = {
   async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope,
     submission: MessageSubmission = { requestId: crypto.randomUUID(), uploads: new Map(), controller: new AbortController() },
   ) {
-    const { requestId, uploads, controller: { signal } } = submission;
+    const { uploads } = submission;
     for (const item of selected) if (item instanceof File) validateAttachment(item);
-    const attachments = [];
-    const staged: ChatUpload[] = [];
     try {
-      for (const item of selected) {
-        if (!(item instanceof File)) {
-          attachments.push({ type: "reference", id: item.id });
-          continue;
-        }
-        const upload = uploads.get(item) ?? { key: crypto.randomUUID() };
-        uploads.set(item, upload);
-        if (!upload.assetId) {
-          const receipt = await agentDaemon.uploadAttachment(id, item, "chat", upload.key, signal, scope);
-          upload.assetId = receipt.asset_id;
-          staged.push(upload);
-          signal.throwIfAborted();
-        }
-        attachments.push({ type: "reference", id: upload.assetId });
-      }
-      await assertActiveScope(scope);
-      signal.throwIfAborted();
+      await postMessage();
     } catch (error) {
-      await Promise.all(staged.map(async upload => {
-        const assetId = upload.assetId;
-        if (!assetId) return;
-        delete upload.assetId;
-        await agentDaemon.cancelUpload(id, assetId, undefined, scope).catch(() => undefined);
-      }));
-      throw error;
+      // A restart or expiry can sweep an uncommitted stage. Re-resolve only
+      // local files, once. Existing keys deduplicate any surviving stages.
+      if (!(error instanceof DaemonError && error.status === 404 && error.code === "attachment_not_found")) throw error;
+      const local = [...uploads.values()];
+      if (!local.length || local.some(upload => upload.mayBeCommitted)) throw error;
+      for (const upload of local) delete upload.assetId;
+      delete submission.posting;
+      await postMessage();
     }
-    const body = JSON.stringify({ text, requestId, attachments: attachments.length ? attachments : undefined });
-    const path = `${botPath(id)}/messages`;
-    // A lost response can hide a commit. Only a definitive rejection of the
-    // first POST can return a newly submitted stage to the composer for cleanup.
-    submission.posting = true;
-    const pending = [...uploads.values()].filter(upload => !upload.mayBeCommitted);
-    for (const upload of pending) upload.mayBeCommitted = true;
-    for (let attempt = 0; ; attempt++) {
+
+    async function postMessage() {
+      const { requestId, controller: { signal } } = submission;
+      signal.throwIfAborted();
+      const attachments = [];
+      const staged: ChatUpload[] = [];
       try {
-        await request(path, { method: "POST", body, signal }, scope);
-        return;
-      } catch (error) {
-        if (attempt === 0 && error instanceof DaemonError && error.status !== undefined &&
-          error.status >= 400 && error.status < 500 && error.status !== 408) {
-          for (const upload of pending) delete upload.mayBeCommitted;
+        for (const item of selected) {
+          if (!(item instanceof File)) {
+            attachments.push({ type: "reference", id: item.id });
+            continue;
+          }
+          const upload = uploads.get(item) ?? { key: crypto.randomUUID() };
+          uploads.set(item, upload);
+          if (!upload.assetId) {
+            const receipt = await agentDaemon.uploadAttachment(id, item, "chat", upload.key, signal, scope);
+            upload.assetId = receipt.asset_id;
+            staged.push(upload);
+            signal.throwIfAborted();
+          }
+          attachments.push({ type: "reference", id: upload.assetId });
         }
-        if (!isRetryableMessageSendError(error)) throw error;
-        const delay = messageSendRetryDelays[attempt];
-        if (delay === undefined) throw new MessageSendUnconfirmed(error);
-        await waitFor(delay, signal);
+        await assertActiveScope(scope);
         signal.throwIfAborted();
-        await assertActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
+      } catch (error) {
+        await Promise.all(staged.map(async upload => {
+          const assetId = upload.assetId;
+          if (!assetId) return;
+          delete upload.assetId;
+          await agentDaemon.cancelUpload(id, assetId, undefined, scope).catch(() => undefined);
+        }));
+        throw error;
+      }
+      const body = JSON.stringify({ text, requestId, attachments: attachments.length ? attachments : undefined });
+      const path = `${botPath(id)}/messages`;
+      // A lost response can hide a commit. Only a definitive rejection of the
+      // first POST can return a newly submitted stage to the composer for cleanup.
+      submission.posting = true;
+      const pending = [...uploads.values()].filter(upload => !upload.mayBeCommitted);
+      for (const upload of pending) upload.mayBeCommitted = true;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await request(path, { method: "POST", body, signal }, scope);
+          return;
+        } catch (error) {
+          if (attempt === 0 && error instanceof DaemonError && error.status !== undefined &&
+            error.status >= 400 && error.status < 500 && error.status !== 408) {
+            for (const upload of pending) delete upload.mayBeCommitted;
+          }
+          if (!isRetryableMessageSendError(error)) throw error;
+          const delay = messageSendRetryDelays[attempt];
+          if (delay === undefined) throw new MessageSendUnconfirmed(error);
+          await waitFor(delay, signal);
+          signal.throwIfAborted();
+          await assertActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
+        }
       }
     }
   },
@@ -497,10 +514,15 @@ export const agentDaemon = {
     const { status, outcome } = await request(`${transcriptionPath(botId, id)}/${encodeURIComponent(requestId)}`, { method: "DELETE" }, scope);
     if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
   },
+  sourceLink: (botId: string, message: number, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<SourceLink>(`${botPath(botId)}/messages/${message}/sources/${encodeURIComponent(id)}`, { signal }, scope),
   libraryMetadata: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<LibraryMetadata>(libraryItemPath(botId, id), { signal }, scope),
   libraryPassage: (botId: string, id: string, documentRevision: number, locator: LibraryLocator | undefined, signal: AbortSignal, scope: ConnectionScope) =>
     json<string>(`${libraryItemPath(botId, id)}/preview`, { method: "POST", body: JSON.stringify({ documentRevision, locator }), signal }, scope),
+  libraryLinkedImage: (botId: string, id: string, revision: number, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
+      `${libraryItemPath(botId, id)}/revisions/${revision}/image`, cancellationId)),
   libraryPdfPage: (botId: string, id: string, revision: number, page: number, signal: AbortSignal, scope: ConnectionScope) =>
     requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
       `${libraryItemPath(botId, id)}/revisions/${revision}/pages/${page}`, cancellationId)),

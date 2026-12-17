@@ -76,6 +76,10 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
       case "unserve":
         return translate(locale, "conversation.approval.unserve", { port: String(display.port), command: display.command });
       case "library_transcription": return transcriptionDetails(locale, display.plan);
+      case "workspace_snapshot": case "workspace_link":
+        return translate(locale, `conversation.approval.${display.kind}`, { path: JSON.stringify(display.path) });
+      case "web_snapshot":
+        return translate(locale, "conversation.approval.web_snapshot", { url: display.url });
       case "workspace_attach":
         return translate(locale, "conversation.approval.attach", { paths: JSON.stringify(display.paths) });
       case "transfer": return operation;
