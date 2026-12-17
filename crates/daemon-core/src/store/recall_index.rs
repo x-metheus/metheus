@@ -5,6 +5,7 @@ use rusqlite::params;
 use uuid::Uuid;
 
 use super::{Role, Store};
+use crate::embedder::dot_product;
 use crate::lexical;
 use crate::recall::{ContextMessage, DIMENSIONS, Hit, LookupScope, RecallScope, passages};
 
@@ -704,16 +705,6 @@ fn count_code_hits(query_codes: &[&str], span: &str) -> usize {
         .iter()
         .filter(|query_code| lexical::codes(span).any(|code| code.eq_ignore_ascii_case(query_code)))
         .count()
-}
-
-fn dot_product(bytes: &[u8], vector: &[f32; DIMENSIONS]) -> f32 {
-    bytes
-        .chunks_exact(size_of::<f32>())
-        .zip(vector.iter())
-        .map(|(bytes, query)| {
-            f32::from_le_bytes(bytes.try_into().expect("four bytes per vector value")) * query
-        })
-        .sum::<f32>()
 }
 
 #[cfg(test)]

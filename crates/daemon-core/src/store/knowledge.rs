@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use chrono::Utc;
-use metheus_protocol::library::LibraryFilter;
+use metheus_protocol::{SearchMode, library::LibraryFilter};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
@@ -11,9 +11,13 @@ use crate::lexical;
 
 pub mod assets;
 mod chunks;
+mod embeddings;
+pub use embeddings::EmbeddingProvider;
 mod jobs;
+mod search;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
 pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
+pub use search::{LibraryHit, SearchHits};
 
 pub(super) const WORKER_LIMIT: usize = 2;
 
@@ -56,7 +60,7 @@ impl Store {
 /// live document in this Library matched, so no mutation was published.
 pub trait KnowledgeIndex: Send + Sync {
     fn add(&self, document: NewDocument) -> impl Future<Output = Result<i64>> + Send;
-    /// An empty query browses the newest items. Text queries rank metadata by BM25.
+    /// An empty query browses the newest items. Text queries rank metadata and bodies.
     fn search(&self, query: &str, limit: u32) -> impl Future<Output = Result<Documents>> + Send;
     fn document(&self, id: Uuid) -> impl Future<Output = Result<Option<(i64, Document)>>> + Send;
     fn update_metadata(
@@ -159,6 +163,10 @@ pub struct Document {
 pub struct Documents {
     pub library_revision: i64,
     pub documents: Vec<Document>,
+    pub mode: Option<SearchMode>,
+    /// Bind cursors to the ranking even when switching to a fully cached model.
+    pub model_id: Option<String>,
+    pub note: Option<&'static str>,
 }
 
 /// Insert and index a document inside the caller's asset or projection transaction.
@@ -320,36 +328,34 @@ impl BotLibrary {
             LibraryFilter::Media => Some(true),
             LibraryFilter::Files => Some(false),
         };
-        let browse = query.trim().is_empty();
-        let fts = lexical::build_fts_query(query);
+        if !query.trim().is_empty() {
+            let page = self
+                .ranked(query, media, search::Results::Documents, limit, offset)
+                .await?;
+            return Ok(Documents {
+                library_revision: page.library_revision,
+                documents: page.hits.into_iter().map(|hit| hit.document).collect(),
+                mode: Some(page.mode),
+                model_id: page.model_id,
+                note: page.note,
+            });
+        }
         self.store
             .with_library(bot, move |db, _, _| {
                 let library_revision = revision(db, bot)?;
-                let documents = if browse {
-                    db.prepare_cached(&format!(
+                let documents = db
+                    .prepare_cached(&format!(
                         "{SELECT_DOCUMENT} {VISIBLE_DOCUMENTS}
                          ORDER BY d.created_at DESC, d.id DESC LIMIT ?3 OFFSET ?4"
                     ))?
                     .query_map(params![bot.as_bytes(), media, limit, offset], read_document)?
-                    .collect::<rusqlite::Result<_>>()?
-                } else if let Some(fts) = fts {
-                    db.prepare_cached(&format!(
-                        "{SELECT_DOCUMENT}
-                         JOIN documents_fts ON documents_fts.rowid = d.id
-                         {VISIBLE_DOCUMENTS} AND documents_fts MATCH ?3
-                         ORDER BY rank, d.created_at DESC, d.id DESC LIMIT ?4 OFFSET ?5"
-                    ))?
-                    .query_map(
-                        params![bot.as_bytes(), media, fts, limit, offset],
-                        read_document,
-                    )?
-                    .collect::<rusqlite::Result<_>>()?
-                } else {
-                    Vec::new()
-                };
+                    .collect::<rusqlite::Result<_>>()?;
                 Ok(Documents {
                     library_revision,
                     documents,
+                    mode: None,
+                    model_id: None,
+                    note: None,
                 })
             })
             .await

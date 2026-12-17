@@ -85,6 +85,11 @@ pub struct LibraryPage {
     pub library_revision: i64,
     pub items: Vec<LibraryItem>,
     pub next_cursor: Option<String>,
+    /// Only present for a text search.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::SearchMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 /// A single visible document at the returned Library revision.

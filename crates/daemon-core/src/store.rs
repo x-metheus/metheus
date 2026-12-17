@@ -413,6 +413,8 @@ pub struct Store {
     library_workers: Arc<tokio::sync::Semaphore>,
     library_transfers: Arc<tokio::sync::Semaphore>,
     library_quota: u64,
+    library_provider: Option<Arc<dyn knowledge::EmbeddingProvider>>,
+    library_changes: Arc<tokio::sync::Notify>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
     desktop_devices: watch::Sender<Arc<[Device]>>,
@@ -484,6 +486,8 @@ impl Store {
             library_workers: Arc::new(tokio::sync::Semaphore::new(knowledge::WORKER_LIMIT)),
             library_transfers: Arc::new(tokio::sync::Semaphore::new(2)),
             library_quota: 512 * 1024 * 1024,
+            library_provider: None,
+            library_changes: Arc::new(tokio::sync::Notify::new()),
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),

@@ -211,6 +211,10 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
     assert_eq!(doc.parser_version.as_deref(), Some(TEXT_PARSER_VERSION));
     assert_eq!(doc.chunker_version.as_deref(), Some("markdown-v1:384:50"));
     for query in ["订单", "查一下FOB-782-Q的进度", "packing"] {
+        let page = owner.search(query, 10).await?;
+        assert_eq!(page.documents.len(), 1, "body query {query}");
+        assert_eq!(page.documents[0].id, id);
+        assert_eq!(page.library_revision, revision);
         let hits = owner.search_chunks(query, 10).await?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].document_id, id);

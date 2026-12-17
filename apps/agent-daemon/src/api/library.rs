@@ -105,8 +105,8 @@ impl Page {
         // detects a stale/misapplied cursor. Store admission always authorizes the read.
         let cursor_for = |offset: u32| {
             let scope = format!(
-                "{bot}/{library_revision}/{:?}/{offset}/{query}",
-                self.filter
+                "{bot}/{library_revision}/{:?}/{:?}/{:?}/{offset}/{query}",
+                self.filter, page.mode, page.model_id
             );
             let hash = digest::digest(&digest::SHA256, scope.as_bytes());
             format!("{offset}.{}", URL_SAFE_NO_PAD.encode(hash))
@@ -130,6 +130,8 @@ impl Page {
             library_revision,
             items,
             next_cursor,
+            mode: page.mode,
+            note: page.note,
         }))
     }
 }
