@@ -72,7 +72,7 @@ impl Store {
                 [bot.as_bytes()],
                 |row| row.get(0),
             )?;
-            anyhow::ensure!(live, "library_bot_unavailable");
+            anyhow::ensure!(live, super::knowledge::LibraryBotUnavailable);
             let library = &mut db.library;
             let assets = || {
                 let home = library.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;

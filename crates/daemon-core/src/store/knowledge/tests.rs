@@ -212,6 +212,10 @@ async fn metadata_replacement_reindex_and_tombstone_publish_once_or_roll_back() 
     let (revision, metadata) = owner.document(id).await?.unwrap();
     assert_eq!(revision, 1);
     assert_eq!(metadata.filename.as_deref(), Some("清单LP-832-A明细.pdf"));
+    assert_eq!(metadata.media_type.as_deref(), Some("application/pdf"));
+    assert_eq!(metadata.byte_size, Some(42));
+    assert_eq!(metadata.storage_mode, "private_asset");
+    assert_eq!(metadata.origin, "library_upload");
     assert_eq!(metadata.content_hash, Some(vec![0xff]));
     assert_eq!(owner.search("", 10).await?.documents[0].id, id);
     assert!(owner.search("!!!", 10).await?.documents.is_empty());

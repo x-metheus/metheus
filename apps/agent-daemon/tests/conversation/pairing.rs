@@ -492,6 +492,7 @@ async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
         (&events, Some("7")),
         (&desktop, Some("9")),
         (&bots, Some("11")),
+        (&bots, Some("18")),
         (&desktop, None),
     ] {
         let request = unversioned.get(endpoint).bearer_auth(token);

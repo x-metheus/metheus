@@ -1,7 +1,7 @@
 use std::fs;
 
 use metheus_daemon_core::instance::LIBRARY_ASSETS;
-use metheus_protocol::{Health, PROTOCOL_VERSION_HEADER};
+use metheus_protocol::Health;
 use reqwest::StatusCode;
 use tokio::time::timeout;
 
@@ -54,7 +54,6 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     let bots = format!("{}/bots", daemon.url);
     let created = writer
         .post(&bots)
-        .header(PROTOCOL_VERSION_HEADER, 16)
         .bearer_auth(&first)
         .json(&json!({"name": "New"}))
         .send()
@@ -73,7 +72,6 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
 
     let edited = writer
         .patch(format!("{bots}/{}", bot_id(&existing)))
-        .header(PROTOCOL_VERSION_HEADER, 16)
         .bearer_auth(&first)
         .json(&json!({"name": "Still open"}))
         .send()

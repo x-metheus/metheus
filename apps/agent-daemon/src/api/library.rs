@@ -1,0 +1,201 @@
+//! Paired Bot Library reads. Keep search text out of URLs and access logs.
+
+use axum::{
+    Json,
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use metheus_protocol::library::{
+    LibraryAction, LibraryFilter, LibraryItem, LibraryMetadata, LibraryPage,
+};
+use ring::digest;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::{
+    ApiError, Daemon, DaemonProblem, RequestJson, RequestPath, RequestQuery, Routes, Shared,
+    store_error,
+};
+use crate::store::knowledge::{Document, KnowledgeIndex};
+
+pub(super) fn routes(routes: &mut Routes<'_>) {
+    routes.both(Shared::Device, "/bots/{bot}/library", get(list));
+    routes.both(Shared::Device, "/bots/{bot}/library/search", post(search));
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}",
+        get(metadata),
+    );
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    #[serde(default)]
+    filter: LibraryFilter,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Search {
+    query: String,
+    #[serde(flatten)]
+    page: Page,
+}
+
+async fn list(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+    RequestQuery(page): RequestQuery<Page>,
+) -> Result<Json<LibraryPage>, ApiError> {
+    page.read(&daemon, bot, "").await
+}
+
+async fn search(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<Search>,
+) -> Result<Json<LibraryPage>, ApiError> {
+    if input.query.chars().count() > 128 {
+        return Err(ApiError::field(
+            StatusCode::BAD_REQUEST,
+            DaemonProblem::RequestInvalid,
+            "Search accepts up to 128 characters",
+            "query",
+        ));
+    }
+    input.page.read(&daemon, bot, input.query.trim()).await
+}
+
+impl Page {
+    async fn read(
+        self,
+        daemon: &Daemon,
+        bot: Uuid,
+        query: &str,
+    ) -> Result<Json<LibraryPage>, ApiError> {
+        let limit = self.limit.unwrap_or(40);
+        if !(1..=100).contains(&limit) {
+            return Err(ApiError::field(
+                StatusCode::BAD_REQUEST,
+                DaemonProblem::RequestInvalid,
+                "Library page size must be between 1 and 100",
+                "limit",
+            ));
+        }
+        let offset = match &self.cursor {
+            None => 0,
+            Some(cursor) => cursor
+                .split_once('.')
+                .and_then(|(offset, _)| offset.parse::<u32>().ok())
+                .filter(|offset| *offset > 0 && offset.checked_add(limit).is_some())
+                .ok_or_else(invalid_cursor)?,
+        };
+        let page = daemon
+            .store
+            .knowledge_index(bot)
+            .search_page(query, self.filter, limit + 1, offset)
+            .await
+            .map_err(store_error)?;
+        let library_revision = page.library_revision;
+        // Offsets are stable only within a single revision and result set. The digest
+        // detects a stale/misapplied cursor. Store admission always authorizes the read.
+        let cursor_for = |offset: u32| {
+            let scope = format!(
+                "{bot}/{library_revision}/{:?}/{offset}/{query}",
+                self.filter
+            );
+            let hash = digest::digest(&digest::SHA256, scope.as_bytes());
+            format!("{offset}.{}", URL_SAFE_NO_PAD.encode(hash))
+        };
+        if self
+            .cursor
+            .is_some_and(|cursor| cursor != cursor_for(offset))
+        {
+            return Err(invalid_cursor());
+        }
+        let next_cursor =
+            (page.documents.len() > limit as usize).then(|| cursor_for(offset + limit));
+        let items = page
+            .documents
+            .into_iter()
+            .take(limit as usize)
+            .map(item)
+            .collect();
+        Ok(Json(LibraryPage {
+            bot_id: bot,
+            library_revision,
+            items,
+            next_cursor,
+        }))
+    }
+}
+
+fn invalid_cursor() -> ApiError {
+    ApiError::field(
+        StatusCode::BAD_REQUEST,
+        DaemonProblem::RequestInvalid,
+        "Invalid or outdated Library cursor",
+        "cursor",
+    )
+}
+
+async fn metadata(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+) -> Result<Json<LibraryMetadata>, ApiError> {
+    let (library_revision, document) = daemon
+        .store
+        .knowledge_index(bot)
+        .document(document)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            ApiError::coded(
+                StatusCode::NOT_FOUND,
+                DaemonProblem::LibraryDocumentNotFound,
+                "Document not found in this Bot's Library",
+            )
+        })?;
+    Ok(Json(LibraryMetadata {
+        bot_id: bot,
+        library_revision,
+        item: item(document),
+    }))
+}
+
+fn item(document: Document) -> LibraryItem {
+    let available_actions = if document.source_status == "available" {
+        vec![
+            LibraryAction::Preview,
+            LibraryAction::Open,
+            LibraryAction::Remove,
+        ]
+    } else {
+        vec![LibraryAction::Remove]
+    };
+    LibraryItem {
+        document_id: document.id,
+        document_revision: document.document_revision,
+        title: document.title,
+        kind: document.kind,
+        caption: document.caption,
+        filename: document.filename,
+        source_uri: document.source_uri,
+        origin: document.origin,
+        storage_mode: document.storage_mode,
+        asset_id: document.asset_id,
+        media_type: document.media_type,
+        byte_size: document.byte_size,
+        created_at: document.created_at,
+        updated_at: document.updated_at,
+        source_status: document.source_status,
+        parse_status: document.parse_status.as_str(),
+        ocr_status: document.ocr_status,
+        embed_status: document.embed_status,
+        available_actions,
+    }
+}

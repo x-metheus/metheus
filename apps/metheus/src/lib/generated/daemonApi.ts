@@ -357,6 +357,58 @@ export type Item = {
 	settled: boolean,
 } & Content;
 
+/**  Operations supported by the current source, independent of indexing progress. */
+export type LibraryAction = "preview" | "open" | "remove";
+
+/**  Invalidate the matching Bot's Library after a committed mutation. */
+export type LibraryChanged = {
+	bot_id: string,
+	library_revision: number,
+};
+
+/**  Applied before ranking or paging a Bot's Library. */
+export type LibraryFilter = "all" | "media" | "files";
+
+/**  Public metadata only. Asset paths, content hashes and Workspace authorization stay private. */
+export type LibraryItem = {
+	document_id: string,
+	document_revision: number,
+	title: string,
+	kind: string,
+	caption: string | null,
+	filename: string | null,
+	source_uri: string | null,
+	origin: string,
+	storage_mode: string,
+	asset_id: string | null,
+	media_type: string | null,
+	byte_size: number | null,
+	/**  Unix milliseconds. */
+	created_at: number,
+	/**  Unix milliseconds. */
+	updated_at: number,
+	source_status: string,
+	parse_status: string,
+	ocr_status: string,
+	embed_status: string,
+	available_actions: LibraryAction[],
+};
+
+/**  A single visible document at the returned Library revision. */
+export type LibraryMetadata = {
+	bot_id: string,
+	library_revision: number,
+	item: LibraryItem,
+};
+
+/**  The authoritative revision and a single page of visible documents. */
+export type LibraryPage = {
+	bot_id: string,
+	library_revision: number,
+	items: LibraryItem[],
+	next_cursor: string | null,
+};
+
 /**  Response from the authenticated local `/internal/managed-session` endpoint. */
 export type ManagedProcess = {
 	/**  OS process ID. Older responses may omit the PID or send null. */

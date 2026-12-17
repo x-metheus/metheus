@@ -271,6 +271,7 @@ export const zhHansProblems = problemMessages({
   attachment_count_exceeded: "一条消息最多可包含 {max_count} 个附件。请先移除一个附件，再添加新的附件。",
   attachment_metadata_invalid: "有一个附件的名称或文件类型无效。请移除该附件，再重新添加文件。",
   attachment_not_found: "此附件在当前对话中不可用。",
+  library_document_not_found: "此项目在当前 Bot 的资料库中不可用。",
   attachment_unavailable: "此附件的内容已不可用。如果你还有原文件，请重新添加。",
   turn_runtime_unavailable: "Agent Daemon 无法开始此次工作。请重启 Agent Daemon，查看对话后再重试。",
   event_cursor_invalid: "无法从上次更新的位置继续对话。请重新加载对话。",

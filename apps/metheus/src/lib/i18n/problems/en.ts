@@ -270,6 +270,7 @@ export const enProblems = problemMessages({
   attachment_count_exceeded: "A message can include up to {max_count} attachments. Remove an attachment to add another.",
   attachment_metadata_invalid: "An attachment has an invalid name or file type. Remove it and attach the file again.",
   attachment_not_found: "This attachment isn’t available in this Conversation.",
+  library_document_not_found: "This item isn’t available in this Bot’s Library.",
   attachment_unavailable: "The contents of this attachment are no longer available. If you have the original file, attach it again.",
   turn_runtime_unavailable: "The Agent Daemon couldn’t start this work. Restart the Agent Daemon and check the Conversation before trying again.",
   event_cursor_invalid: "The Conversation can’t resume from its last update. Reload the Conversation to continue.",

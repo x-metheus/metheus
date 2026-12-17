@@ -1,3 +1,4 @@
+mod library;
 mod updates;
 
 use std::fs;
