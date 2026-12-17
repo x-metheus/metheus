@@ -1,6 +1,7 @@
 """Exercise the controlled Responses endpoint with synthetic inputs only."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -327,6 +328,81 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertEqual(state["unresolved_nanos"], state["reserved_nanos"])
         self.assertGreater(state["reserved_nanos"], 0)
         self.assertEqual([e["outcome"] for e in self.events if e["kind"] == "attempt"], ["canceled"] * 2)
+
+    @contextmanager
+    def after_reservation(self, meter):
+        """Pause a real loopback request between the committed hold and dispatch."""
+        reserved, resume = threading.Event(), threading.Event()
+        reserve = self.ledger.reserve
+
+        def pause_after_reservation(*args, **kwargs):
+            hold = reserve(*args, **kwargs)
+            reserved.set()
+            self.assertTrue(resume.wait(3))
+            return hold
+
+        with patch.object(self.ledger, "reserve", pause_after_reservation), \
+                meter.serve(self.respond, self.record) as provider, ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(send, provider)
+            self.assertTrue(reserved.wait(3))
+            yield resume, pending
+
+    def test_dispatch_after_a_busy_writer_sends_and_settles_once(self):
+        meter = self.start()
+        with self.after_reservation(meter) as (resume, pending):
+            with self.ledger.dispatch():
+                resume.set()
+                time.sleep(0.5)  # Longer than the former 300 ms writer timeout.
+            self.assertEqual(pending.result(timeout=3)[0], 200)
+        state = self.ledger.snapshot()
+        self.assertIsNone(state["stop"])
+        hold, = state["attempts"]
+        self.assertEqual(meter.received_ids, [hold["attempt_id"]])
+        self.assertEqual((hold["status"], hold["evidence"]), ("settled", "saved"))
+        self.assertEqual((state["reserved_nanos"], state["settled_nanos"]), (0, hold["charge_nanos"]))
+
+    def test_operator_revocation_wins_while_dispatch_waits_for_the_writer(self):
+        meter = self.start()
+        with self.after_reservation(meter) as (resume, pending):
+            def clock():
+                # cancel() owns the writer until the stop is committed.
+                resume.set()
+                time.sleep(0.5)
+                return time.monotonic_ns()
+
+            budget.Ledger(self.path, self.manifest, clock_ns=clock).cancel()
+            self.assertEqual(pending.result(timeout=3)[0], 403)
+        state = self.ledger.snapshot()
+        self.assertEqual(state["stop"]["reason"], "operator")
+        self.assertEqual(meter.received_ids, [])
+        hold, = state["attempts"]
+        self.assertEqual((hold["status"], hold["evidence"]), ("released", "saved"))
+
+    def test_persistent_writer_retains_unsent_hold_for_recovery(self):
+        meter = self.start()
+        with self.after_reservation(meter) as (resume, pending), self.ledger.dispatch():
+            resume.set()
+            self.assertEqual(pending.result(timeout=4)[0], 503)
+        self.assertEqual(meter.received_ids, [])
+        state = self.ledger.recover()
+        hold, = state["attempts"]
+        self.assertEqual((hold["status"], hold["evidence"]), ("unresolved", "missing"))
+        self.assertEqual(state["reserved_nanos"], hold["spend_nanos"])
+
+    def test_writer_outlasting_ticket_stops_and_releases_without_sending(self):
+        self.start()
+        meter = metering.Meter(self.ledger, self.trial, seconds=1)
+        with self.after_reservation(meter) as (resume, pending):
+            with self.ledger.dispatch():
+                resume.set()
+                time.sleep(1.15)
+            self.assertEqual(pending.result(timeout=3)[0], 504)
+        state = self.ledger.snapshot()
+        self.assertEqual(state["stop"]["reason"], "timeout")
+        self.assertEqual(meter.received_ids, [])
+        hold, = state["attempts"]
+        self.assertEqual((hold["status"], hold["evidence"]), ("released", "saved"))
+        self.assertEqual((state["reserved_nanos"], state["settled_nanos"]), (0, 0))
 
     def test_expired_committed_deadline_releases_only_before_send(self):
         self.start()
