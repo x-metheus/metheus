@@ -20,6 +20,7 @@ use super::host_tools::WorkspaceRoot;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::approvals::{self, ApprovalDisplay, Proposal, ReviewArguments, Source};
+use metheus_daemon_core::attachments::MAX_REPLY_FILES;
 use metheus_daemon_core::execution_scope::ExecutionScope;
 use metheus_daemon_core::host_tools::READ;
 use metheus_daemon_core::store::Store;
@@ -28,7 +29,6 @@ use metheus_daemon_core::workspace_path;
 
 // Preserve the tool name used by saved plans and ongoing Conversations.
 pub(crate) const NAME: &str = "attach_images";
-pub(super) const MAX_REPLY_FILES: usize = 20;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

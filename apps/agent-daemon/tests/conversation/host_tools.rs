@@ -1800,6 +1800,25 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         .map(|image| image["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, [vec!["first.png"; 19], vec!["last.png"]].concat());
+    let mut follow_up = ReplyStream::new(
+        daemon
+            .send(&client, id, "Which charts did you share?")
+            .await,
+    );
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "recall").await;
+    call.tools(&[(
+        "charts",
+        "recall",
+        json!({"message_id": committed["id"], "context_window": 0}),
+    )])
+    .await;
+    let call = provider.next().await;
+    let recalled: Value = serde_json::from_str(latest_result(&call)).unwrap();
+    let links = recalled["messages"][0]["attachments"].as_array().unwrap();
+    assert_eq!(links.len(), 20);
+    assert!(links.iter().any(|link| link["title"] == "last.png"));
+    chat_reply(call, &mut follow_up, "I shared twenty charts.").await;
     // The first file in a rejected batch was valid. It must not survive.
     let knowledge =
         rusqlite::Connection::open(directory.path().join("conversation/.metheus/knowledge.db"))
