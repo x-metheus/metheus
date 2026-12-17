@@ -28,7 +28,8 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
 
     let path = home.path().join("knowledge.db");
     fs::File::create(&path)?;
-    let mut library = super::open_knowledge(&path)?;
+    let v1 = &super::KNOWLEDGE_MIGRATIONS[..1];
+    let mut library = super::KNOWLEDGE.open(&path, v1)?;
     assert_eq!(pragma::<i32>(&library, "application_id"), 0x4D54_4B31);
     assert_eq!(pragma::<i32>(&library, "user_version"), 1);
     assert_eq!(pragma::<String>(&library, "journal_mode"), "delete");
@@ -44,14 +45,14 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
         },
         disable_foreign_keys: false,
     };
-    let mut steps = super::KNOWLEDGE_MIGRATIONS.to_vec();
+    let mut steps = v1.to_vec();
     steps.push(failing);
     let err = super::KNOWLEDGE
         .initialize(&mut library, Some(&path), &steps)
         .unwrap_err();
     migration_failure(err, (1, 2));
     drop(library);
-    let mut library = super::open_knowledge(&path)?;
+    let library = super::KNOWLEDGE.open(&path, v1)?;
     assert_eq!(schema(&library), before);
     let snapshot = home.path().join("backups/knowledge.db.pre-upgrade.bak");
     let saved = fs::read(&snapshot)?;
@@ -61,9 +62,13 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
         assert_eq!(fs::metadata(&snapshot)?.permissions().mode() & 0o777, 0o600);
     }
     assert_eq!(schema(&Connection::open(&snapshot)?), before);
-    steps[1].apply = |tx| Ok(tx.execute_batch("CREATE TABLE added(value)")?);
-    super::KNOWLEDGE.initialize(&mut library, Some(&path), &steps)?;
-    assert_eq!(pragma::<i32>(&library, "user_version"), 2);
+    drop(library);
+    let library = super::open_knowledge(&path)?;
+    assert_eq!(
+        pragma::<usize>(&library, "user_version"),
+        super::KNOWLEDGE_MIGRATIONS.len()
+    );
+    library.prepare("SELECT page_number, extraction_method FROM pdf_pages")?;
     assert!(fs::read(&snapshot)? == saved);
     assert!(fs::read(&main_snapshot)? == original);
     Ok(())

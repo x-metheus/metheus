@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::markdown::{ChunkBudget, parse_docx, parse_text};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
-    insert_document, prepare_markdown,
+    insert_document, pdf, prepare_markdown,
 };
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
@@ -162,20 +162,26 @@ impl BotLibrary {
     }
 
     async fn parse_private(&self, id: Uuid) -> Result<()> {
+        enum Parser {
+            Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
+            Pdf,
+        }
+
         // Select a supported processor before claiming. The guarded claim checks
         // both this version and job_document again, including after a reindex.
         let Some((_, document)) = self.document(id).await? else {
             return Ok(());
         };
         let version = document.parser_version.as_deref().unwrap_or_default();
-        let parse: fn(&Document, &[u8]) -> Result<IndexResult> = match version {
-            TEXT_PARSER_VERSION => |doc, bytes| {
+        let parser = match version {
+            TEXT_PARSER_VERSION => Parser::Blocking(|doc, bytes| {
                 let name = doc.filename.as_deref().context("missing source filename")?;
                 prepare_markdown([parse_text(name, bytes)?], ChunkBudget::default())
-            },
-            DOCX_PARSER_VERSION => {
-                |_, bytes| prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
-            }
+            }),
+            DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
+                prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
+            }),
+            pdf::VERSION => Parser::Pdf,
             _ => return Ok(()),
         };
         let mut worker = self.clone();
@@ -188,7 +194,12 @@ impl BotLibrary {
                     .await?
                     .and_then(|asset| asset.content)
                     .context("missing private asset")?;
-                tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+                match parser {
+                    Parser::Blocking(parse) => {
+                        tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+                    }
+                    Parser::Pdf => pdf::prepare(bytes).await,
+                }
             })
             .await?;
         Ok(())
@@ -200,6 +211,10 @@ impl BotLibrary {
         let Some(asset) = self.asset(id).await? else {
             return Ok(None);
         };
+        if asset.metadata.media_type == "application/pdf" {
+            let bytes = asset.content.context("missing private PDF")?;
+            return self.pdf_thumbnail(bytes).await.map(Some);
+        }
         let Some(format) = image_format(&asset.metadata.media_type) else {
             return Ok(None);
         };

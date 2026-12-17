@@ -34,6 +34,7 @@ metheus-protocol.workspace = true
 mime = "0.3"
 oauth2 = { version = "5", default-features = false }
 ort = { version = "=2.0.0-rc.9", default-features = false, optional = true }
+pdf_oxide = { version = "=0.3.78", features = ["rendering"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 rayon = { version = "1", optional = true }
 regex = "1"

@@ -37,6 +37,206 @@ fn stage(name: &str) -> assets::Upload {
     }
 }
 
+async fn upload_pdf(owner: &BotLibrary, name: &str) -> Result<Document> {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pdf")
+            .join(name),
+    )?;
+    upload_pdf_bytes(owner, name, bytes).await
+}
+
+async fn upload_pdf_bytes(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
+    let mut upload = stage(name);
+    upload.target = metheus_protocol::library::UploadTarget::Library;
+    let receipt = owner
+        .upload(upload, futures::stream::iter([Ok::<_, ()>(bytes)]))
+        .await?;
+    let id = receipt.document_id.unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            let (_, doc) = owner.document(id).await?.unwrap();
+            if !matches!(
+                doc.parse_status,
+                ParseStatus::Pending | ParseStatus::Running
+            ) {
+                return Ok(doc);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn pdf_text_keeps_physical_pages_and_column_order() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    for (file, query, anchors) in [
+        (
+            "word.pdf",
+            "comment",
+            &["Here is some text", "Here is a comment"][..],
+        ),
+        (
+            "columns.pdf",
+            "Thursday",
+            &[
+                "Orders open",
+                "Check the item",
+                "Ship by",
+                "Returns close",
+                "Keep all",
+                "Refunds take",
+            ][..],
+        ),
+    ] {
+        let doc = upload_pdf(&owner, file).await?;
+        assert_eq!(doc.parse_status, ParseStatus::Ready);
+        let hits = owner.search_chunks(query, 2).await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document_id, doc.id);
+        assert_eq!(hits[0].page_number, Some(1));
+        assert_eq!(
+            hits[0].extraction_method,
+            markdown::ExtractionMethod::Parser
+        );
+        let normalized = hits[0]
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut text = normalized.as_str();
+        for anchor in anchors {
+            text = text
+                .split_once(anchor)
+                .unwrap_or_else(|| panic!("missing {anchor} in {normalized}"))
+                .1;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pdf_scans_keep_searchable_text_on_other_physical_pages() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let ledger = upload_pdf(&owner, "ledger.pdf").await?;
+    assert_eq!(ledger.parse_status, ParseStatus::NeedsOcr);
+    assert_eq!(ledger.ocr_status, "not_requested");
+    for (query, number, first, last) in [
+        ("采购合同", 1, "采购合同", "书面通知"),
+        ("匯款收據", 3, "匯款收據", "櫃檯辦理"),
+        ("請求書", 4, "納品書", "ご負担"),
+        ("Reference", 6, "Reference", "12345678901234567890"),
+    ] {
+        let hits = owner.search_chunks(query, 2).await?;
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0].document_id, ledger.id);
+        assert_eq!(hits[0].page_number, Some(number));
+        assert_eq!(
+            hits[0].extraction_method,
+            markdown::ExtractionMethod::Parser
+        );
+        assert!(hits[0].text.split_once(first).unwrap().1.contains(last));
+    }
+    assert!(owner.search_chunks("Receipt", 1).await?.is_empty());
+    let scan = upload_pdf(&owner, "scan.pdf").await?;
+    assert_eq!(scan.parse_status, ParseStatus::NeedsOcr);
+    assert_eq!(owner.search("scan", 1).await?.documents[0].id, scan.id);
+    let pages = owner.pdf_pages(ledger.id, ledger.document_revision).await?;
+    let parser = Some(markdown::ExtractionMethod::Parser);
+    assert_eq!(
+        pages
+            .iter()
+            .map(|p| (p.page_number, p.extraction_method))
+            .collect::<Vec<_>>(),
+        [
+            (1, parser),
+            (2, None),
+            (3, parser),
+            (4, parser),
+            (5, None),
+            (6, parser)
+        ]
+    );
+    assert_eq!(
+        owner.pdf_pages(scan.id, 1).await?[0].extraction_method,
+        None
+    );
+    assert!(owner.pdf_pages(ledger.id, 2).await?.is_empty());
+    let other = owner
+        .store
+        .knowledge_index(owner.store.create_bot("Other".into()).await?.id);
+    assert!(other.pdf_pages(ledger.id, 1).await?.is_empty());
+    owner.remove(ledger.id).await?;
+    assert!(owner.pdf_pages(ledger.id, 1).await?.is_empty());
+    assert!(owner.search_chunks("請求書", 1).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pdf_page_images_are_bounded_and_tied_to_the_live_revision() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let ledger = upload_pdf(&owner, "ledger.pdf").await?;
+    let id = ledger.id;
+    let other = owner
+        .store
+        .knowledge_index(owner.store.create_bot("Other".into()).await?.id);
+    assert!(other.render_pdf_page(id, 1, 2).await?.is_none());
+    assert!(owner.render_pdf_page(id, 2, 2).await?.is_none());
+    for page in [0, 7, u32::MAX] {
+        assert!(owner.render_pdf_page(id, 1, page).await.is_err());
+    }
+    let png = owner.render_pdf_page(id, 1, 2).await?.unwrap();
+    assert!(png.len() <= metheus_protocol::library::MAX_IMAGE_BYTES);
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)?.to_luma8();
+    assert!(image.width() <= 1600 && image.height() == 1600);
+    assert!(
+        image
+            .enumerate_pixels()
+            .any(|(_, y, pixel)| y > 640 && pixel[0] < 220)
+    );
+    owner.reindex(id, pdf::VERSION.into(), None).await?;
+    assert!(owner.render_pdf_page(id, 1, 2).await?.is_none());
+    assert!(owner.pdf_pages(id, 2).await?.is_empty());
+    owner.remove(id).await?;
+    assert!(owner.render_pdf_page(id, 2, 2).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pdf_oversize_content_is_rejected_before_text_or_rendering() -> Result<()> {
+    use std::fmt::Write;
+    let (_dir, _home, owner) = private_library().await?;
+    // Large drawing streams can yield very little indexable text. A comment
+    // exercises the decoded stream budget without expensive operators.
+    let stream = format!("%{}\n", "x".repeat(4 * 1024 * 1024));
+    let mut source = String::from("%PDF-1.7\n");
+    let mut xref = String::from("xref\n0 5\n0000000000 65535 f \n");
+    for (i, object) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 4 0 R >>",
+        &format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        writeln!(xref, "{:010} 00000 n ", source.len())?;
+        writeln!(source, "{} 0 obj\n{object}\nendobj", i + 1)?;
+    }
+    let start = source.len();
+    writeln!(
+        source,
+        "{xref}trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{start}\n%%EOF"
+    )?;
+    let doc = upload_pdf_bytes(&owner, "drawing.pdf", source.into_bytes()).await?;
+    assert_eq!(doc.parse_status, ParseStatus::Failed);
+    assert!(owner.pdf_pages(doc.id, 1).await?.is_empty());
+    assert!(owner.thumbnail(doc.asset_id.unwrap()).await.is_err());
+    assert_eq!(owner.search("drawing", 1).await?.documents[0].id, doc.id);
+    Ok(())
+}
+
 #[tokio::test]
 async fn staged_cleanup_protects_submission_intent_and_published_files() -> Result<()> {
     use futures::stream;
