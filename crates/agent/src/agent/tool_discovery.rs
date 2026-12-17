@@ -121,7 +121,9 @@ impl Availability<'_, '_> {
                             )
                         }))
             }
-            None if name == super::reply_files::NAME => *workspace,
+            None if matches!(name, super::reply_files::NAME | super::library::save::NAME) => {
+                *workspace
+            }
             None => {
                 name != metheus_daemon_core::web_search::NAME
                     || self.journal.store.has_web_search_provider()

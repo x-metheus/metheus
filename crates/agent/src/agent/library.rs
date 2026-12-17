@@ -1,12 +1,15 @@
 //! Deferred tools for the Library of the Bot that owns the interactive turn.
 
+pub(super) mod save;
+
+use bevy_ecs::system::SystemParam;
 use metheus_daemon_core::recall::{LookupScope, RecallScope};
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::knowledge::{LibraryEvidence, ReadTarget};
 use metheus_protocol::library::LibraryFilter;
 use rig_core::tool::{Scope, ToolExecutionError, ToolOutput, ToolResult};
 use rig_harness::prelude::{
-    App, AppToolsExt, CallOf, Commands, On, Outcome, Query, Res, TokioRuntime, ToolCalled,
+    App, AppToolsExt, CallOf, Commands, Entity, On, Outcome, Query, Res, TokioRuntime, ToolCalled,
     ToolOptions, Touches, TurnOf, Wake,
 };
 use schemars::JsonSchema;
@@ -14,7 +17,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ReplyTurn, TurnDelivery};
+use super::conversation::{BotAgent, ReplyTurn, TurnDelivery, UserMessageOrigin};
 use super::recall::scope_for_turn;
 use super::recovery::Journal;
 use super::spawn_tool_answer;
@@ -58,6 +61,7 @@ struct Read {
 }
 
 pub(super) fn register(app: &mut App) {
+    save::register(app);
     Native::root_only(
         Loading::Deferred,
         SEARCH,
@@ -180,36 +184,63 @@ impl Lookup for Read {
     }
 }
 
+#[derive(SystemParam)]
+struct LibraryTurns<'w, 's> {
+    bots: Query<'w, 's, &'static BotAgent>,
+    calls: Query<'w, 's, (&'static CallOf, Option<&'static UserMessageOrigin>)>,
+    turns: Query<
+        'w,
+        's,
+        (
+            &'static TurnOf,
+            &'static ReplyTurn,
+            Option<&'static TurnDelivery>,
+        ),
+    >,
+}
+
+struct LibraryTurn<'a> {
+    bot: Uuid,
+    reply: &'a ReplyTurn,
+    source: Option<&'a UserMessageOrigin>,
+    delivery: Option<&'a TurnDelivery>,
+}
+
+impl LibraryTurns<'_, '_> {
+    fn root(&self, call: Entity, agent: Entity) -> Option<LibraryTurn<'_>> {
+        let &BotAgent(bot) = self.bots.get(agent).ok()?;
+        let (&CallOf(turn), source) = self.calls.get(call).ok()?;
+        let (&TurnOf(owner), reply, delivery) = self.turns.get(turn).ok()?;
+        (owner == agent).then_some(LibraryTurn {
+            bot,
+            reply,
+            source,
+            delivery,
+        })
+    }
+}
+
 fn called<A: Lookup>(
     called: On<ToolCalled<A>>,
-    bots: Query<&BotAgent>,
-    calls: Query<&CallOf>,
-    turns: Query<(&TurnOf, &ReplyTurn, Option<&TurnDelivery>)>,
+    turns: LibraryTurns,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let turn = calls
-        .get(called.call)
-        .ok()
-        .and_then(|call| turns.get(call.0).ok());
-    let (Ok(&BotAgent(bot)), Some((_, turn, delivery))) = (
-        bots.get(called.agent),
-        turn.filter(|(owner, _, _)| owner.0 == called.agent),
-    ) else {
+    let Some(turn) = turns.root(called.call, called.agent) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Library access requires a Bot conversation.",
         ));
         return;
     };
-    let scope = scope_for_turn(bot, delivery);
+    let scope = scope_for_turn(turn.bot, turn.delivery);
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
         called
             .args
             .clone()
-            .execute(journal.store.clone(), scope, turn.evidence.clone()),
+            .execute(journal.store.clone(), scope, turn.reply.evidence.clone()),
         |result| match result {
             Some(Ok(Some(output))) => ToolResult::success(ToolOutput::json(output)),
             Some(Ok(None)) => ToolResult::failed(ToolExecutionError::invalid_args(
