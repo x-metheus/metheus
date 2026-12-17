@@ -58,6 +58,37 @@ impl BotLibrary {
         Ok(json!({"mode": page.mode, "note": page.note, "hits": hits}))
     }
 
+    /// Issue a row citation only for the exact private worksheet range returned.
+    pub async fn read_sheet_evidence(
+        &self,
+        id: Uuid,
+        revision: Option<i64>,
+        sheet: String,
+        row_start: u32,
+        row_limit: Option<u32>,
+        evidence: &LibraryEvidence,
+    ) -> Result<Option<Value>> {
+        let Some((doc, rows)) = self
+            .read_sheet(id, revision, sheet, row_start, row_limit)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut item = serde_json::to_value(&rows)?;
+        if let (Value::Object(out), Value::Object(fields)) = (&mut item, metadata(&doc)) {
+            out.extend(fields);
+        }
+        let locator = LibraryLocator {
+            sheet: Some(rows.sheet),
+            row_start: Some(rows.row_start),
+            row_end: Some(rows.row_end),
+            cell_range: Some(rows.cell_range),
+            ..LibraryLocator::default()
+        };
+        item["citation"] = json!(evidence.issue(self.bot, &doc, locator));
+        Ok(Some(item))
+    }
+
     pub async fn read_evidence(
         &self,
         id: Uuid,

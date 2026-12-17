@@ -24,6 +24,8 @@ pub(crate) fn tool_name(name: &str) -> &'static str {
         "recall",
         "library_search",
         "library_read",
+        "library_save",
+        "library_transcribe",
         "scheduled_tasks",
         "request_credential",
     ]
