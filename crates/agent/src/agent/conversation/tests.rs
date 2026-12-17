@@ -3,6 +3,7 @@ mod loop_breaker;
 pub(crate) mod model;
 mod scheduler;
 pub(crate) mod steer;
+mod unpublished_drafts;
 
 use std::time::Duration;
 
