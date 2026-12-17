@@ -824,7 +824,7 @@ async fn reply_snapshots_recover_after_interrupted_publication_and_stay_bounded_
     let mut references = Vec::new();
     for (file, bytes, status) in [
         (&files[0], text.as_bytes(), "ready"),
-        (&files[1], LEDGER_PDF, "needs_ocr"),
+        (&files[1], LEDGER_PDF, SCAN_STATUS),
     ] {
         let id = file["id"].as_str().unwrap();
         let document = knowledge.query_row(
