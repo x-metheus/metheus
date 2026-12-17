@@ -29,6 +29,29 @@ fn docx_retains_word_structure_and_resolves_localized_styles() -> Result<()> {
 }
 
 #[test]
+fn pptx_follows_presentation_order_and_keeps_notes_with_their_slide() -> Result<()> {
+    // The deck presents slide2.xml (with notesSlide7.xml), blank slide3.xml, then slide1.xml.
+    let sections = parse_pptx(include_bytes!("fixtures/dispatch.pptx"))?;
+    let chunks = ChunkBudget::default().split(sections)?;
+    assert_eq!(chunks.len(), 2);
+    for (chunk, number) in chunks.iter().zip([1, 3]) {
+        assert_eq!(chunk.locator, Locator::Slide(number));
+        assert_eq!(chunk.section_path, Some(format!("Slide {number}")));
+        assert_eq!(chunk.extraction_method, ExtractionMethod::Parser);
+    }
+    let first = &chunks[0].markdown;
+    assert!(first.starts_with("**Northbound 航线**\n\n冷链运输 & freight"));
+    assert!(first.contains("- Inspect seals\n    1. 拍照留存"));
+    assert!(first.contains("| Port | 货物 |\n| --- | --- |\n| Dover \\| East | 香料 |"));
+    assert!(first.ends_with("**Speaker notes**\n\n提醒船长：check the barometer."));
+    assert_eq!(
+        chunks[1].markdown,
+        "**签收手续**\n\nObtain a countersignature\n\n\\# Literal"
+    );
+    Ok(())
+}
+
+#[test]
 fn adjacent_prose_windows_share_short_paragraphs_but_never_cross_a_heading() -> Result<()> {
     let section = parse_text(
         "brief.md",

@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Window, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
+import { Window, EventTarget as BrowserEventTarget, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { BotAvatar } from "../src/components/BotAvatar.tsx";
+import { BotLibrary } from "../src/components/BotLibrary.tsx";
 import { BotAvatarPicker } from "../src/components/BotAvatarPicker.tsx";
 import { CredentialRequestCard } from "../src/components/CredentialRequestCard.tsx";
 import { ProblemDisplay } from "../src/components/ProblemDisplay.tsx";
@@ -58,7 +59,8 @@ async function withDesktop(
   browser.document.body.append(element);
   const globals = {
     window: browser, document: browser.document, localStorage: browser.localStorage,
-    HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, FormData: browser.FormData, File: browser.File,
+    HTMLElement: browser.HTMLElement, Element: browser.Element, EventTarget: BrowserEventTarget,
+    Node: browser.Node, FormData: browser.FormData, File: browser.File,
     DOMRect: browser.DOMRect, MutationObserver: browser.MutationObserver, ResizeObserver: browser.ResizeObserver,
     IntersectionObserver: browser.IntersectionObserver, matchMedia: browser.matchMedia.bind(browser),
     getComputedStyle: browser.getComputedStyle.bind(browser),
@@ -892,11 +894,11 @@ async function withSettingsResponses(
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
-    const { pathname } = new URL(String(input));
+    const { pathname, searchParams } = new URL(String(input));
     const route = options?.method ? `${options.method} ${pathname}` : pathname;
     if (!Object.hasOwn(responses, route)) throw new Error(`Unexpected daemon request ${route}`);
     const entry = responses[route];
-    const response = await (typeof entry === "function" ? entry(options) : entry);
+    const response = await (typeof entry === "function" ? entry(options, searchParams) : entry);
     return response instanceof Response ? response : Response.json(response);
   }) as typeof fetch);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1076,6 +1078,93 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
   }, workspace());
 });
 
+test("Library browses by calendar day, filters, retries and keeps ranked search order across pages", async () => {
+  const entry = (title: string, created_local: string, parse_status: string) => ({
+    title, filename: title, document_id: title, created_at: Date.parse(created_local), created_local, parse_status,
+    source_status: "available", kind: "file", origin: "library_upload",
+  });
+  const today = entry("Today.docx", "2026-03-15T00:01:00-04:00", "ready");
+  const recent = entry("Report.xlsx", "2026-03-14T23:59:00-04:00", "running");
+  const older = entry("Scan.pdf", "2026-03-07T23:59:00-05:00", "needs_ocr");
+  const page = { bot_id: "planner", library_revision: 7, local_now: "2026-03-15T00:02:00-04:00", next_cursor: null };
+  let fail = true;
+  const searches: unknown[] = [];
+  await withSettingsResponses({
+    "/bots/planner/library": (_: RequestInit, params: URLSearchParams) => {
+      if (params.get("filter") === "media") return { ...page, items: [] };
+      if (params.get("filter") === "files") return { ...page, items: [recent] };
+      if (fail) return Response.json({ message: "private diagnostic" }, { status: 500 });
+      return { ...page, items: [older, today, recent, entry("Draft.pdf", "2026-03-12T10:00:00-04:00", "unsupported_pending"),
+        entry("Data.csv", "2026-03-11T10:00:00-04:00", "failed"), { ...recent, title: "Notes.md", document_id: "link", source_status: "disconnected" }] };
+    },
+    "POST /bots/planner/library/search": (options: RequestInit) => {
+      const search = JSON.parse(String(options.body));
+      searches.push(search);
+      return search.cursor ? { ...page, items: [older, recent] } : { ...page, items: [older, today], next_cursor: "next" };
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    const click = (label: string) => act(async () => [...browser.document.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+    const labels = (selector: string) => [...browser.document.querySelectorAll(selector)].map(element => element.textContent);
+    await waitForText(text, "Couldn’t load the Library.");
+    expect(text()).not.toContain("private diagnostic");
+    fail = false;
+    await click("Retry");
+    await waitForText(text, today.title);
+    expect(labels("h2")).toEqual(["Today", "Previous 7 Days", "Older"]);
+    expect(labels('[data-slot="badge"]')).toEqual(["Ready", "Indexing", "Disconnected", "Not yet supported", "Failed", "OCR needed"]);
+    await click("Media");
+    await waitForText(text, "No matching items.");
+    await click("Files");
+    await waitForText(text, recent.title);
+    const input = browser.document.querySelector<BrowserInput>('input[type="search"]')!;
+    await act(async () => changeInput(browser, input, "one"));
+    await act(async () => changeInput(browser, input, "  quarterly  "));
+    expect(text()).toContain("Loading Library…");
+    expect(text()).not.toContain(recent.title);
+    await waitForText(text, "Load more");
+    await click("Load more");
+    await waitForText(text, recent.title);
+    expect(labels("h2")).toEqual([]);
+    expect(labels('[data-slot="item-title"]')).toEqual([older.title, today.title, recent.title]);
+    expect(searches).toEqual([{ query: "quarterly", filter: "files" }, { query: "quarterly", filter: "files", cursor: "next" }]);
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
+test("Library thumbnails use the native asset route and discard a late response after switching Bots", async () => {
+  const late = Promise.withResolvers<void>();
+  const preview = spyOn(commands, "previewDaemonAttachment").mockImplementation(async (_, path) => {
+    if (path.includes("/first/")) await late.promise;
+    return { status: "ok", data: { connectionGeneration: "0", status: 200,
+      outcome: { kind: "success", value: { contentType: "image/png", bytes: [137, 80, 78, 71] } } } };
+  });
+  const page = (id: string) => ({ bot_id: id, library_revision: 1, local_now: "2026-04-01T10:00:00Z", next_cursor: null,
+    items: [{ title: id === "first" ? "first.png" : "second.pdf", document_id: "same", document_revision: 1, asset_id: "asset", source_status: "available",
+      kind: id === "first" ? "image" : "file", media_type: id === "first" ? "image/png" : "application/pdf",
+      parse_status: "needs_ocr", created_at: 1, created_local: "2026-04-01T09:00:00Z" }] });
+  try {
+    await withSettingsResponses({ "/bots/first/library": page("first"), "/bots/second/library": page("second") }, async (browser, start) => {
+      showAvatars();
+      initializeConnection(await daemonBootstrap());
+      await start(["en"], <BotLibrary scope={scope} botId="first" />);
+      await waitForText(() => preview.mock.calls[0]?.[1] ?? "", "/first/");
+      expect(preview).toHaveBeenCalledWith(scope, "/bots/first/attachments/asset/thumbnail", expect.any(String));
+      await start(["en"], <BotLibrary scope={scope} botId="second" />);
+      const image = await waitForSettingsElement(browser, 'img[src^="blob:"]');
+      const url = image.getAttribute("src");
+      await act(async () => late.resolve());
+      expect(browser.document.body.textContent).not.toContain("first.png");
+      expect(image.getAttribute("src")).toBe(url);
+      expect(preview).toHaveBeenCalledTimes(2);
+    }, null, 19);
+  } finally {
+    late.resolve();
+    preview.mockRestore();
+  }
+});
+
 test("Bot details stay open outside, move independently of navigation and restore focus after closing", async () => {
   const { closeBotDetails, setAppearanceMode } = await import("../src/lib/appUiStore.ts");
   const bot = { id: "planner", name: "Planner", duties: null, avatar: metheusAvatar };
@@ -1086,10 +1175,11 @@ test("Bot details stay open outside, move independently of navigation and restor
     "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
     "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
     "/settings": configuredSettings,
+    "/bots/planner/library": { bot_id: bot.id, library_revision: 0, items: [], next_cursor: null, local_now: "2026-04-01T09:00:00Z" },
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
     await start(["en"]);
-    const trigger = 'button[aria-label="Bot Screen and Scheduled Tasks"]';
+    const trigger = 'button[aria-label="Bot details"]';
     const toggle = await waitForSettingsElement(browser, trigger) as BrowserButton;
     expect(toggle.textContent).toBe("Planner");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -1111,7 +1201,8 @@ test("Bot details stay open outside, move independently of navigation and restor
     expect(browser.document.querySelector(trigger)).toBeNull();
     expect(drawer.querySelector("h1")?.textContent).toBe("Planner");
     expect(drawer.querySelector('button[aria-label="Bot actions"]')).toBeNull();
-    expect([...drawer.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(["Overview", "Settings"]);
+    const tabs = [...drawer.querySelectorAll<BrowserButton>('[role="tab"]')];
+    expect(tabs.map(tab => tab.textContent)).toEqual(["Overview", "Library", "Settings"]);
     expect(drawer.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview");
     await act(async () => setAppearanceMode("dark"));
     expect(browser.document.documentElement.style.colorScheme).toBe("dark");
@@ -1153,6 +1244,10 @@ test("Bot details stay open outside, move independently of navigation and restor
     const exit = Promise.withResolvers<void>();
     const popup = details.querySelector('[data-slot="sidebar-container"]')!;
     Object.defineProperty(popup, "getAnimations", { configurable: true, value: () => [{ finished: exit.promise }] });
+    await act(async () => tabs[1]!.click());
+    const libraryInput = await waitForSettingsElement(browser, 'input[aria-label="Search Library"]') as BrowserInput;
+    await act(async () => libraryInput.focus());
+    expect(browser.document.activeElement).toBe(libraryInput);
     const close = drawer.querySelector<BrowserButton>('button[aria-label="Close drawer"]')!;
     await act(async () => { close.focus(); close.click(); });
     expect(details.getAttribute("data-collapsible")).toBe("offcanvas");
