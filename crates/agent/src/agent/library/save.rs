@@ -55,6 +55,7 @@ pub(super) fn register(app: &mut App) {
     .aliases(&[
         "archive",
         "keep a copy",
+        "save",
         "save to library",
         "save a page",
         "save this page",

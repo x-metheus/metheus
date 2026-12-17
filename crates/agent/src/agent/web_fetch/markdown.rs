@@ -42,12 +42,25 @@ struct Markdown {
     lists: Vec<Option<u32>>,
     tables: Vec<Table>,
     literal: Option<(&'static str, usize)>,
+    link: Option<String>,
 }
 
 #[derive(Default)]
 struct Table {
     columns: usize,
     header_written: bool,
+}
+
+fn destination(base: &Url, href: &str) -> Option<String> {
+    let url = base.join(href).ok()?;
+    let public = network::public_url(url.clone()).ok()?;
+    // A fragment or empty href must not expand to the private source URI.
+    let target = if public == *base {
+        format!("#{}", url.fragment()?)
+    } else {
+        url.into()
+    };
+    Some(target.replace('(', "%28").replace(')', "%29"))
 }
 
 impl Markdown {
@@ -169,18 +182,17 @@ impl Markdown {
                     self.output.push_str("- ");
                 }
             }
-            "a" => {
-                let Some(url) = element.attr("href").and_then(|href| base.join(href).ok()) else {
-                    return;
-                };
-                if network::public_url(url.clone()).is_err() {
-                    return;
-                }
-                if open {
+            "a" if open => {
+                self.link = element
+                    .attr("href")
+                    .and_then(|href| destination(base, href));
+                if self.link.is_some() {
                     self.space();
                     self.output.push('[');
-                } else {
-                    let href = url.as_str().replace('(', "%28").replace(')', "%29");
+                }
+            }
+            "a" => {
+                if let Some(href) = self.link.take() {
                     let _ = write!(self.output, "]({href})");
                 }
             }
@@ -201,8 +213,8 @@ impl Markdown {
                 } else if !table.header_written && table.columns > 0 {
                     self.output.push('|');
                     self.output.push_str(&" --- |".repeat(table.columns));
+                    table.header_written = true;
                     self.newline(false);
-                    self.tables.last_mut().expect("table row").header_written = true;
                 }
             }
             "td" | "th" if !self.tables.is_empty() => {

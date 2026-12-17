@@ -55,6 +55,7 @@ async fn library_save_reviews_web_snapshots_without_workspace_access() -> anyhow
         &[
             ("zh_page", "给网页保存快照", "library_save"),
             ("en_page", "archive this web page for later", "library_save"),
+            ("save_page", "save web page", "library_save"),
         ],
     )
     .await;

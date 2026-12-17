@@ -105,6 +105,24 @@ async fn snapshot_keeps_structured_public_html_beyond_the_browsing_excerpt() {
 }
 
 #[tokio::test]
+async fn page_anchors_do_not_copy_private_source_details_into_markdown() {
+    let saved = page(
+        Format::Snapshot,
+        "https://example.org/private?key=opaque",
+        |_| {
+            ready(Ok(response(
+                StatusCode::OK,
+                ("content-type", "text/html"),
+                r##"<a href="#fees">Fees</a> <a href="">Here</a>"##,
+            )))
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.untrusted_content, "[Fees](#fees) Here");
+}
+
+#[tokio::test]
 async fn follows_public_redirects_and_reports_the_final_url() {
     let result = page(Format::Browse, "http://example.org/updates", |url: Url| {
         ready(Ok(match url.as_str() {
