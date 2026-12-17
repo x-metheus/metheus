@@ -50,10 +50,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use chrono_tz::Tz;
+use metheus_protocol::library::LibraryChanged;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use crate::attachments::{self, Metadata, Stored, Submission};
@@ -415,6 +416,7 @@ pub struct Store {
     library_quota: u64,
     library_provider: Option<Arc<dyn knowledge::EmbeddingProvider>>,
     library_changes: Arc<tokio::sync::Notify>,
+    library_events: broadcast::Sender<LibraryChanged>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
     desktop_devices: watch::Sender<Arc<[Device]>>,
@@ -488,6 +490,7 @@ impl Store {
             library_quota: 512 * 1024 * 1024,
             library_provider: None,
             library_changes: Arc::new(tokio::sync::Notify::new()),
+            library_events: broadcast::Sender::new(256),
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
@@ -827,6 +830,7 @@ impl Store {
             if deleted {
                 store.activities.discard_bot(bot);
                 store.bot_list_changed();
+                db.library.publish_deletion(bot, &store.library_events);
                 db.finish_library_deletion(bot);
             }
             Ok(deleted)

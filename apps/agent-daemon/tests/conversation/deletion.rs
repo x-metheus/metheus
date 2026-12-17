@@ -1,5 +1,6 @@
 use std::fs;
 
+use base64::Engine;
 use metheus_daemon_core::instance::LIBRARY_ASSETS;
 use metheus_protocol::Health;
 use reqwest::StatusCode;
@@ -35,7 +36,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     let second = pair(&daemon, &reader, "Reader").await;
     let existing = daemon.create(&writer).await;
     let mut conversation = daemon.events(&reader, bot_id(&existing), 0).await;
-    let mut plain = daemon.notifications(&reader, &second).await;
+    let mut plain = daemon.notifications(&writer, &first).await;
     let mut previews = ReplyStream::new(
         reader
             .get(format!("{}/conversations/events", daemon.url))
@@ -179,15 +180,53 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
     expected.as_object_mut().unwrap().remove("space");
     assert_eq!(read_list(&bots).await[0], expected);
 
+    let bot_url = format!("{bots}/{}", bot_id(&existing));
+    let receipt: serde_json::Value = writer
+        .post(format!("{bot_url}/uploads?target=library"))
+        .bearer_auth(&first)
+        .header("idempotency-key", uuid::Uuid::new_v4().to_string())
+        .header(
+            "x-metheus-filename",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("inventory.md"),
+        )
+        .body("# Inventory\n\nShip the persimmons to Shanghai.")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // Upload, parser claim and completed indexing are separate commits.
+    for revision in 1..=3 {
+        for stream in [&mut plain, &mut previews] {
+            assert_eq!(
+                stream.expect("library_changed").await,
+                json!({"bot_id": existing["id"], "library_revision": revision})
+            );
+            assert_eq!(stream.cursor, None);
+        }
+    }
+    let page = read_list(&format!("{bot_url}/library")).await;
+    assert_eq!(page["library_revision"], 3);
+    assert_eq!(page["items"][0]["document_id"], receipt["document_id"]);
+    assert_eq!(page["items"][0]["parse_status"], "ready");
+
     let deleted = writer
-        .delete(format!("{bots}/{}", bot_id(&existing)))
+        .delete(bot_url)
         .bearer_auth(&first)
         .send()
         .await
         .unwrap();
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
     for stream in [&mut plain, &mut previews] {
-        assert_eq!(stream.expect("bot_list_changed").await, json!(null));
+        let events = [stream.next().await.unwrap(), stream.next().await.unwrap()];
+        assert!(events.contains(&("bot_list_changed".into(), json!(null))));
+        assert!(events.contains(&(
+            "library_changed".into(),
+            json!({"bot_id": existing["id"], "library_revision": 4})
+        )));
         assert_eq!(stream.cursor, None);
     }
     assert!(conversation.next().await.is_none());
