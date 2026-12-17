@@ -17,7 +17,8 @@ anyhow = "1"
 base64.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
-cfb = "0.14"
+calamine = "0.40"
+cfb = "0.17"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 chrono-tz = "0.10"
 csv = "1"

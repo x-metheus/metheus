@@ -846,7 +846,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
     expect(send.disabled).toBe(false);
     expect(attach.disabled).toBe(false);
     expect(guidance.isConnected).toBe(false);
-    expect(picker.accept.split(",")).toEqual(expect.arrayContaining([".pdf", ".docx", ".png", ".txt"]));
+    expect(picker.accept.split(",")).toEqual(expect.arrayContaining([".pdf", ".docx", ".xlsx", ".xls", ".ods", ".png", ".txt"]));
     await act(async () => {
       Object.defineProperty(picker, "files", { value: draftFileTransfer(browser, "plan.pdf").files });
       picker.dispatchEvent(new browser.Event("change", { bubbles: true }));

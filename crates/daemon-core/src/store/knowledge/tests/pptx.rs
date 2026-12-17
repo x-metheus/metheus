@@ -1,7 +1,4 @@
-use std::io::{Cursor, Read, Write};
-
 use anyhow::Result;
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{ParseStatus, markdown::parse_pptx, private_library, upload_and_parse};
 
@@ -11,24 +8,7 @@ const SLIDES: &str = "ppt/_rels/presentation.xml.rels";
 const NOTES: &str = "ppt/slides/_rels/slide2.xml.rels";
 
 fn altered(part: &str, from: &str, to: &str) -> Result<Vec<u8>> {
-    let mut deck = ZipArchive::new(Cursor::new(DECK))?;
-    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
-    let mut changed = false;
-    for i in 0..deck.len() {
-        let mut entry = deck.by_index(i)?;
-        if entry.name()? == part {
-            let mut xml = String::new();
-            entry.read_to_string(&mut xml)?;
-            assert!(xml.contains(from));
-            out.start_file(part, SimpleFileOptions::default())?;
-            out.write_all(xml.replacen(from, to, 1).as_bytes())?;
-            changed = true;
-        } else {
-            out.raw_copy_file(entry)?;
-        }
-    }
-    assert!(changed);
-    Ok(out.finish()?.into_inner())
+    super::replace_xml(DECK, part, from, to)
 }
 
 #[test]

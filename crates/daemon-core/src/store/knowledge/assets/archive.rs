@@ -63,9 +63,10 @@ pub(super) const DOCX: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 pub(in crate::store::knowledge) const PPTX: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-pub(super) const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-pub(super) const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
-pub(super) const XLS: &str = "application/vnd.ms-excel";
+pub(in crate::store::knowledge) const XLSX: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+pub(in crate::store::knowledge) const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
+pub(in crate::store::knowledge) const XLS: &str = "application/vnd.ms-excel";
 
 pub(super) fn verify_office(media_type: &str, bytes: &[u8]) -> Result<()> {
     if media_type == XLS {
@@ -76,6 +77,13 @@ pub(super) fn verify_office(media_type: &str, bytes: &[u8]) -> Result<()> {
         );
         return Ok(());
     }
+    checked_office_archive(media_type, bytes).map(drop)
+}
+
+pub(in crate::store::knowledge) fn checked_office_archive<'a>(
+    media_type: &str,
+    bytes: &'a [u8],
+) -> Result<ZipArchive<Cursor<&'a [u8]>>> {
     let mut archive = checked_archive(bytes)?;
     let primary = match media_type {
         DOCX => "word/document.xml",
@@ -99,5 +107,5 @@ pub(super) fn verify_office(media_type: &str, bytes: &[u8]) -> Result<()> {
         );
     }
     ensure!(archive.by_name(primary)?.size() > 0, "empty package");
-    Ok(())
+    Ok(archive)
 }

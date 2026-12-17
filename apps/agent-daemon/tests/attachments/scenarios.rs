@@ -664,6 +664,36 @@ async fn private_pptx_is_searchable_by_notes_and_requeued_on_restart() -> anyhow
     .await
 }
 
+#[tokio::test]
+async fn private_spreadsheets_are_searchable_after_upload_and_reindex() -> anyhow::Result<()> {
+    for (name, bytes) in [
+        (
+            "ledger.xlsx",
+            include_bytes!(
+                "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.xlsx"
+            )
+            .as_slice(),
+        ),
+        (
+            "ledger.xls",
+            include_bytes!(
+                "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.xls"
+            )
+            .as_slice(),
+        ),
+        (
+            "ledger.ods",
+            include_bytes!(
+                "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.ods"
+            )
+            .as_slice(),
+        ),
+    ] {
+        private_document_round_trip(name, bytes, "深圳", "Montréal", "Tarifs").await?;
+    }
+    Ok(())
+}
+
 async fn private_document_round_trip(
     filename: &str,
     bytes: &'static [u8],
