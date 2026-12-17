@@ -399,10 +399,27 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
             let matches_head_at = |pos: usize| {
                 let prefix_ok = head[..pos].iter().all(|&word| refers_to_prior(word));
                 let suffix = &head[pos + 1..];
-                let target_phrase = suffix.first().is_some_and(|word| {
+                let suffix_ok = match suffix.iter().position(|word| {
                     matches!(*word, "for" | "about" | "of" | "regarding" | "on" | "to")
-                });
-                let suffix_ok = !target_phrase || suffix.iter().all(|&word| refers_to_prior(word));
+                }) {
+                    None => true,
+                    Some(prep_pos) => {
+                        let pre = &suffix[..prep_pos];
+                        let mut target = &suffix[prep_pos + 1..];
+                        while let Some((&last, rest)) = target.split_last() {
+                            if rest.iter().any(|word| !EVIDENCE_STOPWORDS.contains(word))
+                                && (is_cancel_modifier(last)
+                                    || (last.len() > 4 && last.ends_with("ly")))
+                            {
+                                target = rest;
+                            } else {
+                                break;
+                            }
+                        }
+                        pre.iter().all(|&word| refers_to_prior(word))
+                            && target.iter().all(|&word| refers_to_prior(word))
+                    }
+                };
                 prefix_ok && suffix_ok
             };
             let meta_retraction = head
