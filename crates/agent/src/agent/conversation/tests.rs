@@ -727,6 +727,53 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .message_id,
         118
     );
+    // Meta-instruction withdrawals ("message", "change", verbatim
+    // "Cancel that instruction.") revoke prior instructions, while a distinct
+    // compound target ("Birch purchase order") does not revoke an Alder stop.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 119, quote);
+    deliver(&mut world, 120, "Cancel that message.");
+    assert!(freeze(&world, 44).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let switch_quote = "Switch the Alder report from PDF to CSV.";
+    deliver(&mut world, 121, switch_quote);
+    deliver(&mut world, 122, "Cancel that change.");
+    assert!(
+        freeze(&world, 45)
+            .authored_evidence(switch_quote, None)
+            .is_none()
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 123, standalone_cancel);
+    deliver(&mut world, 124, "Cancel that instruction.");
+    assert!(
+        freeze(&world, 46)
+            .authored_evidence("Cancel that instruction.", None)
+            .is_none()
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 125, quote);
+    deliver(&mut world, 126, quote);
+    deliver(&mut world, 127, "Cancel that Birch purchase order.");
+    assert_eq!(
+        freeze(&world, 47)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        126
+    );
 }
 
 #[test]
