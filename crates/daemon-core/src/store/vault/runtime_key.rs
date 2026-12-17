@@ -100,7 +100,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
-    use crate::store::schema::open_in_memory;
+    use crate::store::schema::{open_in_memory, open_knowledge_in_memory};
     use crate::store::vault::Input;
     use crate::store::vault::key::{KeySource, MasterKey};
 
@@ -109,7 +109,12 @@ mod tests {
         let source = KeySource::Test(Arc::new(|_| {
             panic!("empty secret must not open the key source")
         }));
-        let store = Store::recover_on_startup(open_in_memory().unwrap(), source).unwrap();
+        let store = Store::recover_on_startup(
+            open_in_memory().unwrap(),
+            open_knowledge_in_memory().unwrap(),
+            source,
+        )
+        .unwrap();
         let vault = store.vault();
         let saved = vault
             .create(
@@ -159,7 +164,12 @@ mod tests {
             }
             Ok(MasterKey::new([0x52; 32]))
         }));
-        let store = Store::recover_on_startup(open_in_memory().unwrap(), key).unwrap();
+        let store = Store::recover_on_startup(
+            open_in_memory().unwrap(),
+            open_knowledge_in_memory().unwrap(),
+            key,
+        )
+        .unwrap();
         let input = || -> Input {
             serde_json::from_value(json!({
                 "kind": "custom", "name": "fixture",

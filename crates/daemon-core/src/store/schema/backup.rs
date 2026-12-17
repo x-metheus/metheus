@@ -14,11 +14,9 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use tempfile::{Builder, TempPath};
 
-use crate::instance::{
-    database_backup_path, prepare_database_backups, tighten_database_backup_permissions,
-};
+use super::{KNOWLEDGE, MAIN, Schema};
+use crate::instance::{prepare_database_backups, tighten_database_backup_permissions};
 
-const STAGING: &str = ".metheus.sqlite3.pre-upgrade.tmp";
 const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 
@@ -44,18 +42,17 @@ pub(super) fn tighten_existing_permissions(database: &Path) -> anyhow::Result<()
         .context(BackupOperation("tighten existing backup permissions"))
 }
 
-/// Returns only a newly published snapshot. A prior upgrade's snapshot must
-/// survive even if this attempt rolls back.
+/// Reuse any snapshot retained from an earlier startup until the API serves.
 ///
 /// # Errors
 /// Returns an error if SQLite cannot copy the database or the snapshot cannot be persisted.
-pub(super) fn create(db: &Connection, database: &Path) -> anyhow::Result<Option<PathBuf>> {
+pub(super) fn create(db: &Connection, database: &Path, schema: Schema) -> anyhow::Result<PathBuf> {
     let parent = database_parent(database);
     let directory =
         prepare_database_backups(parent).context(BackupOperation("prepare backup directory"))?;
-    let path = database_backup_path(parent);
+    let path = (schema.backup_path)(parent);
     match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() => return Ok(None),
+        Ok(metadata) if metadata.is_file() => return Ok(path),
         Ok(_) => {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists))
                 .context(BackupOperation("check existing backup"));
@@ -74,9 +71,9 @@ pub(super) fn create(db: &Connection, database: &Path) -> anyhow::Result<Option<
         options.mode(0o600);
     }
     // The daemon holds the home lock. A prior process may have died before publication.
-    remove(&directory.join(STAGING));
+    remove(&directory.join(schema.staging));
     let (file, temp) = Builder::new()
-        .prefix(STAGING)
+        .prefix(schema.staging)
         .rand_bytes(0)
         .make_in(&directory, |path| options.open(path))
         .context(BackupOperation("create temporary backup"))?
@@ -91,7 +88,7 @@ pub(super) fn create(db: &Connection, database: &Path) -> anyhow::Result<Option<
     publish(temp, &path, || sync_directory(&directory))?;
     // A process killed after commit cannot report a startup error.
     tracing::info!(backup_path = %path.display(), "Database upgrade backup created");
-    Ok(Some(path))
+    Ok(path)
 }
 
 fn write_snapshot(db: &Connection, file: &File, path: &Path) -> anyhow::Result<()> {
@@ -138,13 +135,13 @@ pub(super) fn publish(
     Ok(())
 }
 
-/// Discard the upgrade snapshot once the local API is serving. A failed removal
+/// Discard both upgrade snapshots once the local API is serving. A failed removal
 /// leaves it in place for the next successful startup to retry. Delete through
 /// the locked home's handle, in case another home has since taken its path.
 /// `path` only names the home in logs.
 pub fn discard_upgrade_backup(home: &Dir, path: &Path) {
-    let snapshot = database_backup_path(path);
-    let directory = database_parent(&snapshot);
+    let main = (MAIN.backup_path)(path);
+    let directory = database_parent(&main);
     let backups = match open_dir(home, directory.file_name().expect("backup directory name")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,
         Err(error) => {
@@ -152,7 +149,12 @@ pub fn discard_upgrade_backup(home: &Dir, path: &Path) {
         }
         Ok(backups) => backups,
     };
-    for path in [&snapshot.with_file_name(STAGING), &snapshot] {
+    for path in [
+        &main.with_file_name(MAIN.staging),
+        &main.with_file_name(KNOWLEDGE.staging),
+        &(KNOWLEDGE.backup_path)(path),
+        &main,
+    ] {
         match backups.remove_file(path.file_name().expect("backup filename")) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 log_cleanup_failure(path, "remove published backup", Err(error));
@@ -172,7 +174,7 @@ pub fn discard_upgrade_backup(home: &Dir, path: &Path) {
     );
 }
 
-pub(super) fn remove(path: &Path) -> bool {
+fn remove(path: &Path) {
     match fs::remove_file(path) {
         Ok(()) => {
             log_cleanup_failure(
@@ -180,13 +182,9 @@ pub(super) fn remove(path: &Path) -> bool {
                 "sync backup removal",
                 sync_directory(database_parent(path)),
             );
-            true
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(error) => {
-            log_cleanup_failure(path, "remove published backup", Err(error));
-            false
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => log_cleanup_failure(path, "remove temporary backup", Err(error)),
     }
 }
 

@@ -109,6 +109,18 @@ _Avoid_: desktop daemon, bundled daemon, owned daemon
 
 The directory on the **Agent Daemon** host that serves as the shared root for file operations by all of its **Bots**.
 
+**Bot Library**
+
+The collection of files, images, and saved sources belonging to one **Bot**. It includes attachments from its **Conversation** and items saved directly to the collection.
+
+**Library Snapshot**
+
+A fixed copy of a source as it appeared when saved to a **Bot Library**. Later changes to the original leave the copy unchanged.
+
+**Workspace Link**
+
+An explicitly authorized reference from a **Bot Library** to a file in the shared **Agent Workspace**. The **Bot** can follow changes to that file while the authorization remains valid.
+
 **Bot Computer**
 
 A Linux environment that belongs to its **Bots** and hosts their **Agent Daemon**. **Bots** share its installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own **Bot Screen** and browser sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.

@@ -368,6 +368,7 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
+    knowledge: Connection,
     scheduled_pauses: Arc<bot_computer::Pauses>,
     settings: Settings,
     web_search_configured: bool,
@@ -435,15 +436,21 @@ impl Store {
     #[cfg(any(test, feature = "test-util"))]
     pub fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
         let key = vault::KeySource::Fixture;
-        Self::recover_on_startup(schema::open(path)?, key).map_err(schema::OpenError::OpenFailed)
+        Self::recover_on_startup(
+            schema::open(path)?,
+            schema::open_knowledge_in_memory()?,
+            key,
+        )
+        .map_err(schema::OpenError::OpenFailed)
     }
 
-    /// Recovers persisted runtime state from a schema-checked connection.
+    /// Recovers persisted runtime state after both databases pass schema checks.
     ///
     /// # Errors
     /// Returns an error if recovery or loading the Store's runtime state fails.
     pub fn recover_on_startup(
         mut connection: Connection,
+        knowledge: Connection,
         vault_key: vault::KeySource,
     ) -> Result<Self> {
         Self::recover_pending_requests_and_effects(&mut connection)?;
@@ -473,6 +480,7 @@ impl Store {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
+                knowledge,
                 settings,
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
@@ -509,6 +517,12 @@ impl Store {
         // A cancelled async caller can leave its blocking SQLite operation in progress.
         let checkpoint = tokio::task::spawn_blocking(move || -> Result<()> {
             let db = db.checkout()?;
+            // The Library uses DELETE journaling. Returning the final worker lease
+            // must have completed its transaction, with no WAL to checkpoint.
+            debug_assert!(
+                db.knowledge.is_autocommit(),
+                "unfinished Library transaction during drain"
+            );
             // Admission is closed. External readers must not consume the shutdown budget.
             db.connection.busy_timeout(std::time::Duration::ZERO)?;
             let busy: bool =

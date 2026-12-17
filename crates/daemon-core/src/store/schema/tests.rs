@@ -7,16 +7,182 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
-use super::{
-    BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, initialize, open,
-};
+use super::{BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, open};
+
+fn initialize(
+    db: &mut Connection,
+    path: Option<&Path>,
+    migrations: &[Migration],
+) -> Result<(), OpenError> {
+    super::MAIN.initialize(db, path, migrations)
+}
+
+#[test]
+fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let main = home.path().join("metheus.sqlite3");
+    let mut db = open_v1(&main);
+    initialize(&mut db, Some(&main), &[MIGRATIONS[0], ADD_SETTINGS])?;
+    let main_snapshot = home.path().join("backups/metheus.sqlite3.pre-upgrade.bak");
+    let original = fs::read(&main_snapshot)?;
+
+    let path = home.path().join("knowledge.db");
+    fs::File::create(&path)?;
+    let mut library = super::open_knowledge(&path)?;
+    assert_eq!(pragma::<i32>(&library, "application_id"), 0x4D54_4B31);
+    assert_eq!(pragma::<i32>(&library, "user_version"), 1);
+    assert_eq!(pragma::<String>(&library, "journal_mode"), "delete");
+    assert_eq!(pragma::<i32>(&library, "secure_delete"), 1);
+    assert_eq!(pragma::<i32>(&library, "foreign_keys"), 1);
+    assert_eq!(pragma::<i32>(&library, "synchronous"), 2);
+    assert_eq!(pragma::<u64>(&library, "busy_timeout"), 5000);
+    let before = schema(&library);
+    let failing = Migration {
+        apply: |tx| {
+            tx.execute_batch("CREATE TABLE partial(value); INSERT INTO absent VALUES(1);")?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    };
+    let mut steps = super::KNOWLEDGE_MIGRATIONS.to_vec();
+    steps.push(failing);
+    let err = super::KNOWLEDGE
+        .initialize(&mut library, Some(&path), &steps)
+        .unwrap_err();
+    migration_failure(err, (1, 2));
+    drop(library);
+    let mut library = super::open_knowledge(&path)?;
+    assert_eq!(schema(&library), before);
+    let snapshot = home.path().join("backups/knowledge.db.pre-upgrade.bak");
+    let saved = fs::read(&snapshot)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&snapshot)?.permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(schema(&Connection::open(&snapshot)?), before);
+    steps[1].apply = |tx| Ok(tx.execute_batch("CREATE TABLE added(value)")?);
+    super::KNOWLEDGE.initialize(&mut library, Some(&path), &steps)?;
+    assert_eq!(pragma::<i32>(&library, "user_version"), 2);
+    assert!(fs::read(&snapshot)? == saved);
+    assert!(fs::read(&main_snapshot)? == original);
+    Ok(())
+}
+
+#[test]
+fn private_documents_have_one_owner_and_can_link_multiple_messages() -> anyhow::Result<()> {
+    let file = NamedTempFile::new()?;
+    let library = super::open_knowledge(file.path())?;
+    let owner = [1_u8; 16];
+    let other = [2_u8; 16];
+    let asset = [3_u8; 16];
+    let document = [4_u8; 16];
+    library.execute(
+        "INSERT INTO library_assets (asset_id, bot_id, filename, media_type, byte_size, content_hash, created_at)
+         VALUES (?1, ?2, 'report.pdf', 'application/pdf', 50, x'01', 1)",
+        (asset, owner),
+    )?;
+    let insert = |bot, origin: &str, storage: &str| {
+        library.execute(
+            "INSERT INTO documents (document_id, bot_id, asset_id, origin, storage_mode,
+                                    title, kind, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'Report', 'pdf', 1, 1)",
+            (document, bot, asset, origin, storage),
+        )
+    };
+    assert!(insert(other, "chat_upload", "private_asset").is_err());
+    assert!(insert(owner, "scratch", "private_asset").is_err());
+    assert!(insert(owner, "workspace_snapshot", "inline").is_err());
+    assert!(insert(owner, "workspace_link", "private_asset").is_err());
+    insert(owner, "workspace_snapshot", "private_asset")?;
+    for origin in ["bot_reply", "library_upload", "web_snapshot", "chat_upload"] {
+        library.execute("UPDATE documents SET origin = ?1", [origin])?;
+    }
+    library.execute(
+        "INSERT INTO document_messages VALUES (?1, 10, 1), (?1, 11, 2)",
+        [document],
+    )?;
+    assert_eq!(
+        library.execute(
+            "INSERT OR IGNORE INTO document_messages VALUES (?1, 10, 3)",
+            [document]
+        )?,
+        0
+    );
+    library.execute(
+        "UPDATE documents SET removed_from_library = 1, document_revision = document_revision + 1",
+        [],
+    )?;
+    let links: i64 =
+        library.query_row("SELECT count(*) FROM document_messages", [], |r| r.get(0))?;
+    assert_eq!(links, 2);
+    library.execute("DELETE FROM documents", [])?;
+    assert_eq!(library.execute("DELETE FROM document_messages", [])?, 0);
+    Ok(())
+}
+
+#[test]
+fn workspace_links_require_authorization_and_own_their_search_data() -> anyhow::Result<()> {
+    let file = NamedTempFile::new()?;
+    let library = super::open_knowledge(file.path())?;
+    let insert = "INSERT INTO documents (document_id, bot_id, origin, storage_mode, title, kind,
+                   created_at, updated_at, workspace_root_id, workspace_relative_path, authorized_at)
+                   VALUES (zeroblob(16), randomblob(16), 'workspace_link', 'workspace_link',
+                   'Notes', 'text', 1, 1, 'root', 'notes.txt', ?1)";
+    assert!(library.execute(insert, [None::<i64>]).is_err());
+    library.execute(insert, [1])?;
+    library.execute_batch(
+        "INSERT INTO documents_fts(rowid, tokens) SELECT id, 'notes' FROM documents;
+         INSERT INTO document_chunks (document_id, chunk_index, text, extraction_method)
+            VALUES (zeroblob(16), 0, 'Body', 'text');
+         INSERT INTO document_chunks_fts(rowid, tokens) SELECT chunk_id, 'body' FROM document_chunks;
+         INSERT INTO chunk_embeddings(chunk_id, model_id, embedding)
+            VALUES (1, 'model-a:1', zeroblob(4)), (1, 'model-b:2', zeroblob(8));",
+    )?;
+    for index in ["documents_fts", "document_chunks_fts"] {
+        let sql = format!("SELECT count(*) FROM {index} WHERE {index} MATCH 'notes OR body'");
+        assert_eq!(library.query_row(&sql, [], |row| row.get::<_, i64>(0))?, 1);
+    }
+    library.execute_batch(
+        "UPDATE documents SET authorization_revoked = 1, source_status = 'disconnected';
+         DELETE FROM documents;
+         INSERT INTO documents_fts(documents_fts) VALUES ('rebuild');
+         INSERT INTO document_chunks_fts(document_chunks_fts) VALUES ('rebuild');",
+    )?;
+    for table in [
+        "document_chunks",
+        "chunk_embeddings",
+        "documents_fts",
+        "document_chunks_fts",
+    ] {
+        let sql = format!("SELECT count(*) FROM {table}");
+        assert_eq!(
+            library.query_row(&sql, [], |r| r.get::<_, i64>(0))?,
+            0,
+            "{table}"
+        );
+    }
+    Ok(())
+}
 
 #[test]
 fn refused_databases_and_their_wal_are_unchanged() {
-    for (marker, wal, code) in [
-        (0x4D54_4853_i32, false, "database_schema_unversioned"),
-        (0x4D54_4853_i32, true, "database_schema_unversioned"),
-        (METHEUS_APP_ID, true, "database_schema_too_new"),
+    for (marker, version, wal, code) in [
+        (
+            0x4D54_4853_i32,
+            i32::MAX,
+            false,
+            "database_schema_unversioned",
+        ),
+        (
+            0x4D54_4853_i32,
+            i32::MAX,
+            true,
+            "database_schema_unversioned",
+        ),
+        (0x4D54_4832_i32, 2, true, "database_schema_unversioned"),
+        (METHEUS_APP_ID, 0, false, "database_schema_unversioned"),
+        (METHEUS_APP_ID, i32::MAX, true, "database_schema_too_new"),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("daemon.db");
@@ -30,7 +196,7 @@ fn refused_databases_and_their_wal_are_unchanged() {
             .unwrap();
         }
         db.pragma_update(None, "application_id", marker).unwrap();
-        db.pragma_update(None, "user_version", i32::MAX).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
         db.execute_batch(
             "CREATE TABLE saved(value TEXT); INSERT INTO saved VALUES ('still here');",
         )
@@ -274,7 +440,7 @@ fn assert_logged_migration_failure(error: OpenError) {
     );
     assert!(!logs.contains("NOT NULL constraint failed"), "{logs}");
     assert!(!logs.contains("INSERT INTO"), "{logs}");
-    assert!(!logs.contains("backup_path="), "{logs}");
+    assert!(logs.contains("backup_path="), "{logs}");
 }
 
 #[test]
@@ -418,7 +584,10 @@ fn failed_upgrade_restores_the_original_version_schema_and_rows() {
         .query_row("SELECT name FROM bots", [], |row| row.get(0))
         .unwrap();
     assert_eq!(name, "Bot");
-    assert!(backup_paths(&backups).is_empty());
+    assert_eq!(
+        backup_paths(&backups),
+        [backups.join("metheus.sqlite3.pre-upgrade.bak")]
+    );
     assert_logged_migration_failure(err);
 
     initialize(
@@ -542,7 +711,7 @@ fn online_backup_bounds_sqlite_busy_waits_and_restores_source_timeout() {
 
     // Take the exclusive lock after schema validation, as if a writer raced the copy.
     let start = Instant::now();
-    let cause = backup::create(&db, file.path()).unwrap_err();
+    let cause = backup::create(&db, file.path(), super::MAIN).unwrap_err();
     let elapsed = start.elapsed();
     assert_eq!(
         cause
