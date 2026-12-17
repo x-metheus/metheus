@@ -73,7 +73,7 @@ impl Format {
             (
                 match media_type {
                     DOCX => super::DOCX_PARSER_VERSION,
-                    PPTX => "pptx-v1",
+                    PPTX => super::PPTX_PARSER_VERSION,
                     _ => "sheet-v1",
                 },
                 ParseStatus::Pending,

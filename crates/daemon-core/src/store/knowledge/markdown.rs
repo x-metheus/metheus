@@ -6,8 +6,10 @@ use encoding_rs::GB18030;
 mod chunker;
 mod docx;
 mod office;
+mod pptx;
 pub use chunker::ChunkBudget;
 pub(super) use docx::parse_docx;
+pub(super) use pptx::parse_pptx;
 
 text_enum!(ExtractionMethod {
     Parser => "parser", OsOcr => "os_ocr", Vlm => "vlm",

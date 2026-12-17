@@ -12,7 +12,7 @@ use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::markdown::{ChunkBudget, parse_docx, parse_text};
+use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
     insert_document, pdf, prepare_markdown,
@@ -26,6 +26,7 @@ mod format;
 use format::Format;
 
 const DOCX_PARSER_VERSION: &str = "docx-v1";
+const PPTX_PARSER_VERSION: &str = "pptx-v1";
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -180,6 +181,9 @@ impl BotLibrary {
             }),
             DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
                 prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
+            }),
+            PPTX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
+                prepare_markdown(parse_pptx(bytes)?, ChunkBudget::default())
             }),
             pdf::VERSION => Parser::Pdf,
             _ => return Ok(()),

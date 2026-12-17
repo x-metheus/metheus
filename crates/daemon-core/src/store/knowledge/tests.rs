@@ -6,6 +6,7 @@ use tokio::time::timeout;
 use super::*;
 
 mod docx;
+mod pptx;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -43,10 +44,10 @@ async fn upload_pdf(owner: &BotLibrary, name: &str) -> Result<Document> {
             .join("tests/fixtures/pdf")
             .join(name),
     )?;
-    upload_pdf_bytes(owner, name, bytes).await
+    upload_and_parse(owner, name, bytes).await
 }
 
-async fn upload_pdf_bytes(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
+async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
     let mut upload = stage(name);
     upload.target = metheus_protocol::library::UploadTarget::Library;
     let receipt = owner
@@ -229,7 +230,7 @@ async fn pdf_oversize_content_is_rejected_before_text_or_rendering() -> Result<(
         source,
         "{xref}trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{start}\n%%EOF"
     )?;
-    let doc = upload_pdf_bytes(&owner, "drawing.pdf", source.into_bytes()).await?;
+    let doc = upload_and_parse(&owner, "drawing.pdf", source.into_bytes()).await?;
     assert_eq!(doc.parse_status, ParseStatus::Failed);
     assert!(owner.pdf_pages(doc.id, 1).await?.is_empty());
     assert!(owner.thumbnail(doc.asset_id.unwrap()).await.is_err());
@@ -343,14 +344,14 @@ async fn office_packages_require_matching_parts_and_bounded_expansion() -> Resul
     use std::io::{Cursor, Write};
     use zip::write::SimpleFileOptions;
     let (_dir, _home, owner) = private_library().await?;
-    let package = |filler: usize| -> Result<Vec<u8>> {
+    let package = |primary: &str, filler: usize| -> Result<Vec<u8>> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         writer.start_file("[Content_Types].xml", options)?;
         writer.write_all(b"<Types/>")?;
-        writer.start_file("word/document.xml", options)?;
-        writer.write_all(b"<w:document/>")?;
+        writer.start_file(primary, options)?;
+        writer.write_all(b"<document/>")?;
         for i in 0..filler {
             writer.start_file(format!("word/part-{i}"), options)?;
         }
@@ -359,14 +360,19 @@ async fn office_packages_require_matching_parts_and_bounded_expansion() -> Resul
     let send = |name: &str, bytes: Vec<u8>| {
         owner.upload(stage(name), futures::stream::iter([Ok::<_, ()>(bytes)]))
     };
-    let bytes = package(0)?;
+    let bytes = package("word/document.xml", 0)?;
     let item = send("terms.docx", bytes.clone()).await?;
     assert_eq!(
         item.media_type,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     );
     assert!(send("false.xlsx", bytes.clone()).await.is_err());
-    assert!(send("crowded.docx", package(2048)?).await.is_err());
+    for (name, primary) in [
+        ("crowded.docx", "word/document.xml"),
+        ("crowded.pptx", "ppt/presentation.xml"),
+    ] {
+        assert!(send(name, package(primary, 2048)?).await.is_err());
+    }
     let mut forged = bytes;
     let offset = forged
         .windows(4)
