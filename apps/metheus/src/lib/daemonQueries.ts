@@ -1,10 +1,32 @@
-import { queryOptions, skipToken } from "@tanstack/react-query";
+import { queryOptions, skipToken, type QueryClient } from "@tanstack/react-query";
 import { agentDaemon, probePairedDaemonProtocol } from "./agentDaemon.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
-import type { Bot, McpApp } from "./generated/daemonApi.ts";
+import type { Bot, LibraryChanged, McpApp } from "./generated/daemonApi.ts";
+import { isCurrentConnection } from "./pairing.ts";
 
 const mcpAppsKey = ["mcp-apps"] as const;
+const librariesKey = (scope: ConnectionScope) => ["bot-library", scope] as const;
+
+export function refreshBotLibraries(client: QueryClient, scope: ConnectionScope, change?: LibraryChanged) {
+  if (!isCurrentConnection(scope)) return;
+  const key = change && daemonQueries.library(scope, change.bot_id).queryKey;
+  const page = key && client.getQueryData(key);
+  if (change && page && page.library_revision >= change.library_revision) return;
+  const queryKey = key ?? librariesKey(scope);
+  // Even adjacent revisions carry no item data. Restart a pending first read
+  // so a snapshot taken before this commit cannot win a race with the refetch.
+  void client.cancelQueries({ queryKey }, { silent: true });
+  void client.invalidateQueries({ queryKey });
+}
+
+export function retainBotLibraries(client: QueryClient, scope: ConnectionScope, bots: Bot[]) {
+  const live = new Set(bots.map(bot => bot.id));
+  client.removeQueries({
+    queryKey: librariesKey(scope),
+    predicate: ({ queryKey }) => typeof queryKey[2] === "string" && !live.has(queryKey[2]),
+  });
+}
 
 // The workspace owns a separate QueryClient for each origin and connection generation.
 export const daemonQueries = {
@@ -43,6 +65,11 @@ export const daemonQueries = {
   botPermissions: (scope: ConnectionScope) => queryOptions({
     queryKey: ["bot-permissions"] as const,
     queryFn: ({ signal }) => agentDaemon.botPermissions(signal, scope),
+  }),
+  library: (scope: ConnectionScope, botId: string) => queryOptions({
+    queryKey: [...librariesKey(scope), botId] as const,
+    queryFn: ({ signal }) => agentDaemon.library(botId, signal, scope),
+    refetchOnMount: "always",
   }),
   scheduledTasks: (scope: ConnectionScope, botId: string) => queryOptions({
     queryKey: ["scheduled-tasks", botId] as const,

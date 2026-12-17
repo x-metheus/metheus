@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::markdown::{ChunkBudget, parse_docx, parse_text};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
-    commit, insert_document, prepare_markdown,
+    insert_document, prepare_markdown,
 };
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
@@ -91,7 +91,7 @@ impl BotLibrary {
         // Store operations run on a blocking worker. If the HTTP task disappears
         // while queued or syncing the file, abort before the SQLite commit.
         let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
-        self.store.with_library(bot, move |db, directory, _| {
+        self.store.with_library_write(bot, move |db, directory, commit| {
             ensure!(!request.is_closed(), "upload cancelled");
             let _permit = permit;
             let tx = db.transaction()?;
@@ -121,7 +121,7 @@ impl BotLibrary {
             publish(directory()?, id, &bytes, || {
                 ensure!(!request.is_closed(), "upload cancelled");
                 if receipt.document_id.is_some() {
-                    commit(tx, bot)?;
+                    commit(tx)?;
                 } else {
                     tx.commit()?;
                 }

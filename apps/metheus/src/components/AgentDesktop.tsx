@@ -21,7 +21,7 @@ import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
-import { daemonQueries } from "../lib/daemonQueries.ts";
+import { daemonQueries, refreshBotLibraries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonUpdateConnection } from "../lib/daemonUpdates.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
@@ -327,6 +327,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       {
         notify: notification => showNotification(notification),
         previews: receivePreviews,
+        refreshLibraries: change => refreshBotLibraries(queryClient, scope, change),
         refreshBots: event => {
           if (isCurrentConnection(scope)) void refresh(event);
           if (event !== "bot_profile_changed") void refreshDeletions(queryClient, scope);

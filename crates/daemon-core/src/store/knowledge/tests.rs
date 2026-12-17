@@ -514,6 +514,7 @@ async fn metadata_replacement_reindex_and_tombstone_publish_once_or_roll_back() 
     let store = Store::open(file.path())?;
     let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
     let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
+    let mut changes = store.subscribe_library_changes();
     let id = upload(&owner, ParseStatus::Failed).await?;
     assert!(other.document(id).await?.is_none());
     let (revision, metadata) = owner.document(id).await?.unwrap();
@@ -574,6 +575,19 @@ async fn metadata_replacement_reindex_and_tombstone_publish_once_or_roll_back() 
     let removed = owner.search("成本", 10).await?;
     assert!(removed.documents.is_empty());
     assert_eq!(removed.library_revision, 4);
+    for library_revision in 1..=4 {
+        assert_eq!(
+            changes.try_recv()?,
+            LibraryChanged {
+                bot_id: owner.bot,
+                library_revision
+            }
+        );
+    }
+    assert!(
+        changes.is_empty(),
+        "no invalidations for rollbacks or no-ops"
+    );
     Ok(())
 }
 

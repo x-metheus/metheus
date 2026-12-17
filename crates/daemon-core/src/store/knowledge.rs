@@ -2,7 +2,10 @@
 
 use anyhow::{Result, ensure};
 use chrono::Utc;
-use metheus_protocol::{SearchMode, library::LibraryFilter};
+use metheus_protocol::{
+    SearchMode,
+    library::{LibraryChanged, LibraryFilter},
+};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
@@ -217,10 +220,10 @@ impl KnowledgeIndex for BotLibrary {
     async fn add(&self, document: NewDocument) -> Result<i64> {
         let bot = self.bot;
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_library_write(bot, move |db, _, commit| {
                 let tx = db.transaction()?;
                 insert_document(&tx, bot, document)?;
-                commit(tx, bot)
+                commit(tx)
             })
             .await
     }
@@ -233,7 +236,7 @@ impl KnowledgeIndex for BotLibrary {
         source_uri: Option<String>,
     ) -> Result<Option<i64>> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_library_write(bot, move |db, _, commit| {
             let tx = db.transaction()?;
             let row_id = tx.query_row(
                 "UPDATE documents SET title = ?3, caption = ?4, source_uri = ?5, updated_at = ?6
@@ -243,7 +246,7 @@ impl KnowledgeIndex for BotLibrary {
             ).optional()?;
             let Some(row_id) = row_id else { return Ok(None) };
             index_metadata(&tx, row_id)?;
-            commit(tx, bot).map(Some)
+            commit(tx).map(Some)
         }).await
     }
 
@@ -255,7 +258,7 @@ impl KnowledgeIndex for BotLibrary {
     ) -> Result<Option<i64>> {
         ensure!(!parser_version.is_empty(), "missing parser version");
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_library_write(bot, move |db, _, commit| {
             let tx = db.transaction()?;
             let changed = tx.execute(
                 "UPDATE documents SET document_revision = document_revision + 1, parser_version = ?3,
@@ -267,14 +270,14 @@ impl KnowledgeIndex for BotLibrary {
             )?;
             if changed == 0 { return Ok(None) }
             clear_chunks(&tx, id)?;
-            commit(tx, bot).map(Some)
+            commit(tx).map(Some)
         }).await
     }
 
     async fn remove(&self, id: Uuid) -> Result<Option<i64>> {
         let bot = self.bot;
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_library_write(bot, move |db, _, commit| {
                 let tx = db.transaction()?;
                 let row_id: Option<i64> = tx
                     .query_row(
@@ -289,7 +292,7 @@ impl KnowledgeIndex for BotLibrary {
                 };
                 clear_chunks(&tx, id)?;
                 tx.execute("DELETE FROM documents_fts WHERE rowid = ?1", [row_id])?;
-                commit(tx, bot).map(Some)
+                commit(tx).map(Some)
             })
             .await
     }
@@ -426,7 +429,7 @@ fn clear_chunks(tx: &Transaction<'_>, id: Uuid) -> Result<()> {
     Ok(())
 }
 
-fn revision(db: &Connection, bot: Uuid) -> Result<i64> {
+pub(super) fn revision(db: &Connection, bot: Uuid) -> Result<i64> {
     Ok(db
         .query_row(
             "SELECT library_revision FROM library_revisions WHERE bot_id = ?1",
@@ -437,8 +440,36 @@ fn revision(db: &Connection, bot: Uuid) -> Result<i64> {
         .unwrap_or(0))
 }
 
-/// The only publication point for visible changes to a live Bot's Library.
-pub(super) fn commit(tx: Transaction<'_>, bot: Uuid) -> Result<i64> {
+impl Store {
+    // Publish inside the Store lease so concurrent writers cannot reorder events
+    // and dropping a caller after commit cannot suppress the invalidation.
+    async fn with_library_write<T: Send + 'static>(
+        &self,
+        bot: Uuid,
+        operation: impl FnOnce(
+            &mut Connection,
+            &dyn Fn() -> std::io::Result<cap_std::fs::Dir>,
+            &dyn Fn(Transaction<'_>) -> Result<i64>,
+        ) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T> {
+        let events = self.library_events.clone();
+        self.with_library(bot, move |db, assets, _| {
+            operation(db, assets, &|tx| {
+                let library_revision = commit(tx, bot)?;
+                let _ = events.send(LibraryChanged {
+                    bot_id: bot,
+                    library_revision,
+                });
+                Ok(library_revision)
+            })
+        })
+        .await
+    }
+}
+
+fn commit(tx: Transaction<'_>, bot: Uuid) -> Result<i64> {
     let revision = tx.query_row(
         "INSERT INTO library_revisions(bot_id, library_revision) VALUES (?1, 1)
          ON CONFLICT(bot_id) DO UPDATE SET library_revision = library_revision + 1 RETURNING library_revision",

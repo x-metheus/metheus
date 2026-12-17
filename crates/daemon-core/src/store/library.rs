@@ -7,8 +7,9 @@ use anyhow::{Context, Result};
 use cap_std::fs::Dir;
 use metheus_daemon_instance::LockedDaemonHome;
 use metheus_private_fs::open_dir;
+use metheus_protocol::library::LibraryChanged;
 use rusqlite::Connection;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use super::{Database, Store};
@@ -31,6 +32,23 @@ impl Library {
         }
     }
 
+    // Bot removal is committed. Publish its terminal revision before cleanup
+    // drops the counter, even when private asset cleanup needs a retry.
+    pub(super) fn publish_deletion(&self, bot: Uuid, events: &broadcast::Sender<LibraryChanged>) {
+        match super::knowledge::revision(&self.knowledge, bot) {
+            Ok(last) => {
+                let _ = events.send(LibraryChanged {
+                    bot_id: bot,
+                    library_revision: last.saturating_add(1),
+                });
+            }
+            Err(_) => tracing::error!(
+                error_code = "library_revision_failed",
+                "Could not read deleted Bot's Library revision"
+            ),
+        }
+    }
+
     pub(super) fn assert_idle(&self) {
         // DELETE journaling leaves no WAL to checkpoint on the final lease.
         debug_assert!(
@@ -41,6 +59,11 @@ impl Library {
 }
 
 impl Store {
+    /// Live invalidations only. A lagging desktop must reconnect and refetch.
+    pub fn subscribe_library_changes(&self) -> broadcast::Receiver<LibraryChanged> {
+        self.library_events.subscribe()
+    }
+
     /// Subscribe before doing background work outside the Store. Channel closure
     /// cancels the job. Returning workers must still commit through `with_library`.
     ///
