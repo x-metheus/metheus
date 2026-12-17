@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{Asset, Format, read_original};
-use crate::attachments::{PromptAttachment, PromptContent, Stored, image_format};
+use crate::attachments::{Metadata, PromptAttachment, PromptContent, image_format};
 use crate::store::knowledge::{TEXT_PARSER_VERSION, markdown::decode_text};
 use crate::store::library::Library;
 
@@ -25,7 +25,7 @@ impl Library {
         &mut self,
         main: &Connection,
         bot: Uuid,
-        items: Vec<Stored>,
+        items: Vec<Metadata>,
     ) -> Vec<PromptAttachment> {
         let mut budget = Budget {
             text_left: 32 * 1024,
@@ -33,32 +33,22 @@ impl Library {
         };
         items
             .into_iter()
-            .map(|item| {
-                let metadata = item.metadata;
+            .map(|metadata| {
                 let id = metadata.id;
-                let content = match item.content {
-                    // Workspace reply attachments are still stored by the reply writer.
-                    Some(bytes) if metadata.media_type == "text/plain" => String::from_utf8(bytes)
-                        .map(PromptContent::Text)
-                        .map_err(Into::into),
-                    Some(bytes) => Ok(PromptContent::Image {
-                        media_type: metadata.media_type,
-                        bytes,
-                    }),
-                    None => self.access(main, bot, |db, directory, _| {
+                let content = self
+                    .access(main, bot, |db, directory, _| {
                         let asset =
                             Asset::find(main, db, bot, id)?.context("missing attachment")?;
                         budget.prepare(db, bot, asset, directory)
-                    }),
-                }
-                .unwrap_or_else(|error| {
-                    crate::logging::failure(
-                        "attachment_read_failed",
-                        "Could not load message attachment",
-                        &error,
-                    );
-                    PromptContent::Unavailable
-                });
+                    })
+                    .unwrap_or_else(|error| {
+                        crate::logging::failure(
+                            "attachment_read_failed",
+                            "Could not load message attachment",
+                            &error,
+                        );
+                        PromptContent::Unavailable
+                    });
                 PromptAttachment {
                     id,
                     name: metadata.name,

@@ -381,6 +381,7 @@ mod tests {
                 ] {
                     let (_, through) = super::super::settle_reply(
                         &tx,
+                        &mut db.library,
                         bot,
                         &source.into(),
                         super::super::ReplyOrigin::Chat(Uuid::new_v4()),
