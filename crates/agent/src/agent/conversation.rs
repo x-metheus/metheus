@@ -451,6 +451,10 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
     .add_observer(on_tool_request)
     .add_observer(on_model_call_settled)
     .add_observer(on_settled)
+    .add_systems(
+        AgentPass,
+        super::host_approval::guard_root_shell.in_set(rig_harness::prelude::Stage::Gate),
+    )
     .add_systems(PreUpdate, deliver)
     .add_systems(
         AgentPass,

@@ -319,7 +319,7 @@ fn arguments_for_request<'args>(
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(
-                json!({"command":args.command, "cwd":shell.directory(), "timeout_secs":args.timeout_secs}),
+                json!({"command":args.command, "cwd":shell.directory(), "timeout_secs":shell.effective_timeout_secs()}),
             );
         }
         ReviewArguments::WorkspaceWrite(write) => {

@@ -899,6 +899,106 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
     daemon.stop().await;
 }
 
+fn assert_shell_card(card: &Value, command: &str, timeout_secs: u64) {
+    let (header, script) = card["operation"]
+        .as_str()
+        .unwrap()
+        .split_once('\n')
+        .unwrap();
+    assert!(
+        header.ends_with(&format!("(timeout {timeout_secs}s)")),
+        "{header}"
+    );
+    assert_eq!(script, command);
+}
+
+#[tokio::test]
+async fn root_host_shell_refuses_long_commands_before_dispatch_and_accepts_the_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let mut reply = send(&daemon, &client, &bot, "Append a marker.").await;
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "shell").await;
+    let mut input = json!({"target":"host", "command":APPEND_FIXTURE, "timeout_secs":601.0});
+    tool(call, 1, "shell", input.clone()).await;
+    let refused = provider.next().await;
+    let feedback = latest_result(&refused);
+    assert!(
+        feedback.contains("600") && feedback.contains("Subagent"),
+        "{feedback}"
+    );
+    assert!(!work.join("report.txt").exists());
+
+    input["timeout_secs"] = json!(600);
+    tool(refused, 2, "shell", input).await;
+    let completed = provider.next().await;
+    assert_eq!(fs::read_to_string(work.join("report.txt")).unwrap(), "x");
+    chat_reply(completed, &mut reply, "Appended.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn scheduled_host_shell_can_extend_the_default_to_two_hours() {
+    use super::scheduled_tasks::webhooks::Webhook;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let webhook = Webhook::create(&daemon, &client, id, &mut provider).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    webhook.accept(&daemon, &client, &json!({"build":5})).await;
+    let first = provider.next().await;
+    let mut call = load_native(&mut provider, first, "shell").await;
+    for (index, (requested, expected)) in [(None, 600), (Some(7200), 7200)].into_iter().enumerate()
+    {
+        let mut input = json!({"target":"host", "command":APPEND_FIXTURE});
+        if let Some(seconds) = requested {
+            input["timeout_secs"] = json!(seconds);
+        }
+        tool(call, index, "shell", input).await;
+        call = provider.next().await;
+        assert_shell_card(&approval(&mut events).await, APPEND_FIXTURE, expected);
+    }
+    assert_eq!(fs::read_to_string(work.join("report.txt")).unwrap(), "xx");
+    call.text("Build recorded.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn host_shell_review_and_approval_show_the_execution_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let mut events = daemon.events(&client, bot_id(&bot), 0).await;
+    let mut reply = send(&daemon, &client, &bot, "Append two markers.").await;
+    let first = provider.next().await;
+    let mut call = load_native(&mut provider, first, "shell").await;
+    for (index, (requested, expected)) in [(None, 600), (Some(15), 15)].into_iter().enumerate() {
+        let mut input = json!({"target":"host", "command":APPEND_FIXTURE});
+        if let Some(seconds) = requested {
+            input["timeout_secs"] = json!(seconds);
+        }
+        tool(call, index, "shell", input).await;
+        let review = review(&mut provider, AUTHORIZED).await;
+        assert_eq!(
+            review["proposed_call"]["arguments"]["timeout_secs"],
+            expected
+        );
+        assert_shell_card(&approval(&mut events).await, APPEND_FIXTURE, expected);
+        call = provider.next().await;
+    }
+    chat_reply(call, &mut reply, "Appended.").await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn invalid_writes_and_shell_calls_never_reach_approval_or_block_a_corrected_write() {
     let directory = tempfile::tempdir().unwrap();

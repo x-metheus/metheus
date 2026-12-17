@@ -5,6 +5,7 @@ pub mod shell;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use metheus_local_tools::{EditArgs, ShellArgs, WriteArgs};
@@ -36,10 +37,14 @@ fn valid_file_path(path: &Path) -> bool {
 pub struct WorkspaceShell(Arc<ShellArgs>);
 
 impl WorkspaceShell {
+    /// Interactive root commands cannot extend this default.
+    pub const DEFAULT_TIMEOUT_SECS: u64 = 10 * 60;
+    const MAX_TIMEOUT_SECS: u64 = 2 * 60 * 60;
+
     pub fn new(mut args: ShellArgs) -> Result<Self> {
         ensure!(
             args.timeout_secs != Some(0),
-            "timeout_secs must be at least 1; leave it out to wait until the command ends"
+            "timeout_secs must be at least 1"
         );
         ensure!(!args.command.contains('\0'), "Invalid shell command.");
         if let Some(cwd) = &args.cwd {
@@ -56,6 +61,27 @@ impl WorkspaceShell {
 
     pub fn args(&self) -> &ShellArgs {
         &self.0
+    }
+
+    /// Keep the requested timeout in `args()` for recovery fingerprints. The root
+    /// gate has already refused requests above the interactive limit.
+    pub fn effective_timeout_secs(&self) -> u64 {
+        self.0
+            .timeout_secs
+            .unwrap_or(Self::DEFAULT_TIMEOUT_SECS)
+            .min(Self::MAX_TIMEOUT_SECS)
+    }
+
+    pub fn launcher(&self) -> metheus_local_tools::Shell {
+        shell().with_timeout_ceiling(Duration::from_secs(self.effective_timeout_secs()))
+    }
+
+    pub fn approval_operation(&self, canonical: &Path) -> String {
+        format!(
+            "{canonical:?} (timeout {}s)\n{}",
+            self.effective_timeout_secs(),
+            self.0.command
+        )
     }
 
     pub fn directory(&self) -> &Path {
