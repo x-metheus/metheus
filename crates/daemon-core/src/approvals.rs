@@ -113,7 +113,7 @@ fn stored_display<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Only arguments already disclosed by the approval may appear here.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ApprovalDisplay {
@@ -162,7 +162,7 @@ pub enum ApprovalDisplay {
     },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TransferLocation {
@@ -171,7 +171,7 @@ pub enum TransferLocation {
     Device { name: String },
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(untagged, rename = "ApprovalTarget")]
 pub enum Target {
@@ -179,7 +179,7 @@ pub enum Target {
     Label(String),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(
     tag = "kind",
@@ -287,9 +287,50 @@ impl Source {
     }
 }
 
+/// One durable user message. Only the device name and pairing state go to the reviewer.
+pub struct ReviewMessage {
+    pub message_id: i64,
+    pub text: String,
+    pub device: Option<Uuid>,
+}
+
 pub enum ReviewRequest {
+    Chat {
+        original: Vec<ReviewMessage>,
+        subsequent: Vec<ReviewMessage>,
+    },
     Text(String),
     Card(CardResponse),
+}
+
+impl ReviewRequest {
+    pub fn needs_conflict_check(&self) -> bool {
+        matches!(self, Self::Chat { original, subsequent } if original.len() > 1 || !subsequent.is_empty())
+    }
+
+    fn generation(&self) -> Option<i64> {
+        let Self::Chat {
+            original,
+            subsequent,
+        } = self
+        else {
+            return None;
+        };
+        subsequent
+            .last()
+            .or_else(|| original.last())
+            .map(|message| message.message_id)
+    }
+
+    pub fn contains_authored_text(&self, text: &str) -> bool {
+        match self {
+            Self::Chat { original, .. } => {
+                original.iter().any(|message| message.text.contains(text))
+            }
+            Self::Text(request) => request.contains(text),
+            Self::Card(_) => false,
+        }
+    }
 }
 
 pub struct Proposal {
@@ -410,8 +451,16 @@ enum ReviewDecision {
     Manual(ProblemBody),
 }
 
-pub fn bypasses_review(settings: &Settings, proposal: &Proposal) -> bool {
+fn run_all(settings: &Settings, proposal: &Proposal) -> bool {
     settings.mode == Mode::RunAll && proposal.arguments.execution_place().is_some()
+}
+
+pub fn bypasses_review(
+    settings: &Settings,
+    proposal: &Proposal,
+    request: Option<&ReviewRequest>,
+) -> bool {
+    run_all(settings, proposal) && !request.is_some_and(ReviewRequest::needs_conflict_check)
 }
 
 /// The reviewer reports matches. The daemon decides whether they authorize this operation.
@@ -437,13 +486,17 @@ impl Review<'_> {
                 reason,
             ));
         }
-        if bypasses_review(self.settings, proposal) {
-            return ReviewDecision::Automatic(activity_problems::problem(
-                Problem::ApprovalRunAll,
-                "Bot permissions are set to Run all.",
+        if self
+            .matches
+            .as_ref()
+            .is_some_and(|report| !matches!(report.later_instruction, LaterInstruction::NoConflict))
+        {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "A later user instruction withdrew permission or conflicts with this operation.",
             ));
         }
-        let Some(mut matches) = self.matches.filter(|report| {
+        let validated = self.matches.filter(|report| {
             self.request.is_some()
                 && report.request_authorization.is_some()
                     == (proposal.arguments.execution_place().is_some()
@@ -452,7 +505,16 @@ impl Review<'_> {
                     || matches!(report.always_ask, RuleMatch::NoMatch))
                 && (!self.settings.allow_without_asking.is_empty()
                     || matches!(report.allow_without_asking, RuleMatch::NoMatch))
-        }) else {
+        });
+        if bypasses_review(self.settings, proposal, self.request)
+            || (run_all(self.settings, proposal) && validated.is_some())
+        {
+            return ReviewDecision::Automatic(activity_problems::problem(
+                Problem::ApprovalRunAll,
+                "Bot permissions are set to Run all.",
+            ));
+        }
+        let Some(mut matches) = validated else {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalReviewUnavailable,
                 "Automatic review could not reach a decision.",
@@ -543,26 +605,32 @@ fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
     }
 }
 
+pub enum ReviewOutcome {
+    NewInput,
+    Settled(Option<Authorization>),
+}
+
 pub async fn settle_review(
     store: &Store,
-    proposal: Proposal,
+    proposal: &Proposal,
     check: Check,
     revision: i64,
-    bot_name: String,
+    bot_name: &str,
     review: Review<'_>,
-) -> Result<Option<Authorization>> {
-    let (status, reason) = match review.decision(&proposal) {
+) -> Result<ReviewOutcome> {
+    let generation = review.request.and_then(ReviewRequest::generation);
+    let (status, reason) = match review.decision(proposal) {
         ReviewDecision::Automatic(reason) => (Status::Allowed, reason),
         ReviewDecision::Manual(reason) => (Status::Pending, reason),
     };
     let event = Event {
         id: Uuid::new_v4(),
         bot: proposal.bot,
-        bot_name,
-        target: proposal.target,
-        tool: proposal.tool,
-        operation: proposal.operation,
-        display: proposal.display,
+        bot_name: bot_name.to_owned(),
+        target: proposal.target.clone(),
+        tool: proposal.tool.clone(),
+        operation: proposal.operation.clone(),
+        display: proposal.display.clone(),
         status,
         reason: reason.into(),
         resolution: None,
@@ -570,14 +638,15 @@ pub async fn settle_review(
         outcome_unknown: None,
     };
     if matches!(status, Status::Pending) {
-        Ok(ask(store, event, Some(revision), check)
-            .await?
-            .then_some(Authorization::Once(revision)))
+        Ok(ReviewOutcome::Settled(
+            ask(store, event, Some(revision), check)
+                .await?
+                .then_some(Authorization::Once(revision)),
+        ))
     } else {
-        Ok(store
-            .record_automatic_approval(event, revision, check)
-            .await?
-            .then_some(Authorization::Automatic(revision)))
+        store
+            .record_automatic_approval(event, revision, check, generation)
+            .await
     }
 }
 
@@ -709,7 +778,16 @@ pub enum RequestAuthorization {
     Uncertain,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaterInstruction {
+    NoConflict,
+    ExplicitRevocation,
+    ExplicitConflict,
+}
+
 pub struct Matches {
+    pub later_instruction: LaterInstruction,
     pub always_ask: RuleMatch,
     pub allow_without_asking: RuleMatch,
     pub request_authorization: Option<RequestAuthorization>,
@@ -767,6 +845,7 @@ mod tests {
             )),
         };
         let matches = Matches {
+            later_instruction: LaterInstruction::NoConflict,
             always_ask: RuleMatch::NoMatch,
             allow_without_asking: RuleMatch::Match,
             request_authorization: Some(RequestAuthorization::Authorized),
@@ -797,10 +876,10 @@ mod tests {
             tokio::join!(
                 settle_review(
                     &store,
-                    proposal,
+                    &proposal,
                     Check::bot_exists(bot.id),
                     revision,
-                    name,
+                    &name,
                     review
                 ),
                 deny
@@ -808,7 +887,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(result.unwrap().is_none());
+        assert!(matches!(result.unwrap(), ReviewOutcome::Settled(None)));
         for event in store.events_after(bot.id, 0).await.unwrap() {
             assert!(!event.data.contains("private review text"));
             assert!(!event.data.contains("allow_without_asking"));

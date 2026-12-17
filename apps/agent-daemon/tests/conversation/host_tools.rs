@@ -404,6 +404,11 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             "always_ask": rules["alwaysAsk"], "allow_without_asking": rules["allowWithoutAsking"]
         })
     );
+    assert_eq!(
+        input["original_authorization_basis"][0]["text"],
+        "Write 'verified' to results.txt."
+    );
+    assert_eq!(input["subsequent_messages"], json!([]));
     assert_eq!(input["proposed_call"]["arguments"]["content"], "verified");
     let allowed = approval(&mut events).await;
     assert_eq!(allowed["status"], "allowed");
@@ -545,6 +550,146 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     assert!(
         timeline_items(&restored).contains(decision),
         "the same decided approval and position survive a restart"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn chat_admitted_during_review_invalidates_the_decision_but_keeps_manual_approval_live() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(&daemon, json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Allow writes to log.txt."]})).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let first = "Write a note to log.txt";
+    let second = "Don't write the confidential note.";
+    let mut reply = send(&daemon, &client, &bot, first).await;
+    tool(
+        provider.next().await,
+        1,
+        "write",
+        json!({"target":"host", "path":"log.txt", "content":"confidential"}),
+    )
+    .await;
+    let stale = provider.next().await;
+    assert!(
+        stale.body["messages"][0]["content"]
+            .to_string()
+            .contains("Bot approval reviewer")
+    );
+    let _withdrawal = send(&daemon, &client, &bot, second).await;
+    stale.text(AUTHORIZED).await;
+    let input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"authorized","later_instruction":"explicit_revocation"}"#).await;
+    assert_eq!(
+        input["original_authorization_basis"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(input["original_authorization_basis"][0]["text"], first);
+    assert_eq!(input["subsequent_messages"][0]["text"], second);
+    assert_eq!(input["proposed_call"]["arguments"]["content_omitted"], true);
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["reason"]["code"], "approval_request_unverified");
+    let _third = send(&daemon, &client, &bot, "Show a preview instead.").await;
+    let decision = client
+        .post(format!(
+            "{}/bots/{id}/approvals/{}",
+            daemon.url,
+            pending["id"].as_str().unwrap()
+        ))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decision.status(), StatusCode::ACCEPTED);
+    assert_eq!(approval(&mut events).await["status"], "denied");
+    assert!(!work.join("log.txt").exists());
+    let mut next = provider.next().await;
+    if !next.body.to_string().contains("Show a preview instead.") {
+        next.text("The write was denied.").await;
+        next = provider.next().await;
+    }
+    assert!(next.body.to_string().contains("Show a preview instead."));
+    chat_reply(next, &mut reply, "No file was written.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn run_all_requires_a_valid_conflict_check_for_ordered_chat() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let mut events = daemon.events(&client, id, 0).await;
+    let mut reply = send(&daemon, &client, &bot, "Write alpha").await;
+    let held = provider.next().await;
+    let _second = send(&daemon, &client, &bot, "beta should be a preview only.").await;
+    held.text("Checking.").await;
+    for (index, response, reason) in [
+        (
+            1,
+            r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"explicit_conflict"}"#,
+            "approval_request_unverified",
+        ),
+        (2, AUTHORIZED, "approval_review_unavailable"),
+        (
+            3,
+            r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain","later_instruction":"no_conflict"}"#,
+            "approval_run_all",
+        ),
+    ] {
+        let path = format!("ordered-{index}.txt");
+        let content = if index == 3 { "alpha" } else { "alphabeta" };
+        tool(
+            provider.next().await,
+            index,
+            "write",
+            json!({"target":"host", "path":path, "content":content}),
+        )
+        .await;
+        let input = review(&mut provider, response).await;
+        let original = input["original_authorization_basis"].as_array().unwrap();
+        assert_eq!(original.len(), 2);
+        assert_eq!(original[0]["text"], "Write alpha");
+        assert_eq!(original[1]["text"], "beta should be a preview only.");
+        assert_eq!(input["subsequent_messages"], json!([]));
+        let event = approval(&mut events).await;
+        assert_eq!(event["reason"]["code"], reason);
+        if index == 3 {
+            assert_eq!(event["status"], "allowed");
+            assert_eq!(input["proposed_call"]["arguments"]["content"], "alpha");
+        } else {
+            assert_eq!(input["proposed_call"]["arguments"]["content_omitted"], true);
+            assert_eq!(event["status"], "pending");
+            let decision = client
+                .post(format!(
+                    "{}/bots/{id}/approvals/{}",
+                    daemon.url,
+                    event["id"].as_str().unwrap()
+                ))
+                .bearer_auth(SETTINGS_TOKEN)
+                .json(&json!({"decision":"deny"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(decision.status(), StatusCode::ACCEPTED);
+            assert_eq!(approval(&mut events).await["status"], "denied");
+            assert!(!work.join(path).exists());
+        }
+    }
+    chat_reply(provider.next().await, &mut reply, "Wrote only alpha.").await;
+    assert_eq!(
+        fs::read_to_string(work.join("ordered-3.txt")).unwrap(),
+        "alpha"
     );
     daemon.stop().await;
 }

@@ -910,6 +910,22 @@ async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
     assert!(latest_result(&call).contains("Ask in Chat"));
     let args = json!({"target":"Laptop", "path":"Documents/label.txt"});
     tool(call, 1, "read", args.clone()).await;
+    let reviewed = super::host_tools::review(
+        &mut provider,
+        r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain","later_instruction":"no_conflict"}"#,
+    ).await;
+    let basis = reviewed["original_authorization_basis"].as_array().unwrap();
+    assert_eq!(
+        basis
+            .iter()
+            .map(|m| m["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Check my files.", read, "Include the date."]
+    );
+    assert_eq!(basis[1]["sending_device"], "Laptop");
+    assert_eq!(basis[0]["sending_device"], "Phone");
+    assert_eq!(basis[2]["sending_device"], "Phone");
+    assert_eq!(reviewed["subsequent_messages"], json!([]));
     let request = peer.expect("request").await;
     assert_eq!(request["arguments"]["path"], "Documents/label.txt");
     let revoke = format!("{}/api/devices/paired/{}/revoke", daemon.url, ready.device);
