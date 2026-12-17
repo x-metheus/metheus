@@ -85,7 +85,24 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         ("user", question),
     ]);
     let later = "The ceramic lamp order LP-832-A now has a new pickup time.";
-    let mut other_reply = ReplyStream::new(daemon.send(&client, other_id, later).await);
+    let late_file = super::attachments::stage(
+        &daemon,
+        &client,
+        other_id,
+        &token,
+        "pickup.txt",
+        "Late upload",
+    )
+    .await;
+    let mut other_reply = ReplyStream::new(
+        super::attachments::send(
+            &daemon,
+            &client,
+            other_id,
+            json!({"text":later,"attachments":[late_file]}),
+        )
+        .await,
+    );
     chat_reply(
         provider.next().await,
         &mut other_reply,
@@ -94,6 +111,42 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
     .await;
     let other_history = daemon.read(&client, other_id).await;
 
+    let call =
+        super::tool_discovery_search::load_native(&mut provider, call, "library_search").await;
+    call.tools(&[
+        (
+            "file",
+            "library_search",
+            json!({"query":"pickup.txt","scope":"source_bot"}),
+        ),
+        (
+            "body",
+            "library_search",
+            json!({"query":"9876","scope":"source_bot"}),
+        ),
+    ])
+    .await;
+    let call = provider.next().await;
+    let lookup =
+        |id| serde_json::from_str::<Value>(&super::library_tools::output(&call, id)).unwrap();
+    assert_eq!(lookup("body")["hits"], json!([]));
+    let found = lookup("file");
+    assert_eq!(
+        found["hits"].as_array().unwrap().len(),
+        1,
+        "exclude sends after this turn began"
+    );
+    let hit = &found["hits"][0];
+    assert_eq!(hit["bot_id"], source_id);
+    assert_eq!(hit["bot_name"], "Studio");
+    assert_eq!(hit["document_id"], *document);
+    assert_eq!(hit["title"], "pickup.txt");
+    assert_eq!(hit["kind"], "file");
+    assert_eq!(hit["locator"], "pickup.txt");
+    assert_eq!(
+        hit["source_message_ids"],
+        json!([source_history["messages"][0]["id"]])
+    );
     let queries = [
         ("call_default", json!({"query": "LP-832-A"})),
         (
@@ -102,7 +155,7 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         ),
         (
             "call_context",
-            json!({"message_id": source_history["messages"][0]["id"], "scope":"source_bot", "context_window":2}),
+            json!({"message_id": hit["source_message_ids"][0], "scope":"source_bot", "context_window":2}),
         ),
         (
             "call_semantic",
@@ -166,6 +219,10 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
     let context = result("call_context");
     assert_eq!(context.len(), 2);
     assert_eq!(context[0]["focus"], true);
+    assert_eq!(
+        hit["source_message_created_at"][0],
+        context[0]["created_at"]
+    );
     assert_eq!(context[0]["attachments"], attachments);
     assert_eq!(context[1]["text"], original_reply);
     assert!(context[1].get("attachments").is_none());
@@ -197,6 +254,49 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
     assert!(result("call_absent").is_empty());
     assert!(result("call_unrelated").is_empty());
 
+    let continuation =
+        super::tool_discovery_search::load_native(&mut provider, continuation, "library_read")
+            .await;
+    continuation
+        .tools(&[
+            (
+                "foreign",
+                "library_read",
+                json!({"document_id":hit["document_id"]}),
+            ),
+            (
+                "scope",
+                "library_read",
+                json!({"document_id":document,"scope":"source_bot"}),
+            ),
+            (
+                "raw",
+                "library_read",
+                json!({"document_id":document,"raw":true}),
+            ),
+            (
+                "cells",
+                "library_read",
+                json!({"document_id":document,"sheet":"Totals","row_start":1,"row_limit":2}),
+            ),
+            (
+                "ocr",
+                "library_read",
+                json!({"document_id":document,"ocr":true}),
+            ),
+        ])
+        .await;
+    let continuation = provider.next().await;
+    for id in ["foreign", "scope", "raw", "cells", "ocr"] {
+        let output = super::library_tools::output(&continuation, id);
+        assert!(
+            output.contains("unavailable")
+                || output.contains("do not fit its schema")
+                || output.contains("has no argument"),
+            "{id}: {output}"
+        );
+    }
+    assert!(!continuation.body.to_string().contains(private));
     let answer = "You discussed LP-832-A with Studio. Pickup is on Friday.";
     chat_reply(continuation, &mut reply, answer).await;
     let persisted = daemon.read(&client, current_id).await;
