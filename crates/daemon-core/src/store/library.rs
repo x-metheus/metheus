@@ -141,11 +141,10 @@ impl Database {
     // here would skip runtime teardown and browser profile deletion.
     pub(super) fn finish_library_deletion(&mut self, bot: Uuid) {
         self.library.jobs.remove(&bot);
-        if let Err(error) = self.delete_library(bot) {
-            crate::logging::failure(
-                "library_deletion_failed",
-                "Library deletion remains pending until restart",
-                &error,
+        if self.delete_library(bot).is_err() {
+            tracing::error!(
+                error_code = "library_deletion_failed",
+                "Library deletion remains pending"
             );
         }
     }

@@ -185,6 +185,8 @@ export type CardState = {
 
 export type CardStatus = "pending" | "skipped";
 
+export type CleanupState = "cleaning" | "failed";
+
 /**  Identifier scoped to one Bot Card, also used to select a response button. */
 export type ComponentId = string;
 
@@ -540,6 +542,11 @@ export type PairingExchange = {
 	token: string,
 	device: PairedDevice,
 	nativeCredentialEnrolled?: boolean,
+};
+
+export type PendingDeletion = {
+	bot: string,
+	state: CleanupState,
 };
 
 /**  Permission selected for the plan and snapshotted when a Trigger starts a Run. */
