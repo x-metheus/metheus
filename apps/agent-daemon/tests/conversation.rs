@@ -54,6 +54,8 @@ mod desktop_tools;
 mod host_tools;
 #[path = "support/https.rs"]
 mod https;
+#[path = "conversation/library.rs"]
+mod library;
 #[path = "conversation/mcp.rs"]
 mod mcp;
 #[path = "conversation/mcp_oauth.rs"]

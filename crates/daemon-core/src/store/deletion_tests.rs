@@ -5,6 +5,7 @@ use metheus_daemon_instance::DaemonHome;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::knowledge::KnowledgeIndex;
 use super::{MemoryWrite, Store, UserMessageSource, schema, vault};
 use crate::instance::{Instance, LIBRARY_ASSETS};
 
@@ -220,6 +221,7 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
     store.recover_library_deletions(&home).await?;
     let bot = store.create_bot("Owner".into()).await?.id;
     let other = store.create_bot("Other".into()).await?.id;
+    let index = store.knowledge_index(bot);
     let mut job = store.watch_library_deletion(bot).await?;
     let survivor = store.watch_library_deletion(other).await?;
     let late_commit = || {
@@ -248,8 +250,11 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
         [bot.as_bytes()],
     )?;
     assert!(store.watch_library_deletion(bot).await.is_err());
+    assert!(index.search("private", 1).await.is_err());
+    assert!(index.remove(Uuid::new_v4()).await.is_err());
     assert!(late_commit().await.is_err());
     main.execute_batch("DELETE FROM pending_library_deletions")?;
+    assert_eq!(index.search("private", 1).await?.library_revision, 0);
     // Force the first cleanup to roll back after the main commit.
     store
         .with_library(bot, move |db, _, _| {
@@ -282,6 +287,7 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
     knowledge.execute_batch("DROP TRIGGER block_cleanup")?;
     store.recover_library_deletions(&home).await?;
     assert_eq!(pending()?, 0);
+    assert!(index.search("private", 1).await.is_err());
     assert!(late_commit().await.is_err());
     assert!(store.watch_library_deletion(bot).await.is_err());
     assert!(!directory.path().join(LIBRARY_ASSETS).exists());
