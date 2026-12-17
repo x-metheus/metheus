@@ -492,6 +492,10 @@ fn validate_path(path: &str) -> Result<Uuid, ShellError> {
     fn id(segment: Option<&str>) -> Option<Uuid> {
         Uuid::try_parse(segment.filter(|part| valid_segment(part))?).ok()
     }
+    fn positive(segment: Option<&str>, max: u64) -> bool {
+        segment
+            .is_some_and(|s| !s.starts_with(['+', '0']) && s.parse::<u64>().is_ok_and(|n| n <= max))
+    }
     let mut segments = path
         .strip_prefix("/bots/")
         .ok_or_else(|| request_denied("path"))?
@@ -503,15 +507,9 @@ fn validate_path(path: &str) -> Result<Uuid, ShellError> {
         Some("attachments") => matches!(segments.next(), None | Some("thumbnail")),
         Some("library") => {
             segments.next() == Some("revisions")
-                && segments
-                    .next()
-                    .and_then(|n| n.parse::<std::num::NonZeroU64>().ok())
-                    .is_some()
+                && positive(segments.next(), i64::MAX as u64)
                 && segments.next() == Some("pages")
-                && segments
-                    .next()
-                    .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
-                    .is_some()
+                && positive(segments.next(), u64::from(u32::MAX))
         }
         _ => false,
     };

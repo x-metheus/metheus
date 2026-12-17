@@ -1124,6 +1124,44 @@ test("Library validates files, uploads directly and refreshes indexing without s
   }, <BotLibrary scope={scope} botId="planner" />, 19);
 });
 
+test("a cancelled Library upload cannot refresh the list and the next upload has a fresh native handle", async () => {
+  let reads = 0;
+  await withSettingsResponses({
+    "/bots/planner/library": () => { reads++; return libraryPage; },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    await waitForText(() => browser.document.body.textContent, "notes.txt");
+    const picker = browser.document.querySelector<BrowserInput>('input[type="file"]')!;
+    const choose = () => act(async () => {
+      Object.defineProperty(picker, "files", { configurable: true, value: draftFileTransfer(browser, "notes.txt").files });
+      picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
+    });
+    const pending = Promise.withResolvers<void>();
+    const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+    const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request) => {
+      await pending.promise;
+      return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+        asset_id: "asset", document_id: "doc", filename: request.filename, byte_size: request.byteSize, media_type: "text/plain",
+      } } } };
+    });
+    try {
+      await choose();
+      await act(async () => [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Cancel")!.click());
+      await act(async () => pending.resolve());
+      expect(cancel).toHaveBeenCalledWith(upload.mock.calls[0]![0]);
+      expect(reads).toBe(1);
+      await choose();
+      expect(reads).toBe(2);
+      expect(upload.mock.calls[1]![0].cancellationId).not.toBe(upload.mock.calls[0]![0].cancellationId);
+    } finally {
+      pending.resolve();
+      upload.mockRestore();
+      cancel.mockRestore();
+    }
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
 const passage = { chunkIndex: 3, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null,
   rowStart: null, rowEnd: null, cellRange: null };
 

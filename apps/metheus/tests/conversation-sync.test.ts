@@ -4207,6 +4207,18 @@ test("a live committed message preserves separate evidence in a list and a table
   expect(html).toMatch(/<td><strong>42<\/strong><button[^>]*title="Budget · Terms"/);
 });
 
+test("citations after Markdown-trimmed whitespace stay with their claim across paragraphs", () => {
+  const first = "First. ";
+  const text = `${first}\n\nSecond.  `;
+  const cite = (afterUtf16: number, title: string) => ({
+    botId: bot.id, documentId: "doc", documentRevision: 1, afterUtf16, title,
+    locator: { chunkIndex: 0, sectionPath: null, pageNumber: null, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null },
+  });
+  const html = renderSyncedReply(text, [], [cite(first.length, "First source"), cite(text.length, "Second source")]);
+  expect(html).toMatch(/First\.\s*<button[^>]*title="First source · Passage 1"[^>]*>.*?<\/button><\/p>/);
+  expect(html).toMatch(/Second\.\s*<button[^>]*title="Second source · Passage 1"[^>]*>.*?<\/button><\/p>/);
+});
+
 test("restored Bot replies place verified citations at UTF-16 claim boundaries without breaking Markdown", () => {
   const first = "📊 **First**";
   const second = `${first} &amp; second`;

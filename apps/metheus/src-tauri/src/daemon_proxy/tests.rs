@@ -67,7 +67,10 @@ fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
     };
     for suffix in [
         "0/pages/2",
+        "+1/pages/2",
+        "9223372036854775808/pages/2",
         "1/pages/0",
+        "1/pages/+2",
         "1/pages/2?foo",
         "1/pages/2/",
         "1/pages/../2",

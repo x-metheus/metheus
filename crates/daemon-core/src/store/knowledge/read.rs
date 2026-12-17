@@ -90,28 +90,18 @@ impl BotLibrary {
         let Some(page) = self.read_chunks(id, Some(revision), target).await? else {
             return Ok(None);
         };
-        let slides = page.document.media_type.as_deref() == Some(super::assets::PPTX);
         let passages = page
             .chunks
             .iter()
-            .filter(|chunk| {
-                locator.as_ref().is_none_or(|at| {
-                    at.chunk_index
-                        .is_none_or(|index| chunk.chunk_index == index)
-                        && at
-                            .section_path
-                            .as_ref()
-                            .is_none_or(|path| chunk.section_path.as_ref() == Some(path))
-                        && at
-                            .slide_number
-                            .is_none_or(|slide| slides && chunk.page_number == Some(slide))
-                        && at
-                            .page_number
-                            .is_none_or(|page| !slides && chunk.page_number == Some(page))
-                        && at.sheet == chunk.sheet
-                        && at.row_start == chunk.row_start
-                        && at.row_end == chunk.row_end
-                })
+            .filter(|chunk| match &locator {
+                None => true,
+                Some(at) if at.chunk_index.is_some() => chunk.locator(&page.document) == *at,
+                Some(at) => {
+                    *at == LibraryLocator {
+                        section_path: chunk.section_path.clone(),
+                        ..Default::default()
+                    }
+                }
             })
             .map(|chunk| chunk.text.as_str())
             .collect::<Vec<_>>();
