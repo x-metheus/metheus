@@ -562,6 +562,73 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .authored_evidence("Alder lookup", None)
             .is_none()
     );
+    // Unrelated earlier withdrawal in the same batch or same sentence must not
+    // reject an independent stop instruction, and repeating "Cancel that <X>."
+    // resolves to the newest matching message.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(
+        &mut world,
+        96,
+        "Email me the report. Stop the Alder lookup.",
+    );
+    deliver(&mut world, 97, "Don't email anyone. Stop the Alder lookup.");
+    assert_eq!(
+        freeze(&world, 32)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        97
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 98, "Email me the report.");
+    deliver(
+        &mut world,
+        99,
+        "Stop the Alder lookup, but don't email anyone.",
+    );
+    assert_eq!(
+        freeze(&world, 33)
+            .authored_evidence("Stop the Alder lookup", None)
+            .unwrap()
+            .message_id,
+        99
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 100, "Email me the report.");
+    deliver(
+        &mut world,
+        101,
+        "Don't email anyone, but stop the Alder lookup.",
+    );
+    assert_eq!(
+        freeze(&world, 34)
+            .authored_evidence("stop the Alder lookup.", None)
+            .unwrap()
+            .message_id,
+        101
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 102, standalone_cancel);
+    deliver(&mut world, 103, standalone_cancel);
+    assert_eq!(
+        freeze(&world, 35)
+            .authored_evidence(standalone_cancel, None)
+            .unwrap()
+            .message_id,
+        103
+    );
 }
 
 #[test]

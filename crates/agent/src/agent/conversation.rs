@@ -156,31 +156,32 @@ impl ModelUserInput {
         // of a revocation message cannot authorize the action it revokes.
         let text = message.text()?;
         let own_clauses: Vec<String> = split_clauses(text).map(instruction_words).collect();
-        let earlier_clauses: Vec<String> = earlier
+        let evidence_padded = instruction_words(evidence);
+        let evidence_words: Vec<&str> = evidence_padded
+            .split_whitespace()
+            .filter(|word| !EVIDENCE_STOPWORDS.contains(word))
+            .collect();
+        let related_earlier_clauses: Vec<String> = earlier
             .iter()
             .filter_map(AuthoredMessage::text)
             .flat_map(split_clauses)
             .map(instruction_words)
+            .filter(|clause| shares_content_word(clause, &evidence_words))
             .collect();
         if negated_quote(text, evidence)
             || withdraws_instruction(text, &own_clauses, false)
-            || (!earlier_clauses.is_empty()
-                && text.match_indices(evidence).any(|(start, _)| {
+            || (!related_earlier_clauses.is_empty()
+                && (text.match_indices(evidence).any(|(start, _)| {
                     withdraws_instruction(
                         enclosing_sentences(text, start, evidence.len()),
-                        &earlier_clauses,
+                        &related_earlier_clauses,
                         false,
                     )
-                }))
-            || earlier
-                .iter()
-                .filter_map(AuthoredMessage::text)
-                .filter(|earlier_text| earlier_text.contains(evidence))
-                .any(|earlier_text| {
-                    let clauses: Vec<String> =
-                        split_clauses(earlier_text).map(instruction_words).collect();
-                    withdraws_instruction(text, &clauses, true)
-                })
+                }) || (earlier
+                    .iter()
+                    .filter_map(AuthoredMessage::text)
+                    .any(|earlier_text| earlier_text.contains(evidence))
+                    && withdraws_instruction(text, &related_earlier_clauses, false))))
             || later
                 .iter()
                 .filter_map(AuthoredMessage::text)
@@ -217,6 +218,86 @@ const NEGATION_FILLERS: [&str; 12] = [
     "ever", "actually", "really", "even", "just", "yet", "still", "again", "try", "to", "please",
     "bother",
 ];
+const EVIDENCE_STOPWORDS: [&str; 49] = [
+    "the",
+    "a",
+    "an",
+    "to",
+    "of",
+    "in",
+    "on",
+    "at",
+    "for",
+    "by",
+    "with",
+    "from",
+    "about",
+    "regarding",
+    "and",
+    "or",
+    "but",
+    "so",
+    "if",
+    "it",
+    "its",
+    "that",
+    "this",
+    "these",
+    "those",
+    "my",
+    "your",
+    "our",
+    "me",
+    "you",
+    "we",
+    "us",
+    "i",
+    "please",
+    "actually",
+    "really",
+    "just",
+    "ever",
+    "even",
+    "yet",
+    "still",
+    "again",
+    "do",
+    "does",
+    "did",
+    "don't",
+    "not",
+    "never",
+    "no",
+];
+const RETRACTION_TAIL_WORDS: [&str; 7] = [
+    "please", "now", "right", "instead", "actually", "too", "already",
+];
+
+fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
+    clause_words
+        .split_whitespace()
+        .any(|word| !EVIDENCE_STOPWORDS.contains(&word) && evidence_words.contains(&word))
+}
+
+fn is_cancel_retraction(clause: &str, has_prior: bool) -> bool {
+    let trimmed = clause.trim();
+    if matches!(trimmed, "cancel that" | "cancel it") {
+        return true;
+    }
+    if !has_prior {
+        return false;
+    }
+    for marker in [" cancel that ", " cancel it "] {
+        if let Some((_, tail)) = clause.split_once(marker)
+            && tail
+                .split_whitespace()
+                .all(|word| RETRACTION_TAIL_WORDS.contains(&word))
+        {
+            return true;
+        }
+    }
+    false
+}
 
 fn instruction_words(text: &str) -> String {
     let words = text
@@ -241,10 +322,19 @@ fn enclosing_sentences(text: &str, start: usize, len: usize) -> &str {
     let before = &text[..start];
     let after = &text[start + len..];
     let dot_start = before.rfind(". ").map(|i| i + 2);
+    let but_start = [", but ", ", But ", ", BUT "]
+        .iter()
+        .filter_map(|sep| before.rfind(sep).map(|i| i + sep.len()))
+        .max();
     let punct_start = before
         .rfind(['!', '?', ';', '\n'])
         .map(|i| i + before[i..].chars().next().map_or(1, char::len_utf8));
-    let span_start = dot_start.into_iter().chain(punct_start).max().unwrap_or(0);
+    let span_start = dot_start
+        .into_iter()
+        .chain(but_start)
+        .chain(punct_start)
+        .max()
+        .unwrap_or(0);
 
     let span_end = if text[start..start + len].ends_with(['.', '!', '?', ';', '\n'])
         && (after.is_empty() || after.starts_with(char::is_whitespace))
@@ -252,11 +342,16 @@ fn enclosing_sentences(text: &str, start: usize, len: usize) -> &str {
         start + len
     } else {
         let dot_end = after.find(". ").map(|i| start + len + i + 1);
+        let but_end = [", but ", ", But ", ", BUT "]
+            .iter()
+            .filter_map(|sep| after.find(sep).map(|i| start + len + i))
+            .min();
         let punct_end = after
             .find(['!', '?', ';', '\n'])
             .map(|i| start + len + i + after[i..].chars().next().map_or(1, char::len_utf8));
         dot_end
             .into_iter()
+            .chain(but_end)
             .chain(punct_end)
             .min()
             .unwrap_or(text.len())
@@ -335,16 +430,13 @@ fn withdraws_instruction(raw_text: &str, instruction_clauses: &[String], is_late
             }
         }
     }
-    // "cancel that" / "cancel it" revokes an earlier instruction when it appears
-    // in a later message, a subsequent clause, or stands alone without an object
-    // (avoiding false refusal of standalone "Cancel that Alder lookup.").
-    let cancel_retraction = clauses.iter().enumerate().any(|(idx, clause)| {
-        let trimmed = clause.trim();
-        let bare = matches!(trimmed, "cancel that" | "cancel it");
-        let after_prior = (is_later || idx > 0)
-            && (clause.contains(" cancel that ") || clause.contains(" cancel it "));
-        bare || after_prior
-    });
+    // "cancel that" / "cancel it" revokes an earlier instruction when it has no
+    // explicit target object (avoiding false refusal of standalone or repeated
+    // "Cancel that Alder lookup.").
+    let cancel_retraction = clauses
+        .iter()
+        .enumerate()
+        .any(|(idx, clause)| is_cancel_retraction(clause, is_later || idx > 0));
     if cancel_retraction {
         return true;
     }
