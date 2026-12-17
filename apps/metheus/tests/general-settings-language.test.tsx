@@ -24,7 +24,7 @@ import { closeSettings, restoreMotionPreference, setUiConnectionGeneration } fro
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
-import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
+import { commands, type LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
@@ -815,7 +815,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
       const dragOver = dispatchFileDrag(browser, composer, "dragover", transfer);
       expect(dragOver.defaultPrevented).toBe(true);
       dispatchFileDrag(browser, composer, "drop", transfer);
-      Object.defineProperty(picker, "files", { value: draftFileTransfer(browser, "blocked-picker.txt").files });
+      Object.defineProperty(picker, "files", { configurable: true, value: draftFileTransfer(browser, "blocked-picker.txt").files });
       picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
     });
     expect(transfer.dropEffect).toBe("none");
@@ -843,12 +843,41 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
     expect(send.disabled).toBe(false);
     expect(attach.disabled).toBe(false);
     expect(guidance.isConnected).toBe(false);
-    await act(async () => pressEnter());
-    await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])');
-    expect(sent).toEqual([expect.objectContaining({
-      text: "Unsent plan",
-      attachments: [{ type: "inline", name: "draft.txt", mediaType: "text/plain", content: "Attachment contents" }],
-    })]);
+    expect(picker.accept.split(",")).toEqual(expect.arrayContaining([".pdf", ".docx", ".png", ".txt"]));
+    await act(async () => {
+      Object.defineProperty(picker, "files", { value: draftFileTransfer(browser, "plan.pdf").files });
+      picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
+    });
+    const dropped = crypto.randomUUID();
+    const picked = crypto.randomUUID();
+    const paused = Promise.withResolvers<Awaited<ReturnType<typeof commands.uploadDaemonAttachment>>>();
+    const upload = spyOn(commands, "uploadDaemonAttachment").mockReturnValueOnce(paused.promise).mockImplementation(async (_, request) => ({
+      status: "ok", data: { connectionGeneration: scope.connectionGeneration, status: 200, outcome: { kind: "success", value: {
+        asset_id: request.filename === "draft.txt" ? dropped : picked, document_id: null,
+        filename: request.filename, byte_size: request.byteSize, media_type: "application/octet-stream",
+      } } },
+    }));
+    try {
+      await act(async () => pressEnter());
+      const cancel = composer.querySelector<BrowserButton>('button[aria-label="Cancel"]');
+      expect(cancel).not.toBeNull();
+      await act(async () => {
+        cancel!.click();
+        paused.reject(new Error("Cancelled"));
+      });
+      expect(sent).toEqual([]);
+      expect(message.value).toBe("Unsent plan");
+      expect(composer.textContent).toContain("plan.pdf");
+      await act(async () => pressEnter());
+      await waitForSettingsElement(browser, 'textarea[aria-label="Message"]:not([disabled])');
+      expect(upload.mock.calls.slice(1).map(([, request]) => [request.target, request.filename])).toEqual([["chat", "draft.txt"], ["chat", "plan.pdf"]]);
+      expect(sent).toEqual([expect.objectContaining({
+        text: "Unsent plan",
+        attachments: [{ type: "reference", id: dropped }, { type: "reference", id: picked }],
+      })]);
+    } finally {
+      upload.mockRestore();
+    }
   }, workspace());
 });
 

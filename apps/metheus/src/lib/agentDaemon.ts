@@ -1,6 +1,6 @@
 import type { ActionMessage } from "@a2ui/web_core/v1_0";
 import { Channel } from "@tauri-apps/api/core";
-import { maxMessageBytes, prepareAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import { validateAttachment, type ChatUpload, type DraftAttachment, type MessageSubmission } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
 import {
   assertActiveScope, connectionChanged, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
@@ -221,7 +221,12 @@ async function uploadAttachment(
           if (connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
           await assertActiveScope(scope);
           streamSignal.throwIfAborted();
-          const bytes = await file.slice(offset, offset + length).arrayBuffer();
+          let bytes: ArrayBuffer;
+          try {
+            bytes = await file.slice(offset, offset + length).arrayBuffer();
+          } catch (cause) {
+            throw new ProblemError({ code: "desktop_attachment_unreadable", params: { name: file.name } }, undefined, { cause });
+          }
           streamSignal.throwIfAborted();
           await resultOf(commands.writeDaemonUploadChunk(handle, offset, Array.from(new Uint8Array(bytes))));
         } catch (cause) {
@@ -412,24 +417,61 @@ export const agentDaemon = {
   async retryDeletion(id: string, scope: ConnectionScope) {
     await request(`/bot-deletions/${encodeURIComponent(id)}/retry`, { method: "POST" }, scope);
   },
-  async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope) {
-    const requestId = crypto.randomUUID();
-    const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
-    await assertActiveScope(scope);
-    const body = JSON.stringify({ text, requestId, attachments });
-    if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
-      throw new ProblemError({ code: "desktop_message_too_large", params: { max_mib: maxMessageBytes / (1024 * 1024) } });
+  async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope,
+    submission: MessageSubmission = { requestId: crypto.randomUUID(), uploads: new Map(), controller: new AbortController() },
+  ) {
+    const { requestId, uploads, controller: { signal } } = submission;
+    for (const item of selected) if (item instanceof File) validateAttachment(item);
+    const attachments = [];
+    const staged: ChatUpload[] = [];
+    try {
+      for (const item of selected) {
+        if (!(item instanceof File)) {
+          attachments.push({ type: "reference", id: item.id });
+          continue;
+        }
+        const upload = uploads.get(item) ?? { key: crypto.randomUUID() };
+        uploads.set(item, upload);
+        if (!upload.assetId) {
+          const receipt = await agentDaemon.uploadAttachment(id, item, "chat", upload.key, signal, scope);
+          upload.assetId = receipt.asset_id;
+          staged.push(upload);
+          signal.throwIfAborted();
+        }
+        attachments.push({ type: "reference", id: upload.assetId });
+      }
+      await assertActiveScope(scope);
+      signal.throwIfAborted();
+    } catch (error) {
+      await Promise.all(staged.map(async upload => {
+        const assetId = upload.assetId;
+        if (!assetId) return;
+        delete upload.assetId;
+        await agentDaemon.cancelUpload(id, assetId, undefined, scope).catch(() => undefined);
+      }));
+      throw error;
     }
+    const body = JSON.stringify({ text, requestId, attachments: attachments.length ? attachments : undefined });
     const path = `${botPath(id)}/messages`;
+    // A lost response can hide a commit. Only a definitive rejection of the
+    // first POST can return a newly submitted stage to the composer for cleanup.
+    submission.posting = true;
+    const pending = [...uploads.values()].filter(upload => !upload.mayBeCommitted);
+    for (const upload of pending) upload.mayBeCommitted = true;
     for (let attempt = 0; ; attempt++) {
       try {
-        await request(path, { method: "POST", body }, scope);
+        await request(path, { method: "POST", body, signal }, scope);
         return;
       } catch (error) {
+        if (attempt === 0 && error instanceof DaemonError && error.status !== undefined &&
+          error.status >= 400 && error.status < 500 && error.status !== 408) {
+          for (const upload of pending) delete upload.mayBeCommitted;
+        }
         if (!isRetryableMessageSendError(error)) throw error;
         const delay = messageSendRetryDelays[attempt];
         if (delay === undefined) throw new MessageSendUnconfirmed(error);
-        await waitFor(delay);
+        await waitFor(delay, signal);
+        signal.throwIfAborted();
         await assertActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
       }
     }

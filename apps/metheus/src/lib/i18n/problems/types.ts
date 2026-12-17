@@ -11,8 +11,6 @@ type DesktopLocalProblem =
   | { code: "desktop_attachment_empty"; params: { name: string } }
   | { code: "desktop_attachment_too_large"; params: { name: string; max_kib: number } }
   | { code: "desktop_attachment_unreadable"; params: { name: string } }
-  | { code: "desktop_attachment_text_invalid"; params: { name: string } }
-  | { code: "desktop_message_too_large"; params: { max_mib: number } }
   | { code: "desktop_message_send_unconfirmed" }
   | { code: "desktop_card_response_unconfirmed" }
   | { code: "desktop_mcp_bearer_token_required" };

@@ -1851,6 +1851,191 @@ test("live Timeline items extend cache coverage, expired items refetch, and a lo
   });
 });
 
+const sendDraft: ConversationTransport["send"] = (id, text, selected, attempt) => agentDaemon.send(id, text, selected, daemonScope, attempt);
+
+function chatReceipt(file: File) {
+  return { asset_id: crypto.randomUUID(), filename: file.name, document_id: null, byte_size: file.size, media_type: "text/markdown" };
+}
+
+test("a failed second upload releases the partial stage and retries with the original upload keys", async () => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const files = [new File(["# Summary"], "notes.md"), new File(["# Detail"], "details.md")];
+  const first = chatReceipt(files[0]!);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new DaemonError(undefined, { code: "shell_daemon_unreachable" }))
+    .mockImplementation(async (_, file) => chatReceipt(file));
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      await act(async () => { session().setDraft("Compare"); session().attach(files); });
+      await act(async () => session().send());
+      expect(session().draft).toBe("Compare");
+      expect(session().attachments).toEqual(files);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledWith(bot.id, first.asset_id, undefined, daemonScope);
+      await act(async () => session().send());
+      const keys = upload.mock.calls.map(([, , , key]) => key);
+      expect(keys).toEqual([expect.any(String), expect.any(String), keys[0], keys[1]]);
+      expect(keys[0]).not.toBe(keys[1]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  } finally {
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each([422, 504])("a composer retry after HTTP %d keeps the request and staged references without another upload", async status => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["source"], "source.md");
+  const receipt = chatReceipt(file);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValue(receipt);
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status })) as typeof fetch);
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      const text = "What changed in this version?";
+      await act(async () => { session().setDraft(text); session().attach([file]); });
+      await act(async () => session().send());
+      expect(session().draft).toBe(text);
+      expect(session().attachments).toEqual([file]);
+      expect(cancel).not.toHaveBeenCalled();
+      // A rejected drop leaves the previous selection and its retry identity intact.
+      await act(async () => session().attach(Array(8).fill(file)));
+      expect(session().error).toMatchObject({ code: "attachment_count_exceeded" });
+      fetcher.mockResolvedValue(new Response(null, { status: 204 }));
+      await act(async () => session().send());
+      expect(upload).toHaveBeenCalledTimes(1);
+      const bodies = fetcher.mock.calls.map(([, options]) => String(options?.body));
+      expect(bodies).toHaveLength(status === 504 ? 4 : 2);
+      expect(new Set(bodies).size).toBe(1);
+      expect(JSON.parse(bodies[0]!)).toEqual({ text, requestId: expect.any(String), attachments: [{ type: "reference", id: receipt.asset_id }] });
+      expect(session().draft).toBe("");
+      expect(session().attachments).toEqual([]);
+    });
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each([422, 500])("removing a file after HTTP %d cancels only a definitely rejected stage", async status => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["changed"], "draft.md");
+  const receipt = chatReceipt(file);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValue(receipt);
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      await act(async () => { session().setDraft("Compare"); session().attach([file]); });
+      await act(async () => session().send());
+      await act(async () => session().removeAttachment(0));
+      await act(async () => session().send());
+      const [first, edited] = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+      expect(edited).toEqual({ text: first.text, requestId: expect.any(String) });
+      expect(edited.requestId).not.toBe(first.requestId);
+    });
+    expect(cancel.mock.calls).toEqual(status === 422 ? [[bot.id, receipt.asset_id, undefined, daemonScope]] : []);
+  } finally {
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each(["cancel", "bot", "connection"])("%s during upload releases both known and late stages without sending to another Conversation", async change => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const feed = createConversationFeed();
+  const files = [new File(["# Summary"], "notes.md"), new File(["# Detail"], "details.md")];
+  const first = chatReceipt(files[0]!);
+  const second = chatReceipt(files[1]!);
+  const late = Promise.withResolvers<typeof second>();
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValueOnce(first).mockReturnValueOnce(late.promise);
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft, feed });
+      await act(async () => { session().setDraft("Private notes"); session().attach(files); });
+      let sending!: Promise<void>;
+      await act(async () => { sending = session().send(); });
+      const signal = upload.mock.calls[1]![4];
+      if (change === "cancel") {
+        await act(async () => session().cancelSend());
+        expect(session().draft).toBe("Private notes");
+        expect(session().attachments).toEqual(files);
+      } else {
+        if (change === "bot") await open({ ...messageSnapshot([]), bot: { ...bot, id: "other" } }, { feed });
+        else await open(messageSnapshot([]), { feed, scope: { ...daemonScope, connectionGeneration: "1" } });
+        expect(session().draft).toBe("");
+        expect(session().attachments).toEqual([]);
+        await act(async () => session().setDraft("Different context"));
+      }
+      expect(signal.aborted).toBe(true);
+      expect(cancel.mock.calls).toEqual([[bot.id, first.asset_id, undefined, daemonScope]]);
+      await act(async () => { late.resolve(second); await sending; });
+      expect(session().draft).toBe(change === "cancel" ? "Private notes" : "Different context");
+      expect(session().submitting).toBe(false);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(cancel.mock.calls).toEqual([first, second].map(receipt => [bot.id, receipt.asset_id, undefined, daemonScope]));
+    });
+  } finally {
+    late.resolve(second);
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each(["uploaded", "historical"])("cancelling a pending %s reference POST retains its identity and ignores a late acknowledgement", async kind => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["# Draft"], "notes.md");
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValue(chatReceipt(file));
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const late = Promise.withResolvers<Response>();
+  const fetcher = spyOn(globalThis, "fetch").mockReturnValueOnce(late.promise).mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      const item = kind === "uploaded" ? file : { id: crypto.randomUUID(), name: file.name, mediaType: "text/markdown", available: true };
+      await act(async () => { session().setDraft("Review"); session().attach([item]); });
+      let sending!: Promise<void>;
+      await act(async () => { sending = session().send(); });
+      await act(async () => session().cancelSend());
+      expect(session().error).toMatchObject({ code: "desktop_message_send_unconfirmed" });
+      expect(session().draft).toBe("Review");
+      expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      await act(async () => session().send());
+      expect(fetcher.mock.calls[1]?.[1]?.body).toBe(fetcher.mock.calls[0]?.[1]?.body);
+      await act(async () => session().setDraft("Next request"));
+      await act(async () => { late.resolve(new Response(null, { status: 204 })); await sending; });
+      expect(session().draft).toBe("Next request");
+      expect(upload).toHaveBeenCalledTimes(kind === "uploaded" ? 1 : 0);
+    });
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    late.resolve(new Response(null, { status: 204 }));
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
 test("a message send retries the same requestId and restores the draft after rejection", async () => {
   const restoreNative = installNativeFixture({
     protocol, baseUrl: cacheKey.daemon,
@@ -1861,7 +2046,7 @@ test("a message send retries the same requestId and restores the draft after rej
     .mockResolvedValueOnce(Response.json({ message: "The message was rejected." }, { status: 422 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: (botId, text, selected) => agentDaemon.send(botId, text, selected, daemonScope) });
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
       const draft = "Check the draft before publishing.";
       await act(async () => { session().setDraft(draft); });
       await act(async () => session().send());

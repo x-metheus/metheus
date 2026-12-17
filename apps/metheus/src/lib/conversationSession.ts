@@ -1,12 +1,11 @@
 import type { AvatarFrame } from "@metheus/avatar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { maxAttachments, type DraftAttachment } from "./agentAttachments.ts";
+import { maxAttachments, type DraftAttachment, type MessageSubmission } from "./agentAttachments.ts";
 import {
   agentDaemon,
   DaemonError,
   followConversation,
   itemWork,
-  MessageSendUnconfirmed,
   probePairedDaemonProtocol,
   workNeedsProvider,
   type ActivityStatusUpdate,
@@ -99,6 +98,7 @@ export interface ConversationFeed {
   attachments: DraftAttachment[];
   failure: "" | DisplayProblem;
   submitting: boolean;
+  submission?: MessageSubmission & { text: string; attachments: DraftAttachment[] };
   drafts?: { scope: ConnectionScope; botId: string } | undefined;
   cardSubmissions: Map<string, { request: CardResponseRequest; submitting: boolean; onAccepted?: OnAccepted | undefined }>;
   cardResponseFeedback: Map<string, CardResponseFeedback>;
@@ -121,6 +121,7 @@ export interface ConversationTransport {
     botId: string,
     text: string,
     selected: readonly DraftAttachment[],
+    submission: MessageSubmission,
   ) => Promise<void>;
   retry: (botId: string, messageId: number) => Promise<void>;
   respondApproval?: (botId: string, approval: string, decision: ApprovalDecision) => Promise<void>;
@@ -506,17 +507,43 @@ export async function submitCardResponse(
 }
 
 function appendDraftAttachments(
-  current: readonly DraftAttachment[],
+  current: DraftAttachment[],
   incoming: readonly DraftAttachment[],
 ): { next: DraftAttachment[]; error?: DisplayProblem } {
-  if (!incoming.length) return { next: [...current] };
   if (current.length + incoming.length > maxAttachments) {
     return {
-      next: [...current],
+      next: current,
       error: { code: "attachment_count_exceeded", params: { max_count: maxAttachments }, field: "attachments" },
     };
   }
   return { next: [...current, ...incoming] };
+}
+
+function discardUpload(feed: ConversationFeed, file: File) {
+  const upload = feed.submission?.uploads.get(file);
+  feed.submission?.uploads.delete(file);
+  if (feed.drafts && upload?.assetId && !upload.mayBeCommitted) {
+    const { scope, botId } = feed.drafts;
+    // The daemon also sweeps abandoned stages if the old connection is gone.
+    void agentDaemon.cancelUpload(botId, upload.assetId, undefined, scope).catch(() => undefined);
+    delete upload.assetId;
+  }
+}
+
+function cancelSubmission(feed: ConversationFeed) {
+  const submission = feed.submission;
+  if (!submission) return;
+  submission.controller.abort();
+  if (feed.submitting) {
+    feed.submitting = false;
+    if (!feed.draft) feed.draft = submission.text;
+    if (submission.posting) {
+      feed.failure = { code: "desktop_message_send_unconfirmed" };
+    }
+  }
+  for (const [file, upload] of submission.uploads) {
+    if (!upload.mayBeCommitted) discardUpload(feed, file);
+  }
 }
 
 function createDaemonConversationTransport(scope: ConnectionScope): ConversationTransport {
@@ -525,7 +552,7 @@ function createDaemonConversationTransport(scope: ConnectionScope): Conversation
     conversation: (botId, signal) => agentDaemon.conversation(botId, signal, scope),
     timelinePage: (botId, before, limit, signal) => agentDaemon.timelinePage(botId, before, limit, signal, scope),
     follow: (botId, cursor, signal, connected, received) => followConversation(botId, cursor, signal, connected, received, scope),
-    send: (botId, text, selected) => agentDaemon.send(botId, text, selected, scope),
+    send: (botId, text, selected, submission) => agentDaemon.send(botId, text, selected, scope, submission),
     retry: (botId, messageId) => agentDaemon.retry(botId, messageId, scope),
     respondApproval: (botId, approval, decision) => agentDaemon.respondApproval(botId, approval, decision, scope),
     respondToCard: (botId, response) => agentDaemon.respondToCard(botId, response, scope),
@@ -565,11 +592,25 @@ export function useConversationSession(
 
   const notify = useCallback(() => notifyConversationFeed(feed), [feed]);
 
+  // Drafts belong to a single Bot and pairing, independently of stream reconnects.
+  useLayoutEffect(() => {
+    const previous = feed.drafts;
+    if (previous && (previous.botId !== botId || previous.scope.expectedOrigin !== scope?.expectedOrigin ||
+      previous.scope.connectionGeneration !== scope?.connectionGeneration)) {
+      feed.draft = "";
+      feed.attachments = [];
+      feed.failure = "";
+      delete feed.submission;
+      notify();
+    }
+    if (scope) feed.drafts = { scope, botId };
+    return () => cancelSubmission(feed);
+  }, [botId, feed, notify, scope?.expectedOrigin, scope?.connectionGeneration]);
+
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     setStream("connecting");
-    if (scope) feed.drafts = { scope, botId };
 
     void followWithReconnect(async () => {
     await activeTransport.verifyConnection?.(signal);
@@ -671,31 +712,48 @@ export function useConversationSession(
   }, [composerDisabled, feed, notify]);
 
   const removeAttachment = useCallback((index: number) => {
+    const removed = feed.attachments[index];
+    if (!removed || feed.submitting) return;
     feed.attachments = feed.attachments.filter((_, position) => position !== index);
+    if (removed instanceof File && !feed.attachments.includes(removed)) discardUpload(feed, removed);
+    // Release the old selection, including any File the user just removed.
+    if (feed.submission) feed.submission.attachments = [];
     feed.failure = "";
+    notify();
+  }, [feed, notify]);
+
+  const cancelSend = useCallback(() => {
+    if (!feed.submitting) return;
+    cancelSubmission(feed);
     notify();
   }, [feed, notify]);
 
   const send = useCallback(async (text = feed.draft) => {
     if (!text.trim() || feed.submitting || connection !== "connected") return;
-    const selectedAttachments = [...feed.attachments];
+    const previous = feed.submission;
+    const submission = feed.submission = {
+      text, attachments: feed.attachments, controller: new AbortController(),
+      requestId: previous?.text === text && previous.attachments === feed.attachments ? previous.requestId : crypto.randomUUID(),
+      uploads: previous?.uploads ?? new Map(),
+    };
     feed.submitting = true;
     feed.draft = "";
     feed.failure = "";
     notify();
     try {
-      await activeTransport.send(botId, text, selectedAttachments);
+      await activeTransport.send(botId, text, submission.attachments, submission);
+      if (submission.controller.signal.aborted) return;
+      delete feed.submission;
       feed.attachments = [];
     } catch (error) {
-      if (error instanceof MessageSendUnconfirmed) {
-        feed.attachments = [];
-      } else if (!feed.draft) {
-        feed.draft = text;
-      }
+      if (submission.controller.signal.aborted) return;
+      if (!feed.draft) feed.draft = text;
       if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
     } finally {
-      feed.submitting = false;
-      notify();
+      if (!submission.controller.signal.aborted) {
+        feed.submitting = false;
+        notify();
+      }
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
@@ -767,6 +825,7 @@ export function useConversationSession(
     setDraft,
     attach,
     removeAttachment,
+    cancelSend,
     send,
     retry,
     respondApproval,
