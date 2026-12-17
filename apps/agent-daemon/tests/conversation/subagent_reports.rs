@@ -310,6 +310,21 @@ async fn interactive_subagent_failures_are_delivered_once_and_retired_from_histo
         .await;
     let receipt = provider.next().await;
     assert!(receipt.body["messages"].to_string().contains(CORRECTION));
+    assert!(
+        !workspace.join("receipt.txt").exists(),
+        "obsolete write returned after redirect_work acceptance must be skipped under BS-08"
+    );
+    receipt
+        .tools(&[(
+            "record_corrected",
+            "write",
+            json!({
+                "target":"host",
+                "path": "receipt.txt", "content": "fixture receipt",
+            }),
+        )])
+        .await;
+    let receipt = provider.next().await;
     assert_eq!(
         fs::read_to_string(workspace.join("receipt.txt")).unwrap(),
         "fixture receipt"
