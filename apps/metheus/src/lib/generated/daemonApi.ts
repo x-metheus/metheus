@@ -401,6 +401,8 @@ export type LibraryItem = {
 	byte_size: number | null,
 	/**  Unix milliseconds. */
 	created_at: number,
+	/**  Creation time with its saved or Daemon host offset (RFC 3339). */
+	created_local: string,
 	/**  Unix milliseconds. */
 	updated_at: number,
 	source_status: string,
@@ -435,6 +437,8 @@ export type LibraryMetadata = {
 export type LibraryPage = {
 	bot_id: string,
 	library_revision: number,
+	/**  Current time in the same calendar as `created_local` (RFC 3339). */
+	local_now: string,
 	items: LibraryItem[],
 	next_cursor: string | null,
 	/**  Only present for a text search. */

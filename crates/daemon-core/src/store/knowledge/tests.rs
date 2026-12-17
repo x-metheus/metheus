@@ -6,6 +6,8 @@ use tokio::time::timeout;
 use super::*;
 
 mod docx;
+mod ocr;
+mod pptx;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -18,14 +20,52 @@ async fn private_library() -> Result<(
     let dir = tempfile::tempdir()?;
     let mut home = metheus_daemon_instance::DaemonHome::at(dir.path())?.lock()?;
     let instance = crate::instance::Instance::initialize(&mut home)?;
-    let store = Store::recover_on_startup(
+    let mut store = Store::recover_on_startup(
         schema::open(&instance.database)?,
         schema::open_knowledge(&instance.knowledge_database)?,
         vault::KeySource::Fixture,
     )?;
+    // Keep parser fixtures deterministic even on OCR-capable hosts.
+    store.library_ocr = None;
     store.recover_library_deletions(&home).await?;
     let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
     Ok((dir, home, owner))
+}
+
+#[tokio::test]
+async fn library_calendar_uses_the_saved_zone_on_each_side_of_daylight_saving() -> Result<()> {
+    use crate::store::{MemoryWrite, UserMessageSource};
+    let (_dir, _home, owner) = private_library().await?;
+    let bot = owner.bot;
+    owner.store.with_connection(move |db| {
+        db.execute("INSERT INTO messages(id,bot_id,role,text,created_at) VALUES(1,?1,0,'My time zone is America/New_York.',100)", [bot.as_bytes()])?;
+        Ok(())
+    }).await?;
+    let zone = serde_json::from_value(serde_json::json!({
+        "key": "profile.time_zone", "value": "America/New_York", "evidence": "My time zone is America/New_York."
+    }))?;
+    assert!(matches!(
+        owner
+            .store
+            .remember(UserMessageSource { bot, message_id: 1 }, zone)
+            .await?,
+        MemoryWrite::Applied
+    ));
+    let local = owner.store.library_local_time();
+    let millis = |iso| {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .timestamp_millis()
+    };
+    assert_eq!(
+        local(millis("2026-03-08T04:59:00Z"))?,
+        "2026-03-07T23:59:00-05:00"
+    );
+    assert_eq!(
+        local(millis("2026-03-09T04:01:00Z"))?,
+        "2026-03-09T00:01:00-04:00"
+    );
+    Ok(())
 }
 
 fn stage(name: &str) -> assets::Upload {
@@ -43,10 +83,10 @@ async fn upload_pdf(owner: &BotLibrary, name: &str) -> Result<Document> {
             .join("tests/fixtures/pdf")
             .join(name),
     )?;
-    upload_pdf_bytes(owner, name, bytes).await
+    upload_and_parse(owner, name, bytes).await
 }
 
-async fn upload_pdf_bytes(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
+async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
     let mut upload = stage(name);
     upload.target = metheus_protocol::library::UploadTarget::Library;
     let receipt = owner
@@ -121,7 +161,7 @@ async fn pdf_scans_keep_searchable_text_on_other_physical_pages() -> Result<()> 
     let (_dir, _home, owner) = private_library().await?;
     let ledger = upload_pdf(&owner, "ledger.pdf").await?;
     assert_eq!(ledger.parse_status, ParseStatus::NeedsOcr);
-    assert_eq!(ledger.ocr_status, "not_requested");
+    ocr::wait_for_ocr(&owner, ledger.id, "unavailable").await?;
     for (query, number, first, last) in [
         ("采购合同", 1, "采购合同", "书面通知"),
         ("匯款收據", 3, "匯款收據", "櫃檯辦理"),
@@ -170,6 +210,78 @@ async fn pdf_scans_keep_searchable_text_on_other_physical_pages() -> Result<()> 
     owner.remove(ledger.id).await?;
     assert!(owner.pdf_pages(ledger.id, 1).await?.is_empty());
     assert!(owner.search_chunks("請求書", 1).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_a_private_pdf_reclaims_its_original_and_derived_data() -> Result<()> {
+    let (dir, _home, owner) = private_library().await?;
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let asset = doc.asset_id.unwrap();
+    let original = dir
+        .path()
+        .join(crate::instance::LIBRARY_ASSETS)
+        .join(owner.bot.to_string())
+        .join(format!("{asset}.original"));
+    assert!(original.is_file());
+    assert!(owner.thumbnail(asset).await?.is_some());
+    assert!(!owner.search_chunks("Reference", 1).await?.is_empty());
+    ocr::wait_for_ocr(&owner, doc.id, "unavailable").await?;
+    let revision = owner.search("ledger", 1).await?.library_revision;
+    owner
+        .store
+        .with_library(owner.bot, |db, _, _| {
+            db.execute_batch(
+            "INSERT INTO chunk_embeddings SELECT chunk_id, 'fixture', X'12' FROM document_chunks;
+             CREATE TRIGGER interrupt BEFORE UPDATE ON library_revisions
+             BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )?;
+            Ok(())
+        })
+        .await?;
+    assert!(owner.remove(doc.id).await.is_err());
+    assert!(owner.asset(asset).await?.is_some());
+    assert_eq!(
+        owner.search_chunks("Reference", 1).await?[0].document_id,
+        doc.id
+    );
+    owner
+        .store
+        .with_library(owner.bot, |db, _, _| {
+            db.execute_batch("DROP TRIGGER interrupt")?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(owner.remove(doc.id).await?, Some(revision + 1));
+    assert!(!original.try_exists()?);
+    assert!(owner.thumbnail(asset).await?.is_none());
+    assert!(owner.asset(asset).await?.is_none());
+    assert!(owner.search("ledger", 1).await?.documents.is_empty());
+    assert!(owner.search_chunks("Reference", 1).await?.is_empty());
+    owner
+        .store
+        .with_library(owner.bot, |db, _, _| {
+            for table in [
+                "pdf_pages",
+                "document_chunks",
+                "documents_fts",
+                "document_chunks_fts",
+                "chunk_embeddings",
+            ] {
+                let count: i64 =
+                    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(count, 0, "{table}");
+            }
+            Ok(())
+        })
+        .await?;
+    // A crash between the tombstone commit and unlink must leave no orphan on recovery.
+    std::fs::write(&original, b"interrupted unlink")?;
+    owner.store.recover_uploads().await?;
+    assert!(!original.try_exists()?);
+    assert!(owner.document(doc.id).await?.is_none());
     Ok(())
 }
 
@@ -229,7 +341,7 @@ async fn pdf_oversize_content_is_rejected_before_text_or_rendering() -> Result<(
         source,
         "{xref}trailer\n<< /Root 1 0 R /Size 5 >>\nstartxref\n{start}\n%%EOF"
     )?;
-    let doc = upload_pdf_bytes(&owner, "drawing.pdf", source.into_bytes()).await?;
+    let doc = upload_and_parse(&owner, "drawing.pdf", source.into_bytes()).await?;
     assert_eq!(doc.parse_status, ParseStatus::Failed);
     assert!(owner.pdf_pages(doc.id, 1).await?.is_empty());
     assert!(owner.thumbnail(doc.asset_id.unwrap()).await.is_err());
@@ -295,6 +407,44 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
 }
 
 #[tokio::test]
+async fn removing_before_message_projection_keeps_the_committed_original_readable() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let asset = doc.asset_id.unwrap();
+    let bot = owner.bot;
+    let bytes = owner.asset(asset).await?.unwrap().content;
+    owner.store.with_connection(move |main| {
+        main.execute("INSERT INTO messages(id,bot_id,role,text,created_at) VALUES(1,?1,0,'Sent',100)", [bot.as_bytes()])?;
+        main.execute("INSERT INTO pending_library_submissions(message_id,bot_id,asset_id) VALUES(1,?1,?2)", params![bot.as_bytes(),asset.as_bytes()])?;
+        Ok(())
+    }).await?;
+    assert!(owner.remove(doc.id).await?.is_some());
+    assert_eq!(
+        owner.store.attachment(bot, asset).await?.unwrap().content,
+        bytes
+    );
+    owner.store.recover_uploads().await?;
+    assert_eq!(
+        owner.store.attachment(bot, asset).await?.unwrap().content,
+        bytes
+    );
+    assert!(owner.search("", 1).await?.documents.is_empty());
+    owner
+        .store
+        .with_library(bot, move |db, _, _| {
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM document_messages WHERE document_id = ?1 AND message_id = 1",
+                [doc.id.as_bytes()],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 1);
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn streaming_caps_and_deletion_interrupt_before_publication() -> Result<()> {
     use futures::stream;
     let (dir, _home, owner) = private_library().await?;
@@ -343,14 +493,14 @@ async fn office_packages_require_matching_parts_and_bounded_expansion() -> Resul
     use std::io::{Cursor, Write};
     use zip::write::SimpleFileOptions;
     let (_dir, _home, owner) = private_library().await?;
-    let package = |filler: usize| -> Result<Vec<u8>> {
+    let package = |primary: &str, filler: usize| -> Result<Vec<u8>> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         writer.start_file("[Content_Types].xml", options)?;
         writer.write_all(b"<Types/>")?;
-        writer.start_file("word/document.xml", options)?;
-        writer.write_all(b"<w:document/>")?;
+        writer.start_file(primary, options)?;
+        writer.write_all(b"<document/>")?;
         for i in 0..filler {
             writer.start_file(format!("word/part-{i}"), options)?;
         }
@@ -359,14 +509,19 @@ async fn office_packages_require_matching_parts_and_bounded_expansion() -> Resul
     let send = |name: &str, bytes: Vec<u8>| {
         owner.upload(stage(name), futures::stream::iter([Ok::<_, ()>(bytes)]))
     };
-    let bytes = package(0)?;
+    let bytes = package("word/document.xml", 0)?;
     let item = send("terms.docx", bytes.clone()).await?;
     assert_eq!(
         item.media_type,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     );
     assert!(send("false.xlsx", bytes.clone()).await.is_err());
-    assert!(send("crowded.docx", package(2048)?).await.is_err());
+    for (name, primary) in [
+        ("crowded.docx", "word/document.xml"),
+        ("crowded.pptx", "ppt/presentation.xml"),
+    ] {
+        assert!(send(name, package(primary, 2048)?).await.is_err());
+    }
     let mut forged = bytes;
     let offset = forged
         .windows(4)
@@ -534,9 +689,8 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
 {
     use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
 
-    let file = tempfile::NamedTempFile::new()?;
-    let store = Store::open(file.path())?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
     let id = upload(&owner, ParseStatus::Pending).await?;
     let prepare = |_| async {
         prepare_markdown(
@@ -750,26 +904,46 @@ async fn parser_version_change_alone_invalidates_the_prepared_write() -> Result<
 
 #[tokio::test]
 async fn paused_indexing_releases_store_and_late_results_cannot_publish() -> Result<()> {
-    let file = tempfile::NamedTempFile::new()?;
-    let store = Store::open(file.path())?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
-    let id = upload(&owner, ParseStatus::Pending).await?;
+    check_late_results(Stage::Parse, ParseStatus::Pending).await?;
+    check_late_results(Stage::Ocr, ParseStatus::NeedsOcr).await
+}
+
+async fn check_late_results(stage: Stage, initial: ParseStatus) -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
     for action in ["reindex", "remove", "delete_bot"] {
+        let id = upload(&owner, initial).await?;
         let index = owner.clone();
         let (started, paused) = oneshot::channel();
         let (resume, resumed) = oneshot::channel();
         let worker = tokio::spawn(async move {
             index
-                .run_next(Stage::Parse, "pdf-v1", |document| async move {
+                .run_next(stage, "pdf-v1", |document| async move {
                     started.send(document.id).unwrap();
                     let _ = resumed.await;
-                    Ok(IndexResult::Ready)
+                    prepare_markdown(
+                        [markdown::MarkdownSection {
+                            markdown: "obsolete".into(),
+                            section_path: None,
+                            locator: markdown::Locator::Page(1),
+                            extraction_method: if stage == Stage::Ocr {
+                                markdown::ExtractionMethod::OsOcr
+                            } else {
+                                markdown::ExtractionMethod::Parser
+                            },
+                        }],
+                        markdown::ChunkBudget::default(),
+                    )
                 })
                 .await
         });
         let claimed = timeout(DEADLINE, paused).await??;
         let page = timeout(DEADLINE, owner.search("inventory", 1)).await??;
-        assert_eq!(page.documents[0].parse_status, ParseStatus::Running);
+        if stage == Stage::Ocr {
+            assert_eq!(page.documents[0].ocr_status, "running");
+        } else {
+            assert_eq!(page.documents[0].parse_status, ParseStatus::Running);
+        }
         timeout(
             DEADLINE,
             store.commit_reply(
@@ -795,15 +969,16 @@ async fn paused_indexing_releases_store_and_late_results_cannot_publish() -> Res
         };
         resume.send(()).unwrap();
         assert_eq!(worker.await??, JobProgress::Discarded);
+        assert!(owner.search_chunks("obsolete", 1).await?.is_empty());
         let current = owner.search("inventory", 1).await?;
         assert_eq!(Some(current.library_revision), published);
         if action == "reindex" {
             assert_eq!(current.documents[0].document_revision, 2);
             assert_eq!(current.documents[0].content_hash, Some(vec![1]));
             assert_eq!(current.documents[0].parse_status, ParseStatus::Pending);
+            owner.remove(id).await?;
         } else {
             assert!(current.documents.is_empty());
-            upload(&owner, ParseStatus::Pending).await?;
         }
     }
     Ok(())
@@ -841,9 +1016,8 @@ async fn upload(index: &BotLibrary, status: ParseStatus) -> Result<Uuid> {
 
 #[tokio::test]
 async fn metadata_replacement_reindex_and_tombstone_publish_once_or_roll_back() -> Result<()> {
-    let file = tempfile::NamedTempFile::new()?;
-    let store = Store::open(file.path())?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
     let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
     let mut changes = store.subscribe_library_changes();
     let id = upload(&owner, ParseStatus::Failed).await?;

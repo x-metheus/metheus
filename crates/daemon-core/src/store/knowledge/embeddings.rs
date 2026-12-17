@@ -92,7 +92,7 @@ impl Store {
                 let mut pending = Vec::new();
                 for library in libraries {
                     let result = library
-                        .run_job(Stage::Embed, None, |doc| {
+                        .run_job(Stage::Embed, None, |doc, _| {
                             library.embed_batch(doc, provider.clone())
                         })
                         .await;
@@ -116,12 +116,12 @@ impl Store {
 impl BotLibrary {
     async fn requeue_embeddings(&self, provider: Arc<dyn EmbeddingProvider>) -> Result<()> {
         let bot = self.bot;
-        self.store.with_library_write(bot, move |db, _, commit| {
+        self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let changed = tx.execute(&format!(
                 "UPDATE documents SET embed_status = 'pending'
                  WHERE bot_id = ?1 AND removed_from_library = 0 AND source_status = 'available'
-                   AND authorization_revoked = 0 AND parse_status = 'ready'
+                   AND authorization_revoked = 0 AND parse_status IN ('ready', 'needs_ocr')
                    AND embed_status IN ('ready', 'failed') AND EXISTS (
                        SELECT 1 FROM document_chunks c WHERE c.document_id = documents.document_id AND {MISSING})"
             ), params![bot.as_bytes(), provider.model_id(), provider.dimensions() * 4])?;

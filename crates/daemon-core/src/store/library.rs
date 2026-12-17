@@ -32,6 +32,16 @@ impl Library {
         }
     }
 
+    /// Check the caller of a cross-Bot lookup under the same lease as owner access.
+    pub(super) fn is_live(main: &Connection, bot: Uuid) -> rusqlite::Result<bool> {
+        main.query_row(
+            "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
+            [bot.as_bytes()],
+            |row| row.get(0),
+        )
+    }
+
     /// Admit both regular Library work and Conversation transactions that already
     /// hold the Store lease. Never check authorization in a separate checkout.
     pub(super) fn access<T>(
@@ -44,13 +54,10 @@ impl Library {
             watch::Receiver<()>,
         ) -> Result<T>,
     ) -> Result<T> {
-        let live: bool = main.query_row(
-            "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
-             AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
-            [bot.as_bytes()],
-            |row| row.get(0),
-        )?;
-        anyhow::ensure!(live, super::knowledge::LibraryBotUnavailable);
+        anyhow::ensure!(
+            Self::is_live(main, bot)?,
+            super::knowledge::LibraryBotUnavailable
+        );
         let assets = || {
             let home = self.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;
             prepare_library_assets(home, bot)
@@ -90,6 +97,17 @@ impl Library {
 }
 
 impl Store {
+    /// Format Unix milliseconds in one saved or host time zone for the entire page.
+    /// Each instant gets its own UTC offset, including across daylight saving changes.
+    pub fn library_local_time(&self) -> impl Fn(i64) -> Result<String> {
+        let zone = self.message_time_zone();
+        move |millis| {
+            let time = chrono::DateTime::from_timestamp_millis(millis)
+                .context("invalid Library timestamp")?;
+            Ok(super::local_time(time, zone))
+        }
+    }
+
     /// Live invalidations only. A lagging desktop must reconnect and refetch.
     pub fn subscribe_library_changes(&self) -> broadcast::Receiver<LibraryChanged> {
         self.library_events.subscribe()

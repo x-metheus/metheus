@@ -98,6 +98,8 @@ pub struct LibraryItem {
     /// Unix milliseconds.
     #[specta(type = Number)]
     pub created_at: i64,
+    /// Creation time with its saved or Daemon host offset (RFC 3339).
+    pub created_local: String,
     /// Unix milliseconds.
     #[specta(type = Number)]
     pub updated_at: i64,
@@ -114,6 +116,8 @@ pub struct LibraryPage {
     pub bot_id: Uuid,
     #[specta(type = Number)]
     pub library_revision: i64,
+    /// Current time in the same calendar as `created_local` (RFC 3339).
+    pub local_now: String,
     pub items: Vec<LibraryItem>,
     pub next_cursor: Option<String>,
     /// Only present for a text search.

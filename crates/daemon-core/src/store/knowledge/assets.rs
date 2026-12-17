@@ -12,7 +12,7 @@ use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::markdown::{ChunkBudget, parse_docx, parse_text};
+use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
     insert_document, pdf, prepare_markdown,
@@ -23,12 +23,15 @@ mod archive;
 pub(super) use archive::PPTX;
 pub use archive::checked_archive;
 mod cleanup;
+pub(super) use cleanup::{retire_original, unlink};
 mod format;
 mod prompt;
 mod submissions;
 use format::Format;
 
 const DOCX_PARSER_VERSION: &str = "docx-v1";
+const PPTX_PARSER_VERSION: &str = "pptx-v1";
+const IMAGE_VERSION: &str = "image-v1";
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -94,7 +97,7 @@ impl BotLibrary {
         // Store operations run on a blocking worker. If the HTTP task disappears
         // while queued or syncing the file, abort before the SQLite commit.
         let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
-        self.store.with_library_write(bot, move |db, directory, commit| {
+        self.store.with_library_write(bot, move |_, db, directory, commit| {
             ensure!(!request.is_closed(), "upload cancelled");
             let _permit = permit;
             let tx = db.transaction()?;
@@ -147,10 +150,12 @@ impl BotLibrary {
         let index = self.clone();
         tokio::spawn(async move {
             for id in documents {
-                if index.store.shutdown().requested() {
-                    break;
-                }
-                if let Err(error) = index.parse_private(id).await {
+                let result = tokio::select! {
+                    biased;
+                    _ = index.store.shutdown().wait_for_request() => break,
+                    result = index.parse_private(id) => result,
+                };
+                if let Err(error) = result {
                     if error.is::<super::LibraryBotUnavailable>() {
                         break;
                     }
@@ -168,6 +173,7 @@ impl BotLibrary {
         enum Parser {
             Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
             Pdf,
+            Image,
         }
 
         // Select a supported processor before claiming. The guarded claim checks
@@ -184,28 +190,44 @@ impl BotLibrary {
             DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
                 prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
             }),
+            PPTX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
+                prepare_markdown(parse_pptx(bytes)?, ChunkBudget::default())
+            }),
             pdf::VERSION => Parser::Pdf,
+            IMAGE_VERSION => Parser::Image,
             _ => return Ok(()),
         };
         let mut worker = self.clone();
         worker.job_document = Some(id);
-        worker
-            .run_next(Stage::Parse, version, |doc| async move {
-                let id = doc.asset_id.context("missing private asset id")?;
-                let bytes = self
-                    .asset(id)
-                    .await?
-                    .and_then(|asset| asset.content)
-                    .context("missing private asset")?;
-                match parser {
-                    Parser::Blocking(parse) => {
-                        tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+        if document.parse_status == super::ParseStatus::Pending {
+            worker
+                .run_next(Stage::Parse, version, |doc| async move {
+                    match parser {
+                        Parser::Blocking(parse) => {
+                            let bytes = self.private_bytes(&doc).await?;
+                            tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+                        }
+                        Parser::Pdf => pdf::prepare(self.private_bytes(&doc).await?).await,
+                        Parser::Image => Ok(IndexResult::NeedsOcr),
                     }
-                    Parser::Pdf => pdf::prepare(bytes).await,
-                }
-            })
-            .await?;
+                })
+                .await?;
+        }
+        if matches!(version, pdf::VERSION | IMAGE_VERSION) {
+            worker
+                .run_job(Stage::Ocr, Some(version.to_owned()), |doc, permit| {
+                    self.prepare_ocr(doc, permit)
+                })
+                .await?;
+        }
         Ok(())
+    }
+
+    pub(super) async fn private_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
+        self.asset(doc.asset_id.context("missing private asset id")?)
+            .await?
+            .and_then(|asset| asset.content)
+            .context("missing private asset")
     }
 
     /// Generate a bounded PNG on demand so there is no second copy to invalidate or sweep.
@@ -242,8 +264,8 @@ impl BotLibrary {
     pub async fn asset(&self, id: Uuid) -> Result<Option<Stored>> {
         let bot = self.bot;
         self.store
-            .with_library(bot, move |db, directory, _| {
-                Asset::find(db, bot, id)?
+            .with_library_state(bot, move |main, db, directory, _| {
+                Asset::find(main, db, bot, id)?
                     .map(|asset| asset.read(directory()?))
                     .transpose()
             })
@@ -258,15 +280,26 @@ struct Asset {
 }
 
 impl Asset {
-    fn find(db: &rusqlite::Connection, bot: Uuid, id: Uuid) -> Result<Option<Self>> {
+    fn find(
+        main: &rusqlite::Connection,
+        db: &rusqlite::Connection,
+        bot: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Self>> {
+        // A committed message owns the original even before document_messages
+        // is projected. Both reads run under the same Store lease as removal.
+        let pending: bool = main.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_library_submissions WHERE bot_id = ?1 AND asset_id = ?2)",
+            params![bot.as_bytes(), id.as_bytes()], |row| row.get(0),
+        )?;
         let asset = db
             .query_row(
                 "SELECT a.filename, a.media_type, a.byte_size, a.content_hash FROM library_assets a
              LEFT JOIN documents d ON d.bot_id = a.bot_id AND d.asset_id = a.asset_id
              WHERE a.bot_id = ?1 AND a.asset_id = ?2 AND (
                 (d.id IS NULL AND a.upload_key IS NOT NULL) OR d.removed_from_library = 0
-                OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
-                params![bot.as_bytes(), id.as_bytes()],
+                OR ?3 OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
+                params![bot.as_bytes(), id.as_bytes(), pending],
                 |row| {
                     let metadata = Metadata {
                         id,

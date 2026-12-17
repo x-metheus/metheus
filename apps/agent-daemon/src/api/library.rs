@@ -1,4 +1,4 @@
-//! Paired Bot Library reads. Keep search text out of URLs and access logs.
+//! Paired Bot Library access. Keep search text out of URLs and access logs.
 
 use axum::{
     Json,
@@ -26,7 +26,7 @@ pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.both(
         Shared::Device,
         "/bots/{bot}/library/{document}",
-        get(metadata),
+        get(metadata).delete(remove),
     );
 }
 
@@ -119,15 +119,17 @@ impl Page {
         }
         let next_cursor =
             (page.documents.len() > limit as usize).then(|| cursor_for(offset + limit));
+        let local_time = daemon.store.library_local_time();
         let items = page
             .documents
             .into_iter()
             .take(limit as usize)
-            .map(item)
-            .collect();
+            .map(|document| item(document, &local_time))
+            .collect::<Result<_, _>>()?;
         Ok(Json(LibraryPage {
             bot_id: bot,
             library_revision,
+            local_now: local_time(chrono::Utc::now().timestamp_millis()).map_err(store_error)?,
             items,
             next_cursor,
             mode: page.mode,
@@ -145,6 +147,28 @@ fn invalid_cursor() -> ApiError {
     )
 }
 
+fn document_not_found() -> ApiError {
+    ApiError::coded(
+        StatusCode::NOT_FOUND,
+        DaemonProblem::LibraryDocumentNotFound,
+        "Document not found in this Bot's Library",
+    )
+}
+
+async fn remove(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .remove(document)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn metadata(
     State(daemon): State<Daemon>,
     RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
@@ -155,21 +179,18 @@ async fn metadata(
         .document(document)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| {
-            ApiError::coded(
-                StatusCode::NOT_FOUND,
-                DaemonProblem::LibraryDocumentNotFound,
-                "Document not found in this Bot's Library",
-            )
-        })?;
+        .ok_or_else(document_not_found)?;
     Ok(Json(LibraryMetadata {
         bot_id: bot,
         library_revision,
-        item: item(document),
+        item: item(document, &daemon.store.library_local_time())?,
     }))
 }
 
-fn item(document: Document) -> LibraryItem {
+fn item(
+    document: Document,
+    local_time: &impl Fn(i64) -> anyhow::Result<String>,
+) -> Result<LibraryItem, ApiError> {
     let available_actions = if document.source_status == "available" {
         vec![
             LibraryAction::Preview,
@@ -179,7 +200,7 @@ fn item(document: Document) -> LibraryItem {
     } else {
         vec![LibraryAction::Remove]
     };
-    LibraryItem {
+    Ok(LibraryItem {
         document_id: document.id,
         document_revision: document.document_revision,
         title: document.title,
@@ -193,11 +214,12 @@ fn item(document: Document) -> LibraryItem {
         media_type: document.media_type,
         byte_size: document.byte_size,
         created_at: document.created_at,
+        created_local: local_time(document.created_at).map_err(store_error)?,
         updated_at: document.updated_at,
         source_status: document.source_status,
         parse_status: document.parse_status.as_str(),
         ocr_status: document.ocr_status,
         embed_status: document.embed_status,
         available_actions,
-    }
+    })
 }

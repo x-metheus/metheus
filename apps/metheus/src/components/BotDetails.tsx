@@ -16,6 +16,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotNameField, useBotUpdate, type BotEdits } from "./BotEditor.tsx";
+import { BotLibrary } from "./BotLibrary.tsx";
 import { BotScreen } from "./BotScreen.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
@@ -109,15 +110,21 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, r
         </div>
       </FieldGroup>}
       {!draft && notice}
-      <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => openBotDetails(bot.id, value === "settings" ? "settings" : "overview")}>
+      <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => {
+        if (value === "overview" || value === "library" || value === "settings") openBotDetails(bot.id, value);
+      }}>
         <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
-          <TabsTrigger className="px-4" value="overview">{translate(locale, "conversation.nav.overview")}</TabsTrigger>
-          <TabsTrigger className="px-4" value="settings">{translate(locale, "settings.title")}</TabsTrigger>
+          <TabsTrigger className="px-3" value="overview">{translate(locale, "conversation.nav.overview")}</TabsTrigger>
+          <TabsTrigger className="px-3" value="library">{translate(locale, "library.title")}</TabsTrigger>
+          <TabsTrigger className="px-3" value="settings">{translate(locale, "settings.title")}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="flex flex-col gap-4">
           <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
           <BotScreen key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, bot.id])} scope={scope} botId={bot.id} />
           <ScheduledTasks scope={scope} botId={bot.id} />
+        </TabsContent>
+        <TabsContent value="library">
+          {open && <BotLibrary key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, bot.id])} scope={scope} botId={bot.id} />}
         </TabsContent>
         <TabsContent value="settings" className="flex flex-col gap-4">
           <Field orientation="horizontal" data-disabled={busy || !!draft}>

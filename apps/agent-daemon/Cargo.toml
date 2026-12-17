@@ -14,6 +14,7 @@ recall = ["metheus-daemon-core/recall"]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 flate2 = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 httparse = "1"
@@ -47,7 +48,6 @@ libc = { version = "0.2", default-features = false }
 [dev-dependencies]
 rcgen = "0.14"
 serde_json = { workspace = true, features = ["raw_value"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 metheus-credential-redaction.workspace = true
 metheus-daemon-core = { workspace = true, features = ["specta", "test-util"] }

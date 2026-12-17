@@ -62,15 +62,30 @@ async fn library_metadata_matches_visible_items_only_in_the_owning_bot() -> anyh
         .json::<Value>()
         .await?;
     assert_eq!(page["items"], json!([item]));
+    let created = chrono::DateTime::parse_from_rfc3339(item["created_local"].as_str().unwrap())?;
+    assert_eq!(
+        created.timestamp_millis(),
+        item["created_at"].as_i64().unwrap()
+    );
+    let delete = |bot| {
+        fixture
+            .client
+            .delete(format!("{}/bots/{bot}/library/{id}", fixture.remote))
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .bearer_auth(device["token"].as_str().unwrap())
+            .send()
+    };
     for (bot, code) in [
         (other, "library_document_not_found"),
         (Uuid::nil(), "bot_not_found"),
     ] {
-        let response = get(bot, format!("/{id}")).await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(response.json::<Value>().await?["code"], code);
+        for response in [get(bot, format!("/{id}")).await?, delete(bot).await?] {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.json::<Value>().await?["code"], code);
+        }
     }
-    index.remove(id).await?;
+    assert_eq!(delete(fixture.bot).await?.status(), StatusCode::NO_CONTENT);
+    assert_eq!(delete(fixture.bot).await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         get(fixture.bot, format!("/{id}")).await?.status(),
         StatusCode::NOT_FOUND
@@ -271,6 +286,9 @@ async fn library_queries_require_a_paired_device_and_bound_page_and_search_input
             expected["mode"] = json!("lexical_only");
             expected["note"] = json!("Semantic search is unavailable. Results use keywords only.");
         }
-        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+        let mut result = response.json::<Value>().await.unwrap();
+        let now = result.as_object_mut().unwrap().remove("local_now").unwrap();
+        chrono::DateTime::parse_from_rfc3339(now.as_str().unwrap()).unwrap();
+        assert_eq!(result, expected);
     }
 }

@@ -1177,6 +1177,9 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
         messages[4].as_str().unwrap()
     );
     let mixed = messages[10].as_str().unwrap();
+    let token = host_tools::pair(&daemon, &client, "Recall").await;
+    let private = "Confidential amount 3281";
+    let file = attachments::stage(&daemon, &client, bot, &token, "bill.txt", private).await;
     for (owner, text) in [
         (bot, original),
         (bot, messages[15].as_str().unwrap()),
@@ -1186,7 +1189,18 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
         (bot_id(&other), original),
         (bot_id(&other), messages[4].as_str().unwrap()),
     ] {
-        let mut reply = ReplyStream::new(daemon.send(&client, owner, text).await);
+        let response = if owner == bot && (text == original || text == exact) {
+            attachments::send(
+                &daemon,
+                &client,
+                bot,
+                json!({"text":text,"attachments":[file]}),
+            )
+            .await
+        } else {
+            daemon.send(&client, owner, text).await
+        };
+        let mut reply = ReplyStream::new(response);
         chat_reply(provider.next().await, &mut reply, "Recorded").await;
     }
     let history = daemon.read(&client, bot).await;
@@ -1224,6 +1238,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
         .collect();
     call.tools(&tool_calls).await;
     let continuation = provider.next().await;
+    let mut document_id = None;
     for (id, lookup, source, expected_text) in cases {
         let result = continuation.body["messages"]
             .as_array()
@@ -1243,6 +1258,19 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
             "expected first hit for {lookup}: {hits:?}"
         );
         assert_eq!(first["role"], "user");
+        assert!(!result.to_string().contains(private));
+        if id == "call_mixed" {
+            assert!(first.get("attachments").is_none());
+        } else {
+            let linked = &first["attachments"][0]["id"];
+            assert!(linked.is_string());
+            assert_ne!(linked, &file["id"]);
+            let expected = document_id.get_or_insert_with(|| linked.clone());
+            assert_eq!(
+                first["attachments"],
+                json!([{"id": expected, "title":"bill.txt", "kind":"file"}])
+            );
+        }
         assert!(hits.iter().all(|hit| hit["bot_id"] == bot));
         assert!(hits.iter().all(|hit| hit["text"] != query));
         let start = first["start_byte"].as_u64().unwrap() as usize;

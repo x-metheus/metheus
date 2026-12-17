@@ -38,7 +38,7 @@ test("deleting a Bot leaves another Bot's notification drawer open", async () =>
   await exerciseOnboarding("bot-delete-notification");
 });
 
-test("Bot settings save the task allowance immediately and confirm deletion", async () => {
+test("the Bot drawer switches through Library and Settings, saves the task allowance and confirms deletion", async () => {
   await exerciseOnboarding("bot-settings");
 });
 
@@ -101,7 +101,7 @@ test("remote removal of the selected Bot closes its settings on fallback", async
   await exerciseOnboarding("bot-sidebar-details-removed");
 });
 
-test.each(["ctrl", "macos"])("%s space shortcuts work from the desktop details sidebar", async platform => {
+test.each(["ctrl", "macos"])("%s space shortcuts work from the desktop Library tab", async platform => {
   await exerciseOnboarding(`bot-sidebar-${platform}-details-navigation`);
 });
 

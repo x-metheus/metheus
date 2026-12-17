@@ -14,6 +14,11 @@ const LEDGER_PDF: &[u8] =
     include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf");
 const TEXT: &str = "Calibration sample: cobalt.";
 const VISION_MODEL: &str = "gpt-4.1-mini";
+const SCAN_STATUS: &str = if cfg!(target_os = "macos") {
+    "ready"
+} else {
+    "needs_ocr"
+};
 
 async fn start(db: &Path, provider: &Provider, model: &str) -> Daemon {
     let mut command = Daemon::command(db, provider);
@@ -81,6 +86,14 @@ pub(super) async fn wait_for_parse(
                 .json()
                 .await?;
             match item["item"]["parse_status"].as_str() {
+                Some("needs_ocr")
+                    if matches!(
+                        item["item"]["ocr_status"].as_str(),
+                        Some("not_requested" | "pending" | "running")
+                    ) =>
+                {
+                    tokio::task::yield_now().await
+                }
                 Some(actual) if actual == status => return Ok(item),
                 Some("pending" | "running") => tokio::task::yield_now().await,
                 _ => anyhow::bail!("unexpected status {item}"),
@@ -206,6 +219,136 @@ async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_downl
 }
 
 #[tokio::test]
+async fn paired_removal_releases_quota_but_only_a_fresh_upload_can_readd_the_item()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let png = STANDARD.decode(PNG)?;
+    let mut command = Daemon::command(&db, &provider);
+    command.env("METHEUS_LIBRARY_QUOTA_BYTES", png.len().to_string());
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Library").await;
+    let owner = daemon.create(&client).await;
+    let other = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let key = Uuid::new_v4();
+    let put = |url: &str, key| {
+        upload(&client, url, &token, "library", key, "pixel.png")
+            .body(png.clone())
+            .send()
+    };
+    let receipt: Value = put(&url, key).await?.error_for_status()?.json().await?;
+    let other_url = format!("{}/bots/{}", daemon.url, bot_id(&other));
+    let copy: Value = put(&other_url, key)
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = receipt["document_id"].as_str().unwrap();
+    let asset = receipt["asset_id"].as_str().unwrap();
+    let original = super::daemon_home(&db)
+        .join("library-assets")
+        .join(bot)
+        .join(format!("{asset}.original"));
+    let delete = |url: &str, bearer: &str| {
+        client
+            .delete(format!("{url}/library/{id}"))
+            .bearer_auth(bearer)
+            .send()
+    };
+    assert_eq!(
+        delete(&url, super::SETTINGS_TOKEN).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        delete(&other_url, &token).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(original.is_file());
+    let mut changes = daemon.notifications(&client, &token).await;
+    assert_eq!(delete(&url, &token).await?.status(), StatusCode::NO_CONTENT);
+    let empty: Value = client
+        .get(format!("{url}/library"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(empty["items"], json!([]));
+    // Either Bot's OCR can publish revisions before the removal commits.
+    let revision = empty["library_revision"].as_i64().unwrap();
+    loop {
+        let change = changes.until("library_changed").await;
+        if change["bot_id"] == bot && change["library_revision"].as_i64().unwrap() >= revision {
+            assert_eq!(change["library_revision"], revision);
+            break;
+        }
+    }
+    drop(changes);
+    assert!(!original.try_exists()?);
+    for suffix in [
+        format!("library/{id}"),
+        format!("attachments/{asset}"),
+        format!("attachments/{asset}/thumbnail"),
+    ] {
+        assert_eq!(
+            client
+                .get(format!("{url}/{suffix}"))
+                .bearer_auth(&token)
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let remaining = client
+        .get(format!(
+            "{other_url}/attachments/{}",
+            copy["asset_id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(remaining.bytes().await?.as_ref(), png);
+    assert_eq!(put(&url, key).await?.status(), StatusCode::CONFLICT);
+    let fresh: Value = put(&url, Uuid::new_v4())
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_ne!(receipt["document_id"], fresh["document_id"]);
+    assert_ne!(receipt["asset_id"], fresh["asset_id"]);
+    daemon.stop().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let url = format!("{}/bots/{bot}", daemon.url);
+    assert_eq!(put(&url, key).await?.status(), StatusCode::CONFLICT);
+    let page: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query":"pixel"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["document_id"], fresh["document_id"]);
+    daemon.stop().await;
+    let db = rusqlite::Connection::open(super::daemon_home(&db).join("knowledge.db"))?;
+    assert!(db.query_row(
+        "SELECT removed_from_library FROM documents WHERE document_id = ?1",
+        [Uuid::parse_str(id)?.as_bytes()],
+        |row| row.get::<_, bool>(0)
+    )?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> anyhow::Result<()> {
     use metheus_daemon_core::store::knowledge::{IndexResult, JobProgress, KnowledgeIndex, Stage};
     let directory = tempfile::tempdir()?;
@@ -262,7 +405,7 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
             &token,
             &format!("{}/bots/{owner}", daemon.url),
             id,
-            "needs_ocr",
+            SCAN_STATUS,
         )
         .await
     };
@@ -297,6 +440,45 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
     let daemon = Daemon::start(&db, &provider).await;
     assert_eq!(parsed(&daemon).await?, recovered);
     daemon.stop().await;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn image_upload_reports_unavailable_ocr_and_never_calls_the_provider() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Composer").await;
+    let url = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "旅费.png")
+        .body(STANDARD.decode(PNG)?)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let item = wait_for_parse(&client, &token, &url, id, "needs_ocr").await?;
+    assert_eq!(item["item"]["ocr_status"], "unavailable");
+    let search: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query":"旅费"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(search["items"][0]["document_id"], receipt["document_id"]);
+    daemon.stop().await;
+    assert!(provider.calls.is_empty());
     Ok(())
 }
 
@@ -438,6 +620,20 @@ async fn private_docx_is_searchable_by_table_cell_and_requeued_on_restart() -> a
     .await
 }
 
+#[tokio::test]
+async fn private_pptx_is_searchable_by_notes_and_requeued_on_restart() -> anyhow::Result<()> {
+    private_document_round_trip(
+        "dispatch.pptx",
+        include_bytes!(
+            "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/dispatch.pptx"
+        ),
+        "barometer",
+        "签收手续",
+        "Slide 3",
+    )
+    .await
+}
+
 async fn private_document_round_trip(
     filename: &str,
     bytes: &'static [u8],
@@ -534,6 +730,15 @@ async fn forwards_text_and_image_through_chat_completions() {
     let token = super::host_tools::pair(&daemon, &client, "Chat").await;
     let mut changes = daemon.notifications(&client, &token).await;
     let sample = stage(&daemon, &client, bot_id(&bot), &token, "sample.txt", TEXT).await;
+    let gbk = stage(
+        &daemon,
+        &client,
+        bot_id(&bot),
+        &token,
+        "GBK.txt",
+        b"\xd6\xd0\xce\xc4".as_slice(),
+    )
+    .await;
     let pixel = stage(
         &daemon,
         &client,
@@ -548,7 +753,7 @@ async fn forwards_text_and_image_through_chat_completions() {
             &daemon,
             &client,
             bot_id(&bot),
-            json!({"text": "What are the sample and pixel colors?", "attachments": [sample, pixel]}),
+            json!({"text": "What are the sample and pixel colors?", "attachments": [sample, pixel, gbk]}),
         )
         .await,
     );
@@ -569,6 +774,10 @@ async fn forwards_text_and_image_through_chat_completions() {
     assert_eq!(
         message["content"][2]["image_url"]["url"],
         format!("data:image/png;base64,{PNG}")
+    );
+    assert_eq!(
+        message["content"][3],
+        json!({"type": "text", "text": "中文"})
     );
     chat_reply(call, &mut stream, "Cobalt and red").await;
 
@@ -649,7 +858,7 @@ async fn large_text_and_binary_have_bounded_source_references_and_intact_origina
             invoice,
             "invoice.pdf",
             LEDGER_PDF,
-            "needs_ocr",
+            SCAN_STATUS,
         ),
     ] {
         assert_eq!(summary["filename"], name);
@@ -719,13 +928,37 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let mut stream = ReplyStream::new(send(&daemon, &client, bot, request.clone()).await);
     chat_reply(provider.next().await, &mut stream, "Stored").await;
     let before_restart = daemon.read(&client, bot).await;
+    let library = format!("{}/bots/{bot}/library", daemon.url);
+    let page = client
+        .get(&library)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let image = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "image")
+        .unwrap();
+    let removed = Uuid::parse_str(image["document_id"].as_str().unwrap()).unwrap();
+    let deletion = client
+        .delete(format!("{library}/{removed}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deletion.status(), StatusCode::NO_CONTENT);
+    assert_eq!(daemon.read(&client, bot).await, before_restart);
     daemon.stop().await;
 
-    let removed = {
-        use metheus_daemon_core::store::{
-            Store, knowledge::KnowledgeIndex, schema, vault::KeySource,
-        };
-        let main = schema::open(&db).unwrap();
+    {
+        let main = rusqlite::Connection::open(&db).unwrap();
         main.execute_batch("DROP TRIGGER stop_ack").unwrap();
         assert_eq!(
             main.query_row(
@@ -736,20 +969,7 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
             .unwrap(),
             2
         );
-        let knowledge = schema::open_knowledge(&db.with_file_name("knowledge.db")).unwrap();
-        let document = knowledge
-            .query_row(
-                "SELECT document_id FROM documents WHERE kind='image'",
-                [],
-                |row| row.get(0).map(Uuid::from_bytes),
-            )
-            .unwrap();
-        let index = Store::recover_on_startup(main, knowledge, KeySource::Fixture)
-            .unwrap()
-            .knowledge_index(Uuid::parse_str(bot).unwrap());
-        assert!(index.remove(document).await.unwrap().is_some());
-        document
-    };
+    }
     let daemon = start(&db, &provider, VISION_MODEL).await;
     let retry = send(&daemon, &client, bot, request).await;
     assert_eq!(retry.status(), StatusCode::OK);
