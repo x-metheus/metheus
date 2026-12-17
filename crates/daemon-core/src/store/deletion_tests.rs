@@ -93,6 +93,7 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
         .with_library(bot, |_, assets, _| {
             let dir = assets()?;
             dir.write("upload", b"private-upload")?;
+            dir.write(format!("{}.original", Uuid::nil()), b"private-attachment")?;
             dir.create_dir("thumbnails")?;
             dir.write("thumbnails/preview", b"private-preview")?;
             Ok(())
@@ -128,7 +129,6 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
         "avatar",
         "message",
         "reply",
-        "attachment",
         "overflow",
         "filename",
         "vector",
@@ -398,10 +398,10 @@ INSERT INTO messages (id, bot_id, role, text, created_at) VALUES
     (1, zeroblob(16), 0, 'I live at 17 Elm Lane. private-message', 1000),
     (2, zeroblob(16), 1, 'private-reply', 2000),
     (3, zeroblob(16), 0, 'Confirmed', 3000);
-INSERT INTO attachments VALUES (zeroblob(16), 'private-filename', 'text/plain',
-    CAST('private-attachment' || zeroblob(16384) || 'private-overflow' AS BLOB));
+INSERT INTO attachments VALUES (zeroblob(16), 'private-filename', 'text/plain');
 INSERT INTO message_attachments VALUES (1, 0, zeroblob(16));
-INSERT INTO recall_vectors VALUES (1, 'v1', CAST('private-vector' AS BLOB));
+INSERT INTO recall_vectors VALUES (1, 'v1',
+    CAST('private-vector' || zeroblob(16384) || 'private-overflow' AS BLOB));
 INSERT INTO message_cards VALUES (2, '[{"kind":"bot_card","id":"c","revision":2,"title":"private-card"}]');
 INSERT INTO bot_card_revisions VALUES ('c', 1, 'private-revision', '[]');
 INSERT INTO card_responses (message_id, bot_id, request_id, response)

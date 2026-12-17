@@ -379,13 +379,7 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
     assert!(owner.asset(abandoned).await?.is_none());
     for id in [pending, committed] {
         assert_eq!(
-            owner
-                .store
-                .attachment(bot, id)
-                .await?
-                .unwrap()
-                .content
-                .unwrap(),
+            owner.store.attachment(bot, id).await?.unwrap().content,
             data
         );
     }
@@ -403,6 +397,75 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
     owner.store.delete_bot(bot).await?;
     assert!(!files.exists());
     assert!(owner.asset(committed).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_reply_transactions_discard_private_files_without_publishing() -> Result<()> {
+    use crate::store::{Reply, ReplyParts, work::Settlement};
+    let (dir, home, owner) = private_library().await?;
+    let other = owner.store.create_bot("Other".into()).await?.id;
+    let workspace = dir.path().join("workspace");
+    std::fs::write(workspace.join("report.csv"), "BMI,weight\n22,70")?;
+    owner
+        .store
+        .with_connection(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER reject_reply AFTER INSERT ON message_attachments
+            BEGIN SELECT RAISE(ABORT, 'rollback submitted reply'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    for bot in [other, owner.bot] {
+        let file = owner
+            .stage_workspace_file(home.directory().open_dir("workspace")?, "report.csv".into())
+            .await?;
+        let id = file.id();
+        let path = dir
+            .path()
+            .join(crate::instance::LIBRARY_ASSETS)
+            .join(owner.bot.to_string())
+            .join(format!("{id}.original"));
+        assert!(path.exists());
+        let reply = Reply {
+            text: "Report".into(),
+            parts: ReplyParts {
+                attachments: vec![file],
+                ..ReplyParts::default()
+            },
+        };
+        let result = owner
+            .store
+            .commit_reply(bot, Uuid::new_v4(), reply, None, Settlement::default())
+            .await;
+        let Err(error) = result else {
+            panic!("reply must be rejected")
+        };
+        let expected = if bot == other {
+            "unavailable for this Bot"
+        } else {
+            "rollback submitted reply"
+        };
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        timeout(DEADLINE, async {
+            while path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(owner.asset(id).await?.is_none());
+        assert!(
+            owner
+                .store
+                .conversation(bot)
+                .await?
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+    assert!(owner.search("report", 10).await?.documents.is_empty());
     Ok(())
 }
 
@@ -689,7 +752,7 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
 {
     use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
 
-    let (_dir, _home, owner) = private_library().await?;
+    let (_dir, home, owner) = private_library().await?;
     let store = &owner.store;
     let id = upload(&owner, ParseStatus::Pending).await?;
     let prepare = |_| async {
@@ -757,15 +820,22 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
     let pages = &read["chunks"];
     let scan = pages[0]["citation"].as_str().unwrap();
     let sheet = pages[1]["citation"].as_str().unwrap();
-    let publish = async |evidence| -> Result<serde_json::Value> {
+    let publish = async |evidence, attachments| -> Result<serde_json::Value> {
         let mut reply = crate::store::Reply::from(format!("East{scan} and garden{sheet}"));
         reply.parts.evidence = evidence;
+        reply.parts.attachments = attachments;
         let (event, _) = store
             .commit_reply(owner.bot, Uuid::new_v4(), reply, None, Default::default())
             .await?;
         Ok(serde_json::from_str(&event.data)?)
     };
-    let committed = publish(evidence.clone()).await?;
+    let workspace = home.directory().open_dir("workspace")?;
+    workspace.write("summary.txt", b"East and garden")?;
+    let file = owner
+        .stage_workspace_file(workspace, "summary.txt".into())
+        .await?;
+    let committed = publish(evidence.clone(), vec![file]).await?;
+    assert_eq!(committed["attachments"][0]["name"], "summary.txt");
     let citations = &committed["citations"];
     assert_eq!(citations[0]["locator"]["pageNumber"], 7);
     assert_eq!(citations[1]["locator"]["sheet"], "Garden");
@@ -773,7 +843,12 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
     assert_eq!(citations[1]["locator"]["rowEnd"], 11);
     owner.reindex(id, "pdf-v1".into(), None).await?;
     owner.run_next(Stage::Parse, "pdf-v1", prepare).await?;
-    assert!(publish(evidence.clone()).await?.get("citations").is_none());
+    assert!(
+        publish(evidence.clone(), Vec::new())
+            .await?
+            .get("citations")
+            .is_none()
+    );
     let current = LibraryEvidence::default();
     let fresh = owner
         .read_evidence(id, None, ReadTarget::Start, &current)
