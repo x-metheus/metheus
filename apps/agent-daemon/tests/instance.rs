@@ -18,7 +18,7 @@ mod pair_device;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4833;
-const CURRENT_SCHEMA_VERSION: i32 = 1;
+const CURRENT_SCHEMA_VERSION: i32 = 2;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 

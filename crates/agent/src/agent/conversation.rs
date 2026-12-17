@@ -155,9 +155,10 @@ impl TurnDelivery {
     }
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone)]
 pub(super) struct ReplyTurn {
     pub(super) id: Uuid,
+    pub(super) evidence: metheus_daemon_core::store::knowledge::LibraryEvidence,
     started_reports: usize,
     model: Option<ModelStep>,
     last_interim: Option<MessageId>,
@@ -879,6 +880,7 @@ fn on_turn(
         commands.entity(added.entity).insert((
             ReplyTurn {
                 id: Uuid::new_v4(),
+                evidence: Default::default(),
                 started_reports: 0,
                 model: None,
                 last_interim: None,
@@ -1139,9 +1141,11 @@ fn commit_interim_replies(
             continue;
         };
         let entry = reply_entry_id(at.reply);
+        let mut reply = Reply::from(text);
+        reply.parts.evidence = turn.evidence.clone();
         match writer
             .0
-            .commit_interim_reply(bot, step.position, entry, text, streams)
+            .commit_interim_reply(bot, step.position, entry, reply, streams)
         {
             Ok(id) => {
                 sources.committed(entry, id);
@@ -1249,13 +1253,16 @@ fn finish_turns(world: &mut World) {
                 None
             };
 
-            let staged = match world.get::<Turn>(settled).map(|turn| turn.index) {
+            let mut staged = match world.get::<Turn>(settled).map(|turn| turn.index) {
                 Some(turn) => world
                     .get_mut::<StagedReply>(agent)
                     .map_or_else(Default::default, |mut staged| staged.take(turn)),
                 None => Default::default(),
             };
             let mut settled = world.entity_mut(settled);
+            if let Some(turn) = settled.get::<ReplyTurn>() {
+                staged.evidence = turn.evidence.clone();
+            }
             let cancelled = settled.contains::<super::bot_computer::help::Cancelled>();
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Stopped(_)) if cancelled => Some(None),

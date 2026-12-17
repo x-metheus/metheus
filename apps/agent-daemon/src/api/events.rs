@@ -353,6 +353,7 @@ mod tests {
                 Reply {
                     text: String::new(),
                     parts: ReplyParts {
+                        evidence: Default::default(),
                         updates: Vec::new(),
                         attachments: vec![Stored {
                             metadata: Metadata {

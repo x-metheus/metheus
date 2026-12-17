@@ -23,7 +23,11 @@ const BOT_GUIDANCE: &str = "Report running or waiting work from work_status and 
     for coordination. For explicit cancellation use stop_work on the target Subagent or Precheck. \
     Explain uncertain effects in flight. Use work_status agent IDs for Runs. Corrections affect only \
     that Run. Use tool_search for missing tools. For saved plans load scheduled_tasks via \
-    tool_search or discover_scheduled_tasks.";
+    tool_search or discover_scheduled_tasks. When needed, proactively discover Recall for prior \
+    conversation and Library search and bounded reads for document questions. Use both for past \
+    work on files. Read a named new attachment directly by document ID. Skip retrieval for greetings \
+    and unrelated drafting. Attribute another Bot's files to that Bot and refer the user there. \
+    Never infer their contents from conversation history.";
 
 const SUBAGENT_GUIDANCE: &str = "Follow corrections from your parent Agent before acting on or \
     reporting results. A result from earlier instructions can arrive after a correction. Treat \

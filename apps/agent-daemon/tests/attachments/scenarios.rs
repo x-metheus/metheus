@@ -68,7 +68,7 @@ pub(super) fn upload(
         )
 }
 
-async fn wait_for_parse(
+pub(super) async fn wait_for_parse(
     client: &Client,
     token: &str,
     url: &str,

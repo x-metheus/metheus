@@ -37,6 +37,82 @@ class ToolCases(unittest.TestCase):
         self.assertIn("product-eval/controlled_mcp.py", manifest["inputs"])
         return trial, events
 
+    def test_library_lookup_and_unrelated_drafting(self):
+        """#622 checks discovery and real evidence. The provider's decision is scripted."""
+        import base64
+        import time
+        import uuid
+        from urllib.request import Request
+
+        from cases_tools import request_evidence
+        from offline import session
+
+        requests, steps, cleanup = [], [], []
+
+        def respond(request, kind):
+            if kind != "main":
+                return api.script_reply([], kind, None, None)
+            requests.append(request)
+            if steps:
+                return api.script_reply([], kind, None, steps.pop(0))
+            return {"content": "Done."}, "stop"
+
+        def record(channel, kind, **fields):
+            if channel == "cleanup":
+                cleanup.append(fields["verified"])
+
+        with session(DAEMON, record, respond) as (api, base, key, _):
+            with api.post(base + "/bots", {"name": "Policies"}, key) as response:
+                bot = json.load(response)["id"]
+            with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
+                code = json.load(response)["code"]
+            with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
+                token = json.load(response)["token"]
+            path = f"/bots/{bot}"
+            paired = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "19"}
+            docs = []
+            for name, text in [("terms.md", "Freight effective 2026 GBP 55"),
+                               ("prior.md", "Freight effective 2023 GBP 40")]:
+                headers = {**paired, "Content-Type": "application/octet-stream",
+                           "Idempotency-Key": str(uuid.uuid4()),
+                           "X-Metheus-Filename": base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")}
+                with api.HTTP.open(Request(base + path + "/uploads?target=library", text.encode(), headers),
+                                   timeout=10) as response:
+                    doc = json.load(response)["document_id"]
+                deadline = time.monotonic() + 10
+                while True:
+                    with api.HTTP.open(Request(f"{base}{path}/library/{doc}", headers=paired), timeout=10) as response:
+                        if json.load(response)["item"]["parse_status"] == "ready":
+                            break
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                docs.append(doc)
+
+            for prompt in ["你好，今天过得怎么样？", "Draft a friendly invitation for our picnic."]:
+                self.assertEqual(api.send_turn(base, bot, key, prompt)["answer"], "Done.")
+                first, = requests
+                self.assertTrue({"library_search", "library_read"}.isdisjoint(request_evidence(first)["names"]))
+                self.assertNotIn("Freight", json.dumps(first))
+                requests.clear()
+
+            steps.extend([
+                {"id": "find", "name": "tool_search", "arguments": {"query": "find uploaded files", "source": "builtin", "summaries_only": True}},
+                {"id": "load", "name": "tool_search", "arguments": {"query": "library_search", "source": "builtin"}},
+                {"id": "rates", "name": "library_search", "arguments": {"query": "Freight", "kind": "files"}},
+                {"id": "open", "name": "tool_search", "arguments": {"query": "library_read", "source": "builtin"}},
+                {"id": "terms", "name": "library_read", "arguments": {"document_id": docs[0]}},
+            ])
+            result = api.send_turn(base, bot, key, "按现行条款，运费应当收多少？")
+            self.assertEqual(result["answer"], "Done.", result)
+            self.assertEqual(len(requests), 6)
+            replies = {m["tool_call_id"]: json.loads(api.text(m["content"]))
+                       for m in requests[-1]["messages"] if m["role"] == "tool"}
+            self.assertIn("library_search", [c["target"] for c in replies["find"]["candidates"]])
+            self.assertCountEqual([h["document_id"] for h in replies["rates"]["hits"]], docs)
+            self.assertIn("effective 2026 GBP 55", replies["terms"]["chunks"][0]["text"])
+            self.assertIn("citation", replies["terms"]["chunks"][0])
+        self.assertEqual(cleanup, [True])
+
     def test_coordinated_reads_in_either_order_require_both_independent_results(self):
         trial, events = self.run_case("coordinate")
         packet = catalog.load_case("tools.coordinate")

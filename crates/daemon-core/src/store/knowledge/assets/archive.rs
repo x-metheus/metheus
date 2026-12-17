@@ -61,7 +61,7 @@ pub fn checked_archive(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
 
 pub(super) const DOCX: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-pub(super) const PPTX: &str =
+pub(in crate::store::knowledge) const PPTX: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 pub(super) const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 pub(super) const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";

@@ -1,0 +1,359 @@
+//! Script the provider's choices. Check only evidence the daemon really returns and commits.
+
+use super::{
+    Daemon, Provider, ProviderCall, ReplyStream, attachments, bot_id, chat_reply,
+    committed_message, host_tools, http_client, scheduled_tasks::tool_definition, timeline_items,
+    tool_discovery_search::load_native,
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+#[tokio::test]
+async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let report = attachments::stage(
+        &daemon,
+        &client,
+        bot,
+        &token,
+        "north.md",
+        format!(
+            "# North\n\nPrivate report code Kestrel. {}",
+            "Revenue ".repeat(9000)
+        ),
+    )
+    .await;
+    let mut first = None;
+    for prompt in [
+        "What is the reference in north.md?",
+        "Check this attachment again.",
+    ] {
+        let mut stream = ReplyStream::new(
+            attachments::send(
+                &daemon,
+                &client,
+                bot,
+                json!({"text":prompt, "attachments":[report]}),
+            )
+            .await,
+        );
+        let call = provider.next().await;
+        let summary: Value = serde_json::from_str(
+            call.chat_messages().last().unwrap()["content"][1]["text"]
+                .as_str()
+                .unwrap(),
+        )?;
+        let id: Uuid = serde_json::from_value(summary["document_id"].clone())?;
+        assert_eq!(*first.get_or_insert(id), id);
+        attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+        let call = load_native(&mut provider, call, "library_read").await;
+        call.tools(&[(
+            "open",
+            "library_read",
+            json!({"document_id":id, "chunk_index":1}),
+        )])
+        .await;
+        let call = provider.next().await;
+        let page: Value = serde_json::from_str(&output(&call, "open"))?;
+        assert_eq!(page["more"], true);
+        assert_eq!(page["chunks"].as_array().unwrap().len(), 3);
+        let passage = page["chunks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["text"].as_str().unwrap().contains("Kestrel"))
+            .expect("the requested window contains the report code");
+        let marker = passage["citation"].as_str().unwrap();
+        call.text(&format!("Kestrel{marker}")).await;
+        let committed = stream.until("committed").await;
+        assert_eq!(
+            committed["citations"][0]["documentId"],
+            summary["document_id"]
+        );
+    }
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Delegate a permissions check.")
+            .await,
+    );
+    let prompt = "Check your available tools";
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "delegate",
+            "task",
+            json!({"description":"Permissions", "prompt":prompt}),
+        )])
+        .await;
+    let (root, mut child) = provider.delegated_calls(prompt).await;
+    chat_reply(root, &mut stream, "Checking.").await;
+    for name in ["library_read", "library_search"] {
+        let (next, result) = super::scheduled_tasks::discovery::search(
+            &mut provider,
+            child,
+            name,
+            json!({"source":"builtin", "query":name,"intent":"load"}),
+        )
+        .await;
+        assert_ne!(result["status"], "loaded", "{result}");
+        assert!(tool_definition(&next, name).is_none());
+        child = next;
+    }
+    child
+        .tools(&[("guess", "library_read", json!({"document_id":first}))])
+        .await;
+    let child = provider.next().await;
+    assert!(!output(&child, "guess").contains("Kestrel"));
+    child.text("Unavailable.").await;
+    provider.next().await.text("Checked.").await;
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let deck = include_bytes!(
+        "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/dispatch.pptx"
+    );
+    let receipt: Value = attachments::upload(
+        &client,
+        &url,
+        &token,
+        "library",
+        Uuid::new_v4(),
+        "dispatch.pptx",
+    )
+    .body(deck.as_slice())
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
+    let id = serde_json::from_value(receipt["document_id"].clone())?;
+    attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "幻灯片中有哪些签收手续？").await);
+    provider
+        .next()
+        .await
+        .tools(&[("find", "library_search", json!({"query":"签收手续"}))])
+        .await;
+    let call = provider.next().await;
+    let page: Value = serde_json::from_str(&output(&call, "find"))?;
+    let hit = &page["hits"][0];
+    assert_eq!(hit["slide_number"], 3);
+    assert!(hit["page_number"].is_null());
+    let marker = hit["citation"].as_str().unwrap();
+    call.text_and_tools(
+        &format!("签收手续{marker}"),
+        &[(
+            "open",
+            "library_read",
+            json!({"document_id":id,"chunk_index":hit["chunk_index"]}),
+        )],
+    )
+    .await;
+    let interim = stream.until("committed").await;
+    assert_eq!(interim["text"], "签收手续");
+    assert_eq!(interim["citations"][0]["locator"]["slideNumber"], 3);
+    let call = provider.next().await;
+    assert!(output(&call, "open").contains("countersignature"));
+    client
+        .delete(format!("{url}/library/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    call.text(&format!("File no longer available.{marker}"))
+        .await;
+    let final_reply = stream.until("committed").await;
+    assert_eq!(final_reply["text"], "File no longer available.");
+    assert!(final_reply.get("citations").is_none());
+    let saved = daemon.snapshot(&client, bot).await;
+    assert_eq!(
+        timeline_items(&saved)[1]["message"]["citations"],
+        interim["citations"]
+    );
+    daemon.stop().await;
+    Ok(())
+}
+
+fn output(call: &ProviderCall, id: &str) -> String {
+    call.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["tool_call_id"] == id)
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn only_current_library_evidence_binds_claims_in_live_and_saved_replies() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let bot = daemon.create(&client).await;
+    let other = daemon.create(&client).await;
+    let owner = bot_id(&bot);
+    let upload = async |bot: &str, name: &str, body: String| -> anyhow::Result<Uuid> {
+        let url = format!("{}/bots/{bot}", daemon.url);
+        let receipt: Value =
+            attachments::upload(&client, &url, &token, "library", Uuid::new_v4(), name)
+                .body(body)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+        let id = serde_json::from_value(receipt["document_id"].clone())?;
+        attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+        Ok(id)
+    };
+    let current = upload(
+        owner,
+        "policy.md",
+        format!(
+            "# Rates\n\nMistral effective 2026: 42 EUR. {}",
+            "Terms ".repeat(90)
+        ),
+    )
+    .await?;
+    let earlier = upload(
+        owner,
+        "annex.md",
+        "# Rates\n\nMistral effective 2024: 32 EUR.".into(),
+    )
+    .await?;
+    let foreign = upload(
+        bot_id(&other),
+        "confidential.md",
+        "Mistral SECRET-FOREIGN 92 EUR".into(),
+    )
+    .await?;
+    let mut draft = ReplyStream::new(
+        daemon
+            .send(&client, owner, "Write a birthday toast for Pat.")
+            .await,
+    );
+    let first = provider.next().await;
+    for tool in ["library_read", "library_search"] {
+        assert!(tool_definition(&first, tool).is_none());
+    }
+    assert!(!first.body.to_string().contains("Mistral"));
+    chat_reply(first, &mut draft, "To Pat!").await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(
+                &client,
+                owner,
+                "Which Mistral rate applies under the policy and annex?",
+            )
+            .await,
+    );
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_search").await;
+    call.tools(&[
+        ("lookup", "library_search", json!({"query":"Mistral"})),
+        (
+            "images",
+            "library_search",
+            json!({"query":"Mistral", "kind":"media"}),
+        ),
+    ])
+    .await;
+    let call = provider.next().await;
+    let results: Value = serde_json::from_str(&output(&call, "lookup"))?;
+    assert_eq!(results["mode"], "lexical_only");
+    assert!(results["note"].is_string());
+    assert_eq!(
+        serde_json::from_str::<Value>(&output(&call, "images"))?["hits"],
+        json!([])
+    );
+    let hits = results["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let hit = |id: Uuid| hits.iter().find(|h| h["document_id"] == json!(id)).unwrap();
+    assert_eq!(hit(current)["section_path"], "Rates");
+    assert_eq!(hit(current)["extraction_method"], "parser");
+    assert_eq!(hit(current)["truncated"], true);
+    assert!(hit(current)["snippet"].as_str().unwrap().chars().count() <= 480);
+    let call = load_native(&mut provider, call, "library_read").await;
+    call.tools(&[
+        ("read", "library_read", json!({"document_id":current, "section_path":"Rates", "document_revision":hit(current)["document_revision"]})),
+        ("foreign", "library_read", json!({"document_id":foreign})),
+        ("scope", "library_read", json!({"document_id":current,"scope":"source_bot"})),
+        ("stale", "library_read", json!({"document_id":current, "document_revision":99})),
+    ]).await;
+    let call = provider.next().await;
+    assert!(!call.body.to_string().contains("SECRET-FOREIGN"));
+    for id in ["foreign", "scope", "stale"] {
+        let rejection = output(&call, id);
+        assert!(
+            !rejection.contains("42 EUR") && !rejection.contains("chunks"),
+            "{rejection}"
+        );
+    }
+    let read: Value = serde_json::from_str(&output(&call, "read"))?;
+    let chunk = &read["chunks"][0];
+    assert!(chunk["text"].as_str().unwrap().len() > 480);
+    let verified = chunk["citation"]
+        .as_str()
+        .expect("turn-bound marker for retrieved passage");
+    let old = hit(earlier)["citation"].as_str().unwrap();
+    call.text(&format!(
+        "📄 42 EUR{verified} vs 32 EUR{old}. Which applies?[[cite:{foreign}]]"
+    ))
+    .await;
+    let committed = reply.until("committed").await;
+    assert_eq!(committed["text"], "📄 42 EUR vs 32 EUR. Which applies?");
+    let citations = committed["citations"].as_array().unwrap();
+    assert_eq!(citations.len(), 2);
+    for (citation, id, offset) in [(&citations[0], current, 9), (&citations[1], earlier, 19)] {
+        assert_eq!(citation["afterUtf16"], offset);
+        assert_eq!(citation["botId"], owner);
+        assert_eq!(citation["documentId"], json!(id));
+        assert_eq!(citation["documentRevision"], hit(id)["document_revision"]);
+        assert_eq!(citation["locator"]["sectionPath"], "Rates");
+    }
+    let snapshot = daemon.snapshot(&client, owner).await;
+    assert_eq!(
+        timeline_items(&snapshot).last().unwrap()["message"],
+        committed_message(&committed)
+    );
+    let mut later = ReplyStream::new(daemon.send(&client, owner, "Thank you.").await);
+    provider
+        .next()
+        .await
+        .text(&format!("You're welcome.{verified}"))
+        .await;
+    assert!(later.until("committed").await.get("citations").is_none());
+    daemon.stop().await;
+    let daemon = Daemon::start(&path, &provider).await;
+    let history = daemon.read(&client, owner).await;
+    assert_eq!(history["messages"][3], committed_message(&committed));
+    daemon.stop().await;
+    Ok(())
+}
