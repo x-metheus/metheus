@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use anyhow::{Result, ensure};
 use xml::{attribute::OwnedAttribute, reader::XmlEvent};
 
-use super::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection, office::Package};
+use super::office::{Package, Table};
+use super::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
 use properties::{List, Properties};
 
 mod properties;
@@ -147,13 +148,6 @@ struct Paragraph {
     indent: u8,
 }
 
-#[derive(Default)]
-struct Table {
-    cell: String,
-    columns: usize,
-    header_written: bool,
-}
-
 impl Document {
     fn consume(&mut self, event: Event<'_>) -> Result<()> {
         let p = &mut self.paragraph;
@@ -208,24 +202,12 @@ impl Document {
                     if table.columns == 0 {
                         self.markdown.push('|');
                     }
-                    self.markdown.push(' ');
-                    self.markdown
-                        .push_str(&table.cell.replace('\\', "\\\\").replace('|', "\\|"));
-                    self.markdown.push_str(" |");
-                    table.columns += 1;
-                    table.cell.clear();
+                    table.finish_cell(&mut self.markdown);
                 }
             }
             Event::End("tr") => {
                 if let Some(table) = &mut self.table {
-                    self.markdown.push('\n');
-                    if !table.header_written {
-                        self.markdown.push('|');
-                        self.markdown.push_str(&" --- |".repeat(table.columns));
-                        self.markdown.push('\n');
-                        table.header_written = true;
-                    }
-                    table.columns = 0;
+                    table.finish_row(&mut self.markdown);
                 }
             }
             Event::End("tbl") => {
@@ -254,10 +236,7 @@ impl Document {
             return Ok(());
         }
         if let Some(table) = &mut self.table {
-            if !table.cell.is_empty() {
-                table.cell.push_str("<br>");
-            }
-            table.cell.push_str(&text.replace('\n', "<br>"));
+            table.paragraph(text);
             return Ok(());
         }
         if let Some(level) = p.heading {

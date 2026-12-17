@@ -1,4 +1,4 @@
-//! Stream XML directly from verified Office parts. No filesystem or external relationships.
+//! Shared Office XML reader and Markdown table formatting.
 
 use std::collections::HashSet;
 use std::io::{BufReader, Cursor};
@@ -8,6 +8,43 @@ use xml::{ParserConfig, reader::XmlEvent};
 use zip::ZipArchive;
 
 use super::super::assets::checked_archive;
+
+/// Word starts a row on its first cell, PowerPoint on the row tag itself.
+/// The readers own that delimiter and include buffered cell text in their limits.
+#[derive(Default)]
+pub(super) struct Table {
+    pub(super) cell: String,
+    pub(super) columns: usize,
+    header_written: bool,
+}
+
+impl Table {
+    pub(super) fn paragraph(&mut self, text: &str) {
+        if !self.cell.is_empty() {
+            self.cell.push_str("<br>");
+        }
+        self.cell.push_str(&text.replace('\n', "<br>"));
+    }
+
+    pub(super) fn finish_cell(&mut self, markdown: &mut String) {
+        markdown.push(' ');
+        markdown.push_str(&self.cell.replace('\\', "\\\\").replace('|', "\\|"));
+        markdown.push_str(" |");
+        self.cell.clear();
+        self.columns += 1;
+    }
+
+    pub(super) fn finish_row(&mut self, markdown: &mut String) {
+        markdown.push('\n');
+        if !self.header_written {
+            markdown.push('|');
+            markdown.push_str(&" --- |".repeat(self.columns));
+            markdown.push('\n');
+            self.header_written = true;
+        }
+        self.columns = 0;
+    }
+}
 
 pub(super) struct Package<'a> {
     archive: ZipArchive<Cursor<&'a [u8]>>,

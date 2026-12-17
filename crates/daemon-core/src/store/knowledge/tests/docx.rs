@@ -107,6 +107,21 @@ fn docx_corrupt_or_excessive_xml_is_rejected_without_partial_body() -> Result<()
 }
 
 #[test]
+fn docx_table_keeps_word_empty_rows_and_escapes_multiline_cells() -> Result<()> {
+    let bytes = super::replace_xml(
+        FILING,
+        "word/document.xml",
+        "Carrier</w:t></w:r></w:p></w:tc></w:tr>",
+        r"A\B|C</w:t><w:br/><w:t>D</w:t></w:r></w:p><w:p><w:r><w:t>E</w:t></w:r></w:p></w:tc></w:tr><w:tr/>",
+    )?;
+    let sections = parse_docx(&bytes)?;
+    assert!(sections.iter().any(|s| s.markdown.contains(
+        "| 仓库 | A\\\\B\\|C<br>D<br>E |\n| --- | --- |\n\n| 海淀库区 | Kingston \\| South |"
+    )));
+    Ok(())
+}
+
+#[test]
 fn docx_deep_headings_and_literal_markdown_keep_word_breadcrumbs() -> Result<()> {
     let document = r##"<d:document xmlns:d="http://purl.oclc.org/ooxml/wordprocessingml/main"><d:body>
         <d:p><d:pPr><d:pStyle d:val="Heading6"/></d:pPr><d:r><d:t>Agreement</d:t></d:r></d:p>
