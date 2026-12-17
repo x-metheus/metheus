@@ -76,12 +76,17 @@ pub(crate) struct PendingMessage {
 
 impl Database {
     // Resolve only the bounded results of Recall. Never read assets or indexed text.
-    fn recall_attachments(&mut self, owner: Uuid, message: i64) -> Result<Vec<Attachment>> {
+    fn recall_attachments(
+        &mut self,
+        owner: Uuid,
+        message: i64,
+        lookup: LookupScope,
+    ) -> Result<Vec<Attachment>> {
         self.library.access(&self.connection, owner, |db, _, _| {
             // SQLite keeps CROSS JOIN order. Start with the message's links even
             // without statistics, avoiding a scan of the Bot's entire Library.
             let mut statement = db.prepare_cached(
-                "SELECT d.document_id, substr(d.title, 1, 255), substr(d.kind, 1, 32)
+                "SELECT d.document_id, d.title, substr(d.kind, 1, 32)
                  FROM document_messages AS link
                  CROSS JOIN documents AS d ON d.document_id = link.document_id
                  WHERE link.message_id = ?1 AND d.bot_id = ?2 AND d.removed_from_library = 0
@@ -92,7 +97,14 @@ impl Database {
                 |row| {
                     Ok(Attachment {
                         id: Uuid::from_bytes(row.get(0)?),
-                        title: row.get(1)?,
+                        title: match lookup {
+                            LookupScope::CurrentBot => {
+                                row.get::<_, String>(1)?.chars().take(255).collect()
+                            }
+                            LookupScope::SourceBot => {
+                                super::knowledge::source_title(&row.get::<_, String>(1)?)
+                            }
+                        },
                         kind: row.get(2)?,
                     })
                 },
@@ -281,7 +293,8 @@ impl Store {
             drop(after_stmt);
             before.extend(after);
             for message in &mut before {
-                message.attachments = db.recall_attachments(owner_bot_id, message.message_id)?;
+                message.attachments =
+                    db.recall_attachments(owner_bot_id, message.message_id, lookup)?;
             }
             Ok(before)
         })
@@ -374,7 +387,7 @@ impl Store {
             }
             let mut live = Vec::with_capacity(hits.len());
             for mut hit in hits {
-                match db.recall_attachments(hit.bot_id, hit.message_id) {
+                match db.recall_attachments(hit.bot_id, hit.message_id, lookup) {
                     Ok(attachments) => hit.attachments = attachments,
                     Err(error) if error.is::<LibraryBotUnavailable>() => continue,
                     Err(error) => return Err(error),
@@ -1073,6 +1086,93 @@ mod tests {
         assert_eq!(links.len(), 8);
         assert_eq!(links[0]["id"], first.to_string());
         assert_eq!(links[0]["title"], "画".repeat(255));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn source_library_only_exposes_visible_titles_and_recallable_links() -> anyhow::Result<()>
+    {
+        use metheus_protocol::library::LibraryFilter::{All, Files, Media};
+        use serde_json::json;
+
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let owner = store.create_bot("Studio".into()).await?.id;
+        let caller = store.create_bot("Reader".into()).await?.id;
+        let other = store.create_bot("Gallery".into()).await?.id;
+        let mut ids = Vec::new();
+        for bot in [owner, other, owner, owner] {
+            let (_, id) = store
+                .commit_reply(
+                    bot,
+                    Uuid::new_v4(),
+                    "Sketch".into(),
+                    None,
+                    Default::default(),
+                )
+                .await?;
+            ids.push(id);
+        }
+        let doc = link_image(&store, owner, &ids).await?;
+        // A stale foreign link, a future-only upload and the caller's own copy.
+        link_image(&store, other, &[ids[0]]).await?;
+        link_image(&store, owner, &[ids[3]]).await?;
+        link_image(&store, caller, &[ids[0]]).await?;
+        let library = store.knowledge_index(owner);
+        library
+            .update_metadata(
+                doc,
+                "/private/Hidden/Lamp.png".into(),
+                Some("confidential".into()),
+                Some("https://example.org/signed".into()),
+            )
+            .await?;
+        let scope = RecallScope {
+            bot_id: caller,
+            through: ids[2],
+        };
+        for (query, kind) in [
+            ("Hidden", All),
+            ("confidential", All),
+            ("signed", All),
+            ("Lamp", Files),
+        ] {
+            assert_eq!(
+                store.search_library_provenance(scope, query, kind).await?,
+                json!({"hits": []})
+            );
+        }
+        let page = store
+            .search_library_provenance(scope, "lamp", Media)
+            .await?;
+        let hits = page["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(hit["document_id"], json!(doc));
+        assert_eq!(hit["source_message_ids"], json!([ids[2], ids[0]]));
+        for (i, id) in [ids[2], ids[0]].into_iter().enumerate() {
+            let message = store
+                .recall_message_context(scope, LookupScope::SourceBot, id, 0)
+                .await?;
+            let message = serde_json::to_value(message)?;
+            assert_eq!(
+                hit["source_message_created_at"][i],
+                message[0]["created_at"]
+            );
+            assert_ne!(hit["created_at"], message[0]["created_at"]);
+            assert_eq!(message[0]["attachments"][0]["title"], "Lamp.png");
+        }
+        assert_eq!(hit["title"], "Lamp.png");
+        library.remove(doc).await?;
+        assert_eq!(
+            store.search_library_provenance(scope, "Lamp", All).await?,
+            json!({"hits": []})
+        );
+        assert!(store.delete_bot(caller).await?);
+        assert_eq!(
+            store.search_library_provenance(scope, "Lamp", All).await?,
+            json!({"hits": []})
+        );
         Ok(())
     }
 
