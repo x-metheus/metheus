@@ -76,6 +76,10 @@ Give every **Bot** its own **Bot Library** — a browsable, searchable document 
 35. As a **Bot** user, removing a single item from the **Library** tab must remove its search index and hide it from the **Library** permanently (never resurrected on restart), while keeping raw attachments still referenced by historical chat messages readable in the **Conversation Timeline**.
 36. As a **Bot** user, when I trigger **Permanent Deletion** on a **Bot**, I want that **Bot**'s **Library** rows, chunks, FTS5 shadow terms, embeddings, and private uploaded files/thumbnails permanently wiped from disk — even if the daemon crashes midway and restarts — while leaving user-owned original files in the shared **Agent Workspace** untouched.
 
+37. As a user, I can ask an ordinary question about a past document, see which version supports each material conclusion, and open the cited page or cells. If two versions disagree, I can see the conflict before acting.
+38. As a user, I can approve the exact pages and maximum spend for visual transcription, stop work and resume without paying again for completed pages.
+39. As a user, I can distinguish removal of access from completed disk cleanup and retry outstanding cleanup without restarting the Daemon.
+
 ## Implementation Decisions
 
 ### Clean-Break Compatibility & Protocol Policy
@@ -98,6 +102,18 @@ Give every **Bot** its own **Bot Library** — a browsable, searchable document 
   - On daemon startup, any surviving rows in `pending_library_deletions` are replayed idempotently to completion. Startup **never** deletes Library rows or asset directories solely because a **Bot** is absent from a fresh main database.
   - Scope of the zero-residue guarantee: covers all app-managed database files, sidecars, temporary upgrade backups (once discarded at clean start), and private asset directories; explicitly excludes OS/SSD physical wear-leveling and user-created external backups.
 
+#### User-visible cleanup (#607 follow-up)
+
+The main commit removes the **Bot** from all desktops and prevents access immediately. A failure before commit leaves the **Bot** available and reports that deletion failed. After commit, the Daemon owns completion, even if the initiating desktop disconnects. Finish runtime teardown regardless of the Library cleanup outcome.
+
+| State after commit | Evidence and user action |
+|---|---|
+| Cleaning up | The Daemon is processing marked work or has scheduled a bounded retry. Show that access has ended and local data may remain. |
+| Cleanup failed | Retries were exhausted or manual intervention is needed. Show a safe explanation and a retry action on paired desktops, including after reconnect. |
+| Complete | The Library and browser profile markers have both cleared. Only now report permanent deletion complete. |
+
+Use the existing deletion markers as the durable authority. Retry only marked work with backoff, serialize attempts per Bot and keep startup recovery. Manual retry is idempotent. Never recreate a deleted Bot, retain its name or paths in a cleanup log, or infer permission to delete an unknown directory. Preserve the original DELETE caller contract. Surface outstanding work through the paired Daemon and native proxy even after the Bot leaves the drawer. Localize all states and actions in all four languages. Cover each marker independently, pre-commit failure, concurrent retries, lost responses, restart and a second paired desktop in `store/deletion_tests.rs`, `conversation/deletion.rs` and desktop tests around `AgentDesktop.tsx`.
+
 ### Attachment & Library Ownership Model
 
 - **Orthogonal modeling of origin vs. storage mode.** Separate why an item exists (`origin`: `chat_upload` | `library_upload` | `bot_reply` | `workspace_snapshot` | `workspace_link` | `web_snapshot`) from how its bytes are stored (`storage_mode`: `private_asset` | `workspace_link`). Reserve `bot_reply` for snapshots attached to a published **Bot** reply and `workspace_snapshot` for standalone one-time snapshots saved via `library_save`.
@@ -116,6 +132,8 @@ Give every **Bot** its own **Bot Library** — a browsable, searchable document 
 | **Permanent Deletion** of a **Bot** | Destroys all `documents`, tombstones, `document_messages`, chunks, FTS rows, embeddings, and private files/thumbnails for that **Bot**; never deletes user-owned originals in the shared **Agent Workspace**. |
 
 - **Unified availability resolution.** Chat attachment download/availability checks resolve both inline small-attachment storage (if retained) and Daemon-managed private assets by stable asset ID so disk-backed files never spuriously return HTTP 410.
+
+Explicitly adding a removed item creates a new entry. Keep its old tombstone so historical messages, reindexing or model changes cannot resurrect it. Within one Bot, retain private bytes while a live reference needs them. Across Bots, keep independent copies, vectors, OCR results and transcription caches even for identical content.
 
 ### Workspace Link Authorization Boundary
 
@@ -152,6 +170,14 @@ Give every **Bot** its own **Bot Library** — a browsable, searchable document 
 - **VLM transcription guardrails (Phase 2B).** Never silently send private documents to a remote vision model during background ingest. Trigger VLM transcription only on explicit user action in the UI or explicit user request in chat (with per-document page caps, cancel support, and clear indication that content will be sent to the active multimodal provider). Cache the generated Markdown and descriptive title keyed by `(content_hash, vlm_model_id, prompt_version)` scoped to that **Bot**'s deletion boundary, and tag each resulting page/chunk with `extraction_method = "vlm"`.
 - **Platform-aware OS OCR.** Detect OS OCR capability on the **Agent Daemon** host (macOS Apple Vision with explicit `zh-Hans`/`zh-Hant`/`en-US` profiles; Windows native OCR; headless Linux reports OS OCR unavailable and keeps metadata search + opt-in VLM available).
 
+#### Page selection, consent and recovery (#635 and #636)
+
+- Ingest performs local extraction, available OS OCR and local embedding only. Uploading never buys a remote summary, title, transcription or other model call. Local OCR unavailability leaves explicit visual transcription available where supported.
+- #635 owns the Daemon policy, page ledger, chat action and cost enforcement. #636 presents the same action from the Library menu and current page preview. A chat request can open the action. One explicit approval covers the displayed file revision, provider, model, selected pages and maximum budget. Make whole-file selection explicit and show totals before approval. A change to provider, model, source revision, scope or increased spend requires fresh approval. Explain which images leave the host. Show a reliable cost estimate when available, otherwise the model, page count and enforced token budget. Do not start when the configured cap cannot be enforced.
+- Default to the current page in preview or the first three pages elsewhere, clipped to the file. Limit each batch to five pages, each approval to 20 pages and each document to 100 pages by default (configurable). Run one VLM request at a time. A larger document requires separately approved ranges within the document cap. Never split a large selection silently into new authorizations.
+- Track completed physical pages inside each Bot's existing `(content_hash, vlm_model_id, prompt_version)` cache entry. Deduplicate overlapping concurrent requests across desktops. After pages 1–5 succeed, selecting 3–8 sends only 6–8. Retain completed results on model switch. Reprocess with another model only on explicit request. Check authorization and revision before dispatch and publication. A cache hit grants no access by itself.
+- Stop dispatch on cancellation, attempt to abort the active request and retain committed pages. Expose partial coverage and retry only missing or failed pages. Never automatically replay an uncertain paid dispatch. Publish completed text, title, extraction provenance and search updates consistently. Test partial overlap, in-flight cancellation, reconnect, changed file, budget exhaustion, model change and same-content isolation with a counting fake provider. Critical figures from visual transcription require visual verification or an explicit uncertainty warning.
+
 ### Agent Tools & Cross-Bot Provenance Contract
 
 - **Deferred native tools (root Bot Agents only, registered in Tool Discovery with Chinese/English aliases):**
@@ -164,6 +190,14 @@ Give every **Bot** its own **Bot Library** — a browsable, searchable document 
   - Extend **Recall** `Hit` and `ContextMessage` payloads with optional lightweight attachment metadata (`attachments: [{id, title, kind}]`) for messages linked to attachments/Library items, where `id` is the stable Library `document_id` (underlying private file asset IDs stay managed internally; never guess linkage by filename or hash).
   - Together, `library_search(scope: "source_bot")` → `source_message_ids` → `recall(message_id, scope: "source_bot", context_window: 2)` and `recall(query, scope: "source_bot")` → `attachments` let **Bot** A accurately answer both *"Did I send you `xyz.doc`?"* and *"Which Bot handled that filing last month?"* while preserving strict read isolation of **Bot** B's files.
   - Tool guidance instructs **Bot** A never to claim ownership of a `source_bot` file or attempt to summarize its unread contents; until **Bot**-to-**Bot** delegation ships, **Bot** A names the owning **Bot**, date, and past conversation context and directs the user to that **Bot**.
+
+#### Retrieval and citations (#622, #623, #624 and #621)
+
+- #622 owns tool guidance and current-Bot evidence. Use **Recall** for earlier conversation, Library search and bounded reads for document questions, both for past work involving a file, and a direct bounded read for a specified new attachment. Let the Agent initiate these steps without requiring users to mention search. Ordinary greetings and unrelated drafting need no retrieval. Defer automatic per-turn hints until evaluations demonstrate missed retrieval. Never automatically inject document bodies.
+- Prefer the user's explicit file, then evidence of effective date or version. Upload time is supporting evidence only. Cite conflicting values with both sources and ask which applies when the conflict affects the answer. Distinguish historical claims from statements verified against the file.
+- Attach a clickable citation to each material Library-backed claim. Bind the citation to the owning Bot, stable document ID, revision and the narrowest useful locator (section, physical page, slide, sheet and cell range). #622 owns the citation contract, generated types and evidence attached to the reply. Integrate the citation portion of #621 after #622. #621 owns rendering citations and opening those targets through the authorized native preview. Recheck ownership and revision on open. Identify unavailable or changed sources instead of presenting a different revision as evidence. Never give the model a local path or a reusable download credential.
+- #623 owns message-to-document links. Use the linked message timestamp for “when did I send it?” and distinguish repeated sends from the Library creation date. #624 owns cross-Bot attribution. A source-only link leads the user to the owning Bot and permitted conversation context. It cannot expand into a cross-Bot body read.
+- Test current-file lookup versus unrelated drafting, an older effective version uploaded last, conflicting figures, a stale citation and a repeated attachment. Keep live model judgment separate from offline routing and evidence checks.
 
 ### Multi-Desktop Sync & Bot Drawer Library UI
 
@@ -213,7 +247,7 @@ Good tests assert only external, observable behavior (HTTP responses, **Agent** 
 
 ## Out of Scope
 
-- **Bot-to-Bot delegation** (e.g., **Bot** A asking **Bot** B to summarize a document in **Bot** B's Library on the user's behalf). This Spec establishes the strict per-**Bot** read isolation and `source_bot` provenance discovery that future **Bot**-to-**Bot** delegation will build upon cleanly.
+- [**Bot Collaboration**](bot-collaboration.md) is Phase 3. Phase 2 establishes the per-Bot read isolation and `source_bot` discovery it relies on. #583 does not send collaboration requests.
 - Cross-**Bot** or **Space**-level shared Libraries (each **Library** is owned by one **Bot** in this Spec).
 - Backward compatibility with older desktop/daemon protocol versions or legacy pre-Phase-2 development databases.
 - Automatic full-**Agent Workspace** filesystem crawling or code-repository vector indexing.
