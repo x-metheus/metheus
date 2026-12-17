@@ -38,6 +38,7 @@ pub(super) enum Results {
 
 impl BotLibrary {
     /// Search current-Bot metadata and ranked body evidence together.
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn search_hits(&self, query: &str, limit: u32) -> Result<SearchHits> {
         self.search_filtered_hits(query, LibraryFilter::All, limit)
             .await
