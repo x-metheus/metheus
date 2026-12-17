@@ -72,7 +72,7 @@ async fn screenshot_ocr_is_searchable_and_scoped_to_the_upload() -> Result<()> {
 }
 
 /// Block a native call without holding the Store. Each response permits one more page.
-fn controlled_ocr(
+pub(super) fn controlled_ocr(
     owner: &mut BotLibrary,
 ) -> tokio::sync::mpsc::UnboundedReceiver<std::sync::mpsc::Sender<String>> {
     let (started, requests) = tokio::sync::mpsc::unbounded_channel();
@@ -115,7 +115,70 @@ async fn late_image_ocr_cannot_replace_a_retry_or_resurrect_a_deleted_bot() -> R
 }
 
 #[tokio::test]
+async fn blank_scan_preserves_search_on_both_sides_and_stays_unresolved_after_reopen() -> Result<()>
+{
+    use markdown::ExtractionMethod::{OsOcr, Parser};
+
+    let (_dir, mut home, mut owner) = private_library().await?;
+    let mut requests = controlled_ocr(&mut owner);
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf");
+    let bytes = pdf_oxide::api::merge_pdfs(
+        &["scan.pdf", "scan.pdf", "scan.pdf", "columns.pdf"].map(|name| fixtures.join(name)),
+    )?;
+    let doc = upload_and_parse(&owner, "duplex.pdf", bytes).await?;
+    let pages = owner.pdf_pages(doc.id, 1).await?;
+    assert_eq!(
+        pages
+            .iter()
+            .map(|page| page.extraction_method)
+            .collect::<Vec<_>>(),
+        [None, None, None, Some(Parser)]
+    );
+    for (page, text) in [(1, "Northwind"), (2, " \n\t"), (3, "Southport")] {
+        tokio::select! {
+            request = timeout(DEADLINE, requests.recv()) => request?.unwrap().send(text.into())?,
+            result = wait_for_ocr(&owner, doc.id, "failed") => panic!("OCR stopped before page {page}: {:?}", result?.ocr_status),
+        }
+    }
+    let partial = wait_for_ocr(&owner, doc.id, "ready").await?;
+    assert_eq!(partial.parse_status, ParseStatus::NeedsOcr);
+    let bot = owner.bot;
+    drop(owner);
+    let mut owner = open_private_store(&mut home).await?.knowledge_index(bot);
+    let mut retried = controlled_ocr(&mut owner);
+    owner.store.recover_library_jobs().await?;
+    owner.store.recover_uploads().await?;
+    let pages = owner.pdf_pages(doc.id, 1).await?;
+    assert_eq!(pages.len(), 4);
+    assert_eq!(pages[1].extraction_method, None);
+    for (query, page, method) in [
+        ("Northwind", 1, OsOcr),
+        ("Southport", 3, OsOcr),
+        ("Thursday", 4, Parser),
+    ] {
+        let hits = owner.search_chunks(query, 10).await?;
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0].document_id, doc.id);
+        assert_eq!(hits[0].page_number, Some(page));
+        assert_eq!(hits[0].extraction_method, method);
+        assert_eq!(pages[page as usize - 1].extraction_method, Some(method));
+    }
+    assert_eq!(owner.document(doc.id).await?.unwrap().1.ocr_status, "ready");
+    assert!(retried.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn mixed_pdf_appends_only_scans_and_invalidates_a_racing_embedding_claim() -> Result<()> {
+    check_embedding_race("Turbine", ParseStatus::Ready).await
+}
+
+#[tokio::test]
+async fn partial_ocr_invalidates_a_racing_embedding_claim_and_backfills() -> Result<()> {
+    check_embedding_race("", ParseStatus::NeedsOcr).await
+}
+
+async fn check_embedding_race(last_page: &str, expected: ParseStatus) -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;
     let mut requests = controlled_ocr(&mut owner);
     let doc = upload_pdf(&owner, "ledger.pdf").await?;
@@ -126,7 +189,7 @@ async fn mixed_pdf_appends_only_scans_and_invalidates_a_racing_embedding_claim()
             timeout(DEADLINE, requests.recv())
                 .await?
                 .unwrap()
-                .send("Turbine".into())?;
+                .send(last_page.into())?;
             wait_for_ocr(&owner, doc.id, "ready").await?;
             // Leave a second claim running for the same revision. The stale
             // completion must not mark the expanded chunk set as embedded.
@@ -144,11 +207,16 @@ async fn mixed_pdf_appends_only_scans_and_invalidates_a_racing_embedding_claim()
     assert_eq!(progress, JobProgress::Discarded);
     let pages = owner.pdf_pages(doc.id, 1).await?;
     assert_eq!(pages.len(), 6);
-    for (query, page, method) in [
+    let mut evidence = vec![
         ("Portage", 2, markdown::ExtractionMethod::OsOcr),
-        ("Turbine", 5, markdown::ExtractionMethod::OsOcr),
         ("匯款收據", 3, markdown::ExtractionMethod::Parser),
-    ] {
+    ];
+    if last_page.is_empty() {
+        assert_eq!(pages[4].extraction_method, None);
+    } else {
+        evidence.push((last_page, 5, markdown::ExtractionMethod::OsOcr));
+    }
+    for (query, page, method) in evidence {
         let hits = owner.search_chunks(query, 10).await?;
         assert_eq!(hits.len(), 1, "{query}");
         assert_eq!(hits[0].page_number, Some(page));
@@ -163,7 +231,53 @@ async fn mixed_pdf_appends_only_scans_and_invalidates_a_racing_embedding_claim()
         result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
         result = wait_for_hybrid(&owner, doc.id) => result?,
     };
-    assert_eq!(ready.parse_status, ParseStatus::Ready);
+    assert_eq!(ready.parse_status, expected);
+    assert_eq!(ready.embed_status, "ready");
+    Ok(())
+}
+
+#[tokio::test]
+async fn blank_image_and_all_blank_scans_fail_without_publishing_ocr() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    owner.store.library_ocr = Some(std::sync::Arc::new(|_| Ok(" \n\t".into())));
+    let image = upload_image(&owner, screenshot()?).await?;
+    let pdf = upload_pdf(&owner, "ledger.pdf").await?;
+    for id in [image, pdf.id] {
+        let failed = wait_for_ocr(&owner, id, "failed").await?;
+        assert_eq!(failed.parse_status, ParseStatus::NeedsOcr);
+    }
+    let pages = owner.pdf_pages(pdf.id, 1).await?;
+    assert_eq!(pages[1].extraction_method, None);
+    assert_eq!(pages[4].extraction_method, None);
+    assert_eq!(
+        owner.search_chunks("匯款收據", 1).await?[0].page_number,
+        Some(3)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_blank_or_native_error_still_rejects_the_entire_ocr_pass() -> Result<()> {
+    for response in [Some(" ".repeat(pdf::MAX_PAGE_TEXT + 1)), None] {
+        let (_dir, _home, mut owner) = private_library().await?;
+        let mut requests = controlled_ocr(&mut owner);
+        let doc = upload_pdf(&owner, "ledger.pdf").await?;
+        timeout(DEADLINE, requests.recv())
+            .await?
+            .unwrap()
+            .send("Unpublished".into())?;
+        let second = timeout(DEADLINE, requests.recv()).await?.unwrap();
+        if let Some(text) = response {
+            second.send(text)?;
+        } else {
+            drop(second); // The recognizer returns an error instead of empty text.
+        }
+        wait_for_ocr(&owner, doc.id, "failed").await?;
+        assert!(owner.search_chunks("Unpublished", 1).await?.is_empty());
+        let pages = owner.pdf_pages(doc.id, 1).await?;
+        assert_eq!(pages[1].extraction_method, None);
+        assert_eq!(pages[4].extraction_method, None);
+    }
     Ok(())
 }
 

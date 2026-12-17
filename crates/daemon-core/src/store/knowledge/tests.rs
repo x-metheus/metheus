@@ -1385,11 +1385,21 @@ async fn parser_version_change_alone_invalidates_the_prepared_write() -> Result<
 
 #[tokio::test]
 async fn paused_indexing_releases_store_and_late_results_cannot_publish() -> Result<()> {
-    check_late_results(Stage::Parse, ParseStatus::Pending).await?;
-    check_late_results(Stage::Ocr, ParseStatus::NeedsOcr).await
+    check_late_results(Stage::Parse, ParseStatus::Pending, IndexResult::Prepared).await?;
+    check_late_results(Stage::Ocr, ParseStatus::NeedsOcr, IndexResult::Prepared).await?;
+    check_late_results(
+        Stage::Ocr,
+        ParseStatus::NeedsOcr,
+        IndexResult::PreparedNeedsOcr,
+    )
+    .await
 }
 
-async fn check_late_results(stage: Stage, initial: ParseStatus) -> Result<()> {
+async fn check_late_results(
+    stage: Stage,
+    initial: ParseStatus,
+    publication: fn(PreparedIndex) -> IndexResult,
+) -> Result<()> {
     let (_dir, _home, owner) = private_library().await?;
     let store = &owner.store;
     for action in ["reindex", "remove", "delete_bot"] {
@@ -1402,7 +1412,7 @@ async fn check_late_results(stage: Stage, initial: ParseStatus) -> Result<()> {
                 .run_next(stage, "pdf-v1", |document| async move {
                     started.send(document.id).unwrap();
                     let _ = resumed.await;
-                    prepare_markdown(
+                    chunks::prepare_chunks(
                         [markdown::MarkdownSection {
                             markdown: "obsolete".into(),
                             section_path: None,
@@ -1415,6 +1425,7 @@ async fn check_late_results(stage: Stage, initial: ParseStatus) -> Result<()> {
                         }],
                         markdown::ChunkBudget::default(),
                     )
+                    .map(publication)
                 })
                 .await
         });

@@ -25,7 +25,7 @@ import { daemonQueries, refreshBotLibraries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonUpdateConnection } from "../lib/daemonUpdates.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
-import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo, type NotificationTarget } from "../lib/generated/bindings.ts";
+import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -275,11 +275,12 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const bot = bots.data?.find(candidate => candidate.id === selected)
     ?? bots.data?.find(candidate => candidate.id === fallback) ?? visible[0] ?? bots.data?.[0];
   const botId = bot?.id;
-  const activeBotId = useRef(botId);
+  const activeWorkspace = useRef<{ scope: ConnectionScope; botId: string | undefined } | null>(null);
   useLayoutEffect(() => {
-    activeBotId.current = botId;
+    activeWorkspace.current = { scope, botId };
     setFallback(botId);
-  }, [botId]);
+    return () => { activeWorkspace.current = null; };
+  }, [scope, botId]);
   useLayoutEffect(() => {
     if (details.botId && bots.data && !bots.data.some(item => item.id === details.botId)) closeBotDetails(details);
   }, [details, bots.data]);
@@ -351,19 +352,17 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     return () => controller.abort();
   }, [feeds, queryClient, receivePreviews, refresh, scope]);
 
-  const { mutate: openNotification, reset: cancelNotification } = useMutation({
-    networkMode: "always",
-    mutationFn: async ({ bot }: NotificationTarget) => {
-      await refresh();
-      return queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(item => item.id === bot);
-    },
-  });
+  const pendingNavigation = useRef<AbortController | null>(null);
+  const cancelNavigation = useCallback(() => {
+    pendingNavigation.current?.abort();
+    pendingNavigation.current = null;
+  }, []);
   const select = useCallback((id: string, messageId?: string, destination?: "overview" | "conversation") => {
-    cancelNotification();
+    cancelNavigation();
     setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
-    selectBot(baseUrl, id, destination ?? (id === activeBotId.current ? "preserve" : "conversation"));
-  }, [baseUrl, cancelNotification]);
+    selectBot(baseUrl, id, destination ?? (id === activeWorkspace.current?.botId ? "preserve" : "conversation"));
+  }, [baseUrl, cancelNavigation]);
 
   const selectAcrossSpaces = useCallback((bot: AgentBot, messageId?: string, destination?: "overview" | "conversation") => {
     const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
@@ -376,18 +375,34 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     setTarget(current => current === reached ? undefined : current);
   }, []);
 
+  // Claim the selection before resolving it, even when the new target turns out to be missing.
+  const navigate = useCallback(async (controller: AbortController, resolve: () => Promise<{
+    bot: string; messageId: string | undefined; tasks?: boolean;
+  } | undefined>) => {
+    cancelNavigation();
+    pendingNavigation.current = controller;
+    const target = await resolve().catch(() => undefined);
+    if (pendingNavigation.current !== controller) return false;
+    pendingNavigation.current = null;
+    if (!target || controller.signal.aborted || activeWorkspace.current?.scope !== scope || !isCurrentConnection(scope)) return false;
+    const owner = queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(entry => entry.id === target.bot);
+    if (!owner) return false;
+    selectAcrossSpaces(owner, target.messageId, target.tasks ? "overview" : "conversation");
+    if (target.tasks) refreshTasks(target.bot);
+    return true;
+  }, [cancelNavigation, queryClient, scope, selectAcrossSpaces, refreshTasks]);
+
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    // A new navigation or reset detaches this call's completion handler.
-    openNotification(notificationTarget.target, { onSuccess: (listed, { bot, destination, requestId }) => {
-      if (!isCurrentConnection(scope) || !listed) return;
+    void navigate(new AbortController(), async () => {
+      const { bot, destination, requestId } = notificationTarget.target;
+      // A queued activation can arrive on mount. Let Strict Mode reconnect the list observers first.
+      await Promise.resolve().then(() => refresh());
       const tasks = destination === "scheduled_tasks";
-      const messageId = !tasks && requestId ? `credential-request-${requestId}` : undefined;
-      selectAcrossSpaces(listed, messageId, tasks ? "overview" : "conversation");
-      if (tasks) refreshTasks(bot);
-    } });
-  }, [notificationTarget, scope, openNotification, refreshTasks, selectAcrossSpaces]);
+      return { bot, tasks, messageId: !tasks && requestId ? `credential-request-${requestId}` : undefined };
+    });
+  }, [notificationTarget, scope, navigate, refresh]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -407,7 +422,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const navigation = {
     lists, select, credentialRequests, rename,
     switchSpace: (id: string | undefined) => {
-      cancelNotification();
+      cancelNavigation();
       switchSpace(baseUrl, id);
     },
   };
@@ -431,12 +446,12 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         <div className="relative min-h-0 flex-1">
           <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} detailsButton={detailsButton} />
           {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
-            onSource={(id, message) => {
-              const owner = queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(entry => entry.id === id);
-              if (!owner || !isCurrentConnection(scope) || activeBotId.current !== bot.id) return false;
-              selectAcrossSpaces(owner, message, "conversation");
-              return true;
-            }}
+            onSource={(controller, message, link) => navigate(controller, async () => {
+              const current = await agentDaemon.sourceLink(bot.id, message, link.id, controller.signal, scope);
+              if (activeWorkspace.current?.botId !== bot.id || current.id !== link.id || current.botId !== link.botId
+                || current.messageId !== link.messageId || current.botId === bot.id) return;
+              return { bot: current.botId, messageId: current.messageId?.toString() };
+            })}
             unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
             onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
             <div className="grid h-full place-items-center overflow-auto p-4">

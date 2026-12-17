@@ -56,6 +56,7 @@ impl BotLibrary {
             vec![None]
         };
         let mut sections = Vec::with_capacity(pages.len());
+        let mut recognized_pages = Vec::new();
         let mut remaining = pdf::MAX_TEXT;
         for &page in &pages {
             let bytes = match page {
@@ -73,10 +74,15 @@ impl BotLibrary {
             })
             .await??;
             ensure!(
-                markdown.len() <= pdf::MAX_PAGE_TEXT.min(remaining) && !markdown.trim().is_empty(),
-                "invalid OCR text"
+                markdown.len() <= pdf::MAX_PAGE_TEXT.min(remaining),
+                "OCR text exceeds limit"
             );
             remaining -= markdown.len();
+            // A blank back in a duplex scan contributes no evidence or page marker.
+            if markdown.trim().is_empty() {
+                continue;
+            }
+            recognized_pages.extend(page);
             sections.push(MarkdownSection {
                 markdown,
                 section_path: None,
@@ -84,24 +90,29 @@ impl BotLibrary {
                 extraction_method: ExtractionMethod::OsOcr,
             });
         }
+        ensure!(!sections.is_empty(), "OCR returned no text");
+        let partial = sections.len() < pages.len();
         let budget = self.chunk_budget();
         let PreparedIndex(append) = tokio::task::spawn_blocking(move || {
             let _slot = permit;
             prepare_append(sections, budget)
         })
         .await??;
-        Ok(IndexResult::Prepared(PreparedIndex(Box::new(
-            move |tx, id| {
-                for page in pages.into_iter().flatten() {
-                    let changed = tx.execute(
-                        "UPDATE pdf_pages SET extraction_method = 'os_ocr'
+        let prepared = PreparedIndex(Box::new(move |tx, id| {
+            for page in recognized_pages {
+                let changed = tx.execute(
+                    "UPDATE pdf_pages SET extraction_method = 'os_ocr'
                      WHERE document_id = ?1 AND page_number = ?2 AND extraction_method IS NULL",
-                        params![id.as_bytes(), page],
-                    )?;
-                    ensure!(changed == 1, "PDF page changed during OCR");
-                }
-                append(tx, id)
-            },
-        ))))
+                    params![id.as_bytes(), page],
+                )?;
+                ensure!(changed == 1, "PDF page changed during OCR");
+            }
+            append(tx, id)
+        }));
+        Ok(if partial {
+            IndexResult::PreparedNeedsOcr(prepared)
+        } else {
+            IndexResult::Prepared(prepared)
+        })
     }
 }

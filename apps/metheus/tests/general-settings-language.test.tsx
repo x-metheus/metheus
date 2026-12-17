@@ -1683,17 +1683,20 @@ test.each([true, false])("a saved source link navigates only to a verified owner
   }, workspace(), 19);
 });
 
-test.each([
-  { olderFirst: true, missing: false, leave: false }, { olderFirst: false, missing: false, leave: false },
-  { olderFirst: true, missing: true, leave: false }, { olderFirst: false, missing: true, leave: false },
-  { olderFirst: true, missing: false, leave: true },
-])("only the last selected source opens (oldest first $olderFirst, latest removed $missing, leave $leave)", async ({ olderFirst, missing, leave }) => {
+async function withSourceNavigation(run: (fixture: {
+  browser: Window; text: () => string; opens: string[]; lookups: string[];
+  resolveAnna: (missing?: boolean) => void; resolveRobert: (missing?: boolean) => void;
+  notify: (bot: string) => Promise<void>; finishRefresh: () => Promise<void>;
+}) => Promise<void>) {
   const anna = { ...planner, id: "anna", name: "Anna" };
   const bob = { ...planner, id: "bob", name: "Robert" };
   const first = { id: "a", botId: anna.id, botName: anna.name, messageId: 27 };
   const second = { id: "b", botId: bob.id, botName: bob.name, messageId: 33 };
-  const one = Promise.withResolvers<typeof first>();
+  const one = Promise.withResolvers<typeof first | Response>();
   const two = Promise.withResolvers<typeof second | Response>();
+  const list = Promise.withResolvers<void>();
+  const refreshing = Promise.withResolvers<void>();
+  let holdList = false;
   const opens: string[] = [];
   const lookups: string[] = [];
   function snapshot(bot: typeof planner, id: number) {
@@ -1702,7 +1705,15 @@ test.each([
       message: { id, role: "user", text: `Original ${bot.name}` } }] };
   }
   await withSettingsResponses({
-    "/health": daemonHealth, "/settings": configuredSettings, "/bots": [planner, anna, bob],
+    "/health": { ...daemonHealth, protocolVersion: 19 }, "/settings": configuredSettings, "/bot-deletions": [],
+    "/spaces": [{ id: "work", name: "Work" }],
+    "/bots": async () => {
+      if (!holdList) return [planner, anna, bob];
+      holdList = false;
+      refreshing.resolve();
+      await list.promise;
+      return [planner, anna, bob, { ...planner, id: "added", name: "Added during refresh" }];
+    },
     "/bots/planner": { ...plannerConversation, work: [], items: [first, second].map((link, index) => ({
       kind: "message", position: String(index + 1), settled: true,
       message: { id: index + 9, role: "assistant", text: "See this sender.", sourceLinks: [link] },
@@ -1715,29 +1726,92 @@ test.each([
     "/bots/anna": () => snapshot(anna, 27), "/bots/bob": () => snapshot(bob, 33),
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
-    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    // Use Motion's JS fallback for Happy DOM when navigating away.
+    Reflect.deleteProperty(browser.Element.prototype, "animate");
+    const { selectBot, switchSpace, queueNotificationTarget } = await import("../src/lib/appUiStore.ts");
+    switchSpace(baseUrl, undefined);
     selectBot(baseUrl, planner.id);
     await start(["en"]);
     const text = () => browser.document.body.textContent;
     await waitForText(text, "Open conversation with Robert");
+    try {
+      await run({ browser, text, opens, lookups,
+        resolveAnna: missing => one.resolve(missing ? new Response(null, { status: 404 }) : first),
+        resolveRobert: missing => two.resolve(missing ? new Response(null, { status: 404 }) : second),
+        async notify(bot) {
+          holdList = true;
+          await act(async () => queueNotificationTarget(scope, { bot, destination: "conversation", requestId: null }));
+          await refreshing.promise;
+        },
+        async finishRefresh() {
+          await act(async () => list.resolve());
+          await waitForSettingsElement(browser, 'nav [aria-label="Added during refresh"]');
+        },
+      });
+    } finally {
+      await act(async () => switchSpace(baseUrl, undefined));
+    }
+  }, workspace(), 19).finally(() => { one.resolve(first); two.resolve(second); list.resolve(); });
+}
+
+test.each([
+  { olderFirst: true, missing: false, leave: false }, { olderFirst: false, missing: false, leave: false },
+  { olderFirst: true, missing: true, leave: false }, { olderFirst: false, missing: true, leave: false },
+  { olderFirst: true, missing: false, leave: true },
+])("only the last selected source opens (oldest first $olderFirst, latest removed $missing, leave $leave)", async ({ olderFirst, missing, leave }) => {
+  await withSourceNavigation(async ({ browser, text, opens, lookups, resolveAnna, resolveRobert }) => {
     await act(async () => buttonText(browser, "Open conversation with Anna").click());
     await act(async () => buttonText(browser, "Open conversation with Robert").click());
     expect(lookups).toEqual(["a", "b"]);
     if (leave) {
-      await act(async () => { selectBot(baseUrl, anna.id); });
+      const { selectBot } = await import("../src/lib/appUiStore.ts");
+      await act(async () => { selectBot(baseUrl, "anna"); });
       await waitForText(text, "Original Anna");
-      await act(async () => { one.resolve(first); two.resolve(second); });
+      await act(async () => { resolveAnna(); resolveRobert(); });
       expect(opens).toEqual(["anna"]);
       expect(text()).toContain("Original Anna");
       return;
     }
-    if (olderFirst) await act(async () => one.resolve(first));
-    await act(async () => two.resolve(missing ? new Response(null, { status: 404 }) : second));
-    if (!olderFirst) await act(async () => one.resolve(first));
+    if (olderFirst) await act(async () => resolveAnna());
+    await act(async () => resolveRobert(missing));
+    if (!olderFirst) await act(async () => resolveAnna());
     await waitForText(text, missing ? "This source has changed" : "Original Robert");
     expect(opens).toEqual(missing ? [] : ["bob"]);
     if (!missing) expect(browser.document.activeElement?.id).toBe("33");
-  }, workspace(), 19);
+  });
+});
+
+test.each(["Work", "Planner"])("choosing %s in the sidebar supersedes a pending source", async name => {
+  await withSourceNavigation(async ({ browser, opens, lookups, resolveAnna }) => {
+    const source = buttonText(browser, "Open conversation with Anna");
+    await act(async () => source.click());
+    expect(lookups).toEqual(["a"]);
+    const choice = await waitForSettingsElement(browser, name === "Work" ? 'button[aria-label="Work"]' : 'nav [aria-label="Planner"]') as BrowserButton;
+    await act(async () => choice.click());
+    await act(async () => resolveAnna());
+    expect(opens).toEqual([]);
+    expect(source.disabled).toBe(false);
+    if (name === "Work") expect(choice.getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+test.each(["notification", "unknown Bot", "same Bot", "source", "missing source"].flatMap(latest =>
+  [true, false].map(refreshFirst => ({ latest, refreshFirst })),
+))("latest navigation wins ($latest, refresh finishes first $refreshFirst)", async ({ latest, refreshFirst }) => {
+  await withSourceNavigation(async ({ browser, text, opens, lookups, resolveAnna, notify, finishRefresh }) => {
+    const sourceLast = latest === "source" || latest === "missing source";
+    if (sourceLast) await notify("bob");
+    await act(async () => buttonText(browser, "Open conversation with Anna").click());
+    expect(lookups).toEqual(["a"]);
+    if (!sourceLast) await notify(latest === "same Bot" ? planner.id : latest === "unknown Bot" ? "removed" : "bob");
+    if (refreshFirst) await finishRefresh();
+    await act(async () => resolveAnna(latest === "missing source"));
+    if (!refreshFirst) await finishRefresh();
+    if (latest === "missing source") await waitForText(text, "This source has changed");
+    if (latest === "source") await waitForText(text, "Original Anna");
+    if (latest === "notification") await waitForText(text, "Original Robert");
+    expect(opens).toEqual(latest === "source" ? ["anna"] : latest === "notification" ? ["bob"] : []);
+  });
 });
 
 test("a foreign Bot citation cannot request metadata or a body", async () => {
