@@ -282,6 +282,17 @@ fn serve(
     let model = recall_assets::location(&home);
     let embedder = embedder::Embedder::start(runtime.handle(), model);
     let recall = recall::Recall::with_embedder(runtime.handle(), embedder, store.clone());
+    let store = store.with_library_embeddings(recall.embedder().clone());
+    let library = store.clone();
+    let shared = recall.embedder().clone();
+    runtime.spawn(async move {
+        if shared.wait_ready().await && library.run_library_embeddings().await.is_err() {
+            tracing::warn!(
+                code = "library_index_failed",
+                "Library embedding worker stopped"
+            );
+        }
+    });
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (conversations, commands) = conversation_writer::channel();
     let desktops = desktop_tools::TargetDevices::new(store.clone());

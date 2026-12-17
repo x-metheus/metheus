@@ -25,12 +25,7 @@ pub struct RecallScope {
     pub through: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SearchMode {
-    Hybrid,
-    LexicalOnly,
-}
+pub use metheus_protocol::SearchMode;
 
 #[derive(Debug, Serialize)]
 pub struct QueryOutcome {

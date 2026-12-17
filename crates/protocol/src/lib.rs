@@ -13,6 +13,14 @@ pub mod library;
 pub mod operation;
 pub mod target_device;
 
+/// Retrieval used for a Recall or Library query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    Hybrid,
+    LexicalOnly,
+}
+
 /// Protocol version shared by this release of the Agent Daemon and desktop.
 pub const PROTOCOL_VERSION: u32 = 19;
 
