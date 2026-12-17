@@ -18,6 +18,7 @@ use crate::settings::ModelAdmissionSnapshot;
 use crate::activity_problems;
 
 pub(super) struct Pending {
+    root_wait: Option<events::RootWait>,
     revision: Option<i64>,
     check: Check,
     response: oneshot::Sender<Decision>,
@@ -308,6 +309,11 @@ impl Store {
         response: oneshot::Sender<Decision>,
     ) -> Result<bool> {
         let id = event.id;
+        let root_wait = if matches!(event.status, Status::Pending) {
+            self.root_wait(event.bot, events::RootBlockerKind::Approval, id)
+        } else {
+            None
+        };
         let filesystem_current = check.filesystem_is_current().await?;
         let recorded = self
             .run(move |db| {
@@ -333,9 +339,15 @@ impl Store {
                 record(&tx, &event)?;
                 tx.commit()?;
                 if recorded {
+                    if let Some(wait) = &root_wait
+                        && !response.is_closed()
+                    {
+                        wait.activate();
+                    }
                     db.pending_approvals.insert(
                         id,
                         Pending {
+                            root_wait,
                             revision: reviewed_revision,
                             check,
                             response,
@@ -403,6 +415,7 @@ impl Store {
             record(&tx, &event)?;
             tx.commit()?;
             let live = db.pending_approvals.remove(&id).expect("approval held by database lock");
+            drop(live.root_wait);
             if !matches!(event.status, Status::Stale) {
                 let _ = live.response.send(decision);
             }

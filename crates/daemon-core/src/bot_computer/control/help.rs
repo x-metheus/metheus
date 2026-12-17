@@ -2,11 +2,52 @@
 use super::{BotComputer, ControlError, Controls, ScreenState, Status};
 use crate::store::{
     Store,
+    events::{RootBlockerKind, RootWait},
     timeline::{ComputerHelp, HelpReason, HelpStatus},
 };
 use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+#[tokio::test]
+async fn help_blocks_across_takeover_until_handback() {
+    use crate::store::events::{RootBlockerKind, RootBlockingRequest, RootWaitOwner};
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+    let owner = RootWaitOwner {
+        bot_id: bot,
+        turn_id: Uuid::new_v4(),
+        call_id: Uuid::new_v4(),
+    };
+    let mut changes = store.watch_root_waits(bot).unwrap();
+    let mut help = ComputerHelp {
+        id: Uuid::new_v4(),
+        status: HelpStatus::Pending,
+        reason: HelpReason::Verification,
+    };
+    store
+        .root_tool_call(owner)
+        .scope(async {
+            let wait = begin_help(&store, bot, &help).await.unwrap();
+            let request = RootBlockingRequest {
+                kind: RootBlockerKind::ComputerHelp,
+                request_id: help.id,
+            };
+            assert_eq!(store.root_waits(bot)[&owner], request);
+            changes.borrow_and_update();
+            help.status = HelpStatus::WaitingForHandback;
+            assert!(publish(store.clone(), bot, help.clone(), None).await);
+            assert_eq!(store.root_waits(bot)[&owner], request);
+            assert!(!changes.has_changed().unwrap());
+            help.status = HelpStatus::HandedBack;
+            drop(wait);
+            assert!(publish(store.clone(), bot, help.clone(), None).await);
+            assert!(changes.has_changed().unwrap());
+            assert!(store.root_waits(bot).is_empty());
+        })
+        .await;
+}
 
 pub(super) struct Pending {
     control: Uuid,
@@ -33,6 +74,22 @@ struct Waiting<'a> {
     bot: Uuid,
     controls: &'a Controls,
     help: ComputerHelp,
+}
+
+async fn begin_help(
+    store: &Store,
+    bot: Uuid,
+    help: &ComputerHelp,
+) -> anyhow::Result<Option<RootWait>> {
+    let wait = store.root_wait(bot, RootBlockerKind::ComputerHelp, help.id);
+    anyhow::ensure!(
+        store.computer_help(bot, help.clone()).await?,
+        "Computer Help request expired"
+    );
+    if let Some(wait) = &wait {
+        wait.activate();
+    }
+    Ok(wait)
 }
 
 // After consuming a decision the original request cannot be answered again.
@@ -124,13 +181,9 @@ impl BotComputer {
                 status: HelpStatus::Pending,
             },
         };
-        if store
-            .computer_help(bot, waiting.help.clone())
-            .await
-            .is_err()
-        {
+        let Ok(root_wait) = begin_help(store, bot, &waiting.help).await else {
             return HelpStatus::Stale;
-        }
+        };
         let decision = tokio::select! {
             biased;
             // Takeover invalidates the lease itself. Honor an already accepted
@@ -160,6 +213,8 @@ impl BotComputer {
             }
             Err(_) => return HelpStatus::Stale,
         };
+        // A consumed decision is no longer actionable, even while the final write retries.
+        drop(root_wait);
         let update = publish(store.clone(), bot, waiting.help.clone(), ack);
         if matches!(tokio::spawn(update).await, Ok(true)) {
             waiting.help.status

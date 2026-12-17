@@ -639,7 +639,8 @@ pub async fn settle_review(
     };
     if matches!(status, Status::Pending) {
         Ok(ReviewOutcome::Settled(
-            ask(store, event, Some(revision), check)
+            store
+                .with_approval_input(proposal.source, ask(store, event, Some(revision), check))
                 .await?
                 .then_some(Authorization::Once(revision)),
         ))
@@ -712,7 +713,8 @@ pub async fn authorize_repeat(
         credential_detail: None,
         outcome_unknown: Some(OutcomeUnknown),
     };
-    Ok(ask(store, event, Some(revision), check)
+    Ok(store
+        .with_approval_input(proposal.source, ask(store, event, Some(revision), check))
         .await?
         .then_some(Authorization::Once(revision)))
 }

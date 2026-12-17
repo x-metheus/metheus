@@ -703,6 +703,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
+        let waits = store.watch_root_waits(bot).unwrap();
         let version = crate::cards::catalog_version();
         let card = |id: Uuid, version, component| {
             json!([{
@@ -750,6 +751,8 @@ mod tests {
                 Ok(())
             })
             .await?;
+        assert!(!waits.has_changed()?);
+        assert!(store.root_waits(bot).is_empty());
         drop(store);
 
         let store = Store::open(file.path())?;
@@ -767,6 +770,7 @@ mod tests {
         }
         assert_eq!(items[3]["settled"], false);
         assert_eq!(items[3]["cardStates"][0]["outcome"], "pending");
+        assert!(store.root_waits(bot).is_empty());
         Ok(())
     }
 
@@ -775,6 +779,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
+        let waits = store.watch_root_waits(bot).unwrap();
         let card = Uuid::new_v4();
         let approval = Uuid::new_v4();
         let source = store
@@ -829,6 +834,9 @@ mod tests {
             .await?;
         let turn = Uuid::new_v4();
         store.start_work(bot, turn, vec![source], vec![]).await?;
+        // Neither a blocking Question nor a pending row without a live owner is a root wait.
+        assert!(!waits.has_changed()?);
+        assert!(store.root_waits(bot).is_empty());
         store
             .fail_work(
                 bot,
