@@ -134,6 +134,38 @@ impl Vision for Paused {
 }
 
 #[tokio::test]
+async fn approved_transcription_can_fill_a_blank_scan_after_partial_local_ocr() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    let mut requests = ocr::controlled_ocr(&mut owner);
+    configure(&owner, "gpt-4o").await?;
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    for text in ["HarborOCR", ""] {
+        timeout(DEADLINE, requests.recv())
+            .await?
+            .unwrap()
+            .send(text.into())?;
+    }
+    let doc = ocr::wait_for_ocr(&owner, doc.id, "ready").await?;
+    assert_eq!(doc.parse_status, ParseStatus::NeedsOcr);
+    let provider = Counting::default();
+    assert_eq!(approve(&owner, &doc, vec![5], &provider).await?, [5]);
+    assert_eq!(*provider.0.lock().unwrap(), [5]);
+    assert_eq!(
+        owner.search_chunks("HarborOCR", 1).await?[0].page_number,
+        Some(2)
+    );
+    assert_eq!(
+        owner.search_chunks("ZXQuay5", 1).await?[0].page_number,
+        Some(5)
+    );
+    assert_eq!(
+        owner.document(doc.id).await?.unwrap().1.parse_status,
+        ParseStatus::Ready
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn approved_overlaps_share_inflight_pages_and_retain_parser_and_ocr() -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;
     owner.store.library_ocr = Some(Arc::new(|_| Ok("HarborOCR".into())));

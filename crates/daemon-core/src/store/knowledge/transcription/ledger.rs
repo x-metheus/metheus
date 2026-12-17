@@ -39,7 +39,7 @@ fn source(db: &Connection, bot: Uuid, document: Uuid, revision: i64) -> Result<D
     ensure!(
         doc.parse_status == ParseStatus::Ready
             || (doc.parse_status == ParseStatus::NeedsOcr
-                && matches!(doc.ocr_status.as_str(), "unavailable" | "failed")),
+                && matches!(doc.ocr_status.as_str(), "ready" | "unavailable" | "failed")),
         "local extraction in progress"
     );
     let hash = doc

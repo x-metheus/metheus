@@ -125,9 +125,10 @@ struct Claim {
     id: Uuid,
     revision: i64,
     parser_version: String,
-    // OCR can append chunks without changing the source revision. A prior
-    // embedding claim must not complete a new claim for the expanded text.
+    // OCR can append chunks without changing the revision or, for a partial
+    // pass, parse_status. Only publication changes whether OCR is ready.
     embedded_parse_status: Option<&'static str>,
+    ocr_ready: bool,
     stage: Stage,
 }
 
@@ -175,6 +176,7 @@ impl BotLibrary {
             revision: document.document_revision,
             embedded_parse_status: (stage == Stage::Embed)
                 .then_some(document.parse_status.as_str()),
+            ocr_ready: document.ocr_status == "ready",
             parser_version: document
                 .parser_version
                 .clone()
@@ -233,14 +235,18 @@ impl BotLibrary {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {
-                (_, IndexResult::Ready | IndexResult::Prepared(_)) => "ready",
+                (_, IndexResult::Ready | IndexResult::Prepared(_))
+                | (Stage::Ocr, IndexResult::PreparedNeedsOcr(_)) => "ready",
                 (Stage::Embed, IndexResult::MoreEmbeddings(_) | IndexResult::Rechunked(_)) => "pending",
                 (Stage::Parse, IndexResult::NeedsOcr | IndexResult::PreparedNeedsOcr(_)) => "needs_ocr",
                 (Stage::Parse, IndexResult::UnsupportedPending) => "unsupported_pending",
                 (Stage::Ocr, IndexResult::OcrUnavailable) => "unavailable",
                 _ => "failed",
             };
-            let promote = if claim.stage == Stage::Ocr && status == "ready" {
+            let promote = if claim.stage == Stage::Ocr && matches!(output, IndexResult::PreparedNeedsOcr(_)) {
+                // The local pass is complete, but some pages still need transcription.
+                ", embed_status = 'pending'"
+            } else if claim.stage == Stage::Ocr && status == "ready" {
                 ", parse_status = 'ready', embed_status = 'pending'"
             } else if rechunk {
                 ", document_revision = document_revision + 1, ocr_status = CASE WHEN ocr_status = 'running' THEN 'pending' ELSE ocr_status END"
@@ -249,9 +255,10 @@ impl BotLibrary {
                 &format!("UPDATE documents SET {column} = ?5, updated_at = ?6 {promote}
                     WHERE bot_id = ?1 AND document_id = ?2 AND document_revision = ?3 AND parser_version = ?4
                       AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0
-                      AND {column} = 'running' AND (?7 IS NULL OR parse_status = ?7)"),
+                      AND {column} = 'running'
+                      AND (?7 IS NULL OR (parse_status = ?7 AND (ocr_status = 'ready') = ?8))"),
                 params![bot.as_bytes(), claim.id.as_bytes(), claim.revision, claim.parser_version,
-                    status, Utc::now().timestamp_millis(), claim.embedded_parse_status],
+                    status, Utc::now().timestamp_millis(), claim.embedded_parse_status, claim.ocr_ready],
             )?;
             if changed == 0 { return Ok(JobProgress::Discarded) }
             if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) | IndexResult::Rechunked(PreparedIndex(publish)) = output {
