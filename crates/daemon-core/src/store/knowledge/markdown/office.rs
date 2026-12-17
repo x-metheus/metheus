@@ -31,6 +31,13 @@ impl<'a> Package<'a> {
         Ok(package)
     }
 
+    pub(super) fn spreadsheet(media_type: &str, bytes: &'a [u8]) -> Result<Self> {
+        Ok(Self {
+            archive: super::super::assets::checked_office_archive(media_type, bytes)?,
+            visited: HashSet::new(),
+        })
+    }
+
     pub(super) fn contains(&self, part: &str) -> bool {
         self.archive.index_for_name(part).is_some()
     }
