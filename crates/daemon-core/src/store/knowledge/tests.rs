@@ -41,10 +41,16 @@ async fn private_library() -> Result<(
     metheus_daemon_instance::LockedDaemonHome,
     BotLibrary,
 )> {
-    use crate::store::{schema, vault};
     let dir = tempfile::tempdir()?;
     let mut home = metheus_daemon_instance::DaemonHome::at(dir.path())?.lock()?;
-    let instance = crate::instance::Instance::initialize(&mut home)?;
+    let store = open_private_store(&mut home).await?;
+    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    Ok((dir, home, owner))
+}
+
+async fn open_private_store(home: &mut metheus_daemon_instance::LockedDaemonHome) -> Result<Store> {
+    use crate::store::{schema, vault};
+    let instance = crate::instance::Instance::initialize(home)?;
     let mut store = Store::recover_on_startup(
         schema::open(&instance.database)?,
         schema::open_knowledge(&instance.knowledge_database)?,
@@ -52,9 +58,8 @@ async fn private_library() -> Result<(
     )?;
     // Keep parser fixtures deterministic even on OCR-capable hosts.
     store.library_ocr = None;
-    store.recover_library_deletions(&home).await?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
-    Ok((dir, home, owner))
+    store.recover_library_deletions(home).await?;
+    Ok(store)
 }
 
 #[tokio::test]
@@ -134,6 +139,101 @@ async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
         }
     })
     .await?
+}
+
+#[tokio::test]
+async fn web_snapshot_search_by_capture_time_cites_the_earlier_page_after_restart() -> Result<()> {
+    let (_dir, mut home, owner) = private_library().await?;
+    let bot = owner.bot;
+    let url = "https://example.org/private/forecast?key=opaque";
+    let earlier = "2025-04-18T09:37:21.654Z";
+    let later = "2025-04-18T16:52:43.654Z";
+    let save = async |time: &str, body: &str| -> Result<Uuid> {
+        let (id, _) = owner
+            .save_web_snapshot_at(url.parse()?, body.into(), time.parse()?)
+            .await?;
+        assert_eq!(
+            wait_for_parse(&owner, id).await?.parse_status,
+            ParseStatus::Ready
+        );
+        owner
+            .update_metadata(id, "Forecast archive".into(), None, None)
+            .await?;
+        Ok(id)
+    };
+    let first = save(earlier, "Morning drizzle").await?;
+    let second = save(later, "Afternoon sunshine").await?;
+    drop(owner);
+    let store = open_private_store(&mut home).await?;
+    let owner = store.knowledge_index(bot);
+    let known = owner
+        .read_evidence(first, None, ReadTarget::Start, &LibraryEvidence::default())
+        .await?
+        .unwrap();
+    let capture = known["captured_at"].as_str().unwrap();
+    assert_eq!(capture, earlier);
+    assert_eq!(owner.search(url, 1).await?.documents[0].id, second);
+    let page = owner.search(capture, 2).await?;
+    assert_eq!(
+        page.documents[0].id, first,
+        "query {capture}, later {second}"
+    );
+    assert_eq!(page.documents[1].id, second);
+
+    let evidence = LibraryEvidence::default();
+    let found = owner
+        .search_evidence(&format!("{url} {capture}"), LibraryFilter::All, &evidence)
+        .await?;
+    let hit = &found["hits"][0];
+    let id = hit["document_id"].as_str().unwrap().parse()?;
+    assert_eq!(id, first);
+    assert_eq!(hit["title"], "Forecast archive");
+    assert_eq!(hit["source_uri"], "https://example.org");
+    assert_eq!(hit["captured_at"], earlier);
+    assert!(!found.to_string().contains("private/forecast"));
+    let read = owner
+        .read_evidence(
+            id,
+            hit["document_revision"].as_i64(),
+            ReadTarget::Start,
+            &evidence,
+        )
+        .await?
+        .unwrap();
+    assert!(!read.to_string().contains("private/forecast"));
+    let marker = read["chunks"][0]["citation"].as_str().unwrap();
+    let mut reply = crate::store::Reply::from(format!("Drizzle{marker}"));
+    reply.parts.evidence = evidence;
+    let (event, _) = store
+        .commit_reply(bot, Uuid::new_v4(), reply, None, Default::default())
+        .await?;
+    let message: serde_json::Value = serde_json::from_str(&event.data)?;
+    let citation: metheus_protocol::library::LibraryCitation =
+        serde_json::from_value(message["citations"][0].clone())?;
+    assert_eq!(citation.document_id, first);
+    let preview = owner
+        .preview_text(
+            citation.document_id,
+            citation.document_revision,
+            Some(citation.locator),
+        )
+        .await?
+        .unwrap();
+    assert!(preview.contains(url) && preview.contains(earlier));
+    assert!(preview.contains("Morning drizzle"));
+    assert!(!preview.contains(later) && !preview.contains("sunshine"));
+
+    let scope = crate::recall::RecallScope {
+        bot_id: store.create_bot("Visitor".into()).await?.id,
+        through: i64::MAX,
+    };
+    for query in [url, "opaque", "drizzle", "sunshine", capture] {
+        let found = store
+            .search_library_provenance(scope, query, LibraryFilter::All)
+            .await?;
+        assert_eq!(found["hits"], serde_json::json!([]));
+    }
+    Ok(())
 }
 
 #[tokio::test]

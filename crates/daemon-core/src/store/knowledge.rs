@@ -459,7 +459,15 @@ fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
         [row_id],
         read_document,
     )?;
-    let fields = [Some(doc.title), doc.filename, doc.caption, doc.source_uri];
+    // Index the RFC 3339 time shown in previews and evidence alongside the compact filename.
+    let captured_at = doc.web_capture().map(|capture| capture.timestamp());
+    let fields = [
+        Some(doc.title),
+        doc.filename,
+        doc.caption,
+        doc.source_uri,
+        captured_at,
+    ];
     let tokens =
         lexical::tokenize_for_fts(&fields.into_iter().flatten().collect::<Vec<_>>().join(" "));
     tx.execute(
