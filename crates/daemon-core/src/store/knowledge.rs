@@ -14,9 +14,11 @@ mod chunks;
 mod embeddings;
 pub use embeddings::EmbeddingProvider;
 mod jobs;
+mod pdf;
 mod search;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
 pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
+pub use pdf::PdfPage;
 pub use search::{LibraryHit, SearchHits};
 
 pub(super) const WORKER_LIMIT: usize = 2;
@@ -418,6 +420,10 @@ fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
 }
 
 fn clear_chunks(tx: &Transaction<'_>, id: Uuid) -> Result<()> {
+    tx.execute(
+        "DELETE FROM pdf_pages WHERE document_id = ?1",
+        [id.as_bytes()],
+    )?;
     // The schema cascades embeddings and removes each chunk's FTS row.
     tx.execute(
         "DELETE FROM document_chunks WHERE document_id = ?1",

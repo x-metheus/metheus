@@ -36,7 +36,19 @@ impl Store {
                         AND 'running' IN (parse_status, ocr_status, embed_status)",
                     params![bot.as_bytes(), Utc::now().timestamp_millis()],
                 )?;
-                if recovered > 0 { commit(tx, bot)?; }
+                // Phase 2A uploaded the original but had no PDF parser. Change
+                // the version once so a later failure stays failed on restart.
+                let upgraded = tx.execute(
+                    "UPDATE documents SET parser_version = ?2, parse_status = 'pending',
+                        document_revision = document_revision + 1, updated_at = ?3
+                     WHERE bot_id = ?1 AND storage_mode = 'private_asset' AND removed_from_library = 0
+                       AND source_status = 'available' AND authorization_revoked = 0
+                       AND parser_version = 'pdf-pending' AND parse_status = 'unsupported_pending'
+                       AND EXISTS (SELECT 1 FROM library_assets a WHERE a.bot_id = ?1
+                           AND a.asset_id = documents.asset_id AND a.media_type = 'application/pdf')",
+                    params![bot.as_bytes(), super::pdf::VERSION, Utc::now().timestamp_millis()],
+                )?;
+                if recovered > 0 || upgraded > 0 { commit(tx, bot)?; }
                 Ok(())
             }).await?;
         }
@@ -83,6 +95,8 @@ pub enum IndexResult {
     MoreEmbeddings(PreparedIndex),
     Ready,
     NeedsOcr,
+    /// Publish available text and the physical pages still awaiting OCR together.
+    PreparedNeedsOcr(PreparedIndex),
     UnsupportedPending,
     Failed,
 }
@@ -193,7 +207,7 @@ impl BotLibrary {
             let status = match (claim.stage, &output) {
                 (_, IndexResult::Ready | IndexResult::Prepared(_)) => "ready",
                 (Stage::Embed, IndexResult::MoreEmbeddings(_)) => "pending",
-                (Stage::Parse, IndexResult::NeedsOcr) => "needs_ocr",
+                (Stage::Parse, IndexResult::NeedsOcr | IndexResult::PreparedNeedsOcr(_)) => "needs_ocr",
                 (Stage::Parse, IndexResult::UnsupportedPending) => "unsupported_pending",
                 _ => "failed",
             };
@@ -207,7 +221,7 @@ impl BotLibrary {
                     status, Utc::now().timestamp_millis()],
             )?;
             if changed == 0 { return Ok(JobProgress::Discarded) }
-            if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) = output {
+            if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) = output {
                 publish(&tx, claim.id)?;
             }
             commit(tx, bot).map(JobProgress::Published)

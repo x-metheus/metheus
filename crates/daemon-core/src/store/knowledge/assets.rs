@@ -12,7 +12,7 @@ use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::{AssetOrigin, BotLibrary, commit, insert_document};
+use super::{AssetOrigin, BotLibrary, Document, JobProgress, Stage, commit, insert_document, pdf};
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
 mod archive;
@@ -121,7 +121,7 @@ impl BotLibrary {
                 }
                 Ok(())
             })?;
-            if let Some(id) = receipt.document_id && format.parser == super::TEXT_PARSER_VERSION {
+            if let Some(id) = receipt.document_id && matches!(format.parser, super::TEXT_PARSER_VERSION | pdf::VERSION) {
                 index.dispatch_text([id]);
             }
             Ok(receipt)
@@ -143,23 +143,29 @@ impl BotLibrary {
                 }
                 index.job_document = Some(id);
                 let reader = &index;
-                let result = index
-                    .parse_next_text(|doc| async move {
-                        let id = doc.asset_id.context("missing private asset id")?;
-                        reader
-                            .asset(id)
-                            .await?
-                            .and_then(|asset| asset.content)
-                            .context("missing private asset")
-                    })
-                    .await;
+                let read = |doc: Document| async move {
+                    let id = doc.asset_id.context("missing private asset id")?;
+                    reader
+                        .asset(id)
+                        .await?
+                        .and_then(|asset| asset.content)
+                        .context("missing private asset")
+                };
+                let mut result = index.parse_next_text(read).await;
+                if matches!(result, Ok(JobProgress::Idle)) {
+                    result = index
+                        .run_next(Stage::Parse, pdf::VERSION, |doc| async move {
+                            pdf::prepare(read(doc).await?).await
+                        })
+                        .await;
+                }
                 if let Err(error) = result {
                     if error.is::<super::LibraryBotUnavailable>() {
                         break;
                     }
                     crate::logging::failure(
-                        "library_text_failed",
-                        "Could not index Library text",
+                        "library_parse_failed",
+                        "Could not index Library document",
                         &error,
                     );
                 }
@@ -173,6 +179,10 @@ impl BotLibrary {
         let Some(asset) = self.asset(id).await? else {
             return Ok(None);
         };
+        if asset.metadata.media_type == "application/pdf" {
+            let bytes = asset.content.context("missing private PDF")?;
+            return self.pdf_thumbnail(bytes).await.map(Some);
+        }
         let Some(format) = image_format(&asset.metadata.media_type) else {
             return Ok(None);
         };

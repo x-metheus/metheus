@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::original;
 use crate::store::Store;
-use crate::store::knowledge::{BotLibrary, LibraryBotUnavailable};
+use crate::store::knowledge::{BotLibrary, LibraryBotUnavailable, TEXT_PARSER_VERSION, pdf};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -26,8 +26,8 @@ impl Store {
             index.sweep(Sweep::Startup).await?;
             let pending = self.with_library(bot, move |db, _, _| {
                 Ok(db.prepare("SELECT document_id FROM documents WHERE bot_id = ?1 AND storage_mode = 'private_asset'
-                    AND removed_from_library = 0 AND parse_status = 'pending' AND parser_version = ?2 ORDER BY created_at, id")?
-                    .query_map(params![bot.as_bytes(), crate::store::knowledge::TEXT_PARSER_VERSION], |row| row.get(0).map(Uuid::from_bytes))?
+                    AND removed_from_library = 0 AND parse_status = 'pending' AND parser_version IN (?2, ?3) ORDER BY created_at, id")?
+                    .query_map(params![bot.as_bytes(), TEXT_PARSER_VERSION, pdf::VERSION], |row| row.get(0).map(Uuid::from_bytes))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
             }).await?;
             if !pending.is_empty() {
