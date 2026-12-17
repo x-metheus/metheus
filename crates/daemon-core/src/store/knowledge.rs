@@ -463,25 +463,27 @@ impl Store {
     ) -> Result<T> {
         let events = self.library_events.clone();
         self.with_library(bot, move |db, assets, _| {
-            operation(db, assets, &|tx| {
-                let library_revision = commit(tx, bot)?;
-                let _ = events.send(LibraryChanged {
-                    bot_id: bot,
-                    library_revision,
-                });
-                Ok(library_revision)
-            })
+            operation(db, assets, &|tx| commit(tx, bot, &events))
         })
         .await
     }
 }
 
-fn commit(tx: Transaction<'_>, bot: Uuid) -> Result<i64> {
+/// Both Library writers and message projection publish under the Store lease.
+fn commit(
+    tx: Transaction<'_>,
+    bot: Uuid,
+    events: &tokio::sync::broadcast::Sender<LibraryChanged>,
+) -> Result<i64> {
     let revision = tx.query_row(
         "INSERT INTO library_revisions(bot_id, library_revision) VALUES (?1, 1)
          ON CONFLICT(bot_id) DO UPDATE SET library_revision = library_revision + 1 RETURNING library_revision",
         [bot.as_bytes()], |row| row.get(0),
     )?;
     tx.commit()?;
+    let _ = events.send(LibraryChanged {
+        bot_id: bot,
+        library_revision: revision,
+    });
     Ok(revision)
 }

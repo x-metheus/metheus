@@ -32,6 +32,37 @@ impl Library {
         }
     }
 
+    /// Admit both regular Library work and Conversation transactions that already
+    /// hold the Store lease. Never check authorization in a separate checkout.
+    pub(super) fn access<T>(
+        &mut self,
+        main: &Connection,
+        bot: Uuid,
+        operation: impl FnOnce(
+            &mut Connection,
+            &dyn Fn() -> io::Result<Dir>,
+            watch::Receiver<()>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        let live: bool = main.query_row(
+            "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
+            [bot.as_bytes()],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(live, super::knowledge::LibraryBotUnavailable);
+        let assets = || {
+            let home = self.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+            prepare_library_assets(home, bot)
+        };
+        let cancellation = self
+            .jobs
+            .entry(bot)
+            .or_insert_with(|| watch::Sender::new(()))
+            .subscribe();
+        operation(&mut self.knowledge, &assets, cancellation)
+    }
+
     // Bot removal is committed. Publish its terminal revision before cleanup
     // drops the counter, even when private asset cleanup needs a retry.
     pub(super) fn publish_deletion(&self, bot: Uuid, events: &broadcast::Sender<LibraryChanged>) {
@@ -59,6 +90,17 @@ impl Library {
 }
 
 impl Store {
+    /// Format Unix milliseconds in one saved or host time zone for the entire page.
+    /// Each instant gets its own UTC offset, including across daylight saving changes.
+    pub fn library_local_time(&self) -> impl Fn(i64) -> Result<String> {
+        let zone = self.message_time_zone();
+        move |millis| {
+            let time = chrono::DateTime::from_timestamp_millis(millis)
+                .context("invalid Library timestamp")?;
+            Ok(super::local_time(time, zone))
+        }
+    }
+
     /// Live invalidations only. A lagging desktop must reconnect and refetch.
     pub fn subscribe_library_changes(&self) -> broadcast::Receiver<LibraryChanged> {
         self.library_events.subscribe()
@@ -109,29 +151,10 @@ impl Store {
         + 'static,
     ) -> Result<T> {
         self.run(move |db| {
-            let live: bool = db.connection.query_row(
-                "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
-                 AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
-                [bot.as_bytes()],
-                |row| row.get(0),
-            )?;
-            anyhow::ensure!(live, super::knowledge::LibraryBotUnavailable);
-            let library = &mut db.library;
-            let assets = || {
-                let home = library.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-                prepare_library_assets(home, bot)
-            };
-            let cancellation = library
-                .jobs
-                .entry(bot)
-                .or_insert_with(|| watch::Sender::new(()))
-                .subscribe();
-            operation(
-                &db.connection,
-                &mut library.knowledge,
-                &assets,
-                cancellation,
-            )
+            db.library
+                .access(&db.connection, bot, |knowledge, assets, cancellation| {
+                    operation(&db.connection, knowledge, assets, cancellation)
+                })
         })
         .await
     }

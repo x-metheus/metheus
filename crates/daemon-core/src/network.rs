@@ -1,8 +1,21 @@
 //! Outbound HTTP client policies and SSRF-safe address classification.
 //!
-//! Model inference through `rig_reqwest::shared()` uses Rig's own client. It keeps system
-//! proxies and reqwest's default retries. Rig follows redirects itself and only forwards
-//! allowlisted headers across origins.
+//! Configured services use system proxies. User-directed egress stays proxy-free so
+//! its checked and pinned addresses cannot be replaced by a proxy's DNS answers.
+
+#[cfg(all(any(windows, target_os = "macos"), feature = "test-util"))]
+pub use proxy::fixture::install_model_proxy;
+#[cfg(any(windows, target_os = "macos"))]
+mod proxy;
+#[cfg(any(windows, target_os = "macos"))]
+pub use proxy::public_service_client;
+#[cfg(any(windows, target_os = "macos"))]
+mod redirects;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use reqwest::Client as ServiceClient;
+#[cfg(any(windows, target_os = "macos"))]
+pub use reqwest_middleware::ClientWithMiddleware as ServiceClient;
 
 use std::borrow::Cow;
 use std::io;
@@ -45,12 +58,28 @@ pub(crate) fn egress_client_builder() -> reqwest::ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
 }
 
-/// Builds clients for configured providers and fixed service endpoints.
-///
-/// Keeps reqwest's defaults for system proxies, redirects (up to 10), and retries
-/// (protocol failures known to be safe to retry). Callers can disable redirects.
-pub fn public_service_client_builder() -> reqwest::ClientBuilder {
-    Client::builder()
+#[derive(Clone, Copy)]
+pub enum Redirects {
+    None,
+    /// Built-in providers keep Rig's cross-origin header allowlist.
+    #[cfg(any(windows, target_os = "macos"))]
+    Provider,
+    /// GET downloads share one timeout across the entire redirect chain.
+    Download(Duration),
+}
+
+/// Builds a client for configured providers and fixed service endpoints.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn public_service_client(
+    redirects: Redirects,
+    configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
+) -> reqwest::Result<ServiceClient> {
+    match redirects {
+        Redirects::None => configure(Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
+            .build(),
+        Redirects::Download(timeout) => configure(Client::builder()).timeout(timeout).build(),
+    }
 }
 
 /// Hardened outbound HTTP client builder that also disables automatic decompression and referers.

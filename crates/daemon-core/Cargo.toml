@@ -64,6 +64,13 @@ libc = { version = "0.2", default-features = false }
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "system"] }
 
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+async-trait = "0.1"
+http = "1"
+hyper-util = { version = "0.1", features = ["client-proxy"] }
+proxy-watch = { version = "0.4", default-features = false, features = ["resolve"] }
+reqwest-middleware = { version = "0.5", default-features = false, features = ["json"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.9"
 keyring = { version = "=3.6.3", features = ["apple-native"] }

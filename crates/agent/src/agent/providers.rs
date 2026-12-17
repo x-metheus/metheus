@@ -27,7 +27,10 @@ use rig_core::providers::openai::{OpenAI, OpenAIConfig, wire::Auth};
 use rig_core::providers::registry::ProviderId;
 use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ModelAdapter};
 use rig_ecs::{effects::Handler, model::Connection as RigConnection};
+#[cfg(not(any(windows, target_os = "macos")))]
 use rig_reqwest::ReqwestClient;
+#[cfg(any(windows, target_os = "macos"))]
+use rig_reqwest::ReqwestMiddlewareClient as ReqwestClient;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -51,10 +54,9 @@ pub const MODEL_LIST_LIMIT_MIB: u32 = 8;
 const MODEL_LIST_LIMIT: usize = MODEL_LIST_LIMIT_MIB as usize * 1024 * 1024;
 
 static HTTP: LazyLock<Result<ProviderHttp, reqwest::Error>> = LazyLock::new(|| {
-    let client = network::public_service_client_builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(DISCOVERY_TIMEOUT)
-        .build()?;
+    let client = network::public_service_client(network::Redirects::None, |builder| {
+        builder.connect_timeout(DISCOVERY_TIMEOUT)
+    })?;
     Ok(ProviderHttp {
         client: ReqwestClient::from(client),
         discovery: None,
@@ -350,7 +352,7 @@ pub(super) fn resolve(snapshot: &ModelAdmissionSnapshot) -> anyhow::Result<RigCo
                 endpoint.as_deref(),
                 key,
                 model.limits,
-            ),
+            )?,
             ModelTransport::Responses {
                 configuration,
                 revision,
@@ -389,20 +391,38 @@ fn connect_responses(
     ))
 }
 
+#[cfg(any(target_os = "macos", windows))]
+fn builtin_http() -> anyhow::Result<http_client::DynHttpClient> {
+    static HTTP: LazyLock<reqwest::Result<http_client::DynHttpClient>> = LazyLock::new(|| {
+        let client =
+            network::public_service_client(network::Redirects::Provider, |builder| builder)?;
+        Ok(http_client::DynHttpClient::new(ReqwestClient::from(client)))
+    });
+    HTTP.as_ref()
+        .cloned()
+        .map_err(|_| anyhow::anyhow!("could not initialize built-in provider transport"))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn builtin_http() -> anyhow::Result<http_client::DynHttpClient> {
+    Ok(rig_reqwest::shared())
+}
+
 fn connect_builtin(
     provider: Provider,
     model_id: &str,
     endpoint: Option<&str>,
     key: &SecretValue,
     limits: ModelTokenLimits,
-) -> RigConnection {
+) -> anyhow::Result<RigConnection> {
+    let http = builtin_http()?;
     let (model, accepts): (DynModel<Completion>, Accepts) = match provider {
         Provider::OpenAi => {
             let mut config = OpenAIConfig::new(key.expose());
             if let Some(url) = endpoint {
                 config = config.with_base_url(url);
             }
-            let model = config.client().chat(model_id);
+            let model = config.connect(http).chat(model_id);
             let accepts = model.wire.accepts(model_id);
             (model.into(), accepts)
         }
@@ -415,12 +435,16 @@ fn connect_builtin(
             // Rig supplies catalog limits. Messages requires a limit for gateway aliases too.
             wire.default_max_tokens.get_or_insert(1024);
             let accepts = wire.accepts(model_id);
-            (Model::new(wire, rig_reqwest::shared()).into(), accepts)
+            (Model::new(wire, http).into(), accepts)
         }
     };
-    model_connection(provider, model_id, accepts, limits, |label| {
-        ModelAdapter::<Completion>::new(label, model)
-    })
+    Ok(model_connection(
+        provider,
+        model_id,
+        accepts,
+        limits,
+        |label| ModelAdapter::<Completion>::new(label, model),
+    ))
 }
 
 fn model_connection<H: Serve + 'static>(
