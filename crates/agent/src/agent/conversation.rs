@@ -333,10 +333,14 @@ fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
         .any(|word| !EVIDENCE_STOPWORDS.contains(&word) && evidence_words.contains(&word))
 }
 
+fn is_cancel_modifier(word: &str) -> bool {
+    CANCEL_MODIFIERS.contains(&word) || (word.len() > 4 && word.ends_with("ly"))
+}
+
 fn leading_imperative_word(clause: &str) -> Option<&str> {
     let first = clause
         .split_whitespace()
-        .find(|word| !CANCEL_MODIFIERS.contains(word) && !matches!(*word, "also" | "just"))?;
+        .find(|word| !is_cancel_modifier(word) && !matches!(*word, "also" | "just"))?;
     (!EVIDENCE_STOPWORDS.contains(&first)).then_some(first)
 }
 
@@ -349,14 +353,11 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
         return true;
     }
     let refers_to_prior = |word: &str| {
-        CANCEL_MODIFIERS.contains(&word)
+        is_cancel_modifier(word)
             || META_INSTRUCTION_NOUNS.contains(&word)
             || EVIDENCE_STOPWORDS.contains(&word)
             || instruction_clauses.iter().any(|orig| {
-                !orig.contains(" cancel that ")
-                    && !orig.contains(" cancel it ")
-                    && !orig.contains(" forget that ")
-                    && !orig.contains(" forget it ")
+                orig.trim() != trimmed
                     && !NEGATIONS.iter().any(|neg| orig.contains(neg))
                     && orig.contains(&format!(" {word} "))
             })
@@ -381,9 +382,9 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
                 .take_while(|word| !matches!(*word, "and" | "but" | "so"))
                 .collect();
             if head.is_empty()
-                || head.iter().all(|word| {
-                    CANCEL_MODIFIERS.contains(word) || EVIDENCE_STOPWORDS.contains(word)
-                })
+                || head
+                    .iter()
+                    .all(|word| is_cancel_modifier(word) || EVIDENCE_STOPWORDS.contains(word))
             {
                 return true;
             }
@@ -400,10 +401,7 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
                 .iter()
                 .any(|word| META_INSTRUCTION_NOUNS.contains(word));
             let verb_retraction = instruction_clauses.iter().any(|orig| {
-                !orig.contains(" cancel that ")
-                    && !orig.contains(" cancel it ")
-                    && !orig.contains(" forget that ")
-                    && !orig.contains(" forget it ")
+                orig.trim() != trimmed
                     && !NEGATIONS.iter().any(|neg| orig.contains(neg))
                     && leading_imperative_word(orig).is_some_and(|verb| head.contains(&verb))
             });

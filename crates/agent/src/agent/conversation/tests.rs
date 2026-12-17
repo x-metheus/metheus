@@ -883,6 +883,30 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
     deliver(&mut world, 143, quote);
     deliver(&mut world, 144, "Forget that.");
     assert!(freeze(&world, 56).authored_evidence(quote, None).is_none());
+    // Adverb-modified "Forget that stop request entirely." and revoking a prior
+    // "Forget that..." instruction both reject the earlier quote.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 145, quote);
+    deliver(&mut world, 146, "Forget that stop request entirely.");
+    assert!(freeze(&world, 57).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 147, forget_fact);
+    deliver(
+        &mut world,
+        148,
+        "Cancel that request to forget my preferred name.",
+    );
+    assert!(
+        freeze(&world, 58)
+            .authored_evidence(forget_fact, None)
+            .is_none()
+    );
 }
 
 #[test]
