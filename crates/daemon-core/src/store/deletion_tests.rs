@@ -200,6 +200,11 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
             Ok(())
         })
         .await?;
+    // The surviving Bot's Workspace Link points to the same user-owned original.
+    let index = store.knowledge_index(other);
+    assert_eq!(index.remove(other).await?, Some(1));
+    assert!(index.search("retained", 1).await?.documents.is_empty());
+    assert_eq!(fs::read(workspace.join("original"))?, b"original");
     assert_eq!(store.inspect_memory(None).await?[0]["value"], "17 Elm Lane");
     assert_eq!(
         store.conversation(other).await?.unwrap().messages[0].text,
