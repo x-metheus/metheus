@@ -171,6 +171,68 @@ async fn a_streaming_call_can_pause_after_a_frame_and_observe_disconnect() {
     timeout(super::DEADLINE, frames.closed()).await.unwrap();
 }
 
+#[tokio::test]
+async fn replacing_thinking_disconnects_each_stream_and_records_unknown_usage_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let mut command = Daemon::command(&db, &provider);
+    command
+        .arg("--file-logs")
+        .env("METHEUS_AGENT_MODEL", super::MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut replies = vec![ReplyStream::new(
+        daemon.send(&client, id, "Read the label.").await,
+    )];
+    let mut call = provider.next_stream().await;
+    for chat in ["The blue one.", "On the left."] {
+        let frames = call.sse().await;
+        frames
+            .send(Ok(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Obsolete\"}}]}\n\n"
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        replies.push(ReplyStream::new(daemon.send(&client, id, chat).await));
+        call = provider.next_stream().await;
+        timeout(super::DEADLINE, frames.closed())
+            .await
+            .expect("old transport canceled");
+        assert!(call.body.to_string().contains(chat));
+        assert!(!call.body.to_string().contains("Obsolete"));
+    }
+    call.text("Blue, left.").await;
+    for mut stream in replies {
+        assert_eq!(stream.expect("committed").await["text"], "Blue, left.");
+        assert!(stream.next().await.is_none());
+    }
+    daemon.stop().await;
+    let logs =
+        std::fs::read_to_string(super::daemon_home(&db).join("logs/agent-daemon.log")).unwrap();
+    let attempts: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("model_attempt_cancelled"))
+        .collect();
+    assert_eq!(attempts.len(), 2);
+    let mut ids = std::collections::HashSet::new();
+    for attempt in attempts {
+        let receipt: Value =
+            serde_json::from_str(attempt.split_once("receipt=").unwrap().1).unwrap();
+        assert!(ids.insert(receipt["request_id"].as_str().unwrap().to_owned()));
+        assert_eq!(receipt["provider"], "openai");
+        assert_eq!(receipt.get("usage"), Some(&Value::Null));
+        assert!(attempt.contains("unknown"));
+        assert!(!attempt.contains("tokens"));
+    }
+}
+
 const PRIMARY: &str = "Look up parcel Alder in the north depot.";
 const INDEPENDENT: &str = "Check the count for parcel Birch.";
 

@@ -1,5 +1,7 @@
 //! Exercise the runtime port against Rig's real Inbox and a held model call.
 use super::*;
+mod replacement;
+
 use frames::Frames;
 use rig_core::message::AssistantContent;
 

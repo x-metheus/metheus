@@ -39,9 +39,11 @@ use metheus_protocol::conversation::ReplySegment;
 
 pub(crate) mod first_dispatch;
 mod loop_breaker;
+mod replacement;
 pub(crate) mod scheduler;
 mod unpublished_drafts;
 pub(crate) use loop_breaker::ToolFreeSummary;
+pub(super) use replacement::Repairing;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -430,6 +432,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
         }
     }
     first_dispatch::install(app);
+    replacement::install(app);
     loop_breaker::install(app);
     app.init_resource::<ConversationTools>();
     Native::shared(Loading::Core, TASK, "Delegate work to a Subagent")

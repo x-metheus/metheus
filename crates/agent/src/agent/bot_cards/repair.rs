@@ -8,6 +8,7 @@ use rig_harness::prelude::*;
 use serde_json::json;
 
 use super::{ReplyAccess, SHOW_CARD};
+use crate::agent::conversation::Repairing;
 use crate::agent::staged_reply::CARD_TOOLS;
 use crate::agent::tool_discovery::{Eligibility, SEARCH};
 
@@ -29,6 +30,7 @@ pub(super) fn register(app: &mut App) {
 // A reply can request several independent cards together. Reserve one slot per
 // correction before any of them run, so parallel calls cannot spend it twice.
 #[derive(Component, Default)]
+#[require(Repairing)]
 struct Repairs {
     pending: BTreeMap<String, Correction>,
     presentations: usize,

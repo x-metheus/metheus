@@ -75,6 +75,24 @@ impl Frames {
         self.app.update();
     }
 
+    /// Release the preparation barrier and stand in for the async transport.
+    pub fn dispatch(&mut self) -> Entity {
+        let world = self.world();
+        let (call, hold) = world
+            .query_filtered::<(Entity, &ModelBarrier), Without<SupersededBy>>()
+            .single(world)
+            .map(|(call, barrier)| (call, barrier.0))
+            .unwrap();
+        world.despawn(hold);
+        world
+            .entity_mut(call)
+            .remove::<ModelBarrier>()
+            .insert(Started {
+                at: std::time::SystemTime::now(),
+            });
+        call
+    }
+
     /// Stage the outcome as if it had just arrived, without racing an async executor.
     pub fn answer(&mut self, agent: Entity, content: Vec<AssistantContent>) {
         let world = self.world();
