@@ -17,6 +17,23 @@ use metheus_daemon_core::recall::Recall;
 use metheus_daemon_core::runtime_port::test_support::NoPlanning;
 use metheus_daemon_core::store::{MessageInput, Store, scheduled_tasks::Arguments};
 
+impl ModelUserInput {
+    fn single(history: &Conversation, entry: MessageId, source: UserMessageSource) -> Self {
+        Self {
+            messages: Arc::new([AuthoredMessage {
+                entry,
+                source,
+                desktop: None,
+                original: history
+                    .entry(history.index_of(entry).unwrap())
+                    .unwrap()
+                    .message,
+            }]),
+            batch_start: 0,
+        }
+    }
+}
+
 impl steer::DeviceSender {
     pub async fn send(
         &self,
@@ -284,6 +301,82 @@ fn interim_text_ignores_only_same_step_top_level_purpose_echoes() {
 }
 
 #[test]
+fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
+    let mut world = World::new();
+    world.add_observer(on_delivery);
+    let bot = Uuid::new_v4();
+    let agent = world.spawn(Conversation::default()).id();
+    let turn = world.spawn_empty().id();
+    let deliver = |world: &mut World, message_id, text: &str| {
+        let id = world
+            .get_mut::<Conversation>(agent)
+            .unwrap()
+            .push(Message::user(text));
+        world.spawn((
+            ForAgent(agent),
+            DeliveredAs(id),
+            DeliveredIn(turn),
+            UserMessageOrigin(UserMessageSource { bot, message_id }),
+        ));
+        world.flush();
+        id
+    };
+    let freeze = |world: &World, effect| {
+        world
+            .get::<TurnDelivery>(turn)
+            .unwrap()
+            .freeze(
+                EffectId::from_raw(effect),
+                world.get::<Conversation>(agent).unwrap(),
+            )
+            .unwrap()
+            .authored
+    };
+    let quote = "Stop the Alder lookup.";
+    deliver(&mut world, 31, quote);
+    let newest = deliver(&mut world, 36, quote);
+    deliver(&mut world, 40, "Don't email the report.");
+    deliver(&mut world, 41, "Also include today's date.");
+    let first = freeze(&world, 1);
+    assert_eq!(first.messages[1].entry, newest);
+    assert_eq!(first.authored_evidence(quote, None).unwrap().message_id, 36);
+    assert!(first.authored_evidence("lookup.Also", None).is_none());
+    deliver(&mut world, 43, "Actually, don't stop the Alder lookup.");
+    let second = freeze(&world, 2);
+    assert!(second.authored_evidence(quote, None).is_none());
+    assert_eq!(first.authored_evidence(quote, None).unwrap().message_id, 36);
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Checking."));
+    deliver(&mut world, 51, "Use the blue folder.");
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("I'll look."));
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::user("plugin report"));
+    let last = freeze(&world, 3);
+    assert_eq!(
+        last.messages
+            .iter()
+            .map(|m| m.source.message_id)
+            .collect::<Vec<_>>(),
+        [31, 36, 40, 41, 43, 51]
+    );
+    assert_eq!(
+        last.authored_evidence("blue folder", None)
+            .unwrap()
+            .message_id,
+        51
+    );
+    assert!(last.authored_evidence("plugin report", None).is_none());
+    assert!(last.authored_evidence("today's date", None).is_none());
+}
+
+#[test]
 fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),
@@ -385,20 +478,16 @@ async fn another_bot_can_send_a_message_during_file_trigger_validation() {
         .0;
     let mut history = Conversation::default();
     let entry = history.push(Message::user(request));
+    let input = ModelUserInput::single(
+        &history,
+        entry,
+        UserMessageSource {
+            bot: first,
+            message_id: message.message_id,
+        },
+    );
     let agent = world.spawn((BotAgent(first), history)).id();
-    let call = world
-        .spawn((
-            Decision::default(),
-            ModelUserInput {
-                entry,
-                authored: true,
-            },
-            UserMessageOrigin(UserMessageSource {
-                bot: first,
-                message_id: message.message_id,
-            }),
-        ))
-        .id();
+    let call = world.spawn((Decision::default(), input)).id();
     let arguments = json!({
         "action": "create", "name": "Release file", "instructions": "Report changes.",
         "trigger": { "kind": "file_change", "path": "release.txt" }, "evidence": request

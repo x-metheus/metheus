@@ -150,7 +150,7 @@ impl Journal {
 
     pub(super) fn prepare_delegation(
         &mut self,
-        source: Option<UserMessageSource>,
+        input: Option<(UserMessageSource, &super::conversation::ModelUserInput)>,
         reports: Option<&DeliveredReports>,
         (bot, agent): (&BotAgent, &AgentId),
         turn: Uuid,
@@ -161,6 +161,13 @@ impl Journal {
         if !matches!(name, TASK | MESSAGE | REDIRECT_WORK) {
             return None;
         }
+        let source = if name == REDIRECT_WORK {
+            let (_, authored) = input?;
+            let evidence = tool.call.function.arguments.get("evidence")?.as_str()?;
+            Some(authored.authored_evidence(evidence, Some(&self.store))?)
+        } else {
+            input.map(|(source, _)| source)
+        };
         let source = source.or_else(|| {
             let report = reports?.0.last()?;
             match agent_wait("report_source", || {

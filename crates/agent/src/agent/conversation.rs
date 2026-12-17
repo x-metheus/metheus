@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use bevy_ecs::system::SystemParam;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
 use rig_core::completion::Message;
 use rig_core::effect::{Answered, EffectId};
@@ -31,6 +32,7 @@ use metheus_daemon_core::settings::ModelAdmissionSnapshot;
 use metheus_daemon_core::shutdown::Shutdown;
 use metheus_daemon_core::store::{
     ActiveExecution, ActivityStart, Admission, History, Reply, ReplyParts, RestoredConversation,
+    Store,
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
@@ -93,26 +95,162 @@ pub(super) fn reply_entry_id(entry: MessageId) -> ReplyEntryId {
 #[derive(Component, Clone, Copy)]
 pub(crate) struct UserMessageOrigin(pub(crate) UserMessageSource);
 
-/// The latest input's Rig Conversation entry and whether it contains user-authored text.
-#[derive(Component, Clone, Copy)]
-pub(crate) struct ModelUserInput {
-    entry: MessageId,
-    pub(super) authored: bool,
+/// A real chat delivery. Keep the original, attachment-free text separate from
+/// the provider projection, which can include device tags and merge user entries.
+pub(super) struct AuthoredMessage {
+    pub(super) entry: MessageId,
+    pub(super) source: UserMessageSource,
+    pub(super) desktop: Option<DesktopSource>,
+    original: Arc<Message>,
+}
+
+impl AuthoredMessage {
+    pub(super) fn text(&self) -> Option<&str> {
+        let Message::User { content } = &*self.original else {
+            return None;
+        };
+        content.first()?.as_text()
+    }
+}
+
+/// Frozen for one model effect and shared by its tools. Approval review needs
+/// the entire ordered turn, while quoted evidence uses only the active batch.
+#[derive(Component, Clone)]
+pub(super) struct ModelUserInput {
+    pub(super) messages: Arc<[AuthoredMessage]>,
+    batch_start: usize,
 }
 
 impl ModelUserInput {
-    pub(crate) fn text(self, history: &rig_core::conversation::Conversation) -> Option<&str> {
-        if !self.authored {
+    pub(super) fn batch(&self) -> &[AuthoredMessage] {
+        &self.messages[self.batch_start..]
+    }
+
+    pub(super) fn authored_evidence(
+        &self,
+        evidence: &str,
+        store: Option<&Store>,
+    ) -> Option<UserMessageSource> {
+        let evidence = evidence.trim();
+        if evidence.is_empty() {
             return None;
         }
-        let message = history.messages().get(history.index_of(self.entry)?)?;
-        let Message::User { content } = &**message else {
-            return None;
-        };
-        let UserContent::Text(text) = content.first()? else {
-            return None;
-        };
-        Some(&text.text)
+        for message in self.batch().iter().rev() {
+            let Some(text) = message.text() else { continue };
+            if let Some((prefix, _)) = text.split_once(evidence) {
+                // A repeated quote inside a withdrawal is not a renewed grant.
+                if let Some(desktop) = message.desktop
+                    && !desktop.paired(&store?.desktop_device_snapshot())
+                {
+                    return None;
+                }
+                return (!withdraws_instruction(prefix, evidence)).then_some(message.source);
+            }
+            if withdraws_instruction(text, evidence) {
+                return None;
+            }
+        }
+        None
+    }
+}
+
+/// Check live pairing at use time, without adding newer deliveries to the frozen batch.
+#[derive(SystemParam)]
+pub(super) struct AuthoredInputs<'w, 's> {
+    inputs: Query<'w, 's, &'static ModelUserInput>,
+    journal: Option<Res<'w, Journal>>,
+}
+
+impl AuthoredInputs<'_, '_> {
+    pub(super) fn evidence(&self, call: Entity, quote: &str) -> Option<UserMessageSource> {
+        self.inputs
+            .get(call)
+            .ok()?
+            .authored_evidence(quote, self.journal.as_ref().map(|j| &j.store))
+    }
+}
+
+/// Fail closed on explicit reversals, even when the tool quotes the earlier
+/// instruction verbatim. The Bot must still resolve intent in context.
+fn withdraws_instruction(text: &str, evidence: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let text = text.to_lowercase().replace('’', "'");
+    let words = text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let padded = format!(" {words} ");
+    // A separate prohibition (e.g. don't email) does not undo a stop request.
+    for marker in [" don't ", " do not ", " never "] {
+        if let Some((_, rest)) = padded.split_once(marker) {
+            let Some(action) = rest.split_whitespace().next() else {
+                return true;
+            };
+            if matches!(action, "do" | "it" | "that" | "proceed" | "continue" | "go")
+                || evidence
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.eq_ignore_ascii_case(action))
+            {
+                return true;
+            }
+        }
+    }
+    [
+        " ignore that ",
+        " ignore the last ",
+        " cancel it ",
+        " forget that ",
+        " never mind ",
+        " nevermind ",
+        " scratch that ",
+        " cancel that ",
+        " ignore my ",
+        " ignore the previous ",
+        " disregard ",
+        " revoke ",
+        " withdraw ",
+        " take that back ",
+        " instead ",
+        " keep going ",
+        " keep it running ",
+        " let it continue ",
+        " changed my mind ",
+    ]
+    .iter()
+    .any(|phrase| padded.contains(phrase))
+        || [
+            "不要",
+            "取消刚才",
+            "撤回",
+            "撤销",
+            "撤銷",
+            "算了",
+            "取り消",
+            "やめて",
+            "しないで",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+}
+
+struct StepInput {
+    effect: EffectId,
+    // Card responses and continuations have a durable origin but no authored text.
+    origin: UserMessageOrigin,
+    desktop: Option<DesktopSource>,
+    authored: ModelUserInput,
+}
+
+impl StepInput {
+    fn attach(&self, commands: &mut Commands, entity: Entity) {
+        let mut call = commands.entity(entity);
+        call.insert((self.origin, self.authored.clone()));
+        if let Some(desktop) = self.desktop {
+            call.insert(desktop);
+        }
     }
 }
 
@@ -140,17 +278,57 @@ pub(crate) struct TurnDelivery {
     messages: Vec<DeliveredUser>,
     started: usize,
     only_card_responses: bool,
-    source: Option<(
-        EffectId,
-        UserMessageSource,
-        ModelUserInput,
-        Option<DesktopSource>,
-    )>,
+    step: Option<StepInput>,
 }
 
 impl TurnDelivery {
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
+    }
+
+    fn freeze(
+        &self,
+        effect: EffectId,
+        history: &rig_core::conversation::Conversation,
+    ) -> Option<StepInput> {
+        let deliveries: HashMap<_, _> = self.messages.iter().map(|user| (user.id, user)).collect();
+        let mut messages = Vec::new();
+        let mut latest = None;
+        let mut batch_start = 0;
+        let mut after_reply = false;
+        for entry in history.entries() {
+            if matches!(entry.message, Message::Assistant(_)) {
+                after_reply = true;
+            }
+            let Some(&user) = deliveries.get(&entry.id) else {
+                continue;
+            };
+            latest = Some(user);
+            if !user.authored {
+                continue;
+            }
+            // A tool result or report alone leaves the previous batch active.
+            if after_reply {
+                batch_start = messages.len();
+                after_reply = false;
+            }
+            messages.push(AuthoredMessage {
+                entry: entry.id,
+                source: user.source,
+                desktop: user.desktop,
+                original: Arc::clone(&user.original.message),
+            });
+        }
+        let latest = latest?;
+        Some(StepInput {
+            effect,
+            origin: UserMessageOrigin(latest.source),
+            desktop: latest.desktop,
+            authored: ModelUserInput {
+                messages: messages.into(),
+                batch_start,
+            },
+        })
     }
 
     fn admitted_streams(&self, step: ModelStep) -> &[ReplySink] {
@@ -950,27 +1128,12 @@ fn on_model_request(
     let Some(mut delivery) = delivery else {
         return;
     };
-    let source = request.history.as_ref().and_then(|history| {
-        delivery
-            .messages
-            .iter()
-            .rev()
-            .find(|delivered| history.index_of(delivered.id).is_some())
-            .map(|delivered| {
-                let input = ModelUserInput {
-                    entry: delivered.id,
-                    authored: delivered.authored,
-                };
-                (effect.id(), delivered.source, input, delivered.desktop)
-            })
-    });
-    let mut call = commands.entity(built.entity);
-    delivery.source = source;
-    if let Some((_, source, input, desktop)) = delivery.source {
-        call.insert((UserMessageOrigin(source), input));
-        if let Some(desktop) = desktop {
-            call.insert(desktop);
-        }
+    delivery.step = request
+        .history
+        .as_ref()
+        .and_then(|history| delivery.freeze(effect.id(), history));
+    if let Some(step) = &delivery.step {
+        step.attach(&mut commands, built.entity);
     }
 }
 
@@ -989,18 +1152,14 @@ fn on_tool_request(
         return;
     };
     let input = delivery
-        .and_then(|delivery| delivery.source)
-        .filter(|(id, ..)| effect.parent == Some(*id));
-    let mut call = commands.entity(added.entity);
-    if let Some((_, source, input, desktop)) = input {
-        call.insert((UserMessageOrigin(source), input));
-        if let Some(desktop) = desktop {
-            call.insert(desktop);
-        }
+        .and_then(|delivery| delivery.step.as_ref())
+        .filter(|step| effect.parent == Some(step.effect));
+    if let Some(step) = input {
+        step.attach(&mut commands, added.entity);
     }
     if let Ok(bot) = roots.get(agent)
         && let Some(origin) = journal.prepare_delegation(
-            input.map(|(_, source, _, _)| source),
+            input.map(|step| (step.origin.0, &step.authored)),
             reports,
             bot,
             reply.id,
@@ -1008,7 +1167,7 @@ fn on_tool_request(
             place,
         )
     {
-        call.insert(origin);
+        commands.entity(added.entity).insert(origin);
     }
 }
 

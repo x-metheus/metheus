@@ -852,6 +852,112 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
 }
 
 #[tokio::test]
+async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    let phone = pair(&daemon, &client, "Phone").await;
+    let mut peer = ReplyStream::new(
+        client
+            .get(format!("{}/api/desktop-tools", daemon.url))
+            .bearer_auth(&laptop)
+            .send()
+            .await
+            .unwrap(),
+    );
+    let ready: Ready = serde_json::from_value(peer.expect(Ready::EVENT).await).unwrap();
+    let mut phone_peer = super::work_control::ToolExecutor::connect(&daemon, &client, &phone).await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut first = ReplyStream::new(
+        daemon
+            .send_as(&client, bot, "Check my files.", &phone)
+            .await,
+    );
+    let held = provider.next().await;
+    let read = "Read Documents/label.txt on this computer. Please call me Cedar.";
+    let mut second = ReplyStream::new(daemon.send_as(&client, bot, read, &laptop).await);
+    let mut third = ReplyStream::new(
+        daemon
+            .send_as(&client, bot, "Include the date.", &phone)
+            .await,
+    );
+    held.text("Checking.").await;
+    let call = provider.next().await;
+    let parts = &call.last_message()["content"];
+    assert!(
+        call.chat_messages()[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Phone")
+    );
+    assert!(parts[0]["text"].as_str().unwrap().contains("Laptop"));
+    assert!(parts[1]["text"].as_str().unwrap().contains("Phone"));
+    let call = load_native(&mut provider, call, "read").await;
+    tool(
+        call,
+        0,
+        "read",
+        json!({"target":"Phone", "path":"Documents/label.txt"}),
+    )
+    .await;
+    let call = tokio::select! {
+        _ = phone_peer.execute_next(async { Execution::Denied {} }) => panic!("the later sender inherited the Laptop read"),
+        call = provider.next() => call,
+    };
+    assert!(latest_result(&call).contains("Ask in Chat"));
+    let args = json!({"target":"Laptop", "path":"Documents/label.txt"});
+    tool(call, 1, "read", args.clone()).await;
+    let request = peer.expect("request").await;
+    assert_eq!(request["arguments"]["path"], "Documents/label.txt");
+    let revoke = format!("{}/api/devices/paired/{}/revoke", daemon.url, ready.device);
+    client
+        .post(revoke)
+        .bearer_auth(SETTINGS_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let call = provider.next().await;
+    let new_token = pair(&daemon, &client, "Laptop").await;
+    let mut replacement =
+        super::work_control::ToolExecutor::connect(&daemon, &client, &new_token).await;
+    tool(call, 2, "read", args).await;
+    let call = tokio::select! {
+        _ = replacement.execute_next(async { Execution::Denied {} }) => panic!("a different pairing inherited the read"),
+        call = provider.next() => call,
+    };
+    assert!(latest_result(&call).contains("Ask in Chat"));
+    tool(
+        call,
+        3,
+        "remember_user_memory",
+        json!({
+            "key":"profile.preferred_name", "value":"Cedar", "evidence":"Please call me Cedar."
+        }),
+    )
+    .await;
+    let call = provider.next().await;
+    assert!(
+        latest_result(&call).contains("UserMemory was not written"),
+        "{}",
+        latest_result(&call)
+    );
+    chat_reply(call, &mut first, "Please confirm the device.").await;
+    // Revoking the Laptop also closes its response stream.
+    while let Some((event, _)) = second.next().await {
+        assert_ne!(event, "committed");
+    }
+    third.expect("committed").await;
+    let history = daemon.read(&client, bot).await;
+    assert_eq!(history["messages"][1]["text"], read);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_paths() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;

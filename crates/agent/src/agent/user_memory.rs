@@ -7,7 +7,7 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{ModelUserInput, UserMessageOrigin};
+use super::conversation::AuthoredInputs;
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::user_memory::{MemoryWrite, PromptData, Proposal};
 
@@ -118,22 +118,20 @@ struct Inspect {
 struct Forget {
     /// Exact key to forget.
     key: String,
-    /// Exact quote from the latest user message requesting removal or invalidating the fact.
+    /// Exact quote from a current user message requesting removal or invalidating the fact.
     evidence: String,
 }
 
 fn write_tool(
     called: On<ToolCalled<Proposal>>,
-    inputs: Query<(&UserMessageOrigin, &ModelUserInput)>,
+    inputs: AuthoredInputs,
     mut decisions: Query<&mut Decision>,
     store: Res<MemoryStore>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
 ) {
-    let Ok((&UserMessageOrigin(source), ModelUserInput { authored: true, .. })) =
-        inputs.get(called.call)
-    else {
+    let Some(source) = inputs.evidence(called.call, called.args.evidence()) else {
         if let Ok(mut decision) = decisions.get_mut(called.call) {
             decision.decide(
                 Decider::plugin(REMEMBER_TOOL),
@@ -192,20 +190,18 @@ fn inspect_tool(
 
 fn forget_tool(
     called: On<ToolCalled<Forget>>,
-    inputs: Query<(&UserMessageOrigin, &ModelUserInput)>,
+    inputs: AuthoredInputs,
     mut decisions: Query<&mut Decision>,
     store: Res<MemoryStore>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
     mut commands: Commands,
 ) {
-    let Ok((&UserMessageOrigin(source), ModelUserInput { authored: true, .. })) =
-        inputs.get(called.call)
-    else {
+    let Some(source) = inputs.evidence(called.call, &called.args.evidence) else {
         if let Ok(mut decision) = decisions.get_mut(called.call) {
             decision.decide(
                 Decider::plugin(FORGET_TOOL),
-                Outcome::refused("No committed user input authorized this forget request."),
+                Outcome::refused("UserMemory was not forgotten. No committed user input authorized this forget request."),
             );
         }
         return;
@@ -222,7 +218,7 @@ fn forget_tool(
             match task.await {
                 Ok(Ok(MemoryWrite::Applied)) => Outcome::from(ToolResult::success("Forgot UserMemory.".into())),
                 Ok(Ok(MemoryWrite::Stale)) => Outcome::from(ToolResult::success("An equal or newer user statement already changed this key.".into())),
-                Ok(Ok(MemoryWrite::Unverified)) => Outcome::refused("UserMemory was not forgotten. Quote the latest user message asking to forget this fact or saying it no longer applies."),
+                Ok(Ok(MemoryWrite::Unverified)) => Outcome::refused("UserMemory was not forgotten. Quote a current user message asking to forget this fact or saying it no longer applies."),
                 _ => Outcome::from(ToolResult::failed(ToolExecutionError::other("UserMemory storage failed."))),
             }
         },
