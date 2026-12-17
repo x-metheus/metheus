@@ -1,11 +1,14 @@
+use std::fs;
+
+use metheus_daemon_core::instance::LIBRARY_ASSETS;
 use metheus_protocol::{Health, PROTOCOL_VERSION_HEADER};
 use reqwest::StatusCode;
 use tokio::time::timeout;
 
 use super::host_tools::pair;
 use super::{
-    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, Provider, ReplyStream, bot_id, chat_reply, http_client,
-    json, recall_status, unauthenticated_client,
+    BOOTSTRAP_KEY, DEADLINE, Daemon, MODEL, Provider, ReplyStream, bot_id, chat_reply, daemon_home,
+    http_client, json, recall_status, unauthenticated_client,
 };
 
 #[tokio::test]
@@ -238,8 +241,31 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let mut other = ReplyStream::new(daemon.send(&client, survivor, "Record violet.").await);
     let other_call = provider.next().await;
     other_call.assert_messages(&[("user", "Record violet.")]);
+    // A failure after the main commit must not prevent runtime or profile teardown.
+    let profile = daemon_home(&db).join("chromium").join(bot);
+    let assets = daemon_home(&db).join(LIBRARY_ASSETS).join(bot);
+    fs::create_dir_all(&profile).unwrap();
+    fs::create_dir_all(&assets).unwrap();
+    fs::write(assets.join("upload"), b"private").unwrap();
+    let knowledge = daemon_home(&db).join("knowledge.db");
+    let library = rusqlite::Connection::open(&knowledge).unwrap();
+    library
+        .execute(
+            "INSERT INTO library_revisions VALUES (?1, 1)",
+            [uuid::Uuid::parse_str(bot).unwrap().as_bytes()],
+        )
+        .unwrap();
+    library
+        .execute_batch(
+            "CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON library_revisions
+                           BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )
+        .unwrap();
+    drop(library);
     let url = format!("{}/bots/{bot}", daemon.url);
     let response = client.delete(&url).send().await.unwrap();
+    assert!(!profile.exists());
+    assert!(assets.join("upload").exists());
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
     timeout(DEADLINE, async {
@@ -259,7 +285,22 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     );
     daemon.stop().await;
 
+    let library = rusqlite::Connection::open(&knowledge).unwrap();
+    library
+        .execute_batch("DROP TRIGGER interrupt_cleanup")
+        .unwrap();
+    drop(library);
     let daemon = Daemon::start(&db, &provider).await;
+    assert!(!assets.exists());
+    let library = rusqlite::Connection::open(&knowledge).unwrap();
+    assert_eq!(
+        library
+            .query_row("SELECT count(*) FROM library_revisions", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(library);
     let url = format!("{}/bots/{bot}", daemon.url);
     for path in [url.clone(), format!("{url}/events")] {
         assert_eq!(
@@ -294,6 +335,15 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
 async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_restart() {
     let model = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
+    check_cross_bot_deletion(Some(model)).await;
+}
+
+#[tokio::test]
+async fn deleting_one_library_preserves_other_bots_and_lexical_recall() {
+    check_cross_bot_deletion(None).await;
+}
+
+async fn check_cross_bot_deletion(model: Option<std::ffi::OsString>) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -304,12 +354,16 @@ async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_r
         let mut command = Daemon::command(&db, provider);
         command
             .env("METHEUS_AGENT_MODEL", MODEL)
-            .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
-            .env("METHEUS_AGENT_RECALL_MODEL_DIR", &model);
+            .env("OPENAI_API_KEY", BOOTSTRAP_KEY);
+        if let Some(model) = &model {
+            command.env("METHEUS_AGENT_RECALL_MODEL_DIR", model);
+        }
         command
     };
     let daemon = Daemon::launch(command(&provider)).await;
-    recall_status(&client, &daemon, "ready").await;
+    if model.is_some() {
+        recall_status(&client, &daemon, "ready").await;
+    }
     let deleted = daemon.create(&client).await;
     let deleted = bot_id(&deleted);
     let survivor = daemon.create(&client).await;
@@ -324,6 +378,11 @@ async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_r
         chat_reply(provider.next().await, &mut stream, "Catalog recorded.").await;
     }
 
+    let assets = daemon_home(&db).join(LIBRARY_ASSETS);
+    for owner in [deleted, survivor] {
+        fs::create_dir_all(assets.join(owner)).unwrap();
+        fs::write(assets.join(owner).join("catalog"), b"CAT-1849").unwrap();
+    }
     let before = lookup_reference(&daemon, &client, &mut provider, reader, "catalog-before").await;
     assert_eq!(before.len(), 2);
     let removed = before.iter().find(|hit| hit["bot_id"] == deleted).unwrap();
@@ -338,6 +397,11 @@ async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_r
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(!assets.join(deleted).exists());
+    assert_eq!(
+        fs::read(assets.join(survivor).join("catalog")).unwrap(),
+        b"CAT-1849"
+    );
     let after = lookup_reference(&daemon, &client, &mut provider, reader, "catalog-after").await;
     assert_eq!(after, std::slice::from_ref(&kept));
     daemon.stop().await;
@@ -353,7 +417,9 @@ async fn deleted_originals_disappear_from_cross_bot_recall_and_stay_gone_after_r
     assert!(!still_indexed, "the deleted original's vector was removed");
     drop(fixture);
     let daemon = Daemon::launch(command(&provider)).await;
-    recall_status(&client, &daemon, "ready").await;
+    if model.is_some() {
+        recall_status(&client, &daemon, "ready").await;
+    }
     let after_restart =
         lookup_reference(&daemon, &client, &mut provider, reader, "catalog-restarted").await;
     assert_eq!(after_restart, [kept]);

@@ -232,6 +232,9 @@ fn serve(
         .transpose()?;
     let store = Store::recover_on_startup(connection, knowledge, key_source)
         .map_err(schema::OpenError::OpenFailed)?;
+    runtime
+        .block_on(store.recover_library_deletions(&home))
+        .map_err(schema::OpenError::OpenFailed)?;
     let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();
         use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};

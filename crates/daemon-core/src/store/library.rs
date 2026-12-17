@@ -1,0 +1,168 @@
+//! Bot Library operations share the Store worker lease with Permanent Deletion.
+
+use std::collections::HashMap;
+use std::io;
+
+use anyhow::{Context, Result};
+use cap_std::fs::Dir;
+use metheus_daemon_instance::LockedDaemonHome;
+use metheus_private_fs::open_dir;
+use rusqlite::Connection;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use super::{Database, Store};
+use crate::instance::{LIBRARY_ASSETS, prepare_library_assets};
+
+// Keep the second connection private so other Store operations cannot skip
+// Bot admission by using `Store::run` directly.
+pub(super) struct Library {
+    knowledge: Connection,
+    home: Option<Dir>,
+    jobs: HashMap<Uuid, watch::Sender<()>>,
+}
+
+impl Library {
+    pub(super) fn new(knowledge: Connection) -> Self {
+        Self {
+            knowledge,
+            home: None,
+            jobs: HashMap::new(),
+        }
+    }
+
+    pub(super) fn assert_idle(&self) {
+        // DELETE journaling leaves no WAL to checkpoint on the final lease.
+        debug_assert!(
+            self.knowledge.is_autocommit(),
+            "unfinished Library transaction during drain"
+        );
+    }
+}
+
+impl Store {
+    /// Subscribe before doing background work outside the Store. Channel closure
+    /// cancels the job. Returning workers must still commit through `with_library`.
+    ///
+    /// # Errors
+    /// Returns an error if the Bot is unavailable or deletion is pending.
+    pub async fn watch_library_deletion(&self, bot: Uuid) -> Result<watch::Receiver<()>> {
+        self.with_library(bot, |_, _, cancellation| Ok(cancellation))
+            .await
+    }
+
+    /// Use for every Bot-scoped read, search, asset operation and worker commit.
+    /// The lease covers authorization through publication. Never retain the asset
+    /// directory outside this closure or hold the lease during model inference.
+    pub(super) async fn with_library<T: Send + 'static>(
+        &self,
+        bot: Uuid,
+        operation: impl FnOnce(
+            &mut Connection,
+            &dyn Fn() -> io::Result<Dir>,
+            watch::Receiver<()>,
+        ) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T> {
+        self.run(move |db| {
+            let live: bool = db.connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
+                [bot.as_bytes()],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(live, "library_bot_unavailable");
+            let library = &mut db.library;
+            let assets = || {
+                let home = library.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+                prepare_library_assets(home, bot)
+            };
+            let cancellation = library
+                .jobs
+                .entry(bot)
+                .or_insert_with(|| watch::Sender::new(()))
+                .subscribe();
+            operation(&mut library.knowledge, &assets, cancellation)
+        })
+        .await
+    }
+
+    /// Bind asset operations to the locked Daemon Home and retry only recorded
+    /// deletions before admitting work. An absent Bot alone is never evidence.
+    ///
+    /// # Errors
+    /// Returns an error if the home or pending deletion list is unavailable.
+    pub async fn recover_library_deletions(&self, home: &LockedDaemonHome) -> Result<()> {
+        let directory = home.directory().try_clone()?;
+        self.run(move |db| {
+            let pending = db
+                .connection
+                .prepare("SELECT bot_id FROM pending_library_deletions")?
+                .query_map([], |row| row.get(0).map(Uuid::from_bytes))?
+                .collect::<Result<Vec<_>, _>>()?;
+            db.library.home.get_or_insert(directory);
+            for bot in pending {
+                db.finish_library_deletion(bot);
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl Database {
+    // The Bot is already gone. Returning an error to the Conversation writer
+    // here would skip runtime teardown and browser profile deletion.
+    pub(super) fn finish_library_deletion(&mut self, bot: Uuid) {
+        self.library.jobs.remove(&bot);
+        if let Err(error) = self.delete_library(bot) {
+            crate::logging::failure(
+                "library_deletion_failed",
+                "Library deletion remains pending until restart",
+                &error,
+            );
+        }
+    }
+
+    fn delete_library(&mut self, bot: Uuid) -> Result<()> {
+        let key = bot.as_bytes();
+        let tx = self.library.knowledge.transaction()?;
+        // Cascades remove links, chunks and embeddings. The document and chunk
+        // triggers delete FTS rows, but only rebuild retires their shadow terms.
+        tx.execute("DELETE FROM documents WHERE bot_id = ?1", [key])?;
+        tx.execute("DELETE FROM library_assets WHERE bot_id = ?1", [key])?;
+        tx.execute("DELETE FROM library_revisions WHERE bot_id = ?1", [key])?;
+        tx.execute(
+            "INSERT INTO documents_fts(documents_fts) VALUES('rebuild')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO document_chunks_fts(document_chunks_fts) VALUES('rebuild')",
+            [],
+        )?;
+        tx.commit()?;
+
+        let home = self
+            .library
+            .home
+            .as_ref()
+            .context("Library home unavailable")?;
+        remove_assets(home, bot)?;
+        self.connection.execute(
+            "DELETE FROM pending_library_deletions WHERE bot_id = ?1",
+            [key],
+        )?;
+        Ok(())
+    }
+}
+
+fn remove_assets(home: &Dir, bot: Uuid) -> io::Result<()> {
+    let assets = open_dir(home, LIBRARY_ASSETS.as_ref())
+        .and_then(|root| open_dir(&root, bot.to_string().as_ref()));
+    match assets {
+        Ok(dir) => dir.remove_open_dir_all(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
