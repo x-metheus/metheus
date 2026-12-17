@@ -147,17 +147,21 @@ fn is_leading_target_phrase(segment: &str, devices: &[(Uuid, &str, bool)]) -> bo
         return false;
     };
     let rest = rest.trim();
-    let candidate = rest
-        .strip_prefix("my ")
-        .or_else(|| rest.strip_prefix("the "))
-        .unwrap_or(rest)
-        .trim();
-    if candidate.is_empty() || DEICTIC_DEVICE_PHRASES.contains(&candidate) {
+    if rest.is_empty() || DEICTIC_DEVICE_PHRASES.contains(&rest) {
         return false;
     }
-    devices
-        .iter()
-        .any(|&(_, name, paired)| paired && name.trim().to_lowercase() == candidate)
+    let without_det = rest
+        .strip_prefix("my ")
+        .or_else(|| rest.strip_prefix("the "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !DEICTIC_DEVICE_PHRASES.contains(s));
+    devices.iter().any(|&(_, name, paired)| {
+        if !paired {
+            return false;
+        }
+        let lowered = name.trim().to_lowercase();
+        lowered == rest || without_det.is_some_and(|candidate| lowered == candidate)
+    })
 }
 
 fn match_device_origin(
@@ -967,6 +971,23 @@ mod tests {
                 &devices
             ),
             Some(laptop)
+        );
+
+        // Paired device names that literally start with "My " or "The " must
+        // match as leading target phrases before stripping optional determiners.
+        let my_phone = DesktopSource(Uuid::new_v4());
+        let with_my_phone = [(laptop.0, "Laptop", true), (my_phone.0, "My Phone", true)];
+        let my_phone_msg = [
+            (laptop, "On My Phone, read Documents/a.txt."),
+            (my_phone, "Ready."),
+        ];
+        assert_eq!(
+            match_device_origin(&my_phone_msg, my_phone.0, "Documents/a.txt", &with_my_phone),
+            Some(laptop)
+        );
+        assert_eq!(
+            match_device_origin(&my_phone_msg, laptop.0, "Documents/a.txt", &with_my_phone),
+            None
         );
     }
 }

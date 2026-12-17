@@ -506,8 +506,8 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .authored_evidence("use blue instead", None)
             .is_none()
     );
-    // Revoking an earlier unrelated instruction ("Email me") in sentence 1 must
-    // NOT reject an independent stop instruction in sentence 2.
+    // Revoking an earlier unrelated instruction ("Email me") in sentence 1 or
+    // sentence 2 must NOT reject an independent stop instruction.
     world
         .get_mut::<Conversation>(agent)
         .unwrap()
@@ -520,6 +520,47 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .unwrap()
             .message_id,
         89
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 90, "Email me the report.");
+    deliver(&mut world, 91, "Stop the Alder lookup. Don't email anyone.");
+    assert_eq!(
+        freeze(&world, 29)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        91
+    );
+    // Partial quote of a repeated phrase inside a revoking sentence must NOT
+    // authorize the revoked earlier instruction, with or without a comma.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 92, quote);
+    deliver(&mut world, 93, "For the Alder lookup please don't stop it.");
+    assert!(
+        freeze(&world, 30)
+            .authored_evidence("Alder lookup", None)
+            .is_none()
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 94, quote);
+    deliver(
+        &mut world,
+        95,
+        "Regarding the Alder lookup, don't ever stop it.",
+    );
+    assert!(
+        freeze(&world, 31)
+            .authored_evidence("Alder lookup", None)
+            .is_none()
     );
 }
 

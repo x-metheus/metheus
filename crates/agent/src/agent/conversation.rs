@@ -165,7 +165,22 @@ impl ModelUserInput {
         if negated_quote(text, evidence)
             || withdraws_instruction(text, &own_clauses, false)
             || (!earlier_clauses.is_empty()
-                && withdraws_instruction(evidence, &earlier_clauses, false))
+                && text.match_indices(evidence).any(|(start, _)| {
+                    withdraws_instruction(
+                        enclosing_sentences(text, start, evidence.len()),
+                        &earlier_clauses,
+                        false,
+                    )
+                }))
+            || earlier
+                .iter()
+                .filter_map(AuthoredMessage::text)
+                .filter(|earlier_text| earlier_text.contains(evidence))
+                .any(|earlier_text| {
+                    let clauses: Vec<String> =
+                        split_clauses(earlier_text).map(instruction_words).collect();
+                    withdraws_instruction(text, &clauses, true)
+                })
             || later
                 .iter()
                 .filter_map(AuthoredMessage::text)
@@ -220,6 +235,33 @@ fn split_clauses(text: &str) -> impl Iterator<Item = &str> {
         .flat_map(|s| s.split(['!', '?', ';', ',', '\n']))
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn enclosing_sentences(text: &str, start: usize, len: usize) -> &str {
+    let before = &text[..start];
+    let after = &text[start + len..];
+    let dot_start = before.rfind(". ").map(|i| i + 2);
+    let punct_start = before
+        .rfind(['!', '?', ';', '\n'])
+        .map(|i| i + before[i..].chars().next().map_or(1, char::len_utf8));
+    let span_start = dot_start.into_iter().chain(punct_start).max().unwrap_or(0);
+
+    let span_end = if text[start..start + len].ends_with(['.', '!', '?', ';', '\n'])
+        && (after.is_empty() || after.starts_with(char::is_whitespace))
+    {
+        start + len
+    } else {
+        let dot_end = after.find(". ").map(|i| start + len + i + 1);
+        let punct_end = after
+            .find(['!', '?', ';', '\n'])
+            .map(|i| start + len + i + after[i..].chars().next().map_or(1, char::len_utf8));
+        dot_end
+            .into_iter()
+            .chain(punct_end)
+            .min()
+            .unwrap_or(text.len())
+    };
+    &text[span_start..span_end]
 }
 
 fn negated_quote(text: &str, evidence: &str) -> bool {
