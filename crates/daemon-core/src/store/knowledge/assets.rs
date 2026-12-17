@@ -93,7 +93,15 @@ impl BotLibrary {
     /// original. Only the document carries provenance into retrieval. A title
     /// can cross Bot boundaries, so derive it from neither the URI nor page text.
     pub async fn save_web_snapshot(&self, url: Url, markdown: String) -> Result<(Uuid, String)> {
-        let captured_at = Utc::now();
+        self.save_web_snapshot_at(url, markdown, Utc::now()).await
+    }
+
+    pub(super) async fn save_web_snapshot_at(
+        &self,
+        url: Url,
+        markdown: String,
+        captured_at: DateTime<Utc>,
+    ) -> Result<(Uuid, String)> {
         let upload = Upload {
             target: UploadTarget::Library,
             key: Uuid::new_v4(),
