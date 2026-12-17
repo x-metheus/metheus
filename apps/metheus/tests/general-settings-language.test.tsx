@@ -1313,6 +1313,7 @@ test("Library validates files, uploads directly and refreshes indexing without s
   const sent: unknown[] = [];
   await withSettingsResponses({
     "/bots/planner/library": () => added ? libraryPage : { ...libraryPage, items: [] },
+    "POST /bots/planner/library/search": () => libraryPage,
     "POST /bots/planner/messages": (options: RequestInit) => sent.push(options.body),
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
@@ -1325,7 +1326,9 @@ test("Library validates files, uploads directly and refreshes indexing without s
       Object.defineProperty(picker!, "files", { configurable: true, value: draftFileTransfer(browser, name).files });
       picker!.dispatchEvent(new browser.Event("change", { bubbles: true }));
     });
+    const pending = Promise.withResolvers<void>();
     const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request) => {
+      await pending.promise;
       added = true;
       return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
         asset_id: "asset", document_id: "doc", filename: request.filename, byte_size: request.byteSize, media_type: "text/plain",
@@ -1336,7 +1339,14 @@ test("Library validates files, uploads directly and refreshes indexing without s
       await waitForText(text, "unsupported format");
       expect(upload).not.toHaveBeenCalled();
       await choose("notes.txt");
+      const search = browser.document.querySelector<BrowserInput>('input[type="search"]')!;
+      await act(async () => changeInput(browser, search, "notes"));
+      const files = [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Files")!;
+      await act(async () => files.click());
+      await act(async () => pending.resolve());
       await waitForText(text, "Indexing");
+      expect(search.value).toBe("notes");
+      expect(files.getAttribute("aria-pressed")).toBe("true");
       expect(text()).toContain("notes.txt");
       expect(upload.mock.calls[0]?.[1]).toMatchObject({ botId: "planner", target: "library", filename: "notes.txt" });
       expect(sent).toEqual([]);
@@ -1596,6 +1606,44 @@ for (const surface of ["Library", "Conversation"]) {
     }
   });
 }
+
+test("Library keeps an original transfer across unrelated refreshes and cancels on revocation", async () => {
+  const pending = Promise.withResolvers<void>();
+  const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const save = spyOn(commands, "downloadDaemonAttachment").mockImplementation(async () => {
+    await pending.promise;
+    return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: "notes.txt" } } };
+  });
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "text/plain", bytes: [65] } },
+  } });
+  let removed = false;
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": libraryPage,
+      "/bots/planner/library/doc": () => removed ? new Response(null, { status: 404 }) : { bot_id: "planner", item: libraryFile },
+    }, async (browser, start, client) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const click = (label: string) => act(async () => [...browser.document.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+      await waitForText(text, "notes.txt");
+      await click("notes.txt");
+      await waitForText(text, "Save original");
+      await click("Save original");
+      const id = save.mock.calls[0]![2];
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "Save original");
+      expect(cancel.mock.calls.some(([request]) => request.cancellationId === id)).toBe(false);
+      removed = true;
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "This source has changed");
+      expect(cancel.mock.calls.some(([request]) => request.cancellationId === id)).toBe(true);
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally {
+    pending.resolve(); save.mockRestore(); cancel.mockRestore(); preview.mockRestore();
+  }
+});
 
 test("Library previews the native original and checks the document again before saving or opening", async () => {
   let item = libraryFile;

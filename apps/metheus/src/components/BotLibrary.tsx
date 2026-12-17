@@ -57,11 +57,11 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
     try {
       if ("upload" in action) {
         validateAttachment(action.upload);
-        await agentDaemon.uploadAttachment(botId, action.upload, "library", crypto.randomUUID(), signal, scope);
-        if (!active()) return;
-        // The new document might not match the previous search or filter.
+        // Reveal the upload without overriding choices made during transfer.
         setValue("");
         setFilter("all");
+        await agentDaemon.uploadAttachment(botId, action.upload, "library", crypto.randomUUID(), signal, scope);
+        if (!active()) return;
       } else if ("disconnect" in action) {
         await agentDaemon.disconnectWorkspaceLink(botId, action.disconnect, signal, scope);
         if (!active()) return;

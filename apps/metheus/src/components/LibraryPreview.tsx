@@ -38,10 +38,14 @@ function PreviewDialog({ scope, botId, source }: SourceProps) {
   const [state, setState] = useState<"busy" | "saved">();
   const [failure, setFailure] = useState<Error>();
   const [transcribing, setTranscribing] = useState(false);
+  useEffect(() => () => transfer.current?.abort(), []);
+  const canOpen = !preview.error && preview.data?.item.available_actions.includes("open");
   useEffect(() => {
-    if (preview.isFetching) setState(undefined);
-    return () => transfer.current?.abort();
-  }, [preview.isFetching]);
+    if (!canOpen) {
+      transfer.current?.abort();
+      setState(undefined);
+    }
+  }, [canOpen]);
   const error = preview.error ?? failure;
   const authorized = !error ? preview.data : undefined;
   const data = !preview.isFetching ? authorized : undefined;
@@ -62,7 +66,7 @@ function PreviewDialog({ scope, botId, source }: SourceProps) {
       if (action === "open") await agentDaemon.openAttachment(botId, item.asset_id, signal, scope);
       else await agentDaemon.saveAttachment(botId, item.asset_id, item.filename ?? item.title, signal, scope);
       await authorizedSource(scope, botId, source, signal);
-      setState(action === "save" ? "saved" : undefined);
+      if (!signal.aborted) setState(action === "save" ? "saved" : undefined);
     } catch (cause) {
       if (!signal.aborted) {
         setState(undefined);
