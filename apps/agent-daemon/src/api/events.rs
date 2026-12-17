@@ -313,7 +313,6 @@ mod tests {
 
     use super::*;
     use crate::approvals::{self, Status};
-    use crate::attachments::{Metadata, Stored};
     use crate::cards::CardPart;
     use crate::store::work::Settlement;
     use crate::store::{Reply, ReplyParts};
@@ -332,7 +331,24 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
-        let attachment = Uuid::new_v4();
+        let directory = tempfile::tempdir().unwrap();
+        let home = metheus_daemon_instance::DaemonHome::at(directory.path())
+            .unwrap()
+            .lock()
+            .unwrap();
+        store.recover_library_deletions(&home).await.unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("draft.txt"), "A draft").unwrap();
+        let staged = store
+            .knowledge_index(bot)
+            .stage_workspace_file(
+                home.directory().open_dir("workspace").unwrap(),
+                "draft.txt".into(),
+            )
+            .await
+            .unwrap();
+        let attachment = staged.id();
         let question = json!({
             "kind": "question", "id": Uuid::new_v4(), "blocking": true, "question": {
                 "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
@@ -354,15 +370,7 @@ mod tests {
                     text: String::new(),
                     parts: ReplyParts {
                         updates: Vec::new(),
-                        attachments: vec![Stored {
-                            metadata: Metadata {
-                                id: attachment,
-                                name: "draft.txt".into(),
-                                media_type: "text/plain".into(),
-                                available: true,
-                            },
-                            content: Some(b"A draft".to_vec()),
-                        }],
+                        attachments: vec![staged],
                         cards: vec![
                             serde_json::from_value::<CardPart>(question.clone()).unwrap(),
                             CardPart::BotCard {
@@ -404,6 +412,15 @@ mod tests {
         let snapshot = store.conversation(bot).await.unwrap().unwrap();
         let snapshot = serde_json::to_value(snapshot).unwrap();
         assert_eq!(snapshot["messages"], json!([expected]));
+        assert_eq!(
+            store
+                .message_attachment(bot, attachment)
+                .await
+                .unwrap()
+                .unwrap()
+                .content,
+            b"A draft"
+        );
 
         let memory = store
             .memory_snapshot(bot, &Default::default(), &[], |_| None)

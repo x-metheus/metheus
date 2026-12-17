@@ -6,7 +6,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{Asset, AssetOrigin, BotLibrary, Format, insert_document};
-use crate::attachments::{self, Stored, Submission};
+use crate::attachments::{Metadata, Submission};
+use crate::store::Role;
 use crate::store::knowledge::commit;
 use crate::store::library::Library;
 
@@ -16,25 +17,17 @@ impl Library {
         main: &Connection,
         bot: Uuid,
         submissions: Vec<Submission>,
-    ) -> Result<Option<Vec<Stored>>> {
+    ) -> Result<Option<Vec<Metadata>>> {
         if submissions.is_empty() {
             return Ok(Some(Vec::new()));
         }
         self.access(main, bot, |db, _, _| {
             let mut resolved = Vec::with_capacity(submissions.len());
             for Submission::Reference { id } in submissions {
-                if let Some(asset) = Asset::find(db, bot, id)? {
-                    resolved.push(Stored {
-                        metadata: asset.metadata,
-                        content: None,
-                    });
-                } else if let Some(reply) =
-                    attachments::for_bot(main, bot, id)?.filter(|item| item.content.is_some())
-                {
-                    resolved.push(reply);
-                } else {
+                let Some(asset) = Asset::find(db, bot, id)? else {
                     return Ok(None);
-                }
+                };
+                resolved.push(asset.metadata);
             }
             Ok(Some(resolved))
         })
@@ -71,7 +64,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
     let bot = index.bot;
     let pending = main
         .prepare(
-            "SELECT p.message_id, p.asset_id, m.created_at FROM pending_library_submissions p
+            "SELECT p.message_id, p.asset_id, m.created_at, m.role FROM pending_library_submissions p
          JOIN messages m ON m.bot_id = p.bot_id AND m.id = p.message_id
          WHERE p.bot_id = ?1 ORDER BY p.message_id",
         )?
@@ -80,6 +73,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
                 row.get::<_, i64>(0)?,
                 Uuid::from_bytes(row.get(1)?),
                 row.get::<_, i64>(2)?,
+                row.get::<_, Role>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -89,7 +83,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
     }
     let tx = db.transaction()?;
     let mut changed = false;
-    for (message, asset, attached_at) in pending {
+    for (message, asset, attached_at, role) in pending {
         // Include removed documents: historical reuse adds provenance without
         // republishing, reindexing, or changing the original document's origin.
         let existing = tx
@@ -107,11 +101,11 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
                 .metadata;
             let format = Format::for_file(&metadata.name, Some(&metadata.media_type))?;
             let id = Uuid::new_v4();
-            insert_document(
-                &tx,
-                bot,
-                format.document(id, asset, metadata.name, AssetOrigin::ChatUpload),
-            )?;
+            let origin = match role {
+                Role::Assistant => AssetOrigin::BotReply,
+                Role::User => AssetOrigin::ChatUpload,
+            };
+            insert_document(&tx, bot, format.document(id, asset, metadata.name, origin))?;
             created.push(id);
             id
         };

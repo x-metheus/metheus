@@ -93,7 +93,7 @@ impl BotLibrary {
         let Some(asset_id) = current_asset().await? else {
             return Ok(None);
         };
-        let Some(bytes) = self.asset(asset_id).await?.and_then(|asset| asset.content) else {
+        let Some(bytes) = self.asset(asset_id).await?.map(|asset| asset.content) else {
             return Ok(None);
         };
         let png = self.render_pdf(bytes, page_number, PAGE_EDGE).await?;

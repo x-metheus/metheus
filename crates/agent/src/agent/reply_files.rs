@@ -1,8 +1,7 @@
 //! Stage approved Workspace files until their assistant reply commits.
 
 use super::tool_discovery::{Loading, Native};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bevy_ecs::system::SystemParam;
 use bevy_tasks::AsyncComputeTaskPool;
@@ -21,10 +20,10 @@ use super::host_tools::WorkspaceRoot;
 use super::recovery::Journal;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use metheus_daemon_core::approvals::{self, ApprovalDisplay, Proposal, ReviewArguments, Source};
-use metheus_daemon_core::attachments::{MAX_IMAGE_BYTES, Stored};
 use metheus_daemon_core::execution_scope::ExecutionScope;
 use metheus_daemon_core::host_tools::READ;
 use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::knowledge::assets::{StagedFile, UploadError};
 use metheus_daemon_core::workspace_path;
 
 // Preserve the tool name used by saved plans and ongoing Conversations.
@@ -41,7 +40,7 @@ pub(crate) fn install(app: &mut App) {
     Native::shared(
         Loading::Deferred,
         NAME,
-        "Attach Workspace text files or images to the reply",
+        "Attach Workspace documents, text files or images to the reply",
     )
     .aliases(&[
         "send a picture",
@@ -55,7 +54,7 @@ pub(crate) fn install(app: &mut App) {
     .register(app);
     app.add_open_tool(
         NAME,
-        "Attach up to 20 files per reply from relative Agent Workspace paths in display order. Each batch requires explicit approval. Use UTF-8 text such as CSV (64 KiB) or PNG, JPEG, GIF or WebP (1 MiB, 2048 pixels per side). PDFs and other binaries are unsupported.",
+        "Attach up to 20 files per reply from relative Agent Workspace paths in display order. Each batch requires explicit approval. Use text, CSV, PDF, DOCX, PPTX, XLSX, XLS or ODS (25 MiB each), or PNG, JPEG, GIF or WebP (10 MiB each). Approved files become immutable Library snapshots when the reply is published.",
         // Serialize calls in the same reply so argument order determines the attachment order and limit.
         ToolOptions::default(),
         attach,
@@ -176,7 +175,7 @@ fn attach(
     ));
 }
 
-type FileBatch = Done<Result<Vec<Stored>, String>>;
+type FileBatch = Done<Result<Vec<StagedFile>, String>>;
 
 fn stage_files(
     ready: On<Add<FileBatch>>,
@@ -185,6 +184,8 @@ fn stage_files(
     scopes: ExecutionScopes,
     mut commands: Commands,
 ) {
+    // A late result for a stopped call must release its private stages too.
+    commands.entity(ready.entity).try_remove::<FileBatch>();
     let Ok((&ForAgent(agent), &CallOf(turn), mut batch)) = calls.get_mut(ready.entity) else {
         return;
     };
@@ -194,6 +195,12 @@ fn stage_files(
             let count = files.len();
             let index = turn.index;
             commands.queue(move |world: &mut World| {
+                if world
+                    .get::<super::scheduled_tasks::ScheduledRun>(agent)
+                    .is_some_and(|run| run.stopped)
+                {
+                    return;
+                }
                 let Ok(mut agent) = world.get_entity_mut(agent) else {
                     return;
                 };
@@ -228,7 +235,7 @@ async fn load_files(
     source: Option<Source>,
     workspace: PathBuf,
     paths: Vec<String>,
-) -> Result<Vec<Stored>, String> {
+) -> Result<Vec<StagedFile>, String> {
     let proposal = Proposal {
         display: Some(ApprovalDisplay::WorkspaceAttach {
             paths: paths.clone(),
@@ -249,30 +256,31 @@ async fn load_files(
             return Err("The Daemon could not authorize Workspace attachments.".to_owned());
         }
     }
-    tokio::task::spawn_blocking(move || read_files(&workspace, &paths))
+    let root = tokio::task::spawn_blocking(move || open_absolute_dir(&workspace))
         .await
-        .map_err(|_| "The Workspace file read did not complete.".to_owned())?
-}
-
-fn read_files(workspace: &Path, paths: &[String]) -> Result<Vec<Stored>, String> {
-    let root = open_absolute_dir(workspace)
+        .map_err(|_| "The Workspace file read did not complete.")?
         .map_err(|_| "The configured Agent Workspace is unavailable or has moved.")?;
+    let index = store.knowledge_index(bot);
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let (file, name) = root
+        let root = root
             .try_clone()
-            .and_then(|root| workspace_path::open_regular(root, path))
-            .map_err(|_| {
-                format!("{path:?} must be a readable regular file without symlinks in the Agent Workspace.")
+            .map_err(|_| "The Agent Workspace is unavailable.")?;
+        let file = index
+            .stage_workspace_file(root, path.clone())
+            .await
+            .map_err(|error| {
+                let reason = match error.downcast_ref::<UploadError>() {
+                    Some(UploadError::TooLarge) => "exceeds the Library file size limit",
+                    Some(UploadError::Quota) => "exceeds the Bot Library quota",
+                    Some(_) => "is invalid or unsupported by the Library",
+                    None => {
+                        "must be a readable regular file without symlinks in the Agent Workspace"
+                    }
+                };
+                format!("{path:?} {reason}.")
             })?;
-        let mut bytes = Vec::new();
-        file.take(MAX_IMAGE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| format!("Could not read {path:?} in the Agent Workspace."))?;
-        let attachment = Stored::reply_file(name, bytes).ok_or_else(|| {
-            format!("{path:?} must be nonempty UTF-8 text of at most 64 KiB or a valid PNG, JPEG, GIF, or WebP of at most 1 MiB and 2048 pixels per side.")
-        })?;
-        files.push(attachment);
+        files.push(file);
     }
     Ok(files)
 }

@@ -267,13 +267,7 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
     assert!(owner.asset(abandoned).await?.is_none());
     for id in [pending, committed] {
         assert_eq!(
-            owner
-                .store
-                .attachment(bot, id)
-                .await?
-                .unwrap()
-                .content
-                .unwrap(),
+            owner.store.attachment(bot, id).await?.unwrap().content,
             data
         );
     }
@@ -291,6 +285,75 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
     owner.store.delete_bot(bot).await?;
     assert!(!files.exists());
     assert!(owner.asset(committed).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_reply_transactions_discard_private_files_without_publishing() -> Result<()> {
+    use crate::store::{Reply, ReplyParts, work::Settlement};
+    let (dir, home, owner) = private_library().await?;
+    let other = owner.store.create_bot("Other".into()).await?.id;
+    let workspace = dir.path().join("workspace");
+    std::fs::write(workspace.join("report.csv"), "BMI,weight\n22,70")?;
+    owner
+        .store
+        .with_connection(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER reject_reply AFTER INSERT ON message_attachments
+            BEGIN SELECT RAISE(ABORT, 'rollback submitted reply'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    for bot in [other, owner.bot] {
+        let file = owner
+            .stage_workspace_file(home.directory().open_dir("workspace")?, "report.csv".into())
+            .await?;
+        let id = file.id();
+        let path = dir
+            .path()
+            .join(crate::instance::LIBRARY_ASSETS)
+            .join(owner.bot.to_string())
+            .join(format!("{id}.original"));
+        assert!(path.exists());
+        let reply = Reply {
+            text: "Report".into(),
+            parts: ReplyParts {
+                attachments: vec![file],
+                ..ReplyParts::default()
+            },
+        };
+        let result = owner
+            .store
+            .commit_reply(bot, Uuid::new_v4(), reply, None, Settlement::default())
+            .await;
+        let Err(error) = result else {
+            panic!("reply must be rejected")
+        };
+        let expected = if bot == other {
+            "unavailable for this Bot"
+        } else {
+            "rollback submitted reply"
+        };
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+        timeout(DEADLINE, async {
+            while path.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(owner.asset(id).await?.is_none());
+        assert!(
+            owner
+                .store
+                .conversation(bot)
+                .await?
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+    assert!(owner.search("report", 10).await?.documents.is_empty());
     Ok(())
 }
 

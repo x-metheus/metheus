@@ -249,7 +249,7 @@ impl From<&str> for Reply {
 /// Reply attachments and card payloads staged together with the assistant text.
 #[derive(Default)]
 pub struct ReplyParts {
-    pub attachments: Vec<Stored>,
+    pub attachments: Vec<knowledge::assets::StagedFile>,
     pub cards: Vec<CardPart>,
     /// Replacements for committed cards, published at their original positions.
     pub updates: Vec<CardPart>,
@@ -862,9 +862,6 @@ impl Store {
 
     /// Resolve a paired download, including message rows whose bytes live on disk.
     pub async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
-        if let Some(message) = self.message_attachment(bot, id).await? {
-            return Ok(Some(message));
-        }
         self.knowledge_index(bot).asset(id).await
     }
 
@@ -873,10 +870,10 @@ impl Store {
         let message = self
             .run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
             .await?;
-        if message.as_ref().is_some_and(|item| item.content.is_none()) {
-            return self.knowledge_index(bot).asset(id).await;
+        if !message {
+            return Ok(None);
         }
-        Ok(message)
+        self.attachment(bot, id).await
     }
 
     /// Recover a receipt when a repeated request fails new-message validation.
@@ -979,17 +976,7 @@ impl Store {
                         params![message_id, bot.as_bytes(), request_id.as_bytes()],
                     )?;
                 }
-                for (position, attachment) in attachments.iter().enumerate() {
-                    if attachment.content.is_none() {
-                        attachments::submit(&transaction, bot, message_id, &attachment.metadata)?;
-                    }
-                    attachments::associate(
-                        &transaction,
-                        message_id,
-                        position,
-                        attachment.metadata.id,
-                    )?;
-                }
+                attachments::submit_all(&transaction, bot, message_id, &attachments)?;
                 let card_response = if let Some((request_id, resolved, revision, fingerprint)) = card {
                     let response = &resolved.response;
                     transaction.execute(
@@ -1088,6 +1075,7 @@ impl Store {
                 }
                 let committed = settle_reply(
                     &tx,
+                    &mut db.library,
                     bot,
                     &text.into(),
                     ReplyOrigin::Interim(position, entry),
@@ -1140,15 +1128,16 @@ impl Store {
                         card_history::replace(&transaction, bot, update)?;
                     }
                 }
-                let (event, id) = if let Some(reply) = reply.filter(|reply| !reply.is_update_only())
-                {
-                    let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
-                        .context("chat reply has no text or staged parts")?;
-                    (event, Some(id))
-                } else {
-                    let data = serde_json::json!({ "turnId": turn_id }).to_string();
-                    (events::append(&transaction, bot, "settled", data)?, None)
-                };
+                let (event, id) =
+                    if let Some(reply) = reply.as_ref().filter(|reply| !reply.is_update_only()) {
+                        let (event, id) =
+                            settle_reply(&transaction, &mut db.library, bot, reply, origin)?
+                                .context("chat reply has no text or staged parts")?;
+                        (event, Some(id))
+                    } else {
+                        let data = serde_json::json!({ "turnId": turn_id }).to_string();
+                        (events::append(&transaction, bot, "settled", data)?, None)
+                    };
                 let committed_duties = if let Some(update) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, update)?;
                     let profile = restore_conversation(&transaction, bot)?
@@ -1165,6 +1154,9 @@ impl Store {
                 };
                 let finished = work::settle(&transaction, bot, work, Some(turn_id), Ok(()))?;
                 transaction.commit()?;
+                if let Some(reply) = reply {
+                    knowledge::assets::StagedFile::publish(reply.parts.attachments, db);
+                }
                 Ok(((event, id, committed_duties), finished))
             })
             .await?;
@@ -1438,6 +1430,7 @@ enum ReplyOrigin {
 
 fn settle_reply(
     tx: &Transaction<'_>,
+    library: &mut library::Library,
     bot: Uuid,
     reply: &Reply,
     origin: ReplyOrigin,
@@ -1447,10 +1440,16 @@ fn settle_reply(
     }
     let id = insert_message(tx, bot, Role::Assistant, &reply.text)?;
     let position = timeline::insert_message(tx, bot, id, !reply.parts.has_blocking_card())?;
-    for (position, attachment) in reply.parts.attachments.iter().enumerate() {
-        attachments::insert_reply(tx, attachment)?;
-        attachments::associate(tx, id, position, attachment.metadata.id)?;
-    }
+    let references = reply
+        .parts
+        .attachments
+        .iter()
+        .map(|file| Submission::Reference { id: file.id() })
+        .collect();
+    let metadata = library
+        .resolve_submissions(tx, bot, references)?
+        .context("Workspace stage is unavailable for this Bot")?;
+    attachments::submit_all(tx, bot, id, &metadata)?;
     if !reply.parts.cards.is_empty() {
         tx.execute(
             "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",

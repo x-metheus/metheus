@@ -1573,6 +1573,20 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     .await;
     let final_call = provider.next().await;
     assert!(latest_result(&final_call).contains("2 files"));
+    let knowledge = rusqlite::Connection::open(db.with_file_name("knowledge.db")).unwrap();
+    let snapshots = || {
+        knowledge
+            .query_row(
+                "SELECT count(*) FROM documents JOIN document_messages USING(document_id)
+             WHERE origin = 'bot_reply' AND storage_mode = 'private_asset'",
+                [],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(snapshots(), 0);
+    fs::write(workspace.join("cities.csv"), "edited after approval").unwrap();
+    fs::write(workspace.join("scratch.txt"), "unattached").unwrap();
     assert_eq!(
         super::transcript(&daemon.read(&client, id).await),
         [("user", "Attach both files.")]
@@ -1591,7 +1605,17 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
         .map(|image| image["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["first.png", "cities.csv"]);
-    assert_eq!(images[1]["mediaType"], "text/plain");
+    assert_eq!(snapshots(), 2);
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM documents", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        2,
+        "scratch files never enter the Library"
+    );
+    fs::remove_file(workspace.join("cities.csv")).unwrap();
+    assert_eq!(images[1]["mediaType"], "text/csv");
     let before_commit = reply.cursor.unwrap() - 1;
     let mut replay = daemon.events(&client, id, before_commit).await;
     assert_eq!(replay.expect("committed").await, committed);
@@ -1602,10 +1626,7 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     assert_eq!(daemon.read(&client, id).await["messages"][1], message);
 
     let other = daemon.create(&client).await;
-    for (file, mime) in images
-        .iter()
-        .zip(["image/png", "text/plain; charset=utf-8"])
-    {
+    for (file, mime) in images.iter().zip(["image/png", "text/csv"]) {
         let attachment = file["id"].as_str().unwrap();
         let other_id = bot_id(&other);
         assert_eq!(
@@ -1630,9 +1651,30 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
         assert_eq!(response.headers()["content-type"], mime);
         assert_eq!(
             response.bytes().await.unwrap().as_ref(),
-            fs::read(workspace.join(file["name"].as_str().unwrap())).unwrap()
+            if file["name"] == "cities.csv" {
+                "city\n東京\n".as_bytes().to_vec()
+            } else {
+                fs::read(workspace.join("first.png")).unwrap()
+            }
         );
     }
+    client
+        .delete(format!("{}/bots/{id}", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(snapshots(), 0);
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM library_assets", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    assert!(workspace.join("first.png").is_file());
+    assert!(workspace.join("scratch.txt").is_file());
     daemon.stop().await;
 }
 
@@ -1683,9 +1725,9 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         .write(true)
         .open(large)
         .unwrap()
-        .set_len(1024 * 1024 + 1)
+        .set_len(metheus_protocol::library::MAX_IMAGE_BYTES as u64 + 1)
         .unwrap();
-    image::RgbImage::new(2049, 1)
+    image::RgbImage::new(4097, 1)
         .save(workspace.join("wide.png"))
         .unwrap();
     let mut invalid = vec![
@@ -1697,10 +1739,10 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         ),
         (
             json!(["first.png", "invalid.png"]),
-            "must be nonempty UTF-8",
+            "invalid or unsupported",
         ),
-        (json!(["large.png"]), "at most 1 MiB"),
-        (json!(["wide.png"]), "2048 pixels per side"),
+        (json!(["large.png"]), "size limit"),
+        (json!(["wide.png"]), "invalid or unsupported"),
     ];
     #[cfg(unix)]
     {
@@ -1758,5 +1800,23 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         .map(|image| image["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, [vec!["first.png"; 19], vec!["last.png"]].concat());
+    // The first file in a rejected batch was valid. It must not survive.
+    let knowledge =
+        rusqlite::Connection::open(directory.path().join("conversation/.metheus/knowledge.db"))
+            .unwrap();
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM library_assets", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        20
+    );
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM documents", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        20
+    );
     daemon.stop().await;
 }

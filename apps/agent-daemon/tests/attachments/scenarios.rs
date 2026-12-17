@@ -676,6 +676,137 @@ async fn large_text_and_binary_have_bounded_source_references_and_intact_origina
 }
 
 #[tokio::test]
+async fn reply_snapshots_recover_after_interrupted_publication_and_stay_bounded_on_reuse()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let client = http_client();
+    let (daemon, workspace) =
+        super::host_tools::start_for_model(directory.path(), &provider, VISION_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let text = format!("Annual review {} PRIVATE-TAIL", "balance ".repeat(140_000));
+    std::fs::write(workspace.join("review.txt"), &text)?;
+    std::fs::write(workspace.join("ledger.pdf"), LEDGER_PDF)?;
+    let knowledge = rusqlite::Connection::open(db.with_file_name("knowledge.db"))?;
+    knowledge.execute_batch(
+        "CREATE TRIGGER stop_projection BEFORE INSERT ON document_messages
+         BEGIN SELECT RAISE(ABORT, 'interrupted reply publication'); END;",
+    )?;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Share the annual review and ledger.")
+            .await,
+    );
+    let call = provider.next().await;
+    let call =
+        super::tool_discovery_search::load_native(&mut provider, call, "attach_images").await;
+    let paths = json!(["review.txt", "ledger.pdf"]);
+    call.tools(&[("reports", "attach_images", json!({"paths":paths}))])
+        .await;
+    super::host_tools::decide_attachments(&daemon, bot, &mut events, &paths, "approve").await;
+    let call = provider.next().await;
+    assert!(super::host_tools::latest_result(&call).contains("Attached 2"));
+    std::fs::remove_file(workspace.join("ledger.pdf"))?;
+    call.text("Here are both reports.").await;
+    let committed = stream.expect("committed").await;
+    let files = committed["attachments"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        knowledge.query_row("SELECT count(*) FROM documents", [], |row| row
+            .get::<_, usize>(0))?,
+        0
+    );
+
+    // Kill the process with a second approved batch still waiting for an answer.
+    let _unfinished = daemon.send(&client, bot, "Prepare another copy.").await;
+    let call = provider.next().await;
+    let call =
+        super::tool_discovery_search::load_native(&mut provider, call, "attach_images").await;
+    call.tools(&[("another", "attach_images", json!({"paths":["review.txt"]}))])
+        .await;
+    super::host_tools::decide_attachments(
+        &daemon,
+        bot,
+        &mut events,
+        &json!(["review.txt"]),
+        "approve",
+    )
+    .await;
+    let unfinished = provider.next().await;
+    assert!(super::host_tools::latest_result(&unfinished).contains("Attached 1"));
+    daemon.stop().await;
+    drop(unfinished);
+    assert_eq!(
+        knowledge.query_row("SELECT count(*) FROM library_assets", [], |row| row
+            .get::<_, usize>(0))?,
+        3
+    );
+    knowledge.execute_batch("DROP TRIGGER stop_projection")?;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    assert_eq!(
+        knowledge.query_row("SELECT count(*) FROM library_assets", [], |row| row
+            .get::<_, usize>(0))?,
+        2
+    );
+    let token = super::host_tools::pair(&daemon, &client, "Reports").await;
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut references = Vec::new();
+    for (file, bytes, status) in [
+        (&files[0], text.as_bytes(), "ready"),
+        (&files[1], LEDGER_PDF, "needs_ocr"),
+    ] {
+        let id = file["id"].as_str().unwrap();
+        let document = knowledge.query_row(
+            "SELECT document_id FROM documents WHERE asset_id = ?1 AND origin = 'bot_reply'",
+            [Uuid::parse_str(id)?.as_bytes()],
+            |row| row.get(0).map(Uuid::from_bytes),
+        )?;
+        wait_for_parse(&client, &token, &url, document, status).await?;
+        assert_eq!(
+            download(&daemon, &client, bot, id)
+                .await
+                .bytes()
+                .await?
+                .as_ref(),
+            bytes
+        );
+        references.push(json!({"type":"reference", "id":id}));
+    }
+    let mut stream = ReplyStream::new(
+        send(
+            &daemon,
+            &client,
+            bot,
+            json!({"text":"Compare these copies.", "attachments":references}),
+        )
+        .await
+        .error_for_status()?,
+    );
+    let call = provider.next().await;
+    let prompt = call.chat_messages().last().unwrap()["content"].to_string();
+    assert!(
+        prompt.contains("review.txt")
+            && prompt.contains("ledger.pdf")
+            && prompt.contains("document_id")
+    );
+    assert!(prompt.len() < 8192 && !prompt.contains("PRIVATE-TAIL") && !prompt.contains("%PDF-"));
+    chat_reply(call, &mut stream, "I have both copies.").await;
+    daemon.stop().await;
+    assert_eq!(knowledge.query_row("SELECT count(*) FROM document_messages JOIN documents USING(document_id) WHERE origin = 'bot_reply'", [], |row| row.get::<_, usize>(0))?, 4);
+    let index = open_library(&db, Uuid::parse_str(bot)?)?;
+    assert_eq!(
+        index.search_chunks("請求書", 1).await?[0].page_number,
+        Some(4)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
@@ -854,9 +985,12 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     daemon.stop().await;
     let main = rusqlite::Connection::open(&db).unwrap();
     assert_eq!(
-        main.query_row("SELECT count(content) FROM attachments", [], |row| row
-            .get::<_, usize>(0))
-            .unwrap(),
+        main.query_row(
+            "SELECT count(*) FROM pragma_table_info('attachments') WHERE name = 'content'",
+            [],
+            |row| row.get::<_, usize>(0)
+        )
+        .unwrap(),
         0
     );
     assert_eq!(

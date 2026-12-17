@@ -25,7 +25,9 @@ mod cleanup;
 mod format;
 mod prompt;
 mod submissions;
+mod workspace;
 use format::Format;
+pub use workspace::StagedFile;
 
 const DOCX_PARSER_VERSION: &str = "docx-v1";
 
@@ -58,8 +60,19 @@ impl BotLibrary {
     pub async fn upload<B: AsRef<[u8]>, E>(
         &self,
         upload: Upload,
-        mut body: impl Stream<Item = Result<B, E>> + Unpin,
+        body: impl Stream<Item = Result<B, E>> + Unpin,
     ) -> Result<UploadReceipt> {
+        self.ingest(upload, body, std::convert::identity).await
+    }
+
+    // Construct the owner on the Store worker. Cancellation between the file
+    // commit and delivery of the result must also drop a Workspace stage.
+    async fn ingest<B: AsRef<[u8]>, E, T: Send + 'static>(
+        &self,
+        upload: Upload,
+        mut body: impl Stream<Item = Result<B, E>> + Unpin,
+        finish: impl FnOnce(UploadReceipt) -> T + Send + 'static,
+    ) -> Result<T> {
         let format = Format::for_upload(&upload)?;
         let mut deleted = self.store.watch_library_deletion(self.bot).await?;
         let permit = tokio::select! {
@@ -98,7 +111,7 @@ impl BotLibrary {
             let _permit = permit;
             let tx = db.transaction()?;
             if let Some(receipt) = upload.retry(&tx, bot, hash.as_ref())? {
-                return Ok(receipt);
+                return Ok(finish(receipt));
             }
             let used: u64 = tx.query_row(
                 "SELECT coalesce(sum(byte_size), 0) FROM library_assets WHERE bot_id = ?1",
@@ -132,7 +145,7 @@ impl BotLibrary {
             if let Some(id) = receipt.document_id {
                 index.dispatch_private([id]);
             }
-            Ok(receipt)
+            Ok(finish(receipt))
         }).await
     }
 
@@ -194,7 +207,7 @@ impl BotLibrary {
                 let bytes = self
                     .asset(id)
                     .await?
-                    .and_then(|asset| asset.content)
+                    .map(|asset| asset.content)
                     .context("missing private asset")?;
                 match parser {
                     Parser::Blocking(parse) => {
@@ -214,7 +227,7 @@ impl BotLibrary {
             return Ok(None);
         };
         if asset.metadata.media_type == "application/pdf" {
-            let bytes = asset.content.context("missing private PDF")?;
+            let bytes = asset.content;
             return self.pdf_thumbnail(bytes).await.map(Some);
         }
         let Some(format) = image_format(&asset.metadata.media_type) else {
@@ -222,12 +235,8 @@ impl BotLibrary {
         };
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let image = decode_static_image(
-                format,
-                asset.content.as_deref().unwrap_or_default(),
-                format::IMAGE_DIMENSION,
-            )
-            .ok_or(UploadError::Invalid)?;
+            let image = decode_static_image(format, &asset.content, format::IMAGE_DIMENSION)
+                .ok_or(UploadError::Invalid)?;
             let mut png = std::io::Cursor::new(Vec::new());
             image
                 .thumbnail(256, 256)
@@ -288,7 +297,7 @@ impl Asset {
         let content = read_original(directory, self.metadata.id, self.size, &self.hash)?;
         Ok(Stored {
             metadata: self.metadata,
-            content: Some(content),
+            content,
         })
     }
 }
