@@ -342,7 +342,10 @@ fn leading_imperative_word(clause: &str) -> Option<&str> {
 
 fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior: bool) -> bool {
     let trimmed = clause.trim();
-    if matches!(trimmed, "cancel that" | "cancel it") {
+    if matches!(
+        trimmed,
+        "cancel that" | "cancel it" | "forget that" | "forget it"
+    ) {
         return true;
     }
     let refers_to_prior = |word: &str| {
@@ -352,50 +355,61 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
             || instruction_clauses.iter().any(|orig| {
                 !orig.contains(" cancel that ")
                     && !orig.contains(" cancel it ")
+                    && !orig.contains(" forget that ")
+                    && !orig.contains(" forget it ")
                     && !NEGATIONS.iter().any(|neg| orig.contains(neg))
                     && orig.contains(&format!(" {word} "))
             })
     };
-    for marker in [" cancel that ", " cancel it "] {
-        let Some((_, tail)) = clause.split_once(marker) else {
-            continue;
-        };
-        let tail_words: Vec<&str> = tail.split_whitespace().collect();
-        if tail_words.is_empty() {
-            return true;
-        }
-        if !has_prior {
-            continue;
-        }
-        let head: Vec<&str> = tail_words
-            .into_iter()
-            .take_while(|word| !matches!(*word, "and" | "but" | "so"))
-            .collect();
-        if head.is_empty()
-            || head
+    for marker in [
+        " cancel that ",
+        " cancel it ",
+        " forget that ",
+        " forget it ",
+    ] {
+        for (start, _) in clause.match_indices(marker) {
+            let tail = &clause[start + marker.len()..];
+            let tail_words: Vec<&str> = tail.split_whitespace().collect();
+            if tail_words.is_empty() {
+                return true;
+            }
+            if !has_prior {
+                continue;
+            }
+            let head: Vec<&str> = tail_words
+                .into_iter()
+                .take_while(|word| !matches!(*word, "and" | "but" | "so"))
+                .collect();
+            if head.is_empty()
+                || head.iter().all(|word| {
+                    CANCEL_MODIFIERS.contains(word) || EVIDENCE_STOPWORDS.contains(word)
+                })
+            {
+                return true;
+            }
+            // Every word in the immediate cancel/forget phrase (up to any
+            // conjunction) must refer to the prior instruction or be a
+            // modifier/meta-noun so an unrelated target ("Birch purchase
+            // order", "request for the Birch lookup", "Forget that my
+            // preferred name is Élodie.") is never misclassified as a
+            // retraction.
+            if !head.iter().all(|&word| refers_to_prior(word)) {
+                continue;
+            }
+            let meta_retraction = head
                 .iter()
-                .all(|word| CANCEL_MODIFIERS.contains(word) || EVIDENCE_STOPWORDS.contains(word))
-        {
-            return true;
-        }
-        // Every word in the immediate cancel phrase (up to any conjunction)
-        // must refer to the prior instruction or be a modifier/meta-noun so an
-        // unrelated target ("Birch purchase order", "request for the Birch
-        // lookup") is never misclassified as a retraction.
-        if !head.iter().all(|&word| refers_to_prior(word)) {
-            continue;
-        }
-        let meta_retraction = head
-            .iter()
-            .any(|word| META_INSTRUCTION_NOUNS.contains(word));
-        let verb_retraction = instruction_clauses.iter().any(|orig| {
-            !orig.contains(" cancel that ")
-                && !orig.contains(" cancel it ")
-                && !NEGATIONS.iter().any(|neg| orig.contains(neg))
-                && leading_imperative_word(orig).is_some_and(|verb| head.contains(&verb))
-        });
-        if meta_retraction || verb_retraction {
-            return true;
+                .any(|word| META_INSTRUCTION_NOUNS.contains(word));
+            let verb_retraction = instruction_clauses.iter().any(|orig| {
+                !orig.contains(" cancel that ")
+                    && !orig.contains(" cancel it ")
+                    && !orig.contains(" forget that ")
+                    && !orig.contains(" forget it ")
+                    && !NEGATIONS.iter().any(|neg| orig.contains(neg))
+                    && leading_imperative_word(orig).is_some_and(|verb| head.contains(&verb))
+            });
+            if meta_retraction || verb_retraction {
+                return true;
+            }
         }
     }
     false
@@ -544,7 +558,6 @@ fn withdraws_instruction(raw_text: &str, instruction_clauses: &[String], is_late
     [
         " ignore that ",
         " ignore the last ",
-        " forget that ",
         " never mind ",
         " nevermind ",
         " scratch that ",

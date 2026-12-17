@@ -848,6 +848,41 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
         both.authored_evidence(birch_req, None).unwrap().message_id,
         139
     );
+    // Repeated cancellation markers in one clause must all be checked so a
+    // second "cancel that stop request" still revokes the earlier stop.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 140, quote);
+    deliver(
+        &mut world,
+        141,
+        "Cancel that request for the Birch lookup and cancel that stop request.",
+    );
+    assert!(freeze(&world, 54).authored_evidence(quote, None).is_none());
+    // Standalone "Forget that <fact>." authorizes UserMemory deletion, while
+    // bare "Forget that." after an instruction still revokes it.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let forget_fact = "Forget that my preferred name is Élodie.";
+    deliver(&mut world, 142, forget_fact);
+    assert_eq!(
+        freeze(&world, 55)
+            .authored_evidence(forget_fact, None)
+            .unwrap()
+            .message_id,
+        142
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 143, quote);
+    deliver(&mut world, 144, "Forget that.");
+    assert!(freeze(&world, 56).authored_evidence(quote, None).is_none());
 }
 
 #[test]
