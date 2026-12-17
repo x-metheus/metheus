@@ -12,7 +12,9 @@ export function sourceLocation(locale: Locale, at: LibraryLocator) {
   const labels = [];
   if (at.pageNumber) labels.push(translate(locale, "library.page", { number: format.format(at.pageNumber) }));
   if (at.slideNumber) labels.push(translate(locale, "library.slide", { number: format.format(at.slideNumber) }));
-  if (at.sectionPath && !labels.includes(at.sectionPath)) labels.push(at.sectionPath);
+  // Keep the exact parser locator for preview, but render synthetic sections only once.
+  const slideSection = at.slideNumber && at.sectionPath === `Slide ${at.slideNumber}`;
+  if (at.sectionPath && !slideSection && at.sectionPath !== at.sheet && !labels.includes(at.sectionPath)) labels.push(at.sectionPath);
   if (at.sheet) labels.push(at.sheet);
   if (at.cellRange) labels.push(at.cellRange);
   else if (at.rowStart) labels.push(translate(locale, "library.rows", { range: format.formatRange(at.rowStart, at.rowEnd ?? at.rowStart) }));

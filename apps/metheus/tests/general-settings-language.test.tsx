@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { sourceLocation } from "../src/lib/botLibrary.ts";
 import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotAvatar } from "../src/components/BotAvatar.tsx";
 import { BotLibrary } from "../src/components/BotLibrary.tsx";
@@ -1511,8 +1512,15 @@ test("a clicked claim opens its cited physical page, then loses access after pai
   }
 });
 
+test("citation labels omit parser-generated slide and sheet sections but keep real headings", () => {
+  expect(sourceLocation("ja", { ...passage, slideNumber: 4, sectionPath: "Slide 4" })).toBe("スライド 4");
+  expect(sourceLocation("ja", { ...passage, slideNumber: 4 })).toBe("スライド 4 · Terms");
+  expect(sourceLocation("ja", { ...passage, sheet: "Cost", sectionPath: "Cost", cellRange: "A2:D5" })).toBe("Cost · A2:D5");
+});
+
 test.each([
   ["Terms", passage],
+  ["Slide 4", { ...passage, slideNumber: 4, sectionPath: "Slide 4" }],
   ["Slide 4", { ...passage, slideNumber: 4, sectionPath: null }],
   ["Cost · A2:D5", { ...passage, chunkIndex: null, sectionPath: null, sheet: "Cost", rowStart: 2, rowEnd: 5, cellRange: "A2:D5" }],
 ] as const)("a claim requests only its exact %s locator and rejects a changed revision during transfer", async (label, locator) => {
