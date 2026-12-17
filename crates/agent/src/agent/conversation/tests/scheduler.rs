@@ -125,6 +125,24 @@ impl Fixture {
             .reference()
     }
 
+    fn assert_pending_card_note(&self) {
+        let history = self
+            .rig
+            .app
+            .world()
+            .get::<Conversation>(self.rig.root)
+            .unwrap();
+        let last = history.messages().len() - 1;
+        assert_eq!(
+            history.author(last),
+            Some(&Author::plugin("metheus-daemon"))
+        );
+        assert!(
+            matches!(&*history.messages()[last], Message::User { content }
+            if content[0].as_text().unwrap().contains("pending card submission"))
+        );
+    }
+
     fn finish(&mut self) {
         self.rig
             .answer(self.rig.root, vec![AssistantContent::text("Done")]);
@@ -161,6 +179,30 @@ async fn chat_joins_starting_and_active_chat_until_the_turn_enters_summary() {
     fixture.rig.app.update();
     fixture.finish();
     assert_eq!(fixture.inputs(), [4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn starting_and_active_chat_overtake_a_card_with_a_plugin_note() {
+    for active in [false, true] {
+        let mut fixture = Fixture::new().await;
+        fixture.send(fixture.request(1));
+        if active {
+            fixture.rig.app.update();
+        }
+        fixture.card(2);
+        fixture.send(fixture.request(3));
+        fixture.rig.app.update();
+        if active {
+            fixture
+                .rig
+                .answer(fixture.rig.root, vec![AssistantContent::text("Draft")]);
+            fixture.rig.app.update();
+        }
+        assert_eq!(fixture.inputs(), [1, 3]);
+        fixture.assert_pending_card_note();
+        fixture.finish();
+        assert_eq!(fixture.inputs(), [2]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -297,15 +339,17 @@ async fn only_the_turn_acquiring_the_root_picks_up_a_model_switch() {
     let mut fixture = Fixture::new().await;
     fixture.card(1);
     fixture.card(2);
-    fixture.send(fixture.request(3));
     fixture.rig.app.update();
     fixture.configure("gpt-4.1-mini").await;
     fixture.rig.app.update();
     assert_eq!(fixture.model(), "openai/gpt-4o");
     fixture.finish();
     assert_eq!(fixture.model(), "openai/gpt-4.1-mini");
+    fixture.send(fixture.request(3));
+    fixture.rig.app.update();
     fixture.configure("gpt-4.1").await;
     fixture.finish();
+    assert_eq!(fixture.inputs(), [3]);
     assert_eq!(fixture.model(), "openai/gpt-4.1");
     fixture.configure("gpt-4o").await;
     fixture.send(fixture.request(4));
@@ -314,16 +358,39 @@ async fn only_the_turn_acquiring_the_root_picks_up_a_model_switch() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn same_frame_cards_get_independent_turns_and_chat_waits_for_the_active_card() {
+async fn same_frame_cards_get_independent_turns_and_resolve_the_model_at_each_start() {
     let mut fixture = Fixture::new().await;
     fixture.card(1);
     fixture.card(2);
     fixture.rig.app.update();
     assert_eq!(fixture.inputs(), [1]);
+    let first = fixture.turn();
+    fixture.configure("gpt-4.1-mini").await;
+    fixture.rig.app.update();
+    assert_eq!(fixture.model(), "openai/gpt-4o");
+    fixture.finish();
+    assert_ne!(fixture.turn(), first);
+    assert_eq!(fixture.inputs(), [2]);
+    assert_eq!(fixture.model(), "openai/gpt-4.1-mini");
+}
+
+#[tokio::test(start_paused = true)]
+async fn chat_waits_for_the_running_card_then_starts_before_other_pending_cards() {
+    let mut fixture = Fixture::new().await;
+    fixture.card(1);
+    fixture.card(2);
+    fixture.rig.app.update();
+    let first = fixture.turn();
+    fixture.send(fixture.request(3));
+    fixture.card(4);
+    fixture.rig.app.update();
+    assert_eq!(fixture.inputs(), [1]);
+    fixture.finish();
+    assert_ne!(fixture.turn(), first);
+    assert_eq!(fixture.inputs(), [3]);
+    fixture.assert_pending_card_note();
     fixture.finish();
     assert_eq!(fixture.inputs(), [2]);
-    fixture.send(fixture.request(3));
-    fixture.rig.app.update();
     fixture.finish();
-    assert_eq!(fixture.inputs(), [3]);
+    assert_eq!(fixture.inputs(), [4]);
 }

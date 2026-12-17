@@ -1063,6 +1063,67 @@ fn retry_build(committed: &Value, revision: u32) -> Value {
 }
 
 #[tokio::test]
+async fn a_historical_card_click_leaves_chat_tools_running_and_only_chat_can_overtake_it() {
+    use super::bot_cards::{decisions, expect_tool_result};
+
+    let mut provider = Provider::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("cards/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut initial = ReplyStream::new(daemon.send(&client, id, "Show builds.").await);
+    provider
+        .next()
+        .await
+        .tools(&[("builds", "show_card", optional_builds())])
+        .await;
+    provider.next().await.finish().await;
+    let builds = initial.expect("committed").await;
+
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "Show deployment options.").await);
+    let active = provider.next().await;
+    let request = retry_build(&builds, 1);
+    let receipt = accepted(
+        answer(&client, &daemon, id, SETTINGS_TOKEN, &request)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    active.tools(&[("options", "show_card", decisions())]).await;
+    let next = provider.next().await;
+    expect_tool_result(&next, "options", "staged");
+    let chat_contains = |call: &ProviderCall, text: &str| {
+        call.chat_messages().iter().any(|message| {
+            message["role"] == "user" && message["content"].to_string().contains(text)
+        })
+    };
+    assert!(!chat_contains(&next, "pending card submission"));
+    assert!(!chat_contains(&next, "enteredValues"));
+
+    let follow_up = "Just summarize the options.";
+    let mut steer = ReplyStream::new(daemon.send(&client, id, follow_up).await);
+    next.text("Here are the options.").await;
+    let resumed = provider.next().await;
+    assert!(chat_contains(&resumed, follow_up));
+    assert!(chat_contains(&resumed, "pending card submission"));
+    assert!(!chat_contains(&resumed, "enteredValues"));
+    resumed.text("Deploy or wait.").await;
+    assert_eq!(
+        event(&mut steer, "committed").await["text"],
+        "Deploy or wait."
+    );
+    event(&mut chat, "committed").await;
+
+    let card = provider.next().await;
+    assert_delivered(&card, &receipt);
+    card.text("Retry requested.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn settled_records_cannot_be_rekeyed_by_a_current_table_or_list_patch() {
     for kind in ["Table", "List"] {
         let mut provider = Provider::start().await;
