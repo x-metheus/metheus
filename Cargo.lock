@@ -4290,6 +4290,7 @@ dependencies = [
  "keyring",
  "libc",
  "metheus-bot-screen-protocol",
+ "metheus-daemon-core",
  "metheus-daemon-instance",
  "metheus-egress",
  "metheus-local-tools",

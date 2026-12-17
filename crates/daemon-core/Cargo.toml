@@ -81,6 +81,8 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+# Integration tests use Store::open from the library built without cfg(test).
+metheus-daemon-core = { workspace = true, features = ["test-util"] }
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-stream = { version = "0.1", default-features = false }
