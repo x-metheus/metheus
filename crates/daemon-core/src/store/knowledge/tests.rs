@@ -117,7 +117,10 @@ async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Res
     let receipt = owner
         .upload(upload, futures::stream::iter([Ok::<_, ()>(bytes)]))
         .await?;
-    let id = receipt.document_id.unwrap();
+    wait_for_parse(owner, receipt.document_id.unwrap()).await
+}
+
+async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
     timeout(DEADLINE, async {
         loop {
             let (_, doc) = owner.document(id).await?.unwrap();
@@ -131,6 +134,126 @@ async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Res
         }
     })
     .await?
+}
+
+#[tokio::test]
+async fn web_snapshot_keeps_private_provenance_and_issues_bounded_citations() -> Result<()> {
+    let (dir, _home, mut owner) = private_library().await?;
+    let url = "https://example.org/private/tea?key=opaque";
+    let markdown = "# Inventory\n\n## 茶叶\n\nJasmine 438";
+    let save = |owner: BotLibrary| async move {
+        owner.save_web_snapshot(url.parse()?, markdown.into()).await
+    };
+    let (id, title) = save(owner.clone()).await?;
+    let doc = wait_for_parse(&owner, id).await?;
+    assert_eq!(doc.title, title);
+    assert!(!title.contains("private"));
+    assert_eq!(doc.origin, "web_snapshot");
+    assert_eq!(doc.storage_mode, "private_asset");
+    assert_eq!(doc.source_uri.as_deref(), Some(url));
+    assert_eq!(doc.parse_status, ParseStatus::Ready);
+    let asset = doc.asset_id.unwrap();
+    let original = String::from_utf8(owner.asset(asset).await?.unwrap().content)?;
+    assert!(original.contains(url) && original.ends_with(markdown));
+    let evidence = LibraryEvidence::default();
+    let found = owner
+        .search_evidence("Jasmine", LibraryFilter::All, &evidence)
+        .await?;
+    let hit = &found["hits"][0];
+    assert_eq!(hit["document_id"], id.to_string());
+    assert_eq!(hit["section_path"], "Inventory > 茶叶");
+    assert_eq!(hit["source_uri"], "https://example.org");
+    let capture = hit["captured_at"].as_str().unwrap();
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(capture)?.timestamp_millis(),
+        doc.created_at
+    );
+    assert!(original.contains(capture));
+    assert!(hit["citation"].as_str().unwrap().starts_with("[[cite:"));
+    assert_eq!(owner.search("opaque", 1).await?.documents[0].id, id);
+    let read = owner
+        .read_evidence(
+            id,
+            Some(doc.document_revision),
+            ReadTarget::Start,
+            &evidence,
+        )
+        .await?
+        .unwrap();
+    assert_eq!(read["captured_at"], capture);
+    assert!(read.to_string().contains("Jasmine"));
+    assert!(!read.to_string().contains("private/tea"));
+    let locator = metheus_protocol::library::LibraryLocator {
+        chunk_index: Some(hit["chunk_index"].as_u64().unwrap() as u32),
+        section_path: Some("Inventory > 茶叶".into()),
+        ..Default::default()
+    };
+    // Renaming must not rewrite the original capture location.
+    owner
+        .update_metadata(id, format!("Archived {title}"), None, None)
+        .await?;
+    for target in [None, Some(locator.clone())] {
+        let preview = owner.preview_text(id, 1, target).await?.unwrap();
+        assert!(preview.contains(url) && preview.contains(capture));
+        assert!(preview.contains("Jasmine 438"));
+    }
+    assert!(
+        owner
+            .preview_text(id, 2, Some(locator.clone()))
+            .await?
+            .is_none()
+    );
+    let other = owner.store.create_bot("Visitor".into()).await?.id;
+    assert!(
+        owner
+            .store
+            .knowledge_index(other)
+            .preview_text(id, 1, Some(locator.clone()))
+            .await?
+            .is_none()
+    );
+    let scope = crate::recall::RecallScope {
+        bot_id: other,
+        through: i64::MAX,
+    };
+    for query in ["opaque", "Jasmine", "example.org"] {
+        let result = owner
+            .store
+            .search_library_provenance(scope, query, LibraryFilter::All)
+            .await?;
+        assert_eq!(result["hits"], serde_json::json!([]));
+    }
+    let result = owner
+        .store
+        .search_library_provenance(scope, &title, LibraryFilter::All)
+        .await?;
+    assert_eq!(
+        result["hits"][0]["source_message_ids"],
+        serde_json::json!([])
+    );
+    assert!(!result.to_string().contains("example.org"));
+    owner.store.library_quota = doc.byte_size.unwrap() as u64;
+    assert!(matches!(
+        save(owner.clone())
+            .await
+            .unwrap_err()
+            .downcast_ref::<assets::UploadError>(),
+        Some(assets::UploadError::Quota)
+    ));
+    owner.remove(id).await?;
+    assert!(owner.preview_text(id, 1, Some(locator)).await?.is_none());
+    assert!(owner.asset(asset).await?.is_none());
+    assert!(owner.search("Jasmine", 1).await?.documents.is_empty());
+    let (replacement, _) = save(owner.clone()).await?;
+    assert_ne!(replacement, id);
+    let files = dir
+        .path()
+        .join(crate::instance::LIBRARY_ASSETS)
+        .join(owner.bot.to_string());
+    assert!(files.exists());
+    owner.store.delete_bot(owner.bot).await?;
+    assert!(!files.exists());
+    Ok(())
 }
 
 #[tokio::test]

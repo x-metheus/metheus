@@ -1,5 +1,6 @@
 //! Built-in reading of publicly reachable Web pages.
 
+mod markdown;
 mod network;
 mod page;
 #[cfg(test)]
@@ -8,9 +9,9 @@ mod tests;
 use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Response, StatusCode};
 use rig_core::tool::{Scope, ToolErrorKind, ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
@@ -58,8 +59,6 @@ fn called(
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    static HTTP: LazyLock<Result<Client, reqwest::Error>> = LazyLock::new(network::client);
-
     let source = sources.get(called.call).ok();
     let Some(bot) = owning_bot(called.agent, &agents) else {
         commands
@@ -76,10 +75,7 @@ fn called(
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        async move {
-            let client = HTTP.as_ref().map_err(|_| Failure::Unavailable)?;
-            call.fetch(&url, |url| network::get(client, url)).await
-        },
+        async move { call.fetch(&url, page::Format::Browse, network::get).await },
         |result| match result.unwrap_or(Err(Failure::Unavailable)) {
             Ok(page) => match serde_json::to_string(&page) {
                 Ok(text) => ToolResult::success(text.into()),
@@ -105,10 +101,71 @@ struct Call {
     source: Option<approvals::Source>,
 }
 
+pub(super) async fn save_snapshot(
+    store: Store,
+    bot: Uuid,
+    source: Option<approvals::Source>,
+    url: String,
+) -> Result<(Uuid, String), String> {
+    Call { store, bot, source }
+        .save(&url, network::get)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 impl Call {
+    async fn save<Fut>(
+        &self,
+        url: &str,
+        get: impl Fn(Url) -> Fut + Sync,
+    ) -> Result<(Uuid, String), Failure>
+    where
+        Fut: Future<Output = Result<Response, Failure>> + Send,
+    {
+        // Saving has a lasting effect. A verified anonymous read does not
+        // authorize publication, and a save grant cannot authorize a GET.
+        let url = network::parse(url)?;
+        let check = Check::bot_exists(self.bot);
+        let proposal = Proposal {
+            display: None,
+            bot: self.bot,
+            source: self.source,
+            target: "Public Web".into(),
+            tool: super::library::save::NAME.into(),
+            operation: format!("Save a private snapshot of {url} in this Bot's Library."),
+            arguments: ReviewArguments::WebSnapshot {
+                url: url.to_string(),
+            },
+        };
+        let approval = authorize_attempt(&self.store, proposal, check.clone())
+            .await
+            .map_err(|_| Failure::ApprovalUnavailable)?
+            .ok_or(Failure::Denied)?;
+        let page = self
+            .fetch(url.as_str(), page::Format::Snapshot, get)
+            .await?;
+        if !self
+            .store
+            .approval_is_current(Some(approval.revision()), check)
+            .await
+            .map_err(|_| Failure::ApprovalUnavailable)?
+        {
+            return Err(Failure::Denied);
+        }
+        self.store
+            .knowledge_index(self.bot)
+            .save_web_snapshot(page.url, page.untrusted_content)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "Could not commit web snapshot");
+                Failure::Storage
+            })
+    }
+
     async fn fetch<Fut>(
         &self,
         url: &str,
+        format: page::Format,
         get: impl Fn(Url) -> Fut + Sync,
     ) -> Result<page::Page, Failure>
     where
@@ -119,7 +176,7 @@ impl Call {
         let mut retries = ReadRetry::default();
         loop {
             let reviewed = &reviewed;
-            let result = page::page(url, |url| async move {
+            let result = page::page(format, url, |url| async move {
                 // Approval applies to the exact URL, including each redirect target.
                 self.authorize(&url, reviewed).await?;
                 get(url).await
@@ -197,6 +254,9 @@ enum Failure {
     AccessDenied,
     HttpStatus(StatusCode),
     UnsupportedContent,
+    NotHtml,
+    TooLarge,
+    Storage,
     EmptyPage,
 }
 
@@ -245,6 +305,9 @@ impl fmt::Display for Failure {
                 );
             }
             Self::UnsupportedContent => "Web fetch supports uncompressed HTML and text responses.",
+            Self::Storage => "The Library could not save this web snapshot.",
+            Self::NotHtml => "Library web snapshots require HTML or XHTML.",
+            Self::TooLarge => "The page exceeds the web snapshot size limit.",
             Self::EmptyPage => "The public page contained no readable text.",
         };
         formatter.write_str(message)

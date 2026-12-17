@@ -17,16 +17,26 @@ const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Serialize)]
 pub(super) struct Page {
-    pub(super) url: String,
+    pub(super) url: Url,
     pub(super) untrusted_content: String,
     pub(super) truncated: bool,
 }
 
-pub(super) async fn page<Fut>(raw_url: &str, get: impl Fn(Url) -> Fut) -> Result<Page, Failure>
+#[derive(Clone, Copy)]
+pub(super) enum Format {
+    Browse,
+    Snapshot,
+}
+
+pub(super) async fn page<Fut>(
+    format: Format,
+    raw_url: &str,
+    get: impl Fn(Url) -> Fut,
+) -> Result<Page, Failure>
 where
     Fut: Future<Output = Result<Response, Failure>>,
 {
-    let mut url = network::public_url(Url::parse(raw_url).map_err(|_| Failure::InvalidUrl)?)?;
+    let mut url = network::parse(raw_url)?;
     let mut visited = vec![url.clone()];
     loop {
         let response = get(url.clone()).await?;
@@ -49,30 +59,49 @@ where
                 visited.push(url.clone());
             }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Failure::AccessDenied),
-            status if status.is_success() => return read_page(url, response).await,
+            status if status.is_success() => return read_page(format, url, response).await,
             status => return Err(Failure::HttpStatus(status)),
         }
     }
 }
 
-async fn read_page(url: Url, response: Response) -> Result<Page, Failure> {
+async fn read_page(format: Format, url: Url, response: Response) -> Result<Page, Failure> {
     let body = read_text(response, |mime| is_html(mime) || mime.type_() == mime::TEXT)
         .await
         .map_err(|error| Failure::transport(&error))?
         .ok_or(Failure::UnsupportedContent)?;
 
-    let (text, truncated) = if is_html(body.mime()) {
-        tokio::task::spawn_blocking(move || body.finish(|html| strip_controls(html_text(&html))))
+    let (text, truncated) = match format {
+        Format::Snapshot => {
+            if !is_html(body.mime()) {
+                return Err(Failure::NotHtml);
+            }
+            let base = url.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                let html = body.complete().ok_or(Failure::TooLarge)?;
+                let document = visible_html(&html).ok_or(Failure::EmptyPage)?;
+                super::markdown::render(&document, &base).map(strip_controls)
+            })
             .await
-            .map_err(|_| Failure::Unavailable)?
-    } else {
-        body.finish(|text| strip_controls(text.into_owned()))
+            .map_err(|_| Failure::Unavailable)??;
+            (text, false)
+        }
+        Format::Browse if is_html(body.mime()) => tokio::task::spawn_blocking(move || {
+            body.finish(|html| {
+                visible_html(&html)
+                    .map(|doc| strip_controls(html_text(&doc)))
+                    .unwrap_or_default()
+            })
+        })
+        .await
+        .map_err(|_| Failure::Unavailable)?,
+        Format::Browse => body.finish(|text| strip_controls(text.into_owned())),
     };
     if text.trim().is_empty() {
         return Err(Failure::EmptyPage);
     }
     Ok(Page {
-        url: url.into(),
+        url,
         untrusted_content: text,
         truncated,
     })
@@ -87,7 +116,7 @@ fn strip_controls(mut text: String) -> String {
     text
 }
 
-fn html_text(html: &str) -> String {
+fn visible_html(html: &str) -> Option<Html> {
     static OMIT: LazyLock<Selector> = LazyLock::new(|| {
         Selector::parse(
             "head, script, style, template, noscript, svg, [hidden], [aria-hidden='true']",
@@ -99,12 +128,16 @@ fn html_text(html: &str) -> String {
     let omitted: Vec<_> = document.select(&OMIT).map(|element| element.id()).collect();
     for id in omitted {
         if id == root_id {
-            return String::new();
+            return None;
         }
         if let Some(mut node) = document.tree.get_mut(id) {
             node.detach();
         }
     }
+    Some(document)
+}
+
+fn html_text(document: &Html) -> String {
     let mut text = String::new();
     for edge in document.root_element().traverse() {
         let (node, opening) = match edge {

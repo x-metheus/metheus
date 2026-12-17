@@ -220,6 +220,16 @@ impl BotLibrary {
             })
             .map(|chunk| chunk.text.as_str())
             .collect::<Vec<_>>();
-        Ok((!passages.is_empty()).then(|| passages.join("\n\n")))
+        // Only a paired preview of this exact revision receives the full URL.
+        // Never return provenance alone for a stale or mismatched locator.
+        Ok((!passages.is_empty()).then(|| {
+            let mut text = page
+                .document
+                .web_capture()
+                .map(|capture| capture.header())
+                .unwrap_or_default();
+            text.push_str(&passages.join("\n\n"));
+            text
+        }))
     }
 }
