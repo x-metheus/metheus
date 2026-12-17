@@ -41,6 +41,10 @@ _HELD = ("reserved", "unresolved")
 _SECOND = 1_000_000_000
 
 
+class WriterTimeout(sqlite3.OperationalError):
+    """Could not acquire the ledger writer before SQLite's busy timeout."""
+
+
 class Refused(ValueError):
     """No authority to start this attempt."""
 
@@ -111,8 +115,17 @@ class Ledger:
 
     @contextmanager
     def _transaction(self, *, metered_admission=False, read_only=False):
-        with closing(sqlite3.connect(self._uri, uri=True, timeout=0.3)) as db, db:
-            db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+        # Writers share one slot across roles and processes. Wait at BEGIN
+        # IMMEDIATE without replaying a transaction that could already have sent.
+        # Keep the monitor's short bound when checking committed authority.
+        timeout = 0.3 if read_only else 1.0
+        with closing(sqlite3.connect(self._uri, uri=True, timeout=timeout)) as db, db:
+            try:
+                db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if read_only or error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                    raise
+                raise WriterTimeout("study ledger busy") from error
             if db.execute("SELECT manifest_sha256 FROM study").fetchone() != (self._sha,):
                 raise Refused("study plan mismatch")
             try:

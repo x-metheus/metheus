@@ -10,7 +10,7 @@ import threading
 import time
 from uuid import uuid4
 
-from budget import Refused
+from budget import Refused, WriterTimeout
 from evidence import digest
 from offline import serving
 import recovery
@@ -79,8 +79,16 @@ def _serve(workload, handle, lease=None):
             except (KeyError, TypeError, ValueError, AttributeError):
                 self.send_error(403)
                 return
+            self.sent_headers = False
             try:
                 handle(self, data, request, kind)
+            except WriterTimeout:
+                # Admission or cleanup could not acquire the writer. Preserve
+                # any pending hold for recovery and never restart a response.
+                if self.sent_headers:
+                    self.close_connection = True
+                else:
+                    self.send_error(503)
             except Refused:
                 self.send_error(403)
             except (HTTPException, OSError, ValueError):
@@ -270,7 +278,6 @@ class Meter:
                     return
 
         status, outcome = "released", "disconnected"
-        sent_headers = False
         error_status = None
         client = HTTPConnection("127.0.0.1", port)
         try:
@@ -320,16 +327,16 @@ class Meter:
                             status = "settled"
                             _remaining(deadline)
                         outcome = "completed"
-                    if not sent_headers:
+                    if not handler.sent_headers:
                         _headers(handler)
                         handler.end_headers()
-                        sent_headers = True
+                        handler.sent_headers = True
                     handler.wfile.write(data)
         except Refused:
             canceled.set()
-            handler.send_error(403)
-        except (HTTPException, OSError):
-            if not sent_headers:
+            error_status = 403
+        except (HTTPException, OSError, WriterTimeout):
+            if not handler.sent_headers:
                 error_status = 504 if time.monotonic_ns() >= deadline else 502
         finally:
             done.set()
