@@ -144,24 +144,34 @@ impl ModelUserInput {
             .iter()
             .rposition(|message| message.text().is_some_and(|text| text.contains(evidence)))?;
         let (message, later) = batch[index..].split_first()?;
+        let earlier = &batch[..index];
         if let Some(desktop) = message.desktop
             && !desktop.paired(&store?.desktop_device_snapshot())
         {
             return None;
         }
         // A quote may omit the action or include the entire withdrawal. Use
-        // the original instruction to interpret negations throughout the batch.
+        // per-clause instructions across earlier and current messages so
+        // negations never leak across unrelated clauses and a verbatim quote
+        // of a revocation message cannot authorize the action it revokes.
         let text = message.text()?;
-        let instruction = instruction_words(text);
+        let own_clauses: Vec<String> = split_clauses(text).map(instruction_words).collect();
+        let mut prior_and_own_clauses: Vec<String> = earlier
+            .iter()
+            .filter_map(AuthoredMessage::text)
+            .flat_map(split_clauses)
+            .map(instruction_words)
+            .collect();
+        prior_and_own_clauses.extend(own_clauses.iter().cloned());
         if negated_quote(text, evidence)
-            || withdraws_instruction(text, &instruction, false)
+            || withdraws_instruction(text, &prior_and_own_clauses, false)
             || later
                 .iter()
                 .filter_map(AuthoredMessage::text)
                 .any(|later_text| {
                     let words = instruction_words(later_text);
                     words.contains(" instead ")
-                        || withdraws_instruction(later_text, &instruction, true)
+                        || withdraws_instruction(later_text, &own_clauses, true)
                 })
         {
             return None;
@@ -213,16 +223,16 @@ fn split_clauses(text: &str) -> impl Iterator<Item = &str> {
 
 fn negated_quote(text: &str, evidence: &str) -> bool {
     // "Use blue instead" or "Actually, use blue instead" can itself be the new
-    // instruction. A subsequent sentence or comma-clause replacing an earlier
-    // multi-word instruction (e.g. "Stop Alder, actually stop Birch instead.")
-    // invalidates the quote.
-    let mut clauses = split_clauses(text);
-    if let Some(first) = clauses.next() {
-        let first_is_instruction = first.split_whitespace().count() >= 2;
-        if first_is_instruction
-            && clauses.any(|clause| instruction_words(clause).contains(" instead "))
-        {
+    // instruction. Any clause containing "instead" that follows an earlier
+    // multi-word instruction clause (even after a one-word opener like
+    // "Please, stop Alder. Stop Birch instead.") invalidates the quote.
+    let mut seen_instruction_clause = false;
+    for clause in split_clauses(text) {
+        if seen_instruction_clause && instruction_words(clause).contains(" instead ") {
             return true;
+        }
+        if clause.split_whitespace().count() >= 2 {
+            seen_instruction_clause = true;
         }
     }
     // A positive fragment can be quoted from inside a prohibition.
@@ -248,7 +258,7 @@ fn is_negated_occurrence(clause_words: &str, byte_offset: usize) -> bool {
 
 /// Fail closed on explicit reversals, even when the tool quotes the earlier
 /// instruction verbatim. The Bot must still resolve intent in context.
-fn withdraws_instruction(raw_text: &str, instruction: &str, is_later: bool) -> bool {
+fn withdraws_instruction(raw_text: &str, instruction_clauses: &[String], is_later: bool) -> bool {
     let padded = instruction_words(raw_text);
     let clauses: Vec<String> = split_clauses(raw_text).map(instruction_words).collect();
     for clause in &clauses {
@@ -267,12 +277,15 @@ fn withdraws_instruction(raw_text: &str, instruction: &str, is_later: bool) -> b
                     return true;
                 };
                 // An unrelated prohibition (e.g. "don't email") is not its
-                // own reversal. Look for an affirmative occurrence of that action.
+                // own reversal. Look for an affirmative occurrence of that
+                // action scoped to its own clause.
                 let pattern = format!(" {action} ");
                 if matches!(action, "do" | "it" | "that" | "proceed" | "continue" | "go")
-                    || instruction
-                        .match_indices(&pattern)
-                        .any(|(i, _)| !is_negated_occurrence(instruction, i))
+                    || instruction_clauses.iter().any(|orig_clause| {
+                        orig_clause
+                            .match_indices(&pattern)
+                            .any(|(i, _)| !is_negated_occurrence(orig_clause, i))
+                    })
                 {
                     return true;
                 }

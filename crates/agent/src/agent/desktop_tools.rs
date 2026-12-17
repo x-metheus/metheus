@@ -114,6 +114,33 @@ fn name_boundary_ok(context: &str, start: usize, len: usize) -> bool {
     before_ok && after_ok
 }
 
+fn strip_deictic_phrases(context: &str) -> String {
+    let mut cleaned = context.to_owned();
+    for phrase in DEICTIC_DEVICE_PHRASES {
+        let mut out = String::with_capacity(cleaned.len());
+        let mut cursor = 0;
+        for (start, matched) in cleaned.match_indices(phrase) {
+            if start < cursor {
+                continue;
+            }
+            if name_boundary_ok(&cleaned, start, matched.len()) {
+                out.push_str(&cleaned[cursor..start]);
+                out.push(' ');
+                cursor = start + matched.len();
+            }
+        }
+        out.push_str(&cleaned[cursor..]);
+        cleaned = out;
+    }
+    cleaned
+}
+
+fn is_leading_target_phrase(segment: &str) -> bool {
+    let trimmed = segment.trim();
+    let mut words = trimmed.split_whitespace();
+    matches!(words.next(), Some("on" | "from" | "at" | "for" | "in")) && words.count() <= 4
+}
+
 fn match_device_origin(
     messages: &[(DesktopSource, &str)],
     target_id: Uuid,
@@ -131,13 +158,13 @@ fn match_device_origin(
                 continue;
             }
             // Scope names to the instruction clause containing this argument.
-            // In "A on Laptop and B on this computer" or "A on this computer,
-            // report back to Phone", only names in A's own clause bind A.
+            // Preserve leading prepositional target phrases like "On Phone, read …"
+            // while still terminating trailing clauses like "… on this computer, report back to Phone."
             let before = text[..index].to_lowercase();
             let after = text[index + argument.len()..].to_lowercase();
             let mut prefix = before.as_str();
             let mut suffix = after.as_str();
-            for boundary in [" and ", ". ", ";", "\n", ", then ", ", "] {
+            for boundary in [" and ", ". ", ";", "\n", ", then "] {
                 if let Some((_, last)) = prefix.rsplit_once(boundary) {
                     prefix = last;
                 }
@@ -145,21 +172,30 @@ fn match_device_origin(
                     suffix = first;
                 }
             }
-            let context = format!("{prefix} {suffix}");
+            if let Some((lead, rest)) = prefix.rsplit_once(", ")
+                && !is_leading_target_phrase(lead)
+            {
+                prefix = rest;
+            }
+            if let Some((first, _)) = suffix.split_once(", ") {
+                suffix = first;
+            }
+            // Strip deictic phrases before explicit remote-name matching so
+            // neither a device named "this computer" nor a device named
+            // "Computer" can hijack "on this computer".
+            let explicit_context = strip_deictic_phrases(&format!("{prefix} {suffix}"));
             let mut targets = devices.iter().filter(|&&(id, name, paired)| {
                 if !paired {
                     return false;
                 }
                 let lowered = name.trim().to_lowercase();
-                // A device literally named "this computer" must not hijack
-                // deictic phrasing from another sender.
                 if id != sender.0 && DEICTIC_DEVICE_PHRASES.contains(&lowered.as_str()) {
                     return false;
                 }
                 !lowered.is_empty()
-                    && context
+                    && explicit_context
                         .match_indices(&lowered)
-                        .any(|(i, matched)| name_boundary_ok(&context, i, matched.len()))
+                        .any(|(i, matched)| name_boundary_ok(&explicit_context, i, matched.len()))
             });
             // A unique explicit non-deictic name takes precedence. Deictic or
             // unnamed requests belong only to the author of this exact argument.
@@ -801,6 +837,61 @@ mod tests {
         assert_eq!(
             match_device_origin(&mixed_msg, phone.0, "Documents/label.txt", &devices),
             None
+        );
+
+        // Leading prepositional target phrase before a comma stays bound to
+        // the explicitly named Phone, not Laptop.
+        let leading_msg = [
+            (laptop, "On Phone, read Documents/label.txt."),
+            (phone, "Listening."),
+        ];
+        assert_eq!(
+            match_device_origin(&leading_msg, phone.0, "Documents/label.txt", &devices),
+            Some(laptop)
+        );
+        assert_eq!(
+            match_device_origin(&leading_msg, laptop.0, "Documents/label.txt", &devices),
+            None
+        );
+
+        // A paired device named "Computer" must not match inside "on this
+        // computer", while an explicit "on Computer" still resolves to it.
+        let computer = DesktopSource(Uuid::new_v4());
+        let with_computer = [(laptop.0, "Laptop", true), (computer.0, "Computer", true)];
+        let overlap_msg = [
+            (laptop, "Read Documents/label.txt on this computer."),
+            (computer, "Idle."),
+        ];
+        assert_eq!(
+            match_device_origin(
+                &overlap_msg,
+                computer.0,
+                "Documents/label.txt",
+                &with_computer
+            ),
+            None
+        );
+        assert_eq!(
+            match_device_origin(
+                &overlap_msg,
+                laptop.0,
+                "Documents/label.txt",
+                &with_computer
+            ),
+            Some(laptop)
+        );
+        let explicit_computer = [
+            (laptop, "Read Documents/label.txt on Computer."),
+            (computer, "Idle."),
+        ];
+        assert_eq!(
+            match_device_origin(
+                &explicit_computer,
+                computer.0,
+                "Documents/label.txt",
+                &with_computer
+            ),
+            Some(laptop)
         );
     }
 }
