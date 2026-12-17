@@ -430,12 +430,12 @@ export const agentDaemon = {
     try {
       await postMessage();
     } catch (error) {
-      // A restart or expiry can sweep an uncommitted stage. Re-resolve only
-      // local files, once. Existing keys deduplicate any surviving stages.
-      if (!(error instanceof DaemonError && error.status === 404 && error.code === "attachment_not_found")) throw error;
-      const local = [...uploads.values()];
-      if (!local.length || local.some(upload => upload.mayBeCommitted)) throw error;
-      for (const upload of local) delete upload.assetId;
+      // Admission checks requestId receipts before resolving attachments. A
+      // missing reference permits one re-upload under the same keys even after
+      // a timeout. Keep uncertain uploads protected from cancellation.
+      if (!submission.posting || !uploads.size || !(error instanceof DaemonError &&
+        error.status === 404 && error.code === "attachment_not_found")) throw error;
+      for (const upload of uploads.values()) delete upload.assetId;
       delete submission.posting;
       await postMessage();
     }
@@ -456,7 +456,7 @@ export const agentDaemon = {
           if (!upload.assetId) {
             const receipt = await agentDaemon.uploadAttachment(id, item, "chat", upload.key, signal, scope);
             upload.assetId = receipt.asset_id;
-            staged.push(upload);
+            if (!upload.mayBeCommitted) staged.push(upload);
             signal.throwIfAborted();
           }
           attachments.push({ type: "reference", id: upload.assetId });
