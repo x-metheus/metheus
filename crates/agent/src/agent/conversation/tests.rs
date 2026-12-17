@@ -774,6 +774,40 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .message_id,
         126
     );
+    // Trailing modifiers or follow-up clauses after an explicit meta-retraction
+    // still revoke the earlier quote, while a prior declarative sentence does
+    // not turn "Cancel that Alder lookup." into a self-retraction.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 128, quote);
+    deliver(
+        &mut world,
+        129,
+        "Cancel that stop request and continue the Alder lookup.",
+    );
+    assert!(freeze(&world, 48).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 130, quote);
+    deliver(&mut world, 131, "Cancel that stop request at once.");
+    assert!(freeze(&world, 49).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 132, "The Alder lookup is running.");
+    deliver(&mut world, 133, standalone_cancel);
+    assert_eq!(
+        freeze(&world, 50)
+            .authored_evidence(standalone_cancel, None)
+            .unwrap()
+            .message_id,
+        133
+    );
 }
 
 #[test]

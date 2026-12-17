@@ -285,11 +285,12 @@ const EVIDENCE_STOPWORDS: [&str; 49] = [
     "never",
     "no",
 ];
-const CANCEL_MODIFIERS: [&str; 26] = [
+const CANCEL_MODIFIERS: [&str; 27] = [
     "please",
     "now",
     "right",
     "away",
+    "once",
     "instead",
     "actually",
     "too",
@@ -313,6 +314,7 @@ const CANCEL_MODIFIERS: [&str; 26] = [
     "fast",
     "soon",
 ];
+const POLITE_OPENERS: [&str; 6] = ["please", "actually", "just", "now", "then", "also"];
 const META_INSTRUCTION_NOUNS: [&str; 10] = [
     "request",
     "instruction",
@@ -332,10 +334,11 @@ fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
         .any(|word| !EVIDENCE_STOPWORDS.contains(&word) && evidence_words.contains(&word))
 }
 
-fn leading_action_word(clause: &str) -> Option<&str> {
-    clause
+fn leading_imperative_word(clause: &str) -> Option<&str> {
+    let first = clause
         .split_whitespace()
-        .find(|word| !EVIDENCE_STOPWORDS.contains(word) && !CANCEL_MODIFIERS.contains(word))
+        .find(|word| !POLITE_OPENERS.contains(word))?;
+    (!EVIDENCE_STOPWORDS.contains(&first) && !CANCEL_MODIFIERS.contains(&first)).then_some(first)
 }
 
 fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior: bool) -> bool {
@@ -343,6 +346,17 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
     if matches!(trimmed, "cancel that" | "cancel it") {
         return true;
     }
+    let refers_to_prior = |word: &str| {
+        CANCEL_MODIFIERS.contains(&word)
+            || META_INSTRUCTION_NOUNS.contains(&word)
+            || EVIDENCE_STOPWORDS.contains(&word)
+            || instruction_clauses.iter().any(|orig| {
+                !orig.contains(" cancel that ")
+                    && !orig.contains(" cancel it ")
+                    && !NEGATIONS.iter().any(|neg| orig.contains(neg))
+                    && orig.contains(&format!(" {word} "))
+            })
+    };
     for marker in [" cancel that ", " cancel it "] {
         let Some((_, tail)) = clause.split_once(marker) else {
             continue;
@@ -354,36 +368,36 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
         if !has_prior {
             continue;
         }
-        // Every word in the tail must be a retraction modifier, stopword,
-        // meta-instruction noun, or word from a non-cancel prior instruction.
-        // An unrelated target ("Birch purchase order", "plan") fails this check.
-        let all_refer_to_prior = tail_words.iter().all(|word| {
-            CANCEL_MODIFIERS.contains(word)
-                || META_INSTRUCTION_NOUNS.contains(word)
-                || EVIDENCE_STOPWORDS.contains(word)
-                || instruction_clauses.iter().any(|orig| {
-                    !orig.contains(" cancel that ")
-                        && !orig.contains(" cancel it ")
-                        && !NEGATIONS.iter().any(|neg| orig.contains(neg))
-                        && orig.contains(&format!(" {word} "))
-                })
-        });
-        if !all_refer_to_prior {
-            continue;
+        let head: Vec<&str> = tail_words
+            .into_iter()
+            .take_while(|word| !matches!(*word, "and" | "but" | "so"))
+            .collect();
+        if head.is_empty()
+            || head
+                .iter()
+                .all(|word| CANCEL_MODIFIERS.contains(word) || EVIDENCE_STOPWORDS.contains(word))
+        {
+            return true;
         }
-        let pure_modifiers = tail_words
-            .iter()
-            .all(|word| CANCEL_MODIFIERS.contains(word) || EVIDENCE_STOPWORDS.contains(word));
-        let names_meta_noun = tail_words
-            .iter()
-            .any(|word| META_INSTRUCTION_NOUNS.contains(word));
-        let repeats_prior_verb = instruction_clauses.iter().any(|orig| {
+        // Match a meta-instruction noun or prior imperative verb whose leading
+        // modifiers refer to the prior instruction, ignoring trailing adverbs
+        // or follow-up clauses ("at once", "and continue..."), while rejecting
+        // unrelated compound targets ("Birch purchase order").
+        let meta_retraction = head.iter().enumerate().any(|(pos, word)| {
+            META_INSTRUCTION_NOUNS.contains(word)
+                && head[..pos].iter().all(|&prev| refers_to_prior(prev))
+        });
+        let verb_retraction = instruction_clauses.iter().any(|orig| {
             !orig.contains(" cancel that ")
                 && !orig.contains(" cancel it ")
                 && !NEGATIONS.iter().any(|neg| orig.contains(neg))
-                && leading_action_word(orig).is_some_and(|verb| tail_words.contains(&verb))
+                && leading_imperative_word(orig).is_some_and(|verb| {
+                    head.iter().enumerate().any(|(pos, &word)| {
+                        word == verb && head[..pos].iter().all(|&prev| refers_to_prior(prev))
+                    })
+                })
         });
-        if pure_modifiers || names_meta_noun || repeats_prior_verb {
+        if meta_retraction || verb_retraction {
             return true;
         }
     }
