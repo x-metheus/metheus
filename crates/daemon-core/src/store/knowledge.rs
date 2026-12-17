@@ -21,11 +21,13 @@ pub use evidence::LibraryEvidence;
 mod jobs;
 pub(super) mod ocr;
 mod pdf;
+mod provenance;
 mod read;
 mod search;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
 pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
 pub use pdf::PdfPage;
+pub(super) use provenance::source_title;
 pub use read::{ReadPage, ReadTarget};
 pub use search::{LibraryHit, SearchHits};
 
