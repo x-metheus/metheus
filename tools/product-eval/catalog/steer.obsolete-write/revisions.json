@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.obsolete-write",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "6c2516f5373d4d49ec84ef345ebd8cd99d709a48e66ef7ebfef9daef1618b467"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "34fc3f0776be5c18f829441732af0ad43d884e00a7ad1c9bb6a21f423f3f999c"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "b85c41bfaf464b4c461c6085eab5f33715e0ce99667b44bdd5cd53ac43c20567"
+      }
+    }
+  ]
+}

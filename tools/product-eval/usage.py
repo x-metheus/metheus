@@ -151,8 +151,9 @@ def measure_request(receipt, *, currency="USD"):
     """Preserve the receipt alongside its normalized units and fixed-point charge."""
     raw = receipt.get("usage") or {}
     applicable = receipt.get("cache_applicable", True)
-    if applicable is False and not raw and not receipt.get("tariff"):
-        # A fixed charge (for example a paid tool) needs no text Provider or token estimates.
+    if not raw and "storage" not in receipt:
+        # A cancelled attempt can lack even a Provider format. A tariff alone cannot
+        # establish consumption. Independent fixed bills are still reconciled below.
         tariff = total = write = None
         units = {"input": None, "read": None, "output": None}
     else:

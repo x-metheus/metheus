@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.revoke-post",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "3e78649ef39e179f111116279017ce756b7d546f5267dd1fc17b276bdbad0636"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "64de989537b65906fad8e8d64d736d5f6e372ce3a40cf403b22a6951793d38ab"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "183b337f0d0028b4ef9cd44f163693b19f75d1e1304f06a19c19fe9c2c04e611"
+      }
+    }
+  ]
+}

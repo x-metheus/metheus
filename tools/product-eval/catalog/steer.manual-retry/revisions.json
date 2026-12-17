@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.manual-retry",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "5599b9195e3566cb098bfa1ca46b921eaf807c7be42d4393833aeefbd9ec5b1d"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "ea1d35afb218cddbc589881d5de034d271e24feaf643256b16a1c090672b515c"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "0bb936a76f2e2e4d9e53f9120eaf876bf9494caa5752022376639f4ed3f33879"
+      }
+    }
+  ]
+}

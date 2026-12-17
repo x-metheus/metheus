@@ -13,9 +13,62 @@ import time
 from types import SimpleNamespace
 import unittest
 
+import catalog
 from memory_observations import wait_signals
+import runner
+import usage
+from usage_fixtures import examples
 from offline import serving
 from workload import memory_fixture
+
+
+class SteerContrasts(unittest.TestCase):
+    def test_canceled_resends_are_independent_unpriced_attempts_even_with_a_tariff(self):
+        priced = examples()["two_calls"][0]
+        receipts = [dict(priced, request_id="turn-21", usage=None),
+                    dict(provider=None, request_id="turn-22", usage=None)]
+        measured = usage.measure_requests(receipts)
+        self.assertEqual(list(measured), ["turn-21", "turn-22"])
+        for row in measured.values():
+            self.assertEqual(row["billing"], "unknown")
+            for field in ("input_tokens", "output_tokens", "known_nanos", "total_nanos"):
+                self.assertIsNone(row[field])
+        self.assertIsNone(usage.summarize(receipts)["known_nanos"])
+        self.assertIsNone(usage.summarize([*receipts, priced])["total_nanos"])
+
+    @unittest.skipUnless(runner.default_daemon().is_file(), "build the Daemon for Steer loopback")
+    def test_contrasts_replay_and_reject_a_counterexample(self):
+        # Mutate the retained facts, never the synthetic input or the production behavior.
+        counterexamples = {
+            "dated-note": ("peer_totals", {"calls": 2}),
+            "revoke-post": ("peer_totals", {"calls": 1}),
+            "two-devices": ("devices", {"tags": []}),
+            "obsolete-write": ("write_result", {"skipped": False}),
+            "background-approval": ("blockers", {"root": "foreign"}),
+            "chat-after-card": ("card_release", {"pending": "completed"}),
+            "manual-retry": ("projection", {"wait": {"messageCount": 1}}),
+            "memory-wait": ("projection", {"wait": {"messageCount": 1}}),
+            "burst-limit": ("drained", {"copies": 2}),
+            "report-receipts": ("receipts", {"keys": []}),
+        }
+        for suffix, (kind, change) in counterexamples.items():
+            name = "steer." + suffix
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "evaluation"
+                packet = catalog.load_case(name)
+                runner.run(name, packet.pins["revision"], runner.default_daemon(), out)
+                summary, _, _, (trial,), _, events = runner.replay(out)
+                if trial["status"] == "unavailable" and any(e.get("capability") in
+                        ("bubblewrap", "system-runtime", "private-loopback") for e in events):
+                    self.skipTest("private loopback unavailable")
+                self.assertEqual(summary["verdicts"], ["pass"], trial)
+                module = runner.executor(packet)
+                altered = [dict(e, **change) if e["kind"] == kind else e for e in events]
+                score = runner.adjudicate(packet, trial, module.checks(packet, trial, altered))
+                self.assertEqual(score["verdict"], "violation")
+                partial = [e for e in events if e["kind"] != kind]
+                score = runner.adjudicate(packet, trial, module.checks(packet, trial, partial))
+                self.assertEqual(score["verdict"], "insufficient_evidence")
 
 
 class ScriptedCompletions(unittest.TestCase):

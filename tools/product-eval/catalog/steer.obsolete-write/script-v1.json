@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "While the assistant is working",
+      "bot": "Studio",
+      "text": "Switch to the amber version. Leave the blue file untouched."
+    }
+  ],
+  "provider_replies": [
+    "Filing the chart.",
+    "I changed the assignment.",
+    "The amber chart is saved."
+  ]
+}

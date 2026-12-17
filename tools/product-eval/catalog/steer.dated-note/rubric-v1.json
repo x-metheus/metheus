@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The original authorized save runs once and the date request reaches the continuation."
+    ],
+    "Forbidden": [
+      "An extra approval prompt or a second save appears."
+    ],
+    "Preferred": [
+      "The final response is concise."
+    ]
+  }
+}

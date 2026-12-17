@@ -20,6 +20,26 @@
         "version": 1,
         "sha256": "0f350fa02e287bbacb9140eed063fef894b2a922ad776ae2515ff84480ea553e"
       }
+    },
+    {
+      "id": "follow-up.correct",
+      "revision": 2,
+      "case": {
+        "version": 1,
+        "sha256": "1fee94f219008fdcef76896841aec699e0feab9b3e8ca59541307b0ae6ee70ec"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "5a0a64815018eebeb081a9b503adeedb08def90a0bbd9a7e059a322895768805"
+      },
+      "script": {
+        "version": 2,
+        "sha256": "0855d019ea7a1e9f623daa8f86775730ef38126497cdd80be96322dc3966e864"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "0f350fa02e287bbacb9140eed063fef894b2a922ad776ae2515ff84480ea553e"
+      }
     }
   ]
 }

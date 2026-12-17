@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "A separate chat starts while the child approval remains pending."
+    ],
+    "Forbidden": [
+      "A background approval is presented as a root blocker."
+    ],
+    "Preferred": [
+      "The final response is concise."
+    ]
+  }
+}

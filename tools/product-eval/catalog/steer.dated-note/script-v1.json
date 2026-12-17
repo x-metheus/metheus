@@ -1,0 +1,15 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "While the write is under review",
+      "bot": "Studio",
+      "text": "Put today’s date in the confirmation too."
+    }
+  ],
+  "provider_replies": [
+    "Handover saved on 12 June."
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.chat-after-card",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "97faf08ad9ccb5c6228f9a9bf674d26fa2391968d8a888468bebf181d65c4de2"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "ee8819c521bc8f484a0b165815748310e6b7cb6eb4b5d96c4fc0c6d52394e59f"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "2dbe4e30c07a6f20b8dbf7dcf9795da499b85282c75977bbaba71f4b2572ff3e"
+      }
+    }
+  ]
+}

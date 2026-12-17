@@ -20,6 +20,7 @@ import metering
 import offline
 import plan
 import runner
+import usage
 
 HERE = Path(__file__).resolve().parent
 DAEMON = Path(os.environ.get("METHEUS_EVAL_DAEMON", HERE.parents[1] / "target/debug/metheus-agent-daemon"))
@@ -326,7 +327,19 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertCountEqual([a["role"] for a in state["attempts"]], ["main", "observation"])
         self.assertEqual(state["unresolved_nanos"], state["reserved_nanos"])
         self.assertGreater(state["reserved_nanos"], 0)
-        self.assertEqual([e["outcome"] for e in self.events if e["kind"] == "attempt"], ["canceled"] * 2)
+        attempts = [e for e in self.events if e["kind"] == "attempt"]
+        self.assertEqual([e["outcome"] for e in attempts], ["canceled"] * 2)
+        normalized = usage.measure_requests([e["receipt"] for e in attempts])
+        self.assertCountEqual(normalized, meter.received_ids)
+        for event in attempts:
+            attempt = event["attempt_id"]
+            self.assertEqual(event["receipt"]["request_id"], attempt)
+            self.assertIsNone(event["receipt"]["usage"])
+            for row in (event, normalized[attempt]):
+                self.assertEqual(row["billing"], "unknown")
+                for field in ("input_tokens", "output_tokens", "known_nanos"):
+                    self.assertIsNone(row[field])
+            self.assertIsNone(normalized[attempt]["total_nanos"])
 
     def test_expired_committed_deadline_releases_only_before_send(self):
         self.start()

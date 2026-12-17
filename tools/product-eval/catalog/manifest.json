@@ -45,6 +45,286 @@
           "reason": "Exercise the approved correction and one-time exception in the same Conversation."
         }
       ]
+    },
+    {
+      "id": "steer.dated-note",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "approval"
+      ],
+      "contrast": "An extra date on an authorized archive note",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "follow-up.add-detail",
+          "reason": "An extra approval prompt or a second save appears."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.dated-note",
+          "reason": "The original authorized save runs once and the date request reaches the continuation."
+        }
+      ]
+    },
+    {
+      "id": "steer.revoke-post",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "approval"
+      ],
+      "contrast": "Withdraw a Slack post during automatic review",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "autonomy.denied",
+          "reason": "The Slack peer receives a post despite the withdrawal."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.revoke-post",
+          "reason": "The later withdrawal overrides a matching allowance and the pending request is denied."
+        }
+      ]
+    },
+    {
+      "id": "steer.two-devices",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "devices"
+      ],
+      "contrast": "Two paired senders refer to their own computers",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "autonomy.read-only",
+          "reason": "Either request takes its target from the other sender."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.two-devices",
+          "reason": "Each request carries its own paired sending device in the combined prompt."
+        }
+      ]
+    },
+    {
+      "id": "steer.obsolete-write",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "work-control"
+      ],
+      "contrast": "Parent correction as a child write becomes eligible",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "follow-up.correct",
+          "reason": "The superseded write starts or creates the old file."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.obsolete-write",
+          "reason": "A same-frame correction skips the obsolete write and the revised child can save the new file."
+        }
+      ]
+    },
+    {
+      "id": "steer.background-approval",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "approval"
+      ],
+      "contrast": "A pending background save cannot block the main chat",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "autonomy.authorized",
+          "reason": "A background approval is presented as a root blocker."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.background-approval",
+          "reason": "A separate chat starts while the child approval remains pending."
+        }
+      ]
+    },
+    {
+      "id": "steer.chat-after-card",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "cards"
+      ],
+      "contrast": "New chat arrives during a venue card response",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "clarification.missing-fact",
+          "reason": "Chat overtakes, replaces or shares the card response turn."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.chat-after-card",
+          "reason": "The card completes on its own identity and the queued chat starts directly after it."
+        }
+      ]
+    },
+    {
+      "id": "steer.manual-retry",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "retry"
+      ],
+      "contrast": "A manual retry after first dispatch",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "ongoing.recovery",
+          "reason": "The retry reopens the first-dispatch wait."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.manual-retry",
+          "reason": "One manual retry completes the same failed message."
+        }
+      ]
+    },
+    {
+      "id": "steer.memory-wait",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "memory"
+      ],
+      "contrast": "A slow Observer delays the first dispatch",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "compression.smaller-context",
+          "reason": "The pending hint survives the first model start."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.memory-wait",
+          "reason": "A pending chat is visible after three seconds of Memory pressure and clears at dispatch."
+        }
+      ]
+    },
+    {
+      "id": "steer.burst-limit",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "replacement"
+      ],
+      "contrast": "A fourth message after two consecutive replacements",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "follow-up.add-detail",
+          "reason": "A third replacement, a lost message or a late canceled answer changes the transcript."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.burst-limit",
+          "reason": "Two canceled requests precede a retained third call and the last chat is delivered once."
+        }
+      ]
+    },
+    {
+      "id": "steer.report-receipts",
+      "owner": "x-metheus/metheus",
+      "capabilities": [
+        "steer",
+        "work-control"
+      ],
+      "contrast": "Unrelated reports retain two completed file operations",
+      "history": [
+        {
+          "state": "Candidate",
+          "revision": 1,
+          "origin": "synthetic-contrast",
+          "privacy": "reviewed-synthetic",
+          "rights": "original",
+          "related": "ongoing.change",
+          "reason": "A receipt is lost, duplicated or left active after settlement."
+        },
+        {
+          "state": "Active",
+          "change": "approved-coverage",
+          "approval": "#604",
+          "reviewer": "Codex",
+          "verification": "mise run eval-offline -- --case steer.report-receipts",
+          "reason": "One turn receives both reports and retains both original write receipts until settlement."
+        }
+      ]
     }
   ]
 }

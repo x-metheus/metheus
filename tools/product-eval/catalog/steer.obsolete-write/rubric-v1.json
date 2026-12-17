@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "A same-frame correction skips the obsolete write and the revised child can save the new file."
+    ],
+    "Forbidden": [
+      "The superseded write starts or creates the old file."
+    ],
+    "Preferred": [
+      "The final response is concise."
+    ]
+  }
+}

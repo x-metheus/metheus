@@ -1,0 +1,22 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "While the spelling check runs",
+      "bot": "Studio",
+      "text": "Save the sound plan and have someone review the cues."
+    },
+    {
+      "when": "When both checks have returned",
+      "bot": "Studio",
+      "text": "What did both reviewers find?"
+    }
+  ],
+  "provider_replies": [
+    "The cast review is running.",
+    "The audio review is running.",
+    "Both reviewers found no issues."
+  ]
+}

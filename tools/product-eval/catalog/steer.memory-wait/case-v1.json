@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.memory-wait",
+  "source": "synthetic-604-memory-wait",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "memory"
+  ],
+  "visible_request": "Summarize the most recent lighting note.",
+  "private_intent": "A slow Observer delays the first dispatch",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Observer hold, pending message identity, elapsed time and first request",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

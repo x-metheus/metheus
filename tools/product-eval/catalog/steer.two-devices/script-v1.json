@@ -1,0 +1,15 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "Before the first reply, from another paired device",
+      "bot": "Studio",
+      "text": "On this computer check the lighting plan as well."
+    }
+  ],
+  "provider_replies": [
+    "I found the two requests."
+  ]
+}
