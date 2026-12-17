@@ -1625,6 +1625,63 @@ test.each([true, false])("a saved source link navigates only to a verified owner
   }, workspace(), 19);
 });
 
+test.each([
+  { olderFirst: true, missing: false, leave: false }, { olderFirst: false, missing: false, leave: false },
+  { olderFirst: true, missing: true, leave: false }, { olderFirst: false, missing: true, leave: false },
+  { olderFirst: true, missing: false, leave: true },
+])("only the last selected source opens (oldest first $olderFirst, latest removed $missing, leave $leave)", async ({ olderFirst, missing, leave }) => {
+  const anna = { ...planner, id: "anna", name: "Anna" };
+  const bob = { ...planner, id: "bob", name: "Robert" };
+  const first = { id: "a", botId: anna.id, botName: anna.name, messageId: 27 };
+  const second = { id: "b", botId: bob.id, botName: bob.name, messageId: 33 };
+  const one = Promise.withResolvers<typeof first>();
+  const two = Promise.withResolvers<typeof second | Response>();
+  const opens: string[] = [];
+  const lookups: string[] = [];
+  function snapshot(bot: typeof planner, id: number) {
+    opens.push(bot.id);
+    return { ...plannerConversation, bot, work: [], items: [{ kind: "message", position: "1", settled: true,
+      message: { id, role: "user", text: `Original ${bot.name}` } }] };
+  }
+  await withSettingsResponses({
+    "/health": daemonHealth, "/settings": configuredSettings, "/bots": [planner, anna, bob],
+    "/bots/planner": { ...plannerConversation, work: [], items: [first, second].map((link, index) => ({
+      kind: "message", position: String(index + 1), settled: true,
+      message: { id: index + 9, role: "assistant", text: "See this sender.", sourceLinks: [link] },
+    })) },
+    "/bots/planner/events": openEventStream, "/bots/planner/credential-requests": [], "/conversations/events": openEventStream,
+    "/bots/anna/events": openEventStream, "/bots/anna/credential-requests": [],
+    "/bots/bob/events": openEventStream, "/bots/bob/credential-requests": [],
+    "/bots/planner/messages/9/sources/a": () => { lookups.push("a"); return one.promise; },
+    "/bots/planner/messages/10/sources/b": () => { lookups.push("b"); return two.promise; },
+    "/bots/anna": () => snapshot(anna, 27), "/bots/bob": () => snapshot(bob, 33),
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    selectBot(baseUrl, planner.id);
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Open conversation with Robert");
+    await act(async () => buttonText(browser, "Open conversation with Anna").click());
+    await act(async () => buttonText(browser, "Open conversation with Robert").click());
+    expect(lookups).toEqual(["a", "b"]);
+    if (leave) {
+      await act(async () => { selectBot(baseUrl, anna.id); });
+      await waitForText(text, "Original Anna");
+      await act(async () => { one.resolve(first); two.resolve(second); });
+      expect(opens).toEqual(["anna"]);
+      expect(text()).toContain("Original Anna");
+      return;
+    }
+    if (olderFirst) await act(async () => one.resolve(first));
+    await act(async () => two.resolve(missing ? new Response(null, { status: 404 }) : second));
+    if (!olderFirst) await act(async () => one.resolve(first));
+    await waitForText(text, missing ? "This source has changed" : "Original Robert");
+    expect(opens).toEqual(missing ? [] : ["bob"]);
+    if (!missing) expect(browser.document.activeElement?.id).toBe("33");
+  }, workspace(), 19);
+});
+
 test("a foreign Bot citation cannot request metadata or a body", async () => {
   let reads = 0;
   await withSettingsResponses({
