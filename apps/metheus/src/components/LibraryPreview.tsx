@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -17,18 +17,26 @@ import { TranscriptionDialog } from "./TranscriptionDialog.tsx";
 
 type SourceProps = { scope: ConnectionScope; botId: string; source: LibrarySource };
 
-export function LibraryPreview({ scope, botId, source }: SourceProps) {
-  const { locale } = useDisplayLanguage();
+const OpenPreview = createContext<(source: LibrarySource) => void>(() => {});
+
+// A refetch can drop the triggering row while an approved transcription is running.
+export function LibraryPreviews({ scope, botId, children }: Omit<SourceProps, "source"> & { children: ReactNode }) {
   const [opened, setOpened] = useState<LibrarySource>();
-  const location = source.locator && sourceLocation(locale, source.locator);
-  const label = location ? `${source.title} · ${location}` : source.title;
-  return <Dialog open={!!opened} onOpenChange={open => setOpened(open ? source : undefined)}>
-    <DialogTrigger render={<Button variant={source.locator ? "secondary" : "link"} size="xs"
-      className={source.locator ? "mx-1 max-w-full align-baseline" : "h-auto min-w-0 max-w-full p-0 after:absolute after:inset-0"} />} title={label}>
-      <span className="truncate" dir="auto">{label}</span>
-    </DialogTrigger>
+  return <Dialog open={!!opened} onOpenChange={open => { if (!open) setOpened(undefined); }}>
+    <OpenPreview value={setOpened}>{children}</OpenPreview>
     {opened && <PreviewDialog scope={scope} botId={botId} source={opened} />}
   </Dialog>;
+}
+
+export function LibraryPreviewTrigger({ source }: { source: LibrarySource }) {
+  const { locale } = useDisplayLanguage();
+  const open = useContext(OpenPreview);
+  const location = source.locator && sourceLocation(locale, source.locator);
+  const label = location ? `${source.title} · ${location}` : source.title;
+  return <DialogTrigger onClick={() => open(source)} render={<Button variant={source.locator ? "secondary" : "link"} size="xs"
+    className={source.locator ? "mx-1 max-w-full align-baseline" : "h-auto min-w-0 max-w-full p-0 after:absolute after:inset-0"} />} title={label}>
+    <span className="truncate" dir="auto">{label}</span>
+  </DialogTrigger>;
 }
 
 function PreviewDialog({ scope, botId, source }: SourceProps) {

@@ -3,7 +3,8 @@
 use anyhow::{Result, ensure};
 use xml::{attribute::OwnedAttribute, name::OwnedName, reader::XmlEvent};
 
-use super::{ExtractionMethod, Locator, MarkdownSection, office::Package};
+use super::office::{Package, Table};
+use super::{ExtractionMethod, Locator, MarkdownSection};
 
 mod relationships;
 
@@ -93,13 +94,6 @@ struct Paragraph {
     text: String,
     level: usize,
     marker: Option<String>,
-}
-
-#[derive(Default)]
-struct Table {
-    cell: String,
-    columns: usize,
-    header_written: bool,
 }
 
 fn read_text(package: &mut Package<'_>, part: &str, root: &str, limit: usize) -> Result<String> {
@@ -223,24 +217,8 @@ impl Text {
             self.finish_paragraph();
         } else if let Some(table) = &mut self.table {
             match tag {
-                "tc" => {
-                    table.columns += 1;
-                    self.markdown.push(' ');
-                    self.markdown
-                        .push_str(&table.cell.replace('\\', "\\\\").replace('|', "\\|"));
-                    self.markdown.push_str(" |");
-                    table.cell.clear();
-                }
-                "tr" => {
-                    self.markdown.push('\n');
-                    if !table.header_written {
-                        self.markdown.push('|');
-                        self.markdown.push_str(&" --- |".repeat(table.columns));
-                        self.markdown.push('\n');
-                        table.header_written = true;
-                    }
-                    table.columns = 0;
-                }
+                "tc" => table.finish_cell(&mut self.markdown),
+                "tr" => table.finish_row(&mut self.markdown),
                 "tbl" => {
                     self.markdown.push('\n');
                     self.table = None;
@@ -263,10 +241,7 @@ impl Text {
             return;
         }
         if let Some(table) = &mut self.table {
-            if !table.cell.is_empty() {
-                table.cell.push_str("<br>");
-            }
-            table.cell.push_str(&text.replace('\n', "<br>"));
+            table.paragraph(text);
             return;
         }
         self.numbers[p.level + 1..].fill(0);

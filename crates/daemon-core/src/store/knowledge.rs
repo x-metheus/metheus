@@ -207,6 +207,16 @@ fn insert_document_at(
         ),
         "invalid initial parse status"
     );
+    // VLM publication can replace the display title repeatedly. A user rename
+    // withdraws the old title from discovery, including after later publications.
+    let upload_title = matches!(
+        document.source,
+        DocumentSource::Asset {
+            origin: AssetOrigin::ChatUpload | AssetOrigin::LibraryUpload,
+            ..
+        }
+    )
+    .then(|| source_title(&document.title));
     let (origin, mode, asset, root, path, authorized) = match document.source {
         DocumentSource::Asset { id, origin } => {
             (origin.as_str(), "private_asset", Some(id), None, None, None)
@@ -227,12 +237,12 @@ fn insert_document_at(
     let row_id = tx.query_row(
                 "INSERT INTO documents(document_id, bot_id, title, kind, caption, source_uri, origin, storage_mode,
                    asset_id, workspace_root_id, workspace_relative_path, authorized_at, parse_status, parser_version,
-                   created_at, updated_at, content_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15,
+                   created_at, updated_at, upload_title, content_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16,
                    (SELECT content_hash FROM library_assets WHERE bot_id = ?2 AND asset_id = ?9)) RETURNING id",
                 params![document.id.as_bytes(), bot.as_bytes(), document.title, document.kind, document.caption,
                     document.source_uri, origin, mode, asset.as_ref().map(Uuid::as_bytes), root, path, authorized,
-                    document.parse_status.as_str(), document.parser_version, created_at],
+                    document.parse_status.as_str(), document.parser_version, created_at, upload_title],
                 |row| row.get(0),
             )?;
     index_metadata(tx, row_id, index, None)
@@ -266,6 +276,7 @@ impl KnowledgeIndex for BotLibrary {
                 let row_id = tx
                     .query_row(
                         "UPDATE documents SET title = ?3, caption = ?4,
+                   upload_title = CASE WHEN title = ?3 THEN upload_title END,
                    source_uri = CASE WHEN origin = 'web_snapshot' THEN source_uri ELSE ?5 END,
                    updated_at = ?6
                  WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0 RETURNING id",
@@ -330,7 +341,7 @@ impl KnowledgeIndex for BotLibrary {
                 let tx = db.transaction()?;
                 let removed = tx
                     .query_row(
-                        "UPDATE documents SET removed_from_library = 1, updated_at = ?3
+                        "UPDATE documents SET removed_from_library = 1, upload_title = NULL, updated_at = ?3
                      WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0
                      RETURNING id, asset_id",
                         params![bot.as_bytes(), id.as_bytes(), Utc::now().timestamp_millis()],

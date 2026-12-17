@@ -51,6 +51,21 @@ fn pptx_rejects_missing_duplicate_or_external_slide_and_notes_references() -> Re
 }
 
 #[test]
+fn pptx_table_keeps_slide_empty_rows_and_escapes_multiline_cells() -> Result<()> {
+    let bytes = altered(
+        "ppt/slides/slide2.xml",
+        "货物</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr>",
+        r"A\B|C</a:t></a:r><a:br/><a:r><a:t>D</a:t></a:r></a:p><a:p><a:r><a:t>E</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr><a:tr/>",
+    )?;
+    assert!(
+        parse_pptx(&bytes)?[0].markdown.contains(
+            "| Port | A\\\\B\\|C<br>D<br>E |\n| --- | --- |\n|\n| Dover \\| East | 香料 |"
+        )
+    );
+    Ok(())
+}
+
+#[test]
 fn pptx_unused_list_styles_do_not_turn_titles_into_list_items() -> Result<()> {
     let bytes = altered(
         "ppt/slides/slide1.xml",

@@ -286,6 +286,153 @@ async fn image(owner: &BotLibrary) -> Result<Document> {
 }
 
 #[tokio::test]
+async fn transcribed_chat_upload_keeps_its_original_source_and_send_after_restart() -> Result<()> {
+    use crate::attachments::Submission;
+    use crate::recall::{LookupScope, RecallScope};
+    use crate::store::{Admission, History, MessageInput, Reply};
+    use serde_json::json;
+
+    let (_dir, mut home, mut owner) = private_library().await?;
+    owner.store.library_ocr = Some(Arc::new(|_| Ok("PrivateRaster".into())));
+    configure(&owner, "original").await?;
+    let bot = owner.bot;
+    let reader = owner.store.create_bot("Reader".into()).await?.id;
+    let upload = owner
+        .upload(
+            stage("North47.png"),
+            futures::stream::iter([Ok::<_, ()>(ocr::screenshot()?)]),
+        )
+        .await?;
+    let input = MessageInput::Text {
+        request_id: Some(Uuid::new_v4()),
+        text: "Please check this confidential receipt".into(),
+        submissions: vec![Submission::Reference {
+            id: upload.asset_id,
+        }],
+    };
+    let Admission::Accepted { message_id, .. } = owner
+        .store
+        .accept_message(bot, input, None, History::Live)
+        .await?
+    else {
+        anyhow::bail!("chat upload was not accepted");
+    };
+    let id = owner.search("North47", 1).await?.documents[0].id;
+    let doc = ocr::wait_for_ocr(&owner, id, "ready").await?;
+    approve(&owner, &doc, vec![1], &Counting::default()).await?;
+    drop(owner);
+
+    let store = open_private_store(&mut home).await?;
+    let scope = RecallScope {
+        bot_id: reader,
+        through: message_id,
+    };
+    let evidence = LibraryEvidence::default();
+    let find = |q| store.search_library_provenance(scope, q, LibraryFilter::All, &evidence);
+    let found = find("NORTH47.png").await?;
+    let hit = &found["hits"][0];
+    assert_eq!(hit["document_id"], json!(id));
+    assert_eq!(hit["bot_id"], json!(bot));
+    assert_eq!(hit["bot_name"], "Owner");
+    assert_eq!(hit["title"], "Coastal inventory");
+    assert_eq!(hit["locator"], "North47.png");
+    assert_eq!(hit["source_message_ids"], json!([message_id]));
+    let send = store
+        .recall_message_context(scope, LookupScope::SourceBot, message_id, 0)
+        .await?;
+    let send = serde_json::to_value(send)?;
+    assert_eq!(
+        hit["source_message_created_at"],
+        json!([send[0]["created_at"]])
+    );
+    assert_eq!(send[0]["attachments"][0]["id"], json!(id));
+    assert_eq!(
+        find("Coastal inventory").await?["hits"][0]["locator"],
+        "Coastal inventory"
+    );
+    for private in ["confidential", "PrivateRaster", "ZXQuay1"] {
+        assert_eq!(find(private).await?, json!({"hits": []}));
+        assert!(!found.to_string().contains(private));
+    }
+    let mut reply = Reply::from(format!(
+        "Sent to Owner.{}",
+        hit["source_link"].as_str().unwrap()
+    ));
+    reply.parts.evidence = evidence;
+    let (event, message) = store
+        .commit_reply(reader, Uuid::new_v4(), reply, None, Default::default())
+        .await?;
+    let saved: serde_json::Value = serde_json::from_str(&event.data)?;
+    let link: metheus_protocol::library::SourceLink =
+        serde_json::from_value(saved["sourceLinks"][0].clone())?;
+    assert_eq!(link.bot_id, bot);
+    assert_eq!(link.message_id, Some(message_id));
+    drop(store);
+    let store = open_private_store(&mut home).await?;
+    assert_eq!(
+        store.resolve_source_link(reader, message, link.id).await?,
+        Some(link)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_titles_rank_exact_matches_and_never_restore_a_withdrawn_upload_name() -> Result<()>
+{
+    use crate::recall::RecallScope;
+    use serde_json::json;
+
+    let (_dir, _home, owner) = private_library().await?;
+    let scope = RecallScope {
+        bot_id: owner.store.create_bot("Reader".into()).await?.id,
+        through: i64::MAX,
+    };
+    let evidence = LibraryEvidence::default();
+    let find = |q| {
+        owner
+            .store
+            .search_library_provenance(scope, q, LibraryFilter::All, &evidence)
+    };
+    let exact = upload_and_parse(&owner, "exact.md", b"Private".to_vec()).await?;
+    owner
+        .update_metadata(exact.id, "snapshot.png".into(), None, None)
+        .await?;
+    let doc = image(&owner).await?;
+    let provider = Counting::default();
+    configure(&owner, "original").await?;
+    approve(&owner, &doc, vec![1], &provider).await?;
+    configure(&owner, "alternate").await?;
+    approve(&owner, &doc, vec![1], &provider).await?;
+    let partial = upload_and_parse(&owner, "another-snapshot.png.md", b"Private".to_vec()).await?;
+    let page = find("SNAPSHOT.PNG").await?;
+    let ids: Vec<_> = page["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| &hit["document_id"])
+        .collect();
+    assert_eq!(json!(ids), json!([exact.id, doc.id, partial.id]));
+    assert_eq!(page["hits"][1]["title"], "Other report");
+    assert_eq!(page["hits"][1]["locator"], "snapshot.png");
+    for hidden in ["Coastal inventory", "exact.md", "Private"] {
+        assert_eq!(find(hidden).await?, json!({"hits": []}));
+    }
+    owner
+        .update_metadata(doc.id, "/Hidden/Shared.png".into(), None, None)
+        .await?;
+    assert_eq!(find("Hidden").await?, json!({"hits": []}));
+    assert_eq!(find("Shared").await?["hits"][0]["title"], "Shared.png");
+    assert_eq!(
+        find("snapshot.png").await?["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_link_cannot_reuse_private_transcription_before_or_after_revocation() -> Result<()>
 {
     let (dir, _home, owner) = private_library().await?;

@@ -27,10 +27,33 @@ pub(in crate::store) fn source_title(raw: &str) -> String {
         .collect()
 }
 
+// Prefer the current title on ties. Both exact matches outrank newer partial hits.
+fn matched_title<'a>(
+    query: &str,
+    title: &'a str,
+    upload: Option<&'a str>,
+) -> Option<(&'a str, bool)> {
+    let current = title.to_lowercase();
+    if current == query {
+        return Some((title, true));
+    }
+    if let Some(original) = upload.filter(|name| *name != title) {
+        let folded = original.to_lowercase();
+        if folded == query {
+            return Some((original, true));
+        }
+        if !current.contains(query) && folded.contains(query) {
+            return Some((original, false));
+        }
+    }
+    current.contains(query).then_some((title, false))
+}
+
 struct Provenance {
     owner: Uuid,
     document: Uuid,
     title: String,
+    locator: String,
     kind: String,
     created_at: i64,
     revision: i64,
@@ -65,7 +88,7 @@ impl Store {
                 db.library.access(main, owner, |library, _, _| {
                     let mut documents = library.prepare_cached(&format!(
                         "SELECT d.document_id, d.title, substr(d.kind, 1, 32), d.created_at,
-                                d.origin IN ('chat_upload', 'bot_reply'), d.document_revision
+                                d.origin IN ('chat_upload', 'bot_reply'), d.document_revision, d.upload_title
                          FROM documents d LEFT JOIN library_assets a
                            ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id
                          {VISIBLE_DOCUMENTS} AND d.source_status = 'available' AND d.authorization_revoked = 0
@@ -74,13 +97,14 @@ impl Store {
                     let mut docs = documents.query(params![owner.as_bytes(), media_filter(filter)])?;
                     while let Some(doc) = docs.next()? {
                         let title = source_title(doc.get_ref(1)?.as_str()?);
-                        let folded = title.to_lowercase();
-                        if !folded.contains(&query) {
+                        let upload = doc.get::<_, Option<String>>(6)?;
+                        let Some((matched, exact)) = matched_title(&query, &title, upload.as_deref()) else {
                             continue;
-                        }
+                        };
+                        let locator = matched.chars().take(80).collect();
                         let document = Uuid::from_bytes(doc.get(0)?);
                         let created_at = doc.get(3)?;
-                        let rank = (folded == query, created_at, document);
+                        let rank = (exact, exact && matched == title, created_at, document);
                         let pos = ranked.partition_point(|(key, _, _)| *key > rank);
                         if pos >= HIT_LIMIT {
                             continue;
@@ -89,7 +113,7 @@ impl Store {
                         if messages.is_empty() && doc.get::<_, bool>(4)? {
                             continue;
                         }
-                        let hit = Provenance { owner, document, title, kind: doc.get(2)?, created_at, revision: doc.get(5)?, messages };
+                        let hit = Provenance { owner, document, title, locator, kind: doc.get(2)?, created_at, revision: doc.get(5)?, messages };
                         ranked.insert(pos, (rank, hit, row.get::<_, String>(1)?));
                         ranked.truncate(HIT_LIMIT);
                     }
@@ -124,7 +148,7 @@ impl Store {
                 "source_link": evidence.issue_source(scope.bot_id, hit.document, hit.revision, link),
                 "bot_id": hit.owner, "bot_name": name, "document_id": hit.document,
                 "title": hit.title, "kind": hit.kind, "created_at": time(hit.created_at)?,
-                "locator": hit.title.chars().take(80).collect::<String>(),
+                "locator": hit.locator,
                 "source_message_ids": ids, "source_message_created_at": dates,
             }));
         }

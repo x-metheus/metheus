@@ -58,6 +58,7 @@ function activityLabel(locale: Locale, status: ConversationFeed["activityStatus"
 const earlierScrollThreshold = 96;
 
 type OpenSource = (bot: string, message?: string) => boolean;
+type SourceNavigation = { navigate: OpenSource; pending: React.RefObject<AbortController | null> };
 
 export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached, onSource }: {
   onSource?: OpenSource;
@@ -217,6 +218,9 @@ export function ConversationRows({ session, bot, scope, onSource, providerMissin
   const { locale } = useDisplayLanguage();
   const { timeline, pending, connection, waitingForUser } = session;
   const target = useContext(TranscriptionApproval);
+  const pendingSource = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pendingSource.current?.abort(), [bot.id, scope.expectedOrigin, scope.connectionGeneration, connection]);
+  const sourceNavigation = onSource && { navigate: onSource, pending: pendingSource };
   const { end: scrolledAway } = useMessageScrollerScrollable();
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && !providerMissing && !workNeedsProvider(work)));
@@ -273,7 +277,7 @@ export function ConversationRows({ session, bot, scope, onSource, providerMissin
         const work = session.work.get(message.id);
         return <TimelineItem key={message.id} messageId={String(message.id)} live={live} id={String(message.id)} tabIndex={-1}
           className="relative rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-          <ConversationMessage message={message} onSource={onSource} attachmentContext={{
+          <ConversationMessage message={message} sourceNavigation={sourceNavigation} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
@@ -332,20 +336,25 @@ function ConversationTarget({ target, anchorId, onReached }: {
   return null;
 }
 
-function SourceButton({ context, message, link, navigate }: {
+function SourceButton({ context, message, link, navigation: { navigate, pending } }: {
   context: Omit<MessageAttachmentContext, "message">;
   message: number;
   link: NonNullable<AgentMessage["sourceLinks"]>[number];
-  navigate: OpenSource;
+  navigation: SourceNavigation;
 }) {
   const { locale } = useDisplayLanguage();
   const [state, setState] = useState<"busy" | "unavailable">();
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => () => active.current?.abort(), [context.botId, message, link.id, link.botId, link.messageId]);
   async function open() {
     if (active.current || !context.connected) return;
+    pending.current?.abort();
     const controller = new AbortController();
-    active.current = controller;
+    pending.current = active.current = controller;
+    controller.signal.addEventListener("abort", () => {
+      active.current = null;
+      setState(undefined);
+    }, { once: true });
     setState("busy");
     try {
       const current = await agentDaemon.sourceLink(context.botId, message, link.id, controller.signal, context.scope);
@@ -355,7 +364,10 @@ function SourceButton({ context, message, link, navigate }: {
       else setState(undefined);
     } catch {
       if (!controller.signal.aborted) setState("unavailable");
-    } finally { active.current = null; }
+    } finally {
+      if (pending.current === controller) pending.current = null;
+      if (active.current === controller) active.current = null;
+    }
   }
   return <>
     <Button variant="secondary" size="sm" disabled={!context.connected || state === "busy"} onClick={() => void open()}>
@@ -365,8 +377,8 @@ function SourceButton({ context, message, link, navigate }: {
   </>;
 }
 
-export function ConversationMessage({ message, children, attachmentContext, onSource }: {
-  onSource?: OpenSource | undefined;
+export function ConversationMessage({ message, children, attachmentContext, sourceNavigation }: {
+  sourceNavigation?: SourceNavigation | undefined;
   message: AgentMessage | { role: "assistant"; text: string };
   children?: ReactNode;
   attachmentContext?: Omit<MessageAttachmentContext, "message">;
@@ -386,8 +398,8 @@ export function ConversationMessage({ message, children, attachmentContext, onSo
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
-      {!fromUser && onSource && attachmentContext && "id" in message && message.sourceLinks?.map(link =>
-        <SourceButton key={link.id} context={attachmentContext} message={message.id} link={link} navigate={onSource} />)}
+      {!fromUser && sourceNavigation && attachmentContext && "id" in message && message.sourceLinks?.map(link =>
+        <SourceButton key={link.id} context={attachmentContext} message={message.id} link={link} navigation={sourceNavigation} />)}
       {children}
     </MessageContent>
   </Message>;

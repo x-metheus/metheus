@@ -1233,37 +1233,95 @@ test("the drawer reuses one pending Conversation approval and can stop a paired 
   }, workspace(), 19).finally(() => closeBotDetails());
 });
 
-test.each(["drawer", "preview"])("%s retains cancellation while a replacement model publishes page one", async entry => {
+test.each([
+  { entry: "drawer", search: false }, { entry: "preview", search: false },
+  { entry: "drawer", search: true }, { entry: "preview", search: true },
+])("$entry retains cancellation while a replacement model publishes page one (search $search)", async ({ entry, search }) => {
   let revision = 1;
-  let active = true;
+  let active = !search;
+  const request = Promise.withResolvers<Response>();
   const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
     connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } },
   } });
   const item = () => ({ ...scan, document_revision: revision });
   try {
     await withSettingsResponses({
-      "/bots/planner/library": () => ({ ...libraryPage, items: [item()] }),
+      "/bots/planner/library": () => ({ ...libraryPage, items: search ? [] : [item()] }),
+      "POST /bots/planner/library/search": () => ({ ...libraryPage, library_revision: revision, items: revision === 1 ? [item()] : [] }),
       "/bots/planner/library/doc": () => ({ bot_id: "planner", item: item() }),
       [scanPath]: () => ({ ...scanStatus, completed_pages: revision === 1 ? [1] : [1, 2, 3], document_revision: revision, active_requests: active ? ["model-b"] : [] }),
-      [`DELETE ${scanPath}/model-b`]: () => { active = false; return new Response(null, { status: 204 }); },
+      [`POST ${scanPath}/plan`]: { ...scanPlan, send_pages: [1, 2, 3], cached_pages: [] },
+      [`POST ${scanPath}`]: () => { active = true; return request.promise; },
+      [`DELETE ${scanPath}/model-b`]: () => {
+        active = false;
+        request.resolve(new Response(null, { status: 409 }));
+        return new Response(null, { status: 204 });
+      },
     }, async (browser, start, client) => {
       initializeConnection(await daemonBootstrap());
       await start(["en"]);
       const text = () => browser.document.body.textContent;
+      if (search) {
+        const field = await waitForSettingsElement(browser, 'input[type="search"]') as BrowserInput;
+        await act(async () => changeInput(browser, field, "old model term"));
+      }
       const trigger = await waitForSettingsElement(browser, entry === "preview" ? 'button[title="Scan"]' : 'button[aria-label="Transcribe Scan"]') as BrowserButton;
       await act(async () => trigger.click());
       if (entry === "preview") {
         await waitForText(text, "Transcribe");
         await act(async () => buttonText(browser, "Transcribe").click());
       }
+      if (search) {
+        await waitForText(text, "Request approval");
+        await act(async () => buttonText(browser, "Page or range").click());
+        const range = browser.document.querySelector<BrowserInput>('input[placeholder="4, 6-8"]')!;
+        await act(async () => changeInput(browser, range, "1-3"));
+        await waitForText(text, "Request approval");
+        await act(async () => buttonText(browser, "Request approval").click());
+        await act(async () => { await refreshBotLibraries(client, scope); });
+      }
       await waitForText(text, "Cancel request model-b");
+      const cancel = buttonText(browser, "Cancel request model-b");
+      await act(async () => cancel.focus());
       revision++;
       await act(async () => { await refreshBotLibraries(client, scope); });
+      if (search) await waitForText(text, "No matching items.");
       await waitForText(text, "3 of 27 pages");
+      expect(browser.document.activeElement).toBe(cancel);
       await act(async () => buttonText(browser, "Cancel request model-b").click());
       expect(active).toBe(false);
       await waitForText(text, "This source has changed");
       expect(text()).not.toContain("Request approval");
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally { request.resolve(new Response(null, { status: 409 })); preview.mockRestore(); }
+});
+
+test("paired removal revokes both the open preview and its transcription controls", async () => {
+  let removed = false;
+  const gone = () => Response.json({ code: "library_document_not_found", message: "removed" }, { status: 404 });
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } },
+  } });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": () => ({ ...libraryPage, items: removed ? [] : [scan] }),
+      "/bots/planner/library/doc": () => removed ? gone() : { bot_id: "planner", item: scan },
+      [scanPath]: () => removed ? gone() : { ...scanStatus, active_requests: ["remote"] },
+    }, async (browser, start, client) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const trigger = await waitForSettingsElement(browser, 'button[title="Scan"]') as BrowserButton;
+      await act(async () => trigger.click());
+      await waitForText(text, "Transcribe");
+      await act(async () => buttonText(browser, "Transcribe").click());
+      await waitForText(text, "Cancel request remote");
+      removed = true;
+      await act(async () => { await refreshBotLibraries(client, scope); });
+      await waitForText(text, "This source has changed");
+      expect(text()).not.toContain("Cancel request");
+      expect(text()).not.toContain("Request approval");
+      expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
     }, <BotLibrary scope={scope} botId="planner" />, 19);
   } finally { preview.mockRestore(); }
 });
@@ -1622,6 +1680,63 @@ test.each([true, false])("a saved source link navigates only to a verified owner
     expect(resolutions).toBe(1);
     expect(opens).toBe(visible ? 1 : 0);
     if (visible) expect(browser.document.activeElement?.id).toBe("27");
+  }, workspace(), 19);
+});
+
+test.each([
+  { olderFirst: true, missing: false, leave: false }, { olderFirst: false, missing: false, leave: false },
+  { olderFirst: true, missing: true, leave: false }, { olderFirst: false, missing: true, leave: false },
+  { olderFirst: true, missing: false, leave: true },
+])("only the last selected source opens (oldest first $olderFirst, latest removed $missing, leave $leave)", async ({ olderFirst, missing, leave }) => {
+  const anna = { ...planner, id: "anna", name: "Anna" };
+  const bob = { ...planner, id: "bob", name: "Robert" };
+  const first = { id: "a", botId: anna.id, botName: anna.name, messageId: 27 };
+  const second = { id: "b", botId: bob.id, botName: bob.name, messageId: 33 };
+  const one = Promise.withResolvers<typeof first>();
+  const two = Promise.withResolvers<typeof second | Response>();
+  const opens: string[] = [];
+  const lookups: string[] = [];
+  function snapshot(bot: typeof planner, id: number) {
+    opens.push(bot.id);
+    return { ...plannerConversation, bot, work: [], items: [{ kind: "message", position: "1", settled: true,
+      message: { id, role: "user", text: `Original ${bot.name}` } }] };
+  }
+  await withSettingsResponses({
+    "/health": daemonHealth, "/settings": configuredSettings, "/bots": [planner, anna, bob],
+    "/bots/planner": { ...plannerConversation, work: [], items: [first, second].map((link, index) => ({
+      kind: "message", position: String(index + 1), settled: true,
+      message: { id: index + 9, role: "assistant", text: "See this sender.", sourceLinks: [link] },
+    })) },
+    "/bots/planner/events": openEventStream, "/bots/planner/credential-requests": [], "/conversations/events": openEventStream,
+    "/bots/anna/events": openEventStream, "/bots/anna/credential-requests": [],
+    "/bots/bob/events": openEventStream, "/bots/bob/credential-requests": [],
+    "/bots/planner/messages/9/sources/a": () => { lookups.push("a"); return one.promise; },
+    "/bots/planner/messages/10/sources/b": () => { lookups.push("b"); return two.promise; },
+    "/bots/anna": () => snapshot(anna, 27), "/bots/bob": () => snapshot(bob, 33),
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    selectBot(baseUrl, planner.id);
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Open conversation with Robert");
+    await act(async () => buttonText(browser, "Open conversation with Anna").click());
+    await act(async () => buttonText(browser, "Open conversation with Robert").click());
+    expect(lookups).toEqual(["a", "b"]);
+    if (leave) {
+      await act(async () => { selectBot(baseUrl, anna.id); });
+      await waitForText(text, "Original Anna");
+      await act(async () => { one.resolve(first); two.resolve(second); });
+      expect(opens).toEqual(["anna"]);
+      expect(text()).toContain("Original Anna");
+      return;
+    }
+    if (olderFirst) await act(async () => one.resolve(first));
+    await act(async () => two.resolve(missing ? new Response(null, { status: 404 }) : second));
+    if (!olderFirst) await act(async () => one.resolve(first));
+    await waitForText(text, missing ? "This source has changed" : "Original Robert");
+    expect(opens).toEqual(missing ? [] : ["bob"]);
+    if (!missing) expect(browser.document.activeElement?.id).toBe("33");
   }, workspace(), 19);
 });
 

@@ -13,7 +13,7 @@ import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
-import { LibraryPreview } from "./LibraryPreview.tsx";
+import { LibraryPreviews, LibraryPreviewTrigger } from "./LibraryPreview.tsx";
 import { insertCitations, type CitationNode } from "./replyCitations.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { RemoteImage } from "./AgentAttachmentPreview.tsx";
@@ -172,7 +172,9 @@ const replyComponents: Components = {
     const data = (node as CitationNode | undefined)?.data;
     if (!data?.citation) return <sup>{children}</sup>;
     const { context: { scope, botId }, citation } = data;
-    return <LibraryPreview key={JSON.stringify([scope, botId, citation])} scope={scope} botId={botId} source={citation} />;
+    return <LibraryPreviews key={JSON.stringify([scope, botId, citation])} scope={scope} botId={botId}>
+      <LibraryPreviewTrigger source={citation} />
+    </LibraryPreviews>;
   },
   div: ({ node, children, ...props }) => {
     const content = (node as ReplyContent | undefined)?.data;
