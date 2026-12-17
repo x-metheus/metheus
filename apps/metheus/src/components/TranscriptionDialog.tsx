@@ -46,8 +46,10 @@ export function TranscriptionDialog({ scope, botId, item, current, close }: {
   const status = useQuery({ ...daemonQueries.transcriptionStatus(scope, botId, id),
     refetchInterval: query => pending || query.state.data?.active_requests.length ? 1000 : 5000,
   });
-  const stale = status.data && status.data.document_revision !== revision;
-  const coverage = !stale && !status.error ? status.data : undefined;
+  // Publishing a replacement page advances the revision. Cancellation is
+  // bound to the document and request, while new plans require the exact revision.
+  const coverage = !status.error ? status.data : undefined;
+  const stale = coverage && coverage.document_revision !== revision;
   const active = pending || !!coverage?.active_requests.length;
   const register = useContext(RegisterTarget);
   const prompt = useRef<HTMLDivElement>(null);
@@ -58,12 +60,12 @@ export function TranscriptionDialog({ scope, botId, item, current, close }: {
     return () => register(undefined);
   }, [register, botId, id, revision, requests]);
   const selection = coverage && transcriptionSelection(mode, range, coverage.total_pages, current);
-  const input: TranscriptionRequest | undefined = !active && selection
+  const input: TranscriptionRequest | undefined = !stale && !active && selection
     ? { document_revision: revision, selection, max_tokens: null } : undefined;
   const quote = useQuery(daemonQueries.transcriptionPlan(scope, botId, id, input));
   const plan = !quote.isFetching && !quote.error && quote.data?.bot_id === botId && quote.data.document_id === id &&
     quote.data.document_revision === revision && quote.data.total_pages === coverage?.total_pages ? quote.data : undefined;
-  const missing = plan?.selected_pages.filter(page => !coverage?.completed_pages.includes(page));
+  const missing = plan?.send_pages;
   const numbers = new Intl.NumberFormat(locale);
 
   async function request() {
@@ -106,7 +108,7 @@ export function TranscriptionDialog({ scope, botId, item, current, close }: {
         }) : translate(locale, "library.transcribe")}</DialogDescription>
       </DialogHeader>
       {notice && <p role="status">{translate(locale, `library.transcription.${notice}`)}</p>}
-      {stale || (status.error instanceof DaemonError && status.error.status === 404)
+      {(stale && !coverage.active_requests.length) || (status.error instanceof DaemonError && status.error.status === 404)
         ? <Alert><AlertDescription>{translate(locale, "library.unavailable")}</AlertDescription></Alert>
         : status.error ? <Alert><AlertDescription>{translate(locale, "library.transcription.statusError")}
           <Button variant="outline" onClick={() => void status.refetch()}>{translate(locale, "conversation.retry")}</Button>

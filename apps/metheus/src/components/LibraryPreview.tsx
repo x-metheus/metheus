@@ -19,15 +19,15 @@ type SourceProps = { scope: ConnectionScope; botId: string; source: LibrarySourc
 
 export function LibraryPreview({ scope, botId, source }: SourceProps) {
   const { locale } = useDisplayLanguage();
-  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState<LibrarySource>();
   const location = source.locator && sourceLocation(locale, source.locator);
   const label = location ? `${source.title} · ${location}` : source.title;
-  return <Dialog open={open} onOpenChange={setOpen}>
+  return <Dialog open={!!opened} onOpenChange={open => setOpened(open ? source : undefined)}>
     <DialogTrigger render={<Button variant={source.locator ? "secondary" : "link"} size="xs"
       className={source.locator ? "mx-1 max-w-full align-baseline" : "h-auto min-w-0 max-w-full p-0 after:absolute after:inset-0"} />} title={label}>
       <span className="truncate" dir="auto">{label}</span>
     </DialogTrigger>
-    {open && <PreviewDialog scope={scope} botId={botId} source={source} />}
+    {opened && <PreviewDialog scope={scope} botId={botId} source={opened} />}
   </Dialog>;
 }
 
@@ -37,7 +37,7 @@ function PreviewDialog({ scope, botId, source }: SourceProps) {
   const transfer = useRef<AbortController | null>(null);
   const [state, setState] = useState<"busy" | "saved">();
   const [failure, setFailure] = useState<Error>();
-  const [transcribing, setTranscribing] = useState(false);
+  const [transcribing, setTranscribing] = useState<{ item: NonNullable<typeof preview.data>["item"]; current: number }>();
   useEffect(() => () => transfer.current?.abort(), []);
   const canOpen = !preview.error && preview.data?.item.available_actions.includes("open");
   useEffect(() => {
@@ -90,10 +90,10 @@ function PreviewDialog({ scope, botId, source }: SourceProps) {
       : data.text !== undefined ? <pre className="max-h-[60dvh] overflow-y-auto whitespace-pre-wrap wrap-anywhere text-sm">{data.text}</pre>
       : <p role="status">{translate(locale, "conversation.contentUnavailable")}</p>}
     {state === "saved" && data && <p role="status">{translate(locale, "library.saved")}</p>}
-    {transcribing && transcription &&
-      <TranscriptionDialog scope={scope} botId={botId} {...transcription} close={() => setTranscribing(false)} />}
+    {transcribing &&
+      <TranscriptionDialog scope={scope} botId={botId} {...transcribing} close={() => setTranscribing(undefined)} />}
     <DialogFooter>
-      {data && transcription && <Button variant="outline" disabled={state === "busy"} onClick={() => setTranscribing(true)}>
+      {data && transcription && <Button variant="outline" disabled={state === "busy"} onClick={() => setTranscribing(transcription)}>
         {translate(locale, "library.transcribe")}
       </Button>}
       {error ? <Button variant="outline" onClick={() => { setFailure(undefined); void preview.refetch(); }}>{translate(locale, "conversation.retry")}</Button>
