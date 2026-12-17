@@ -56,6 +56,11 @@ pub(super) fn routes(routes: &mut Routes<'_>) {
     );
     routes.both(
         Shared::Device,
+        "/bots/{bot}/library/{document}/revisions/{revision}/image",
+        get(linked_image),
+    );
+    routes.both(
+        Shared::Device,
         "/bots/{bot}/library/{document}",
         get(metadata).delete(remove),
     );
@@ -300,6 +305,20 @@ async fn preview(
         .map_err(store_error)?
         .map(Json)
         .ok_or_else(document_not_found)
+}
+
+async fn linked_image(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document, revision)): RequestPath<(Uuid, Uuid, i64)>,
+) -> Result<axum::response::Response, ApiError> {
+    let (mime, bytes) = daemon
+        .store
+        .knowledge_index(bot)
+        .linked_image(document, revision)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(super::uploads::download(&mime, bytes))
 }
 
 async fn pdf_page(

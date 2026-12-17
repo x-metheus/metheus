@@ -505,8 +505,11 @@ fn validate_path(path: &str) -> Result<Uuid, ShellError> {
         Some("library") => {
             segments.next() == Some("revisions")
                 && positive(segments.next(), i64::MAX as u64)
-                && segments.next() == Some("pages")
-                && positive(segments.next(), u64::from(u32::MAX))
+                && match segments.next() {
+                    Some("image") => true,
+                    Some("pages") => positive(segments.next(), u64::from(u32::MAX)),
+                    _ => false,
+                }
         }
         _ => false,
     };

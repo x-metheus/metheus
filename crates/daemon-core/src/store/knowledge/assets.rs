@@ -7,7 +7,7 @@ use cap_std::fs::{Dir, OpenOptions};
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::{Stream, StreamExt};
 use metheus_private_fs::is_singly_linked_file;
-use metheus_protocol::library::{MAX_DOCUMENT_BYTES, UploadReceipt, UploadTarget};
+use metheus_protocol::library::{MAX_DOCUMENT_BYTES, MAX_IMAGE_BYTES, UploadReceipt, UploadTarget};
 use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use url::Url;
@@ -171,7 +171,6 @@ impl BotLibrary {
         .await??;
         let bot = self.bot;
         let quota = self.store.library_quota;
-        let index = self.clone();
         let index = self.clone();
         // Store operations run on a blocking worker. If the HTTP task disappears
         // while queued or syncing the file, abort before the SQLite commit.
@@ -349,6 +348,39 @@ impl BotLibrary {
             .await?
             .map(|asset| asset.content)
             .context("missing private asset")
+    }
+
+    /// Verify the live source again after decoding or rendering outside the Store.
+    pub(super) async fn visual_source(&self, id: Uuid, revision: i64) -> Result<Option<Document>> {
+        Ok(self
+            .document(id)
+            .await?
+            .map(|(_, doc)| doc)
+            .filter(|doc| doc.document_revision == revision && doc.source_status == "available"))
+    }
+
+    /// Preview an authorized image directly from the Workspace without storing a copy.
+    pub async fn linked_image(&self, id: Uuid, revision: i64) -> Result<Option<(String, Vec<u8>)>> {
+        let _permit = self.store.library_transfers.acquire().await?;
+        let Some(doc) = self.visual_source(id, revision).await? else {
+            return Ok(None);
+        };
+        let Some(mime) = doc
+            .media_type
+            .as_deref()
+            .filter(|mime| image_format(mime).is_some())
+        else {
+            return Ok(None);
+        };
+        if doc.storage_mode != "workspace_link" {
+            return Ok(None);
+        }
+        let bytes = self.document_bytes(&doc).await?;
+        ensure!(bytes.len() <= MAX_IMAGE_BYTES, "linked image exceeds limit");
+        Ok(self
+            .visual_source(id, revision)
+            .await?
+            .map(|_| (mime.to_owned(), bytes)))
     }
 
     /// Generate a bounded PNG on demand so there is no second copy to invalidate or sweep.

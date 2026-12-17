@@ -68,7 +68,7 @@ export async function authorizedSource(scope: ConnectionScope, botId: string, so
 export async function loadLibraryPreview(scope: ConnectionScope, botId: string, source: LibrarySource, signal: AbortSignal) {
   const item = await authorizedSource(scope, botId, source, signal);
   const { documentId, documentRevision, locator } = source;
-  const pdf = !!item.asset_id && item.media_type === "application/pdf";
+  const pdf = item.media_type === "application/pdf";
   const page = pdf ? (locator ? locator.pageNumber : 1) : undefined;
   let image: Blob | undefined;
   let text: string | undefined;
@@ -77,8 +77,10 @@ export async function loadLibraryPreview(scope: ConnectionScope, botId: string, 
       const { bytes, contentType } = await agentDaemon.libraryPdfPage(botId, documentId, documentRevision, page, signal, scope);
       if (contentType !== "image/png") throw unavailable();
       image = new Blob([new Uint8Array(bytes)], { type: contentType });
-    } else if (!locator && item.asset_id && item.media_type && (isAttachmentImage(item.media_type) || item.media_type.startsWith("text/"))) {
-      const { bytes, contentType } = await agentDaemon.attachment(botId, item.asset_id, signal, scope);
+    } else if (!locator && item.media_type && (isAttachmentImage(item.media_type) || (item.asset_id && item.media_type.startsWith("text/")))) {
+      const { bytes, contentType } = item.asset_id
+        ? await agentDaemon.attachment(botId, item.asset_id, signal, scope)
+        : await agentDaemon.libraryLinkedImage(botId, documentId, documentRevision, signal, scope);
       if (contentType.split(";", 1)[0] !== item.media_type) throw unavailable();
       if (isAttachmentImage(item.media_type)) image = new Blob([new Uint8Array(bytes)], { type: item.media_type });
       else text = decodeAttachmentText(new Uint8Array(bytes));

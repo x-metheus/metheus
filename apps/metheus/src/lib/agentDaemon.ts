@@ -518,6 +518,9 @@ export const agentDaemon = {
     json<LibraryMetadata>(libraryItemPath(botId, id), { signal }, scope),
   libraryPassage: (botId: string, id: string, documentRevision: number, locator: LibraryLocator | undefined, signal: AbortSignal, scope: ConnectionScope) =>
     json<string>(`${libraryItemPath(botId, id)}/preview`, { method: "POST", body: JSON.stringify({ documentRevision, locator }), signal }, scope),
+  libraryLinkedImage: (botId: string, id: string, revision: number, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
+      `${libraryItemPath(botId, id)}/revisions/${revision}/image`, cancellationId)),
   libraryPdfPage: (botId: string, id: string, revision: number, page: number, signal: AbortSignal, scope: ConnectionScope) =>
     requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
       `${libraryItemPath(botId, id)}/revisions/${revision}/pages/${page}`, cancellationId)),

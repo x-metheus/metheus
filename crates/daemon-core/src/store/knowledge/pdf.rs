@@ -13,9 +13,7 @@ use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 
 use super::markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
-use super::{
-    BotLibrary, IndexResult, KnowledgeIndex, PreparedIndex, chunks::prepare_chunks, clear_chunks,
-};
+use super::{BotLibrary, IndexResult, PreparedIndex, chunks::prepare_chunks, clear_chunks};
 
 pub(super) const VERSION: &str = "pdf-v1";
 const MAX_PAGES: usize = 512;
@@ -70,7 +68,7 @@ pub struct PdfPage {
 
 impl BotLibrary {
     /// Render a single one-based page as a PNG up to 1600 px per edge. A
-    /// missing, removed, or superseded private PDF supplies no image.
+    /// missing, removed, disconnected, or superseded PDF supplies no image.
     pub async fn render_pdf_page(
         &self,
         id: Uuid,
@@ -78,26 +76,15 @@ impl BotLibrary {
         page_number: u32,
     ) -> Result<Option<Vec<u8>>> {
         let _permit = self.store.library_transfers.acquire().await?;
-        let current_asset = async || -> Result<Option<Uuid>> {
-            Ok(self.document(id).await?.and_then(|(_, doc)| {
-                if doc.document_revision == revision
-                    && doc.source_status == "available"
-                    && doc.media_type.as_deref() == Some("application/pdf")
-                {
-                    doc.asset_id
-                } else {
-                    None
-                }
-            }))
-        };
-        let Some(asset_id) = current_asset().await? else {
+        let Some(doc) = self.visual_source(id, revision).await? else {
             return Ok(None);
         };
-        let Some(bytes) = self.asset(asset_id).await?.map(|asset| asset.content) else {
+        if doc.media_type.as_deref() != Some("application/pdf") {
             return Ok(None);
-        };
+        }
+        let bytes = self.document_bytes(&doc).await?;
         let png = self.render_pdf(bytes, page_number, PAGE_EDGE).await?;
-        Ok((current_asset().await? == Some(asset_id)).then_some(png))
+        Ok(self.visual_source(id, revision).await?.map(|_| png))
     }
 
     pub(super) async fn pdf_thumbnail(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {

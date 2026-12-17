@@ -74,6 +74,8 @@ fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
         "1/pages/2?foo",
         "1/pages/2/",
         "1/pages/../2",
+        "1/image/extra",
+        "0/image",
     ] {
         assert_eq!(
             preview(suffix).unwrap_err()["code"],
@@ -86,6 +88,15 @@ fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
     );
     assert_eq!(
         preview("1/pages/2").unwrap()["outcome"]["value"]["bytes"],
+        json!([137, 80, 78, 71])
+    );
+    server.join().unwrap();
+    let server = fixture.serve_request(
+        "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/revisions/1/image HTTP/1.1",
+        |request| request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n\x89PNG").unwrap(),
+    );
+    assert_eq!(
+        preview("1/image").unwrap()["outcome"]["value"]["bytes"],
         json!([137, 80, 78, 71])
     );
     server.join().unwrap();

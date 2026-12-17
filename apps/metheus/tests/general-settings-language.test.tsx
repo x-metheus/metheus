@@ -1320,6 +1320,30 @@ test("only eligible Library actions plan remote pages, enforce one approval and 
   }, <BotLibrary scope={scope} botId="planner" />, 19);
 });
 
+test.each([["image/png", "image"], ["application/pdf", "pages/1"]])("a linked %s uses a verified visual route and rejects disconnect during rendering", async (media_type, suffix) => {
+  const item = { ...scan, asset_id: null, storage_mode: "workspace_link", media_type, available_actions: ["preview", "disconnect", "remove"] };
+  let connected = true;
+  const preview = spyOn(commands, "previewDaemonAttachment").mockImplementation(async () => {
+    connected = false;
+    return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [65] } } } };
+  });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": { ...libraryPage, items: [item] },
+      "/bots/planner/library/doc": () => ({ bot_id: "planner", item: connected ? item : { ...item, source_status: "disconnected" } }),
+    }, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const trigger = await waitForSettingsElement(browser, 'button[title="Scan"]') as BrowserButton;
+      await act(async () => trigger.click());
+      await waitForText(() => browser.document.body.textContent, "This source has changed");
+      expect(preview).toHaveBeenCalledWith(scope, `/bots/planner/library/doc/revisions/1/${suffix}`, expect.any(String));
+      expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
+      expect(browser.document.body.textContent).not.toContain("Transcribe");
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally { preview.mockRestore(); }
+});
+
 test("disconnecting a Workspace Link revokes access and keeps its row for removal", async () => {
   let revoked = false;
   const linked = { ...libraryFile, storage_mode: "workspace_link", origin: "workspace_link", asset_id: null,
