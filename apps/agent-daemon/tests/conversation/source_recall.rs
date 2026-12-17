@@ -32,6 +32,10 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
     let other_id = bot_id(&other);
     recall_status(&client, &daemon, "ready").await;
 
+    let token = super::host_tools::pair(&daemon, &client, "Studio files").await;
+    let private = "Private invoice amount: 9876.";
+    let file =
+        super::attachments::stage(&daemon, &client, source_id, &token, "pickup.txt", private).await;
     let current_text = "I have a package reference LP-832-A.";
     let original = "The ceramic lamp order LP-832-A is ready for pickup.";
     let original_reply = "Pick up ceramic lamp LP-832-A at the studio on Friday.";
@@ -41,10 +45,37 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         (source_id, original, original_reply),
         (other_id, decoy, "Recorded the pickup date."),
     ] {
-        let mut reply = ReplyStream::new(daemon.send(&client, id, text).await);
+        let response = if id == source_id {
+            super::attachments::send(
+                &daemon,
+                &client,
+                id,
+                json!({"text":text,"attachments":[file]}),
+            )
+            .await
+        } else {
+            daemon.send(&client, id, text).await
+        };
+        let mut reply = ReplyStream::new(response);
         chat_reply(provider.next().await, &mut reply, answer).await;
     }
     let source_history = daemon.read(&client, source_id).await;
+    let page: Value = client
+        .post(format!("{}/bots/{source_id}/library/search", daemon.url))
+        .bearer_auth(&token)
+        .json(&json!({"query":"pickup"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let document = &page["items"][0]["document_id"];
+    assert!(document.is_string());
+    assert_ne!(document, &file["id"]);
+    let attachments = json!([{"id": document, "title": "pickup.txt", "kind": "file"}]);
     let question = "Which other Bot did I discuss the lamp order LP-832-A with?";
     let mut reply = ReplyStream::new(daemon.send(&client, current_id, question).await);
     let call = provider.next().await;
@@ -68,6 +99,10 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         (
             "call_source",
             json!({"query": "LP-832-A", "scope": "source_bot"}),
+        ),
+        (
+            "call_context",
+            json!({"message_id": source_history["messages"][0]["id"], "scope":"source_bot", "context_window":2}),
         ),
         (
             "call_semantic",
@@ -97,6 +132,13 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
     )
     .await;
     let continuation = provider.next().await;
+    assert!(!continuation.body.to_string().contains(private));
+    assert!(
+        !continuation
+            .body
+            .to_string()
+            .contains(file["id"].as_str().unwrap())
+    );
     let messages = continuation.body["messages"]
         .as_array()
         .expect("continued Chat Completions messages");
@@ -115,7 +157,18 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
     };
     let ordinary = result("call_default");
     assert_eq!(ordinary[0]["text"], current_text);
-    assert!(ordinary.iter().all(|hit| hit["bot_id"] == current_id));
+    assert!(
+        ordinary
+            .iter()
+            .all(|hit| hit["bot_id"] == current_id && hit.get("attachments").is_none())
+    );
+
+    let context = result("call_context");
+    assert_eq!(context.len(), 2);
+    assert_eq!(context[0]["focus"], true);
+    assert_eq!(context[0]["attachments"], attachments);
+    assert_eq!(context[1]["text"], original_reply);
+    assert!(context[1].get("attachments").is_none());
 
     let scoped = result("call_source");
     assert_eq!(scoped.len(), 2, "only matching originals: {scoped:?}");
@@ -128,6 +181,12 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         assert_eq!(hit["bot_id"], source_id);
         assert_eq!(hit["bot_name"], "Studio");
         assert_eq!(hit["role"], source_message["role"]);
+        if text == original {
+            assert_eq!(hit["attachments"], attachments);
+            assert_eq!(hit["created_at"], context[0]["created_at"]);
+        } else {
+            assert!(hit.get("attachments").is_none());
+        }
         assert_eq!(hit["text"], text);
         assert_eq!(hit["start_byte"], 0);
         assert_eq!(hit["end_byte"], text.len());

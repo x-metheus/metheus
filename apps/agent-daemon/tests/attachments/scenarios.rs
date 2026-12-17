@@ -28,7 +28,7 @@ async fn start(db: &Path, provider: &Provider, model: &str) -> Daemon {
     Daemon::launch(command).await
 }
 
-async fn send(daemon: &Daemon, client: &Client, bot: &str, message: Value) -> Response {
+pub(super) async fn send(daemon: &Daemon, client: &Client, bot: &str, message: Value) -> Response {
     client
         .post(format!("{}/bots/{bot}/messages", daemon.url))
         .bearer_auth(super::SETTINGS_TOKEN)

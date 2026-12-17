@@ -36,6 +36,13 @@ pub struct QueryOutcome {
 }
 
 #[derive(Debug, Serialize)]
+pub(crate) struct Attachment {
+    pub(crate) id: Uuid,
+    pub(crate) title: String,
+    pub(crate) kind: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Hit {
     pub(crate) bot_id: Uuid,
     pub(crate) message_id: i64,
@@ -48,6 +55,8 @@ pub struct Hit {
     pub(crate) end_byte: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) truncated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Serialize)]
@@ -61,6 +70,8 @@ pub struct ContextMessage {
     pub(crate) text: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) focus: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) attachments: Vec<Attachment>,
 }
 
 #[derive(Clone, Copy)]
