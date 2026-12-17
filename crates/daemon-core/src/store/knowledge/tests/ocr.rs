@@ -234,7 +234,9 @@ async fn upload_receipt(owner: &BotLibrary) -> Result<[(Uuid, Option<u32>); 2]> 
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_ocr_reads_uploaded_receipt_and_scanned_pdf() -> Result<()> {
+    eprintln!("Windows OCR: probing installed languages");
     let installed = super::super::ocr::winrt::installed_languages()?;
+    eprintln!("Windows OCR: starting Library with {installed:?}");
     verify_receipt_ocr(&installed).await
 }
 
@@ -257,13 +259,16 @@ async fn verify_receipt_ocr(installed: &[String]) -> Result<()> {
             queries.push(query);
         }
     }
+    eprintln!("Receipt OCR: detecting recognizer after Library startup");
     owner.store.library_ocr = super::super::ocr::detect();
     assert_eq!(
         owner.store.library_ocr.is_some(),
         !queries.is_empty(),
         "{installed:?}"
     );
+    eprintln!("Receipt OCR: uploading scanned PDF and image");
     let uploads = upload_receipt(&owner).await?;
+    eprintln!("Receipt OCR: waiting for indexing");
     if queries.is_empty() {
         for ((id, _), name) in uploads.into_iter().zip(["scan.pdf", "snapshot.png"]) {
             let doc = wait_for_ocr(&owner, id, "unavailable").await?;
