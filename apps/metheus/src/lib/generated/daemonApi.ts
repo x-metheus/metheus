@@ -185,6 +185,16 @@ export type CardState = {
 
 export type CardStatus = "pending" | "skipped";
 
+/**  Authored messages still awaiting first dispatch after the daemon's grace period. */
+export type ChatWait = {
+	oldestMessageId: number,
+	latestMessageId: number,
+	messageCount: number,
+	pendingSinceMs: number,
+	rootTurnId: string | null,
+	rootBlockers: RootBlockingRequest[],
+};
+
 /**  Identifier scoped to one Bot Card, also used to select a response button. */
 export type ComponentId = string;
 
@@ -211,6 +221,7 @@ export type ConversationSnapshot = {
 	provisional: ReplyFragment[],
 	activityStatus: ActivityStatus | null,
 	activityStep?: ActivityStep,
+	chatWait?: ChatWait | null,
 	nativeDesktopConsentPending: boolean,
 	cursor: string,
 } & ConversationTimelinePage;
@@ -618,6 +629,14 @@ export type ResponseRule = {
 };
 
 export type Role = "user" | "assistant";
+
+export type RootBlockerKind = "approval" | "credential_request" | "computer_help";
+
+/**  A direct foreground tool request that requires human action. */
+export type RootBlockingRequest = {
+	kind: RootBlockerKind,
+	requestId: string,
+};
 
 /**  A retained failure. Older history can lack a recorded timestamp. */
 export type ScheduledRunFailure = {

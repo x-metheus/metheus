@@ -47,7 +47,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   const sidebar = scenario.startsWith("bot-sidebar-");
-  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 18)
+  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 19)
     : scenario === "bot-old-peer" ? 13 : 14;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
@@ -55,7 +55,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
-    protocol: sidebar ? { version: 18, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
+    protocol: sidebar ? { version: 19, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");

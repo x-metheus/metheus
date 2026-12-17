@@ -17,21 +17,12 @@ pub struct RootWaitOwner {
     pub call_id: Uuid,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RootBlockerKind {
-    Approval,
-    CredentialRequest,
-    ComputerHelp,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RootBlockingRequest {
-    pub kind: RootBlockerKind,
-    pub request_id: Uuid,
-}
+pub use metheus_protocol::conversation::{RootBlockerKind, RootBlockingRequest};
 
 #[derive(Default)]
 pub(super) struct RootWaits {
+    // The foreground lifetime ends at settlement even if activity text survives it.
+    foreground: Option<Uuid>,
     // A slot also fences a late commit after tool cancellation or turn settlement.
     calls: HashMap<RootWaitOwner, Option<RootBlockingRequest>>,
     // Only the root's own tool entities receive their frozen approval input.
@@ -40,9 +31,35 @@ pub(super) struct RootWaits {
 }
 
 impl RootWaits {
+    pub(super) fn begin(&mut self, turn: Uuid) {
+        if self.foreground.replace(turn) != Some(turn) {
+            self.changed.send_replace(());
+        }
+    }
+
+    pub(super) fn projection(&self) -> (Option<Uuid>, Vec<RootBlockingRequest>) {
+        let mut turn = self.foreground;
+        let mut requests = Vec::new();
+        for (owner, &request) in &self.calls {
+            let Some(request) = request else { continue };
+            if *turn.get_or_insert(owner.turn_id) != owner.turn_id {
+                // Without a recorded start, only unanimous direct owners identify
+                // the foreground. Never choose between turns by HashMap order.
+                if self.foreground.is_none() {
+                    return (None, Vec::new());
+                }
+                continue;
+            }
+            requests.push(request);
+        }
+        requests.sort_unstable_by_key(|request| request.request_id);
+        requests.dedup();
+        (turn, requests)
+    }
+
     pub(super) fn settle(&mut self, turn: Uuid) {
         self.inputs.retain(|_, (id, _)| *id != turn);
-        let mut changed = false;
+        let mut changed = self.foreground.take_if(|id| *id == turn).is_some();
         self.calls.retain(|owner, request| {
             if owner.turn_id != turn {
                 return true;

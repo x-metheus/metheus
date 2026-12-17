@@ -47,8 +47,7 @@ export const conversationSnapshot = {
       },
       "work": {
         "messageId": 4,
-        "status": "queued",
-        "reason": "provider_unconfigured"
+        "status": "queued"
       },
       "cardStates": [
         {
@@ -88,8 +87,7 @@ export const conversationSnapshot = {
   "work": [
     {
       "messageId": 4,
-      "status": "queued",
-      "reason": "provider_unconfigured"
+      "status": "queued"
     }
   ],
   "provisional": [
@@ -103,6 +101,19 @@ export const conversationSnapshot = {
     "turnId": "00000000-0000-0000-0000-000000000006",
     "text": "Reviewing the draft",
     "kind": "reading"
+  },
+  "chatWait": {
+    "oldestMessageId": 4,
+    "latestMessageId": 4,
+    "messageCount": 1,
+    "pendingSinceMs": 1730000000000,
+    "rootTurnId": "00000000-0000-0000-0000-000000000006",
+    "rootBlockers": [
+      {
+        "kind": "credential_request",
+        "requestId": "00000000-0000-0000-0000-000000000005"
+      }
+    ]
   },
   "nativeDesktopConsentPending": false,
   "cursor": "9223372036854775807"

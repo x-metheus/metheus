@@ -4,14 +4,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use metheus_protocol::conversation::AttachmentWarning;
 pub use metheus_protocol::conversation::{
     ActivityKind, ActivityStatus, ActivityStatusUpdate, ActivityStep, ReplyFragment, ReplySegment,
 };
+use metheus_protocol::conversation::{AttachmentWarning, ChatWait};
 use metheus_protocol::{Problem, ProblemBody};
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
+use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
 mod root_wait_owners;
@@ -94,6 +95,7 @@ const LIVE_BUFFER: usize = 128;
 
 pub(super) struct LiveReplies {
     bots: Mutex<HashMap<Uuid, BotReplies>>,
+    commits: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -164,8 +166,18 @@ impl LiveReplies {
                 Ok((Uuid::from_bytes(row.get(0)?), BotReplies::default()))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        // Settings writes need not append a Conversation event. Only streams with
+        // pending work subscribe. The next read takes the same database lease, so
+        // it cannot see a partial commit (and a rollback is a harmless wakeup).
+        let commits = watch::Sender::new(());
+        let wake = commits.clone();
+        db.commit_hook(Some(move || {
+            let _ = wake.send(());
+            false
+        }));
         Ok(Self {
             bots: Mutex::new(bots),
+            commits,
         })
     }
 
@@ -182,6 +194,25 @@ impl LiveReplies {
             .expect("live replies lock poisoned")
             .get(&bot)
             .map_or_else(LiveSnapshot::default, BotReplies::snapshot)
+    }
+
+    pub(super) fn pending_chat(&self, db: &Connection, bot: Uuid) -> Result<Option<ChatWait>> {
+        let Some(pending) = super::work::pending_dispatch(db, bot)? else {
+            return Ok(None);
+        };
+        let bots = self.bots.lock().expect("live replies lock poisoned");
+        let Some(replies) = bots.get(&bot) else {
+            return Ok(None);
+        };
+        let (root_turn_id, root_blockers) = replies.root_waits.projection();
+        Ok(Some(ChatWait {
+            oldest_message_id: pending.oldest_message_id,
+            latest_message_id: pending.latest_message_id,
+            message_count: pending.message_count,
+            pending_since_ms: pending.pending_since_ms,
+            root_turn_id,
+            root_blockers,
+        }))
     }
 
     pub(super) fn report_consumed(&self, bot: Uuid, finished: &[i64]) {
@@ -264,6 +295,145 @@ impl Drop for PendingDesktopConsent {
     }
 }
 
+fn events_after(db: &Connection, bot: Uuid, after: i64) -> Result<Vec<ConversationEvent>> {
+    let mut select = db.prepare_cached(
+        "SELECT id, name, data FROM conversation_events
+         WHERE bot_id = ?1 AND id > ?2 AND name != ?3 ORDER BY id LIMIT 128",
+    )?;
+    Ok(select
+        .query_map(
+            params![bot.as_bytes(), after, super::notifications::EVENT],
+            |row| {
+                Ok(ConversationEvent {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    data: row.get(2)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// A projection is available only at the end of numbered replay.
+pub enum ReplayBatch {
+    Page(Vec<ConversationEvent>),
+    Current(Option<ChatWait>),
+}
+
+/// The timer and all subscriptions live exactly as long as this Conversation stream.
+pub struct ConversationReplay {
+    store: Store,
+    bot: Uuid,
+    changes: watch::Receiver<u64>,
+    roots: Option<watch::Receiver<()>>,
+    commits: Option<watch::Receiver<()>>,
+    // A visible message keeps its identity but no longer arms a timer.
+    deadline: Option<(i64, Option<Instant>)>,
+}
+
+impl ConversationReplay {
+    /// Read the page and, only when empty, the latest wait under one database lease.
+    pub async fn read(&mut self, after: i64) -> Result<Option<ReplayBatch>> {
+        self.read_at(after, || chrono::Utc::now().timestamp_millis())
+            .await
+    }
+
+    async fn read_at(
+        &mut self,
+        after: i64,
+        now_ms: impl Fn() -> i64,
+    ) -> Result<Option<ReplayBatch>> {
+        let bot = self.bot;
+        loop {
+            self.changes.borrow_and_update();
+            if let Some(roots) = &mut self.roots {
+                roots.borrow_and_update();
+            }
+            let live = self.roots.as_ref().map(|_| self.store.live.clone());
+            let result = self
+                .store
+                .run(move |db| {
+                    let db_conn = &db.connection;
+                    if !bot_exists(db_conn, bot)? {
+                        return Ok(None);
+                    }
+                    let page = events_after(db_conn, bot, after)?;
+                    if page.is_empty()
+                        && let Some(live) = live
+                    {
+                        let pending = live.pending_chat(db_conn, bot)?;
+                        let commits = pending.as_ref().map(|_| live.commits.subscribe());
+                        return Ok(Some((
+                            page,
+                            pending.filter(|_| db.settings.is_configured()),
+                            commits,
+                        )));
+                    }
+                    Ok(Some((page, None, None)))
+                })
+                .await?;
+            let Some((page, pending, commits)) = result else {
+                return Ok(None);
+            };
+            if !page.is_empty() {
+                return Ok(Some(ReplayBatch::Page(page)));
+            }
+            self.commits = commits;
+            if self.changes.has_changed()?
+                || self
+                    .roots
+                    .iter()
+                    .chain(&self.commits)
+                    .any(|rx| rx.has_changed().unwrap_or(true))
+            {
+                continue;
+            }
+            // Convert wall time only once per oldest pending message. Later wall
+            // clock adjustments must neither extend nor shorten this deadline.
+            let now = Instant::now();
+            self.deadline = pending.as_ref().map(|wait| {
+                let id = wait.oldest_message_id;
+                let deadline = match self.deadline {
+                    Some((oldest, deadline)) if oldest == id => deadline,
+                    _ => Some(now + remaining_wait(wait.pending_since_ms, now_ms())),
+                };
+                (id, deadline.filter(|deadline| *deadline > now))
+            });
+            let visible = matches!(self.deadline, Some((_, None)));
+            return Ok(Some(ReplayBatch::Current(pending.filter(|_| visible))));
+        }
+    }
+
+    /// Sleep only while the oldest message is still below the threshold.
+    pub async fn changed(&mut self) {
+        async fn watch(rx: &mut Option<watch::Receiver<()>>) {
+            match rx {
+                Some(rx) => {
+                    let _ = rx.changed().await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+        tokio::select! {
+            _ = self.changes.changed() => {},
+            _ = watch(&mut self.roots) => {},
+            _ = watch(&mut self.commits) => {},
+            () = async {
+                if let Some((_, Some(deadline))) = self.deadline {
+                    sleep_until(deadline).await;
+                } else {
+                    std::future::pending().await
+                }
+            } => {},
+        }
+    }
+}
+
+pub(super) fn remaining_wait(pending_since_ms: i64, now_ms: i64) -> std::time::Duration {
+    let elapsed = now_ms.saturating_sub(pending_since_ms).clamp(0, 3000);
+    std::time::Duration::from_millis((3000 - elapsed) as u64)
+}
+
 pub(crate) fn bot_exists(db: &Connection, bot: Uuid) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)",
@@ -291,6 +461,22 @@ pub(super) fn append(
 }
 
 impl Store {
+    /// Subscribe before the first replay read, including the unnumbered state for protocol 19.
+    pub fn conversation_replay(&self, bot: Uuid, chat_wait: bool) -> Option<ConversationReplay> {
+        Some(ConversationReplay {
+            store: self.clone(),
+            bot,
+            changes: self.watch_events(),
+            roots: if chat_wait {
+                Some(self.watch_root_waits(bot)?)
+            } else {
+                None
+            },
+            commits: None,
+            deadline: None,
+        })
+    }
+
     pub fn watch_events(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -325,13 +511,15 @@ impl Store {
         sources: Vec<i64>,
         start: ActivityStart,
     ) {
-        if sources.is_empty() {
-            return;
-        }
         let mut bots = self.live.bots.lock().expect("live replies lock poisoned");
         let Some(replies) = bots.get_mut(&bot) else {
             return;
         };
+        // A report turn may hold the foreground without any status-bearing sources.
+        replies.root_waits.begin(turn_id);
+        if sources.is_empty() {
+            return;
+        }
         if let Some(turn) = &mut replies.activity {
             if turn.id == turn_id {
                 turn.sources.extend(sources);
@@ -395,25 +583,8 @@ impl Store {
     }
 
     pub async fn events_after(&self, bot: Uuid, after: i64) -> Result<Vec<ConversationEvent>> {
-        self.run(move |db| {
-            let mut select = db.connection.prepare_cached(
-                "SELECT id, name, data FROM conversation_events
-                 WHERE bot_id = ?1 AND id > ?2 AND name != ?3 ORDER BY id LIMIT 128",
-            )?;
-            Ok(select
-                .query_map(
-                    params![bot.as_bytes(), after, super::notifications::EVENT],
-                    |row| {
-                        Ok(ConversationEvent {
-                            id: row.get(0)?,
-                            name: row.get(1)?,
-                            data: row.get(2)?,
-                        })
-                    },
-                )?
-                .collect::<rusqlite::Result<_>>()?)
-        })
-        .await
+        self.run(move |db| events_after(&db.connection, bot, after))
+            .await
     }
 
     pub(crate) async fn record_attachment_warning(
@@ -440,6 +611,108 @@ mod tests {
         Role, timeline,
         work::{DelegationId, Report, ReportCoverage, Settlement, SubagentId, UserMessageSource},
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn chat_wait_reanchors_and_restarts_only_when_the_oldest_message_changes() -> Result<()> {
+        use super::super::{ActivityStart, Admission, History, MessageInput};
+        use tokio::time::{Duration, advance};
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Test".into()).await?.id;
+        store
+            .update_settings(
+                serde_json::from_value(json!({
+                    "provider": "openai", "model": "gpt-4o", "apiKey": "test-provider-key"
+                }))?,
+                Default::default(),
+            )
+            .await?;
+        let admit = async |text: &str, created_at: i64| -> Result<UserMessageSource> {
+            let input = MessageInput::Text {
+                request_id: None,
+                text: text.into(),
+                submissions: vec![],
+            };
+            let Admission::Accepted { message_id, .. } = store
+                .accept_message(bot, input, None, History::Live)
+                .await?
+            else {
+                anyhow::bail!("expected admission")
+            };
+            store
+                .run(move |db| {
+                    db.connection.execute(
+                        "UPDATE messages SET created_at = ?1 WHERE id = ?2",
+                        params![created_at, message_id],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+            Ok(UserMessageSource { bot, message_id })
+        };
+        let mut feed = store.conversation_replay(bot, true).unwrap();
+        let mut cursor = 0;
+        let mut read = async |now_ms| -> Result<Option<ChatWait>> {
+            loop {
+                match feed.read_at(cursor, || now_ms).await?.unwrap() {
+                    ReplayBatch::Page(events) => cursor = events.last().unwrap().id,
+                    ReplayBatch::Current(wait) => return Ok(wait),
+                }
+            }
+        };
+        let a = admit("A", 1000).await?;
+        assert_eq!(read(1000).await?, None);
+        advance(Duration::from_millis(2500)).await;
+        let b = admit("B", 3500).await?;
+        assert_eq!(read(3500).await?, None);
+        advance(Duration::from_millis(499)).await;
+        assert_eq!(
+            read(i64::MAX).await?,
+            None,
+            "wall-clock jump must not reveal A early"
+        );
+        advance(Duration::from_millis(1)).await;
+        let ab = read(4000).await?.unwrap();
+        assert_eq!(
+            (ab.oldest_message_id, ab.latest_message_id, ab.message_count),
+            (a.message_id, b.message_id, 2)
+        );
+        advance(Duration::from_millis(200)).await;
+        let c = admit("C", 4200).await?;
+        assert_eq!(
+            read(4200).await?,
+            Some(ChatWait {
+                latest_message_id: c.message_id,
+                message_count: 3,
+                ..ab
+            })
+        );
+        advance(Duration::from_millis(300)).await;
+        let turn = Uuid::new_v4();
+        let sources = store.start_work(bot, turn, vec![a, b], vec![]).await?;
+        store.begin_activity(bot, turn, sources.clone(), ActivityStart::Message);
+        store.acknowledge_dispatch(bot, turn, sources).await?;
+        assert_eq!(read(4500).await?, None);
+        advance(Duration::from_millis(2700)).await;
+        let only_c = read(7200).await?.unwrap();
+        assert_eq!(
+            (
+                only_c.oldest_message_id,
+                only_c.latest_message_id,
+                only_c.message_count,
+                only_c.pending_since_ms,
+                only_c.root_turn_id
+            ),
+            (c.message_id, c.message_id, 1, 4200, Some(turn))
+        );
+        advance(Duration::from_millis(200)).await;
+        let sources = store.start_work(bot, turn, vec![c], vec![]).await?;
+        store.acknowledge_dispatch(bot, turn, sources).await?;
+        assert_eq!(read(7400).await?, None);
+        assert_eq!(remaining_wait(i64::MAX, i64::MIN), Duration::from_secs(3));
+        assert_eq!(remaining_wait(i64::MIN, i64::MAX), Duration::ZERO);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn parallel_root_approvals_release_only_their_own_call() {
