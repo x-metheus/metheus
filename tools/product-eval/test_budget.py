@@ -121,6 +121,41 @@ class StudyBudget(unittest.TestCase):
         with self.assertRaisesRegex(budget.Refused, "spend_nanos"):
             self.reserve(ledger, "changed", 11)
 
+    def test_monitor_can_check_authority_during_peer_dispatch(self):
+        ledger = self.start()
+        self.reserve(ledger, "worker", 1, "observation")
+        with ThreadPoolExecutor(1) as pool, ledger.dispatch("worker"):
+            # The monitor reads committed authority while the peer records its receipt.
+            self.assertTrue(pool.submit(ledger.active, self.trial).result(timeout=2))
+        ledger.cancel()
+        self.assertFalse(ledger.active(self.trial))
+        with self.assertRaises(budget.Refused):
+            with ledger.dispatch():
+                self.fail("dispatch after cancellation")
+
+    def test_operator_can_commit_cancellation_while_monitor_reads(self):
+        operator = self.start()
+        now = operator.snapshot()["started_ns"]
+        reading, resume = threading.Event(), threading.Event()
+
+        def clock():
+            reading.set()
+            if not resume.wait(2):
+                self.fail("monitor was never released")
+            return now
+
+        monitor = budget.Ledger(self.path, self.manifest, clock_ns=clock)
+        with ThreadPoolExecutor(1) as pool:
+            check = pool.submit(monitor.active, self.trial)
+            try:
+                self.assertTrue(reading.wait(2))
+                operator.cancel()
+            finally:
+                resume.set()
+            check.result()
+        self.assertFalse(monitor.active(self.trial))
+        self.assertEqual(operator.snapshot()["stop"]["reason"], "operator")
+
     def test_wall_time_counts_overlapping_attempts_once_and_reopening_does_not_reset_clocks(self):
         now = 0
         manifest = plan.prepare(self.profile | {"limits": self.profile["limits"] | {"seconds": 10, "task_seconds": 5}})
@@ -139,6 +174,10 @@ class StudyBudget(unittest.TestCase):
         with self.assertRaisesRegex(budget.Refused, "seconds"):
             self.reserve(recovered, "no-deadline", 1, trial_id=self.other, seconds=0)
         self.reserve(recovered, "fits", 1, trial_id=self.other, seconds=3)
+        self.assertTrue(recovered.active(self.trial))
+        now = 7_000_000_000
+        self.assertFalse(recovered.active(self.trial))
+        self.assertEqual(ledger.snapshot()["stop"]["reason"], "timeout")
 
     def test_settlement_reclaims_only_confirmed_capacity_and_never_refunds_requests(self):
         ledger = self.start(concurrency=1, requests=2, tokens=11)

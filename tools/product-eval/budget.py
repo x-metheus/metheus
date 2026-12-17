@@ -78,6 +78,8 @@ class Ledger:
                 raise Refused(f"unknown {key} limit")
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         with closing(sqlite3.connect(path)) as db, db:
+            # Let monitors read through commits and operators revoke during a monitor read.
+            db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE study (manifest_sha256 TEXT NOT NULL, started_ns INTEGER NOT NULL)")
             db.execute("INSERT INTO study VALUES (?, ?)", (sha, clock_ns()))
@@ -108,9 +110,9 @@ class Ledger:
             self._started_ns, = db.execute("SELECT started_ns FROM study").fetchone()
 
     @contextmanager
-    def _transaction(self, *, metered_admission=False):
+    def _transaction(self, *, metered_admission=False, read_only=False):
         with closing(sqlite3.connect(self._uri, uri=True, timeout=0.3)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
             if db.execute("SELECT manifest_sha256 FROM study").fetchone() != (self._sha,):
                 raise Refused("study plan mismatch")
             try:
@@ -161,10 +163,11 @@ class Ledger:
     def active(self, trial_id):
         """Watch the wall-clock caps even if the Daemon is idle between requests."""
         try:
-            with self._transaction() as db:
+            # Monitors need one committed snapshot, not the writer slot held by dispatch.
+            with self._transaction(read_only=True) as db:
                 if self._stop(db):
                     return False
-                starts = [json.loads(row[0]) for row in db.execute("SELECT record FROM attempts")]
+                starts = (json.loads(row[0]) for row in db.execute("SELECT record FROM attempts ORDER BY rowid"))
                 first = next((a["reserved_ns"] for a in starts if a["trial_id"] == trial_id), None)
                 now = self._clock_ns()
                 if (self._started_ns <= now < self._started_ns + self._limits["seconds"] * _SECOND
