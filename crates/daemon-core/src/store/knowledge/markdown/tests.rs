@@ -52,6 +52,35 @@ fn pptx_follows_presentation_order_and_keeps_notes_with_their_slide() -> Result<
 }
 
 #[test]
+fn spreadsheet_summaries_keep_sheet_coordinates_and_a_bounded_sample() -> Result<()> {
+    use super::super::assets::{ODS, XLS, XLSX};
+    for (mime, bytes) in [
+        (XLSX, include_bytes!("fixtures/ledger.xlsx").as_slice()),
+        (XLS, include_bytes!("fixtures/ledger.xls").as_slice()),
+        (ODS, include_bytes!("fixtures/ledger.ods").as_slice()),
+    ] {
+        let sheets = spreadsheet::parse(Some(mime), bytes)?;
+        let chunks =
+            ChunkBudget::default().split(sheets.iter().map(spreadsheet::Sheet::summary))?;
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks[0].locator,
+            Locator::Sheet {
+                name: "发运 Ledger".into(),
+                row_start: 1,
+                row_end: 6
+            }
+        );
+        for expected in ["发运 Ledger", "6 rows", "港口", "Cost (€)", "深圳", "18.75"] {
+            assert!(chunks[0].markdown.contains(expected), "{mime}: {expected}");
+        }
+        assert!(!chunks[0].markdown.contains("Rotterdam"));
+        assert!(chunks[1].markdown.contains("Montréal"));
+    }
+    Ok(())
+}
+
+#[test]
 fn adjacent_prose_windows_share_short_paragraphs_but_never_cross_a_heading() -> Result<()> {
     let section = parse_text(
         "brief.md",

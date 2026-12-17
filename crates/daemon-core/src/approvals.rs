@@ -310,6 +310,9 @@ pub enum ReviewArguments {
     PublicWeb(Value),
     BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
+    WorkspaceSnapshot {
+        path: String,
+    },
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -322,6 +325,7 @@ impl ReviewArguments {
     pub fn execution_place(&self) -> Option<PlaceKind> {
         match self {
             Self::WorkspaceRead(_)
+            | Self::WorkspaceSnapshot { .. }
             | Self::WorkspaceEdit(_)
             | Self::WorkspaceWrite(_)
             | Self::WorkspaceShell(_) => Some(PlaceKind::Host),

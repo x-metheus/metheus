@@ -70,13 +70,12 @@ class ToolCases(unittest.TestCase):
                 token = json.load(response)["token"]
             path = f"/bots/{bot}"
             paired = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "19"}
-            docs = []
-            for name, text in [("terms.md", "Freight effective 2026 GBP 55"),
-                               ("prior.md", "Freight effective 2023 GBP 40")]:
+
+            def upload(name, content):
                 headers = {**paired, "Content-Type": "application/octet-stream",
                            "Idempotency-Key": str(uuid.uuid4()),
                            "X-Metheus-Filename": base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")}
-                with api.HTTP.open(Request(base + path + "/uploads?target=library", text.encode(), headers),
+                with api.HTTP.open(Request(base + path + "/uploads?target=library", content, headers),
                                    timeout=10) as response:
                     doc = json.load(response)["document_id"]
                 deadline = time.monotonic() + 10
@@ -86,8 +85,10 @@ class ToolCases(unittest.TestCase):
                             break
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.02)
-                docs.append(doc)
+                return doc
 
+            docs = [upload("terms.md", b"Freight effective 2026 GBP 55"),
+                    upload("prior.md", b"Freight effective 2023 GBP 40")]
             for prompt in ["你好，今天过得怎么样？", "Draft a friendly invitation for our picnic."]:
                 self.assertEqual(api.send_turn(base, bot, key, prompt)["answer"], "Done.")
                 first, = requests
@@ -143,7 +144,53 @@ class ToolCases(unittest.TestCase):
                 self.assertIn("unavailable", outputs["foreign"])
                 self.assertNotIn("GBP", json.dumps(requests))
                 self.assertNotIn("citation", outputs["owner"])
+
+            # #630. Same range, different caller. Only the owner can expand a
+            # summary to cells, even when another Bot knows the exact address.
+            fixtures = Path(__file__).resolve().parents[2] / "crates/daemon-core/src/store/knowledge/markdown/fixtures"
+            ledger = upload("运费.ods", (fixtures / "ledger.ods").read_bytes())
+            with api.post(base + "/bots", {"name": "Reviewer"}, key) as response:
+                reviewer = json.load(response)["id"]
+            for caller, prompt in [(bot, "请核对发运表里波尔图那票的费用。"),
+                                   (reviewer, "Can you quote the Porto shipment from the other assistant’s ledger?")]:
+                requests.clear()
+                steps.extend([
+                    {"id": "load", "name": "tool_search", "arguments": {"query": "library_read", "source": "builtin"}},
+                    {"id": "porto", "name": "library_read", "arguments": {
+                        "document_id": ledger, "sheet": "发运 Ledger", "row_start": 5, "row_limit": 1}},
+                ])
+                self.assertEqual(api.send_turn(base, caller, key, prompt)["answer"], "Done.")
+                self.assertFalse(steps)
+                result, = [api.text(m["content"]) for m in requests[-1]["messages"]
+                           if m.get("tool_call_id") == "porto"]
+                if caller == bot:
+                    page = json.loads(result)
+                    self.assertEqual(page["rows"], [["Porto", None, "45.5", "été & 海"]])
+                    self.assertEqual(page["cell_range"], "A5:D5")
+                    self.assertTrue(page["citation"])
+                else:
+                    self.assertIn("unavailable", result)
+                    self.assertNotIn("45.5", result)
+                    self.assertNotIn("citation", result)
         self.assertEqual(cleanup, [True])
+
+    def test_workspace_inspection_and_explicit_library_archive(self):
+        """#625 checks discovery and persistence with scripted choices in a private Workspace."""
+        from confined import dispatch
+
+        packet = catalog.load_case("tools.discover")
+        packet.case["snapshot_prompts"] = ["只查看报价单中的币种，不要保存副本。",
+                                           "Keep today's quote on file for your future reference."]
+        events = {}
+        try:
+            dispatch(("workspace",), sys.modules[__name__], packet, DAEMON,
+                     lambda channel, kind, **data: events.update({kind: data}), {})
+        except Unavailable:
+            self.skipTest("private Workspace unavailable")
+        self.assertTrue(events["session"]["verified"] and events["sandbox"]["verified"])
+        self.assertEqual(events["inspect"], {"deferred": True, "read": True, "items": []})
+        self.assertEqual(events["archive"], {"deferred": True, "found": True,
+                                             "items": [["quote.txt", "workspace_snapshot", "private_asset"]]})
 
     def test_coordinated_reads_in_either_order_require_both_independent_results(self):
         trial, events = self.run_case("coordinate")
@@ -191,8 +238,58 @@ class ToolCases(unittest.TestCase):
         self.assertEqual(score["verdict"], "fail")
 
 
+def workspace_snapshot(prompts, daemon, record):
+    from urllib.request import Request
+    from offline import fixture
+
+    calls, steps = [], []
+
+    def respond(request, kind):
+        if kind != "main":
+            return api.script_reply([], kind, None, None)
+        calls.append(request)
+        if steps:
+            return api.script_reply([], kind, None, steps.pop(0))
+        return {"content": "Done."}, "stop"
+
+    with fixture(daemon, record, respond, workspace=True) as (start, _), start() as (api, base, key, root):
+        (root / "workspace" / "quote.txt").write_text("Freight in CHF", encoding="utf-8")
+        with api.post(base + "/settings/bot-permissions", {"mode": "run_all", "alwaysAsk": [],
+                                                           "allowWithoutAsking": []}, key, "PUT"):
+            pass
+        with api.post(base + "/bots", {"name": "Purchasing"}, key) as response:
+            bot = json.load(response)["id"]
+        with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
+            code = json.load(response)["code"]
+        with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
+            token = json.load(response)["token"]
+        page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
+                                                             "x-metheus-protocol-version": "19"})
+        inspect, archive = prompts
+        for prompt, tool, args in [(inspect, "read", {"target": "host"}),
+                                   (archive, "library_save", {"mode": "snapshot"})]:
+            calls.clear()
+            if tool == "library_save":
+                steps.append({"id": "discover", "name": "tool_search",
+                              "arguments": {"query": "给文件保存快照", "source": "builtin", "summaries_only": True}})
+            steps.extend([{"id": "load", "name": "tool_search", "arguments": {"query": tool, "source": "builtin"}},
+                          {"id": "act", "name": tool, "arguments": {**args, "path": "quote.txt"}}])
+            api.send_turn(base, bot, key, prompt)
+            deferred = all(t["function"]["name"] != "library_save" for t in calls[0]["tools"])
+            results = {m["tool_call_id"]: api.text(m["content"]) for m in calls[-1]["messages"] if m["role"] == "tool"}
+            with api.HTTP.open(page, timeout=10) as response:
+                items = [[item["title"], item["origin"], item["storage_mode"]] for item in json.load(response)["items"]]
+            if tool == "read":
+                record("effects", "inspect", deferred=deferred, read="CHF" in results["act"], items=items)
+            else:
+                found = any(c["target"] == tool for c in json.loads(results["discover"])["candidates"])
+                record("effects", "archive", deferred=deferred, found=found, items=items)
+
+
 def execute(packet, daemon, record, trial):
     """Probe only synthetic paths passed in by the parent test."""
+    if "snapshot_prompts" in packet.case:
+        return workspace_snapshot(packet.case["snapshot_prompts"], daemon, record)
     if "canaries" not in packet.case:
         from controlled_mcp import peer
         from offline import session
