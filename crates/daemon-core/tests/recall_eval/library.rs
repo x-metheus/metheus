@@ -330,6 +330,14 @@ async fn bilingual_library_ranks_shared_evidence_and_requires_complete_model_cov
         assert_eq!(hybrid.hits.len(), 2);
         assert_eq!(hybrid.hits[0].document.id, target);
         assert!(hybrid.hits[0].chunk.as_ref().unwrap().text.contains("运输"));
+        let evidence = Default::default();
+        let output = index
+            .search_evidence("shipping", LibraryFilter::Files, &evidence)
+            .await?;
+        assert_eq!(output["mode"], "hybrid");
+        assert!(output["note"].is_null());
+        assert_eq!(output["hits"][0]["document_id"], target.to_string());
+        assert!(output["hits"][0]["citation"].is_string());
         assert_eq!(index.search("shipping", 1).await?.documents[0].id, target);
         let second = index
             .search_page("shipping", LibraryFilter::Files, 1, 1)

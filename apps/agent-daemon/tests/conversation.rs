@@ -56,6 +56,8 @@ mod host_tools;
 mod https;
 #[path = "conversation/library.rs"]
 mod library;
+#[path = "conversation/library_tools.rs"]
+mod library_tools;
 #[path = "conversation/mcp.rs"]
 mod mcp;
 #[path = "conversation/mcp_oauth.rs"]

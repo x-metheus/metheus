@@ -16,6 +16,7 @@ mod execution_permissions;
 mod host_approval;
 mod host_tools;
 mod http_request;
+mod library;
 mod mcp;
 mod memory;
 mod model_failure;

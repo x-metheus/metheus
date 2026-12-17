@@ -635,8 +635,8 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
         .query_row([id], |row| {
             Ok((
                 Message::read(row)?,
-                row.get(5)?,
-                super::card_responses::read_json(row, 6)?,
+                row.get(6)?,
+                super::card_responses::read_json(row, 7)?,
             ))
         })?;
     Message::load_attachments(db, None, id, std::iter::once(&mut message))?;

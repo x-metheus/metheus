@@ -153,6 +153,8 @@ pub struct Message {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Metadata>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<metheus_protocol::library::LibraryCitation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<CardPart>,
     #[serde(rename = "cardResponse", skip_serializing_if = "Option::is_none")]
     pub card_response: Option<CardResponse>,
@@ -161,7 +163,8 @@ pub struct Message {
 impl Message {
     const COLUMNS: &str = "m.id, m.role, m.text,
         (SELECT cards FROM message_cards WHERE message_id = m.id),
-        (SELECT response FROM card_responses WHERE message_id = m.id)";
+        (SELECT response FROM card_responses WHERE message_id = m.id),
+        (SELECT citations FROM message_citations WHERE message_id = m.id)";
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         let id = row.get(0)?;
@@ -172,6 +175,7 @@ impl Message {
             attachments: Vec::new(),
             cards: card_responses::read_cards(row, 3, id)?.unwrap_or_default(),
             card_response: card_responses::read_json(row, 4)?,
+            citations: card_responses::read_json(row, 5)?.unwrap_or_default(),
         })
     }
 
@@ -183,6 +187,7 @@ impl Message {
             attachments: Vec::new(),
             cards: Vec::new(),
             card_response: Some(response),
+            citations: Vec::new(),
         }
     }
 
@@ -249,6 +254,7 @@ impl From<&str> for Reply {
 /// Reply attachments and card payloads staged together with the assistant text.
 #[derive(Default)]
 pub struct ReplyParts {
+    pub evidence: knowledge::LibraryEvidence,
     pub attachments: Vec<knowledge::assets::StagedFile>,
     pub cards: Vec<CardPart>,
     /// Replacements for committed cards, published at their original positions.
@@ -1042,7 +1048,7 @@ impl Store {
         bot: Uuid,
         position: ReplySegment,
         entry: ReplyEntryId,
-        text: String,
+        mut reply: Reply,
     ) -> Result<(ConversationEvent, i64)> {
         let committed = self
             .run(move |db| {
@@ -1075,15 +1081,20 @@ impl Store {
                 if let Some(previous) = receipt {
                     return Ok(previous);
                 }
+                reply
+                    .parts
+                    .evidence
+                    .bind(&mut reply.text, bot, &tx, &mut db.library)?;
                 let committed = settle_reply(
                     &tx,
                     &mut db.library,
                     bot,
-                    &text.into(),
+                    &reply,
                     ReplyOrigin::Interim(position, entry),
                 )?
                 .context("interim reply has no text")?;
                 tx.commit()?;
+                knowledge::assets::StagedFile::publish(reply.parts.attachments, db);
                 Ok(committed)
             })
             .await?;
@@ -1113,7 +1124,7 @@ impl Store {
         &self,
         bot: Uuid,
         turn_id: Uuid,
-        reply: Option<Reply>,
+        mut reply: Option<Reply>,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, Option<i64>, Option<Option<String>>)> {
@@ -1131,7 +1142,13 @@ impl Store {
                     }
                 }
                 let (event, id) =
-                    if let Some(reply) = reply.as_ref().filter(|reply| !reply.is_update_only()) {
+                    if let Some(reply) = reply.as_mut().filter(|reply| !reply.is_update_only()) {
+                        reply.parts.evidence.bind(
+                            &mut reply.text,
+                            bot,
+                            &transaction,
+                            &mut db.library,
+                        )?;
                         let (event, id) =
                             settle_reply(&transaction, &mut db.library, bot, reply, origin)?
                                 .context("chat reply has no text or staged parts")?;
@@ -1452,6 +1469,12 @@ fn settle_reply(
         .resolve_submissions(tx, bot, references)?
         .context("Workspace stage is unavailable for this Bot")?;
     attachments::submit_all(tx, bot, id, &metadata)?;
+    if !reply.parts.evidence.bound.is_empty() {
+        tx.execute(
+            "INSERT INTO message_citations (message_id, citations) VALUES (?1, ?2)",
+            params![id, serde_json::to_string(&reply.parts.evidence.bound)?],
+        )?;
+    }
     if !reply.parts.cards.is_empty() {
         tx.execute(
             "INSERT INTO message_cards (message_id, cards) VALUES (?1, ?2)",

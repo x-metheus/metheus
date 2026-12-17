@@ -368,6 +368,20 @@ export type LibraryChanged = {
 	library_revision: number,
 };
 
+/**
+ *  A reference to evidence retrieved in this reply's turn. Recheck Bot access and
+ *  the exact revision before opening. The reference conveys no file access.
+ */
+export type LibraryCitation = {
+	/**  Insert the citation immediately after this many UTF-16 units of message text. */
+	afterUtf16: number,
+	botId: string,
+	documentId: string,
+	documentRevision: number,
+	title: string,
+	locator: LibraryLocator,
+};
+
 /**  Applied before ranking or paging a Bot's Library. */
 export type LibraryFilter = "all" | "media" | "files";
 
@@ -396,6 +410,20 @@ export type LibraryItem = {
 	ocr_status: string,
 	embed_status: string,
 	available_actions: LibraryAction[],
+};
+
+/**  The most specific available location. Page, slide and row numbers are one-based. */
+export type LibraryLocator = {
+	/**  Zero-based. Structured range reads can have no indexed chunk. */
+	chunkIndex: number | null,
+	sectionPath: string | null,
+	pageNumber: number | null,
+	slideNumber: number | null,
+	sheet: string | null,
+	rowStart: number | null,
+	rowEnd: number | null,
+	/**  A1-style range on `sheet` for verified cell evidence. */
+	cellRange: string | null,
 };
 
 /**  A single visible document at the returned Library revision. */
@@ -504,6 +532,7 @@ export type Message = {
 	role: Role,
 	text: string,
 	attachments?: Metadata[],
+	citations?: LibraryCitation[],
 	cards?: CardPart[],
 	cardResponse?: CardResponse,
 };

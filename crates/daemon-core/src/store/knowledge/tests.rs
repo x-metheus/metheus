@@ -605,10 +605,12 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
     owner
         .add(NewDocument {
             id,
-            title: "Instructions".into(),
+            title: "/private/work/Instructions".into(),
             kind: "file".into(),
             caption: None,
-            source_uri: None,
+            source_uri: Some(
+                "https://reader:secret@docs.example/path/key?signature=private".into(),
+            ),
             source: DocumentSource::WorkspaceLink {
                 root_id: "root".into(),
                 relative_path: "manual.md".into(),
@@ -647,6 +649,77 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
         assert!(hits[0].text.contains("Verify seal"));
         assert!(other.search_chunks(query, 10).await?.is_empty());
     }
+    let evidence = LibraryEvidence::default();
+    let output = owner
+        .search_evidence("Instructions", LibraryFilter::All, &evidence)
+        .await?;
+    let metadata = &output["hits"][0];
+    assert_eq!(metadata["title"], "Instructions");
+    assert!(metadata["chunk_index"].is_null());
+    assert!(metadata.get("citation").is_none());
+    let packing = ReadTarget::Section("Warehouse > Packing".into());
+    let page = owner
+        .read_chunks(id, Some(doc.document_revision), packing)
+        .await?
+        .unwrap();
+    assert_eq!(page.chunks.len(), 1);
+    assert_eq!(metadata["source_uri"], "https://docs.example");
+    assert!(!output.to_string().contains("private"));
+    assert!(page.chunks[0].text.contains("Verify seal"));
+    let around = owner
+        .read_chunks(id, None, ReadTarget::Chunk(1))
+        .await?
+        .unwrap();
+    assert_eq!(around.chunks[0].chunk_index, 0);
+    assert!(around.chunks.len() >= 2);
+    assert!(
+        other
+            .read_chunks(id, None, ReadTarget::Start)
+            .await?
+            .is_none()
+    );
+    assert!(
+        owner
+            .read_chunks(id, Some(999), ReadTarget::Start)
+            .await?
+            .is_none()
+    );
+    assert!(
+        owner
+            .read_chunks(id, None, ReadTarget::Chunk(99))
+            .await?
+            .is_none()
+    );
+    for state in [
+        "authorization_revoked = 1",
+        "authorization_revoked = 0, source_status = 'disconnected'",
+    ] {
+        store
+            .with_library(owner.bot, move |db, _, _| {
+                db.execute(
+                    &format!("UPDATE documents SET {state} WHERE document_id = ?1"),
+                    [id.as_bytes()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        assert!(
+            owner
+                .read_chunks(id, None, ReadTarget::Start)
+                .await?
+                .is_none()
+        );
+        assert!(owner.search_hits("Instructions", 5).await?.hits.is_empty());
+    }
+    store
+        .with_library(owner.bot, move |db, _, _| {
+            db.execute(
+                "UPDATE documents SET source_status = 'available' WHERE document_id = ?1",
+                [id.as_bytes()],
+            )?;
+            Ok(())
+        })
+        .await?;
     assert!(owner.search_chunks("!!!", 1).await?.is_empty());
     owner.reindex(id, TEXT_PARSER_VERSION.into(), None).await?;
     assert!(owner.search_chunks("packing", 1).await?.is_empty());
@@ -658,6 +731,19 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
         .await?;
     assert_eq!(result, JobProgress::Discarded);
     assert!(owner.search_chunks("outdated", 1).await?.is_empty());
+    assert!(store.delete_bot(owner.bot).await?);
+    assert!(
+        owner
+            .read_chunks(id, None, ReadTarget::Start)
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .search_evidence("Instructions", LibraryFilter::All, &evidence)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
@@ -666,7 +752,7 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
 {
     use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
 
-    let (_dir, _home, owner) = private_library().await?;
+    let (_dir, home, owner) = private_library().await?;
     let store = &owner.store;
     let id = upload(&owner, ParseStatus::Pending).await?;
     let prepare = |_| async {
@@ -726,7 +812,64 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
     assert_eq!((hits[0].row_start, hits[0].row_end), (Some(3), Some(11)));
     assert_eq!(hits[1].page_number, Some(7));
     assert_eq!(hits[1].extraction_method, ExtractionMethod::OsOcr);
+    let evidence = LibraryEvidence::default();
+    let read = owner
+        .read_evidence(id, None, ReadTarget::Start, &evidence)
+        .await?
+        .unwrap();
+    let pages = &read["chunks"];
+    let scan = pages[0]["citation"].as_str().unwrap();
+    let sheet = pages[1]["citation"].as_str().unwrap();
+    let publish = async |evidence, attachments| -> Result<serde_json::Value> {
+        let mut reply = crate::store::Reply::from(format!("East{scan} and garden{sheet}"));
+        reply.parts.evidence = evidence;
+        reply.parts.attachments = attachments;
+        let (event, _) = store
+            .commit_reply(owner.bot, Uuid::new_v4(), reply, None, Default::default())
+            .await?;
+        Ok(serde_json::from_str(&event.data)?)
+    };
+    let workspace = home.directory().open_dir("workspace")?;
+    workspace.write("summary.txt", b"East and garden")?;
+    let file = owner
+        .stage_workspace_file(workspace, "summary.txt".into())
+        .await?;
+    let committed = publish(evidence.clone(), vec![file]).await?;
+    assert_eq!(committed["attachments"][0]["name"], "summary.txt");
+    let citations = &committed["citations"];
+    assert_eq!(citations[0]["locator"]["pageNumber"], 7);
+    assert_eq!(citations[1]["locator"]["sheet"], "Garden");
+    assert_eq!(citations[1]["locator"]["rowStart"], 3);
+    assert_eq!(citations[1]["locator"]["rowEnd"], 11);
+    owner.reindex(id, "pdf-v1".into(), None).await?;
+    owner.run_next(Stage::Parse, "pdf-v1", prepare).await?;
+    assert!(
+        publish(evidence.clone(), Vec::new())
+            .await?
+            .get("citations")
+            .is_none()
+    );
+    let current = LibraryEvidence::default();
+    let fresh = owner
+        .read_evidence(id, None, ReadTarget::Start, &current)
+        .await?
+        .unwrap();
+    let mut removed = crate::store::Reply::from(format!(
+        "East{}",
+        fresh["chunks"][0]["citation"].as_str().unwrap()
+    ));
+    removed.parts.evidence = current;
     owner.remove(id).await?;
+    assert!(
+        owner
+            .read_chunks(id, None, ReadTarget::Start)
+            .await?
+            .is_none()
+    );
+    let (event, _) = store
+        .commit_reply(owner.bot, Uuid::new_v4(), removed, None, Default::default())
+        .await?;
+    assert!(!event.data.contains("citations"));
     assert!(owner.search_chunks("orchid", 2).await?.is_empty());
     Ok(())
 }
