@@ -3,7 +3,6 @@ pub(crate) mod upload;
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
@@ -16,6 +15,7 @@ use specta::Type;
 use tauri::{Manager, Runtime, Webview};
 use uuid::Uuid;
 
+use super::opened_files::OpenDirectory;
 use super::{
     daemon_request_error, decode_json_outcome, immediate_outcome, paired_request, read_body,
     request_cancelled, request_denied, require_main, valid_segment, CurrentProxy, JsonOutcome,
@@ -113,24 +113,31 @@ pub(super) async fn download_to<R: Runtime>(
     cancellation_id: Option<CancellationId>,
     directory: impl FnOnce() -> Result<PathBuf, ShellError> + Send + 'static,
 ) -> Result<AttachmentResponse<String>, ShellError> {
+    require_main(webview)?;
+    let proxy = webview.state::<CurrentProxy>().get();
     save_file(
         webview,
-        scope,
+        &proxy,
+        &scope,
         &request.path,
         cancellation_id,
-        |_, proxy, scope| {
+        |_| {
             let directory = directory()?;
-            proxy.paired_connection(scope)?;
-            prepare_attachment(&directory, &request.filename)
+            proxy.paired_connection(&scope)?;
+            let file = prepare_attachment(&directory, &request.filename)?;
+            let writer = file.reopen().map_err(save_failed)?;
+            Ok((file, writer))
         },
-        |file, _| {
+        |file, token| {
             let directory = file
                 .path()
                 .parent()
                 .expect("staged file has a directory")
                 .to_owned();
-            let path = persist_attachment(file, &directory, &request.filename)?;
-            Ok(path.display().to_string())
+            publish_file(&proxy, &scope, token, || {
+                let path = persist_attachment(file, &directory, &request.filename)?;
+                Ok(path.display().to_string())
+            })
         },
     )
     .await
@@ -164,12 +171,16 @@ pub(super) async fn open_with<R: Runtime>(
     cancellation_id: Option<CancellationId>,
     open: impl FnOnce(&Path) -> Result<(), ShellError>,
 ) -> Result<AttachmentResponse<()>, ShellError> {
-    save_file(
+    require_main(webview)?;
+    let proxy = webview.state::<CurrentProxy>().get();
+    let opening = proxy.opened_files.begin(validate_path(&path)?);
+    let save = save_file(
         webview,
-        scope,
+        &proxy,
+        &scope,
         &path,
         cancellation_id,
-        |content_type, _, _| {
+        |content_type| {
             // Neither a remote filename nor a WebView path may select an executable.
             let suffix = match content_type.split(';').next().unwrap_or_default().trim() {
                 "application/pdf" => ".pdf",
@@ -190,36 +201,32 @@ pub(super) async fn open_with<R: Runtime>(
                 "text/plain" | "text/markdown" | "application/yaml" | "application/json" => ".txt",
                 _ => return Err(request_denied("contentType")),
             };
-            tempfile::Builder::new()
-                .suffix(suffix)
-                .tempfile()
+            webview
+                .state::<OpenDirectory>()
+                .create(suffix)
                 .map_err(save_failed)
         },
-        |file, proxy| {
-            open(file.path())?;
-            proxy
-                .opened_files
-                .lock()
-                .expect("opened files lock poisoned")
-                .push(file.into_temp_path());
-            Ok(())
+        |mut file, token| {
+            let path = file.path().map_err(save_failed)?;
+            publish_file(&proxy, &scope, token, || {
+                opening.publish(file, || open(&path))
+            })
         },
-    )
-    .await
+    );
+    proxy
+        .run_until_cancelled(&scope, &opening.cancelled, save)
+        .await
 }
 
-async fn save_file<R: Runtime, T>(
+async fn save_file<R: Runtime, F, T>(
     webview: &Webview<R>,
-    scope: ConnectionScope,
+    proxy: &Proxy,
+    scope: &ConnectionScope,
     path: &str,
     cancellation_id: Option<CancellationId>,
-    prepare: impl FnOnce(&str, &Proxy, &ConnectionScope) -> Result<NamedTempFile, ShellError>,
-    publish: impl FnOnce(NamedTempFile, &Proxy) -> Result<T, ShellError>,
+    prepare: impl FnOnce(&str) -> Result<(F, std::fs::File), ShellError>,
+    publish: impl FnOnce(F, &CancellationToken) -> Result<T, ShellError>,
 ) -> Result<AttachmentResponse<T>, ShellError> {
-    require_main(webview)?;
-    let proxy = webview.state::<CurrentProxy>().get();
-    let proxy = proxy.as_ref();
-    let scope = &scope;
     fetch_attachment(
         webview,
         proxy,
@@ -227,26 +234,32 @@ async fn save_file<R: Runtime, T>(
         cancellation_id,
         Transfer::Read(path),
         |response, token| async move {
-            let file = stage_file(response, &token, |media_type| {
-                prepare(media_type, proxy, scope)
-            })
-            .await?;
-            let _requests = proxy.requests();
-            proxy.paired_connection(scope)?;
-            if token.is_cancelled() {
-                return Err(request_cancelled());
-            }
-            publish(file, proxy)
+            let file = stage_file(response, &token, prepare).await?;
+            publish(file, &token)
         },
     )
     .await
 }
 
-async fn stage_file(
+fn publish_file<T>(
+    proxy: &Proxy,
+    scope: &ConnectionScope,
+    token: &CancellationToken,
+    publish: impl FnOnce() -> Result<T, ShellError>,
+) -> Result<T, ShellError> {
+    let _requests = proxy.requests();
+    proxy.paired_connection(scope)?;
+    if token.is_cancelled() {
+        return Err(request_cancelled());
+    }
+    publish()
+}
+
+async fn stage_file<F>(
     mut response: Response,
     token: &CancellationToken,
-    prepare: impl FnOnce(&str) -> Result<NamedTempFile, ShellError>,
-) -> Result<NamedTempFile, ShellError> {
+    prepare: impl FnOnce(&str) -> Result<(F, std::fs::File), ShellError>,
+) -> Result<F, ShellError> {
     let (media_type, limit) = attachment_metadata(&response);
     let mut remaining = limit;
     if response
@@ -255,8 +268,8 @@ async fn stage_file(
     {
         return Err(too_large(limit));
     }
-    let file = prepare(&media_type)?;
-    let mut writer = tokio::fs::File::from_std(file.reopen().map_err(save_failed)?);
+    let (file, writer) = prepare(&media_type)?;
+    let mut writer = tokio::fs::File::from_std(writer);
     while let Some(chunk) = response.chunk().await.map_err(daemon_request_error)? {
         if token.is_cancelled() {
             return Err(request_cancelled());
@@ -475,20 +488,21 @@ async fn read_attachment(response: Response) -> Result<AttachmentPreview, ShellE
     })
 }
 
-fn validate_path(path: &str) -> Result<(), ShellError> {
-    let mut segments = path.split('/');
-    fn is_id(segment: Option<&str>) -> bool {
-        segment.is_some_and(|part| valid_segment(part) && Uuid::try_parse(part).is_ok())
+fn validate_path(path: &str) -> Result<Uuid, ShellError> {
+    fn id(segment: Option<&str>) -> Option<Uuid> {
+        Uuid::try_parse(segment.filter(|part| valid_segment(part))?).ok()
     }
-    if segments.next() == Some("")
-        && segments.next() == Some("bots")
-        && is_id(segments.next())
-        && segments.next() == Some("attachments")
-        && is_id(segments.next())
+    let mut segments = path
+        .strip_prefix("/bots/")
+        .ok_or_else(|| request_denied("path"))?
+        .split('/');
+    let bot = id(segments.next()).ok_or_else(|| request_denied("path"))?;
+    if segments.next() == Some("attachments")
+        && id(segments.next()).is_some()
         && matches!(segments.next(), None | Some("thumbnail"))
         && segments.next().is_none()
     {
-        Ok(())
+        Ok(bot)
     } else {
         Err(request_denied("path"))
     }
