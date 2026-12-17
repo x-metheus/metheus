@@ -144,6 +144,46 @@ async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
 }
 
 #[tokio::test]
+async fn citations_and_source_links_share_one_turn_limit() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
+    let reader = store.knowledge_index(store.create_bot("Reader".into()).await?.id);
+    let scope = crate::recall::RecallScope {
+        bot_id: reader.bot,
+        through: i64::MAX,
+    };
+    upload_and_parse(&owner, "holdings.md", b"Private".to_vec()).await?;
+    upload_and_parse(&reader, "local.md", b"Marina".to_vec()).await?;
+
+    let evidence = LibraryEvidence::default();
+    let sources = evidence.clone();
+    let mut markers = std::collections::HashSet::new();
+    for pair in 0..=128 {
+        let (local, foreign) = tokio::try_join!(
+            reader.search_evidence("Marina", LibraryFilter::All, &evidence),
+            store.search_library_provenance(scope, "holdings", LibraryFilter::All, &sources),
+        )?;
+        let citation = local["hits"][0].get("citation").unwrap();
+        let link = foreign["hits"][0].get("source_link").unwrap();
+        if pair == 128 {
+            assert!(citation.is_null() && link.is_null());
+        } else {
+            for (marker, prefix) in [(citation, "[[cite:"), (link, "[[source:")] {
+                let marker = marker.as_str().unwrap();
+                assert!(marker.starts_with(prefix));
+                assert!(markers.insert(marker.to_owned()));
+            }
+        }
+    }
+    assert_eq!(markers.len(), 256);
+    let fresh = reader
+        .search_evidence("Marina", LibraryFilter::All, &LibraryEvidence::default())
+        .await?;
+    assert!(fresh["hits"][0]["citation"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
 async fn source_only_direct_upload_links_target_the_owner_and_reject_stale_or_replayed_markers()
 -> Result<()> {
     let (_dir, _home, owner) = private_library().await?;
