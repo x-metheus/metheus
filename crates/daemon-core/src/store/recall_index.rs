@@ -78,10 +78,12 @@ impl Database {
     // Resolve only the bounded results of Recall. Never read assets or indexed text.
     fn recall_attachments(&mut self, owner: Uuid, message: i64) -> Result<Vec<Attachment>> {
         self.library.access(&self.connection, owner, |db, _, _| {
+            // SQLite keeps CROSS JOIN order. Start with the message's links even
+            // without statistics, avoiding a scan of the Bot's entire Library.
             let mut statement = db.prepare_cached(
                 "SELECT d.document_id, substr(d.title, 1, 255), substr(d.kind, 1, 32)
                  FROM document_messages AS link
-                 JOIN documents AS d ON d.document_id = link.document_id
+                 CROSS JOIN documents AS d ON d.document_id = link.document_id
                  WHERE link.message_id = ?1 AND d.bot_id = ?2 AND d.removed_from_library = 0
                  ORDER BY d.id LIMIT ?3",
             )?;
