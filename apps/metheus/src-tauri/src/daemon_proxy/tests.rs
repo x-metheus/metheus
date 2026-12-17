@@ -52,6 +52,46 @@ fn attachment_preview_preserves_the_daemon_media_type_and_bytes() {
 }
 
 #[test]
+fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let preview = |suffix: &str| {
+        invoke_window(
+            &window,
+            "preview_daemon_attachment",
+            json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+                "path": format!("{}/revisions/{suffix}", ATTACHMENT_PATH.replace("attachments", "library")),
+            }),
+        )
+    };
+    for suffix in [
+        "0/pages/2",
+        "+1/pages/2",
+        "9223372036854775808/pages/2",
+        "1/pages/0",
+        "1/pages/+2",
+        "1/pages/2?foo",
+        "1/pages/2/",
+        "1/pages/../2",
+    ] {
+        assert_eq!(
+            preview(suffix).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.serve_request(
+        "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/revisions/1/pages/2 HTTP/1.1",
+        |request| request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n\x89PNG").unwrap(),
+    );
+    assert_eq!(
+        preview("1/pages/2").unwrap()["outcome"]["value"]["bytes"],
+        json!([137, 80, 78, 71])
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn attachment_preview_accepts_only_the_exact_thumbnail_route() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
@@ -928,6 +968,10 @@ fn library_queries_use_the_authenticated_json_proxy() {
         (
             json!({"method":"POST", "path":"/bots/abc/library/search", "body":r#"{"query":"report"}"#}),
             "POST /bots/abc/library/search HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/preview", "body":r#"{"documentRevision":1,"locator":{"chunkIndex":2}}"#}),
+            "POST /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/preview HTTP/1.1",
         ),
         (
             json!({"method":"GET", "path":"/bots/abc/library/e30e61e5-aaea-4840-a622-ebe5167d4df5"}),

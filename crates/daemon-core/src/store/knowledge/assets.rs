@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text};
+use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text, spreadsheet};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
     insert_document, pdf, prepare_markdown,
@@ -21,8 +21,8 @@ use super::{
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
 mod archive;
-pub(super) use archive::PPTX;
 pub use archive::checked_archive;
+pub(super) use archive::{ODS, PPTX, XLS, XLSX, checked_office_archive};
 mod cleanup;
 pub(super) use cleanup::{retire_original, unlink};
 mod format;
@@ -260,6 +260,13 @@ impl BotLibrary {
             PPTX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
                 prepare_markdown(parse_pptx(bytes)?, ChunkBudget::default())
             }),
+            spreadsheet::VERSION => Parser::Blocking(|doc, bytes| {
+                let sheets = spreadsheet::parse(doc.media_type.as_deref(), bytes)?;
+                prepare_markdown(
+                    sheets.iter().map(spreadsheet::Sheet::summary),
+                    ChunkBudget::default(),
+                )
+            }),
             pdf::VERSION => Parser::Pdf,
             IMAGE_VERSION => Parser::Image,
             _ => return Ok(()),
@@ -420,7 +427,7 @@ fn original(id: Uuid) -> String {
     format!("{id}.original")
 }
 
-fn read_original(dir: Dir, id: Uuid, size: u64, hash: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn read_original(dir: Dir, id: Uuid, size: u64, hash: &[u8]) -> Result<Vec<u8>> {
     let (file, _) = crate::workspace_path::open_regular(dir, &original(id))?;
     let metadata = file.metadata()?;
     ensure!(

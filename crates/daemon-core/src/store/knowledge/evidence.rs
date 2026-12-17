@@ -58,6 +58,37 @@ impl BotLibrary {
         Ok(json!({"mode": page.mode, "note": page.note, "hits": hits}))
     }
 
+    /// Issue a row citation only for the exact private worksheet range returned.
+    pub async fn read_sheet_evidence(
+        &self,
+        id: Uuid,
+        revision: Option<i64>,
+        sheet: String,
+        row_start: u32,
+        row_limit: Option<u32>,
+        evidence: &LibraryEvidence,
+    ) -> Result<Option<Value>> {
+        let Some((doc, rows)) = self
+            .read_sheet(id, revision, sheet, row_start, row_limit)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut item = serde_json::to_value(&rows)?;
+        if let (Value::Object(out), Value::Object(fields)) = (&mut item, metadata(&doc)) {
+            out.extend(fields);
+        }
+        let locator = LibraryLocator {
+            sheet: Some(rows.sheet),
+            row_start: Some(rows.row_start),
+            row_end: Some(rows.row_end),
+            cell_range: Some(rows.cell_range),
+            ..LibraryLocator::default()
+        };
+        item["citation"] = json!(evidence.issue(self.bot, &doc, locator));
+        Ok(Some(item))
+    }
+
     pub async fn read_evidence(
         &self,
         id: Uuid,
@@ -117,26 +148,32 @@ fn metadata(doc: &Document) -> Value {
     item
 }
 
-impl LibraryEvidence {
-    fn describe(&self, item: &mut Value, bot: Uuid, doc: &Document, chunk: &ChunkHit) {
+impl ChunkHit {
+    pub(super) fn locator(&self, doc: &Document) -> LibraryLocator {
         // The index stores physical page and presentation slide in one column.
         let slides = doc.media_type.as_deref() == Some(super::assets::PPTX);
-        let locator = LibraryLocator {
-            chunk_index: Some(chunk.chunk_index),
+        LibraryLocator {
+            chunk_index: Some(self.chunk_index),
             // A heading can be arbitrarily long. Keep an exact chunk reference
             // rather than offering a truncated path that cannot round-trip.
-            section_path: chunk
+            section_path: self
                 .section_path
                 .as_ref()
                 .filter(|path| path.len() <= 4096)
                 .cloned(),
-            page_number: chunk.page_number.filter(|_| !slides),
-            slide_number: chunk.page_number.filter(|_| slides),
-            sheet: chunk.sheet.clone(),
-            row_start: chunk.row_start,
-            row_end: chunk.row_end,
+            page_number: self.page_number.filter(|_| !slides),
+            slide_number: self.page_number.filter(|_| slides),
+            sheet: self.sheet.clone(),
+            row_start: self.row_start,
+            row_end: self.row_end,
             cell_range: None,
-        };
+        }
+    }
+}
+
+impl LibraryEvidence {
+    fn describe(&self, item: &mut Value, bot: Uuid, doc: &Document, chunk: &ChunkHit) {
+        let locator = chunk.locator(doc);
         item["chunk_index"] = json!(locator.chunk_index);
         item["section_path"] = json!(locator.section_path);
         item["page_number"] = json!(locator.page_number);

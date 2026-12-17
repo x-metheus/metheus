@@ -28,25 +28,56 @@ const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
 const attachmentPath = `/bots/${botId}/attachments/${attachmentId}`;
 
-test("upload reads only the native slice requests and returns the paired receipt", async () => {
+test("Library removal uses a bodyless paired DELETE and accepts only committed or already missing items", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
-  const file = new File([new Uint8Array([0, 255, 4, 3])], "报告.pdf");
-  const receipt = { asset_id: attachmentId, document_id: null, filename: file.name, byte_size: file.size, media_type: "application/pdf" };
+  const request = spyOn(commands, "daemonJsonRequest").mockResolvedValueOnce({ status: "ok", data: {
+    connectionGeneration: "12", status: 204, outcome: { kind: "empty" },
+  } }).mockResolvedValueOnce({ status: "ok", data: {
+    connectionGeneration: "12", status: 404, outcome: { kind: "problem", problem: { code: "library_document_not_found", message: "Document not found" } },
+  } }).mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "11", status: 204, outcome: { kind: "empty" },
+  } });
+  const remove = () => agentDaemon.removeLibraryItem(botId, attachmentId, new AbortController().signal, scope);
+  try {
+    await remove();
+    expect(request.mock.calls[0]?.slice(0, 2)).toEqual([scope, {
+      method: "DELETE", path: `/bots/${botId}/library/${attachmentId}`, body: null,
+    }]);
+    await remove();
+    await expect(remove()).rejects.toMatchObject({ code: "desktop_connection_changed" });
+  } finally {
+    request.mockRestore();
+    register.mockRestore();
+    bootstrap.mockRestore();
+  }
+});
+
+test.each(["chat", "library"] as const)("%s upload reads only native slice requests and returns the paired receipt", async target => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const library = target === "library";
+  const bytes = library
+    ? await Bun.file(new URL("../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.ods", import.meta.url)).bytes()
+    : new Uint8Array([0, 255, 4, 3]);
+  const file = new File([bytes], library ? "运费.ods" : "报告.pdf");
+  const receipt = { asset_id: attachmentId, document_id: library ? crypto.randomUUID() : null, filename: file.name,
+    byte_size: file.size, media_type: library ? "application/vnd.oasis.opendocument.spreadsheet" : "application/pdf" };
   const key = crypto.randomUUID();
   const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (handle, request, chunks) => {
     expect(register).toHaveBeenCalledWith(handle);
-    expect(request).toEqual({ botId, target: "chat", idempotencyKey: key, filename: file.name, byteSize: 4 });
-    for (const offset of [0, 2]) await chunks.onmessage({ connectionGeneration: "12", offset, length: 2 });
+    expect(request).toEqual({ botId, target, idempotencyKey: key, filename: file.name, byteSize: file.size });
+    await chunks.onmessage({ connectionGeneration: "12", offset: 0, length: 2 });
+    await chunks.onmessage({ connectionGeneration: "12", offset: 2, length: file.size - 2 });
     return { status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "success", value: receipt } } };
   });
   const write = spyOn(commands, "writeDaemonUploadChunk").mockResolvedValue({ status: "ok", data: null });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected WebView fetch"));
   try {
-    expect(await agentDaemon.uploadAttachment(botId, file, "chat", key, new AbortController().signal, scope)).toEqual(receipt);
+    expect(await agentDaemon.uploadAttachment(botId, file, target, key, new AbortController().signal, scope)).toEqual(receipt);
     const handle = register.mock.calls[0]?.[0];
     if (!handle) throw new Error("Upload was not registered");
-    expect(write.mock.calls).toEqual([[handle, 0, [0, 255]], [handle, 2, [4, 3]]]);
+    expect(write.mock.calls).toEqual([[handle, 0, [...bytes.slice(0, 2)]], [handle, 2, [...bytes.slice(2)]]]);
     expect(fetcher).not.toHaveBeenCalled();
   } finally {
     bootstrap.mockRestore();

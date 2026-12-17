@@ -3,7 +3,7 @@ import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { Window, EventTarget as BrowserEventTarget, type HTMLElement as BrowserElement, type HTMLButtonElement as BrowserButton, type HTMLInputElement as BrowserInput, type HTMLTextAreaElement as BrowserTextarea } from "happy-dom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { AgentConversationView } from "../src/components/AgentConversation.tsx";
+import { AgentConversationView, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
 import { BotAvatar } from "../src/components/BotAvatar.tsx";
 import { BotLibrary } from "../src/components/BotLibrary.tsx";
@@ -28,7 +28,8 @@ import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaem
 import { commands, type LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
-import { daemonQueries } from "../src/lib/daemonQueries.ts";
+import type { LibraryLocator } from "../src/lib/generated/daemonApi.ts";
+import { daemonQueries, refreshBotLibraries } from "../src/lib/daemonQueries.ts";
 import { avatarColors, metheusAvatar } from "./helpers/bot-avatar.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
@@ -845,7 +846,7 @@ test.each(providerSettingsAccess)("provider removal preserves the Conversation d
     expect(send.disabled).toBe(false);
     expect(attach.disabled).toBe(false);
     expect(guidance.isConnected).toBe(false);
-    expect(picker.accept.split(",")).toEqual(expect.arrayContaining([".pdf", ".docx", ".png", ".txt"]));
+    expect(picker.accept.split(",")).toEqual(expect.arrayContaining([".pdf", ".docx", ".xlsx", ".xls", ".ods", ".png", ".txt"]));
     await act(async () => {
       Object.defineProperty(picker, "files", { value: draftFileTransfer(browser, "plan.pdf").files });
       picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
@@ -1076,6 +1077,297 @@ test("the empty mobile workspace keeps its title accessible and returns Settings
     expect(browser.document.querySelector('[role="separator"][aria-label="Sidebar"]')).not.toBeNull();
     expect(browser.document.querySelector('main [data-slot="empty-title"]')).toBe(content);
   }, workspace());
+});
+
+const libraryFile = {
+  document_id: "doc", document_revision: 1, asset_id: "asset", title: "notes.txt", filename: "notes.txt",
+  media_type: "text/plain", kind: "file", source_status: "available", parse_status: "pending",
+  created_at: 1, created_local: "2026-04-01T09:00:00Z", available_actions: ["preview", "open", "remove"],
+};
+const libraryPage = { bot_id: "planner", library_revision: 1, local_now: "2026-04-01T10:00:00Z", next_cursor: null, items: [libraryFile] };
+
+test("Library validates files, uploads directly and refreshes indexing without submitting a message", async () => {
+  let added = false;
+  const sent: unknown[] = [];
+  await withSettingsResponses({
+    "/bots/planner/library": () => added ? libraryPage : { ...libraryPage, items: [] },
+    "POST /bots/planner/messages": (options: RequestInit) => sent.push(options.body),
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Library is empty");
+    const picker = browser.document.querySelector<BrowserInput>('input[type="file"]');
+    expect(picker).not.toBeNull();
+    const choose = (name: string) => act(async () => {
+      Object.defineProperty(picker!, "files", { configurable: true, value: draftFileTransfer(browser, name).files });
+      picker!.dispatchEvent(new browser.Event("change", { bubbles: true }));
+    });
+    const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request) => {
+      added = true;
+      return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+        asset_id: "asset", document_id: "doc", filename: request.filename, byte_size: request.byteSize, media_type: "text/plain",
+      } } } };
+    });
+    try {
+      await choose("unsafe.exe");
+      await waitForText(text, "unsupported format");
+      expect(upload).not.toHaveBeenCalled();
+      await choose("notes.txt");
+      await waitForText(text, "Indexing");
+      expect(text()).toContain("notes.txt");
+      expect(upload.mock.calls[0]?.[1]).toMatchObject({ botId: "planner", target: "library", filename: "notes.txt" });
+      expect(sent).toEqual([]);
+    } finally {
+      upload.mockRestore();
+    }
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
+test("a cancelled Library upload cannot refresh the list and the next upload has a fresh native handle", async () => {
+  let reads = 0;
+  await withSettingsResponses({
+    "/bots/planner/library": () => { reads++; return libraryPage; },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    await waitForText(() => browser.document.body.textContent, "notes.txt");
+    const picker = browser.document.querySelector<BrowserInput>('input[type="file"]')!;
+    const choose = () => act(async () => {
+      Object.defineProperty(picker, "files", { configurable: true, value: draftFileTransfer(browser, "notes.txt").files });
+      picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
+    });
+    const pending = Promise.withResolvers<void>();
+    const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+    const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request) => {
+      await pending.promise;
+      return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+        asset_id: "asset", document_id: "doc", filename: request.filename, byte_size: request.byteSize, media_type: "text/plain",
+      } } } };
+    });
+    try {
+      await choose();
+      await act(async () => [...browser.document.querySelectorAll("button")].find(button => button.textContent === "Cancel")!.click());
+      await act(async () => pending.resolve());
+      expect(cancel).toHaveBeenCalledWith(upload.mock.calls[0]![0]);
+      expect(reads).toBe(1);
+      await choose();
+      expect(reads).toBe(2);
+      expect(upload.mock.calls[1]![0].cancellationId).not.toBe(upload.mock.calls[0]![0].cancellationId);
+    } finally {
+      pending.resolve();
+      upload.mockRestore();
+      cancel.mockRestore();
+    }
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
+const passage = { chunkIndex: 3, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null,
+  rowStart: null, rowEnd: null, cellRange: null };
+
+function citedReply(locator: LibraryLocator, botId = "planner") {
+  return <ConversationMessage message={{ id: 9, role: "assistant", text: "Yes.", citations: [{
+    afterUtf16: 4, documentId: "doc", documentRevision: 1, title: "Source", botId, locator,
+  }] }} attachmentContext={{ scope, botId: "planner", connected: true, reuseDisabled: false, onReuse: () => {} }} />;
+}
+
+test("a clicked claim opens its cited physical page, then loses access after paired removal", async () => {
+  let removed = false;
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [137, 80, 78, 71] } },
+  } });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library/doc": () => removed ? Response.json({ code: "library_document_not_found", message: "removed" }, { status: 404 })
+        : { bot_id: "planner", item: { ...libraryFile, media_type: "application/pdf" } },
+    }, async (browser, start, client) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const button = await waitForSettingsElement(browser, 'button[title*="Page 7"]') as BrowserButton;
+      await act(async () => button.click());
+      await waitForSettingsElement(browser, 'img[src^="blob:"]');
+      expect(preview).toHaveBeenCalledWith(scope, "/bots/planner/library/doc/revisions/1/pages/7", expect.any(String));
+      removed = true;
+      await act(async () => { await refreshBotLibraries(client, scope, { bot_id: "planner", library_revision: 3 }); });
+      await waitForText(() => browser.document.body.textContent, "This source has changed");
+      expect(browser.document.querySelector("img")).toBeNull();
+      expect(preview).toHaveBeenCalledTimes(1);
+    }, citedReply({ ...passage, pageNumber: 7 }), 19);
+  } finally {
+    preview.mockRestore();
+  }
+});
+
+test.each([
+  ["Terms", passage],
+  ["Slide 4", { ...passage, slideNumber: 4, sectionPath: null }],
+  ["Cost · A2:D5", { ...passage, chunkIndex: null, sectionPath: null, sheet: "Cost", rowStart: 2, rowEnd: 5, cellRange: "A2:D5" }],
+] as const)("a claim requests only its exact %s locator and rejects a changed revision during transfer", async (label, locator) => {
+  const requests: unknown[] = [];
+  let revision = 1;
+  await withSettingsResponses({
+    "/bots/planner/library/doc": () => ({ bot_id: "planner", item: { ...libraryFile, document_revision: revision } }),
+    "POST /bots/planner/library/doc/preview": (options: RequestInit) => {
+      requests.push(JSON.parse(String(options.body)));
+      revision = 2;
+      return "superseded passage";
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const button = await waitForSettingsElement(browser, `button[title*="${label}"]`) as BrowserButton;
+    await act(async () => button.click());
+    await waitForText(() => browser.document.body.textContent, "This source has changed");
+    expect(browser.document.body.textContent).not.toContain("superseded passage");
+    expect(requests).toEqual([{ documentRevision: 1, locator }]);
+  }, citedReply(locator), 19);
+});
+
+test("a cited passage displays only after rechecking permissions and is revalidated on reconnect", async () => {
+  let allowed = true;
+  let reads = 0;
+  await withSettingsResponses({
+    "/bots/planner/library/doc": () => {
+      reads++;
+      return { bot_id: "planner", item: allowed ? libraryFile : { ...libraryFile, available_actions: ["remove"] } };
+    },
+    "POST /bots/planner/library/doc/preview": () => "Verified terms",
+  }, async (browser, start, client) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const button = await waitForSettingsElement(browser, 'button[title*="Terms"]') as BrowserButton;
+    await act(async () => button.click());
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Verified terms");
+    expect(reads).toBe(2);
+    allowed = false;
+    await act(async () => { await refreshBotLibraries(client, scope); });
+    await waitForText(text, "This source has changed");
+    expect(text()).not.toContain("Verified terms");
+  }, citedReply(passage), 19);
+});
+
+test("a foreign Bot citation cannot request metadata or a body", async () => {
+  let reads = 0;
+  await withSettingsResponses({
+    "/bots/other/library/doc": () => reads++, "/bots/planner/library/doc": () => reads++,
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const button = await waitForSettingsElement(browser, 'button[title*="Terms"]') as BrowserButton;
+    await act(async () => button.click());
+    await waitForText(() => browser.document.body.textContent, "This source has changed");
+    expect(reads).toBe(0);
+  }, citedReply(passage, "other"), 19);
+});
+
+test("Library previews the native original and checks the document again before saving or opening", async () => {
+  let item = libraryFile;
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+      contentType: "text/plain; charset=utf-8", bytes: Array.from(new TextEncoder().encode("Paired contents")),
+    } },
+  } });
+  const save = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: "notes.txt" },
+  } });
+  const open = spyOn(commands, "openDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: null },
+  } });
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": libraryPage,
+      "/bots/planner/library/doc": () => ({ bot_id: "planner", item }),
+    }, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const click = (label: string) => act(async () => [...browser.document.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+      await waitForText(text, "notes.txt");
+      await click("notes.txt");
+      await waitForText(text, "Paired contents");
+      const path = "/bots/planner/attachments/asset";
+      expect(preview).toHaveBeenCalledWith(scope, path, expect.any(String));
+      await click("Save original");
+      await waitForText(text, "File saved.");
+      expect(save).toHaveBeenCalledWith(scope, { path, filename: "notes.txt" }, expect.any(String));
+      await click("Open original");
+      expect(open).toHaveBeenCalledWith(scope, path, expect.any(String));
+      item = { ...item, document_revision: 2 };
+      await click("Open original");
+      await waitForText(text, "This source has changed");
+      expect(text()).not.toContain("Paired contents");
+      expect(open).toHaveBeenCalledTimes(1);
+    }, <BotLibrary scope={scope} botId="planner" />, 19);
+  } finally {
+    preview.mockRestore(); save.mockRestore(); open.mockRestore();
+  }
+});
+
+test("Library cancels native reads when navigating away and discards late original bytes", async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof commands.previewDaemonAttachment>>>();
+  const preview = spyOn(commands, "previewDaemonAttachment").mockReturnValue(pending.promise);
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library": libraryPage,
+      "/bots/planner/library/doc": { bot_id: "planner", item: libraryFile },
+      "/bots/writer/library": { ...libraryPage, bot_id: "writer", items: [] },
+    }, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+      try {
+        await start(["en"], <BotLibrary scope={scope} botId="planner" />);
+        const button = await waitForSettingsElement(browser, 'button[title="notes.txt"]') as BrowserButton;
+        await act(async () => button.click());
+        await waitForText(() => preview.mock.calls[0]?.[1] ?? "", "attachments/asset");
+        await start(["en"], <BotLibrary scope={scope} botId="writer" />);
+        expect(cancel).toHaveBeenCalledWith({ ...scope, cancellationId: preview.mock.calls[0]![2] });
+        await act(async () => pending.resolve({ status: "ok", data: { connectionGeneration: "0", status: 200,
+          outcome: { kind: "success", value: { contentType: "text/plain", bytes: [111, 108, 100] } } } }));
+        await waitForText(() => browser.document.body.textContent, "Library is empty");
+        expect(browser.document.body.textContent).not.toContain("old");
+      } finally {
+        cancel.mockRestore();
+      }
+    }, null, 19);
+  } finally {
+    preview.mockRestore();
+  }
+});
+
+test("Library confirms a single removal, restores a rejected item and reconciles a retry", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let deletes = 0;
+  await withSettingsResponses({
+    "/bots/planner/library": () => deletes < 2 ? libraryPage : { ...libraryPage, items: [] },
+    "DELETE /bots/planner/library/doc": () => ++deletes === 1 ? pending.promise : new Response(null, { status: 204 }),
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    const click = async (selector: string) => {
+      const button = await waitForSettingsElement(browser, selector) as BrowserButton;
+      await act(async () => button.click());
+    };
+    const ask = () => click('button[aria-label="Remove notes.txt"]');
+    const confirm = () => click('[data-slot="alert-dialog-action"]');
+    await ask();
+    await waitForText(text, "Remove from Library?");
+    expect(deletes).toBe(0);
+    await click('[data-slot="alert-dialog-cancel"]');
+    expect(deletes).toBe(0);
+    await ask();
+    await confirm();
+    expect(browser.document.querySelector('[data-slot="item-title"]')).toBeNull();
+    await act(async () => pending.resolve(Response.json({ message: "private detail" }, { status: 500 })));
+    await waitForText(text, "Couldn’t remove this item");
+    expect(text()).not.toContain("private detail");
+    await ask();
+    await confirm();
+    await waitForText(text, "Removed from Library.");
+    expect(deletes).toBe(2);
+    expect(browser.document.querySelector('[data-slot="item-title"]')).toBeNull();
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
 });
 
 test("Library browses by calendar day, filters, retries and keeps ranked search order across pages", async () => {

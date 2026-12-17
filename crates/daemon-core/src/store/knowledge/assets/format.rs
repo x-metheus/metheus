@@ -75,7 +75,7 @@ impl Format {
                 match media_type {
                     DOCX => super::DOCX_PARSER_VERSION,
                     PPTX => super::PPTX_PARSER_VERSION,
-                    _ => "sheet-v1",
+                    _ => super::spreadsheet::VERSION,
                 },
                 ParseStatus::Pending,
             )

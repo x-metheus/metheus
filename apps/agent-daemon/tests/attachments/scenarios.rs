@@ -409,7 +409,37 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
         )
         .await
     };
-    parsed(&daemon).await?;
+    let metadata = parsed(&daemon).await?;
+    let revision = metadata["item"]["document_revision"].as_i64().unwrap();
+    let render = |bot: &str, revision| {
+        client
+            .get(format!(
+                "{}/bots/{bot}/library/{id}/revisions/{revision}/pages/2",
+                daemon.url
+            ))
+            .bearer_auth(&token)
+            .send()
+    };
+    assert_eq!(
+        render(bot_id(&other), revision).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        render(bot_id(&bot), revision + 1).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    let page = render(bot_id(&bot), revision).await?.error_for_status()?;
+    assert_eq!(page.headers()["content-type"], "image/png");
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    let pixels =
+        image::load_from_memory_with_format(&page.bytes().await?, image::ImageFormat::Png)?
+            .to_luma8();
+    assert!(pixels.height() > 256);
+    assert!(
+        pixels
+            .enumerate_pixels()
+            .any(|(_, y, p)| y > pixels.height() / 2 && p[0] < 220)
+    );
     daemon.stop().await;
     {
         let index = open_library(&db, owner)?;
@@ -634,6 +664,36 @@ async fn private_pptx_is_searchable_by_notes_and_requeued_on_restart() -> anyhow
     .await
 }
 
+#[tokio::test]
+async fn private_spreadsheets_are_searchable_after_upload_and_reindex() -> anyhow::Result<()> {
+    for (name, bytes) in [
+        (
+            "ledger.xlsx",
+            include_bytes!(
+                "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.xlsx"
+            )
+            .as_slice(),
+        ),
+        (
+            "ledger.xls",
+            include_bytes!(
+                "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.xls"
+            )
+            .as_slice(),
+        ),
+        (
+            "ledger.ods",
+            include_bytes!(
+                "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/ledger.ods"
+            )
+            .as_slice(),
+        ),
+    ] {
+        private_document_round_trip(name, bytes, "深圳", "Montréal", "Tarifs").await?;
+    }
+    Ok(())
+}
+
 async fn private_document_round_trip(
     filename: &str,
     bytes: &'static [u8],
@@ -673,6 +733,28 @@ async fn private_document_round_trip(
         .json()
         .await?;
     assert_eq!(page["items"][0]["document_id"], receipt["document_id"]);
+    let revision = page["items"][0]["document_revision"].as_i64().unwrap();
+    let preview = |revision, section: &str| {
+        client
+            .post(format!("{url}/library/{id}/preview"))
+            .bearer_auth(&token)
+            .json(&json!({"documentRevision": revision, "locator": {"sectionPath": section}}))
+            .send()
+    };
+    assert_eq!(
+        preview(revision + 1, section).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        preview(revision, "Unknown").await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    let text = preview(revision, section)
+        .await?
+        .error_for_status()?
+        .json::<String>()
+        .await?;
+    assert!(text.contains(after_restart), "{text}");
     daemon.stop().await;
     {
         let index = open()?;
