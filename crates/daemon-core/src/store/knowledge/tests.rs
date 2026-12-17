@@ -28,6 +28,42 @@ async fn private_library() -> Result<(
     Ok((dir, home, owner))
 }
 
+#[tokio::test]
+async fn library_calendar_uses_the_saved_zone_on_each_side_of_daylight_saving() -> Result<()> {
+    use crate::store::{MemoryWrite, UserMessageSource};
+    let (_dir, _home, owner) = private_library().await?;
+    let bot = owner.bot;
+    owner.store.with_connection(move |db| {
+        db.execute("INSERT INTO messages(id,bot_id,role,text,created_at) VALUES(1,?1,0,'My time zone is America/New_York.',100)", [bot.as_bytes()])?;
+        Ok(())
+    }).await?;
+    let zone = serde_json::from_value(serde_json::json!({
+        "key": "profile.time_zone", "value": "America/New_York", "evidence": "My time zone is America/New_York."
+    }))?;
+    assert!(matches!(
+        owner
+            .store
+            .remember(UserMessageSource { bot, message_id: 1 }, zone)
+            .await?,
+        MemoryWrite::Applied
+    ));
+    let local = owner.store.library_local_time();
+    let millis = |iso| {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .timestamp_millis()
+    };
+    assert_eq!(
+        local(millis("2026-03-08T04:59:00Z"))?,
+        "2026-03-07T23:59:00-05:00"
+    );
+    assert_eq!(
+        local(millis("2026-03-09T04:01:00Z"))?,
+        "2026-03-09T00:01:00-04:00"
+    );
+    Ok(())
+}
+
 fn stage(name: &str) -> assets::Upload {
     assets::Upload {
         filename: name.into(),
