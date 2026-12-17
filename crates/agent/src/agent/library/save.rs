@@ -74,13 +74,13 @@ fn called(
     mut commands: Commands,
 ) {
     let mut call = commands.entity(called.call);
-    let Some((bot, _, source)) = turns.root(called.call, called.agent) else {
+    let Some(turn) = turns.root(called.call, called.agent) else {
         call.insert(Outcome::refused(
             "Library access requires a Bot conversation.",
         ));
         return;
     };
-    let source = scopes.approval_source(called.call, called.agent, bot, source);
+    let source = scopes.approval_source(called.call, called.agent, turn.bot, turn.source);
     match called.args.mode {
         Mode::Snapshot => {
             let Some(workspace) = workspace.filter(|_| {
@@ -104,7 +104,7 @@ fn called(
                 snapshot(
                     journal.store.clone(),
                     host.0,
-                    bot,
+                    turn.bot,
                     source,
                     workspace.0.clone(),
                     path.clone(),
