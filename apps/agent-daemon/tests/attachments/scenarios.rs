@@ -490,6 +490,20 @@ async fn private_docx_is_searchable_by_table_cell_and_requeued_on_restart() -> a
     .await
 }
 
+#[tokio::test]
+async fn private_pptx_is_searchable_by_notes_and_requeued_on_restart() -> anyhow::Result<()> {
+    private_document_round_trip(
+        "dispatch.pptx",
+        include_bytes!(
+            "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/dispatch.pptx"
+        ),
+        "barometer",
+        "签收手续",
+        "Slide 3",
+    )
+    .await
+}
+
 async fn private_document_round_trip(
     filename: &str,
     bytes: &'static [u8],
