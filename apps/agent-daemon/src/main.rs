@@ -235,6 +235,9 @@ fn serve(
     runtime
         .block_on(store.recover_library_deletions(&home))
         .map_err(schema::OpenError::OpenFailed)?;
+    runtime
+        .block_on(store.recover_library_jobs())
+        .map_err(schema::OpenError::OpenFailed)?;
     let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();
         use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};

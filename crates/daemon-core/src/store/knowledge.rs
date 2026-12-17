@@ -1,0 +1,374 @@
+//! Bot-scoped document metadata and indexing in knowledge.db.
+
+use anyhow::{Result, ensure};
+use chrono::Utc;
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use uuid::Uuid;
+
+use super::Store;
+use crate::lexical;
+
+mod jobs;
+pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
+
+pub(super) const WORKER_LIMIT: usize = 2;
+
+#[cfg(test)]
+mod tests;
+
+/// A Library handle retains the originating Bot, never a connection or permission
+/// to use one. Each operation goes through Store admission again.
+#[derive(Clone)]
+pub struct BotLibrary {
+    store: Store,
+    bot: Uuid,
+}
+
+impl Store {
+    pub fn knowledge_index(&self, bot: Uuid) -> BotLibrary {
+        BotLibrary {
+            store: self.clone(),
+            bot,
+        }
+    }
+}
+
+/// Mutations return the committed Library revision. `None` means that no
+/// live document in this Library matched, so no mutation was published.
+pub trait KnowledgeIndex: Send + Sync {
+    fn add(&self, document: NewDocument) -> impl Future<Output = Result<i64>> + Send;
+    /// An empty query browses the newest items. Text queries rank metadata by BM25.
+    fn search(&self, query: &str, limit: u32) -> impl Future<Output = Result<Documents>> + Send;
+    fn document(&self, id: Uuid) -> impl Future<Output = Result<Option<(i64, Document)>>> + Send;
+    fn update_metadata(
+        &self,
+        id: Uuid,
+        title: String,
+        caption: Option<String>,
+        source_uri: Option<String>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send;
+    fn reindex(
+        &self,
+        id: Uuid,
+        parser_version: String,
+        content_hash: Option<Vec<u8>>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send;
+    fn remove(&self, id: Uuid) -> impl Future<Output = Result<Option<i64>>> + Send;
+}
+
+macro_rules! text_enum {
+    ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $value),+ }
+            }
+        }
+
+        impl rusqlite::types::FromSql for $name {
+            fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+                match value.as_str()? {
+                    $($value => Ok(Self::$variant),)+
+                    _ => Err(rusqlite::types::FromSqlError::InvalidType),
+                }
+            }
+        }
+    };
+}
+
+text_enum!(ParseStatus {
+    Pending => "pending", Running => "running", NeedsOcr => "needs_ocr", UnsupportedPending => "unsupported_pending",
+    Failed => "failed", Ready => "ready",
+});
+text_enum!(AssetOrigin {
+    ChatUpload => "chat_upload", LibraryUpload => "library_upload", BotReply => "bot_reply",
+    WorkspaceSnapshot => "workspace_snapshot", WebSnapshot => "web_snapshot",
+});
+
+pub enum DocumentSource {
+    Asset {
+        id: Uuid,
+        origin: AssetOrigin,
+    },
+    WorkspaceLink {
+        root_id: String,
+        relative_path: String,
+        authorized_at: i64,
+    },
+}
+
+pub struct NewDocument {
+    pub id: Uuid,
+    pub title: String,
+    pub kind: String,
+    pub caption: Option<String>,
+    pub source_uri: Option<String>,
+    pub source: DocumentSource,
+    pub parse_status: ParseStatus,
+    pub parser_version: String,
+}
+
+#[derive(Debug)]
+pub struct Document {
+    pub id: Uuid,
+    pub title: String,
+    pub kind: String,
+    pub caption: Option<String>,
+    pub source_uri: Option<String>,
+    pub filename: Option<String>,
+    pub origin: String,
+    pub storage_mode: String,
+    pub asset_id: Option<Uuid>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub document_revision: i64,
+    pub parser_version: Option<String>,
+    pub chunker_version: Option<String>,
+    pub content_hash: Option<Vec<u8>>,
+    pub source_status: String,
+    pub parse_status: ParseStatus,
+    pub ocr_status: String,
+    pub embed_status: String,
+}
+
+pub struct Documents {
+    pub library_revision: i64,
+    pub documents: Vec<Document>,
+}
+
+impl KnowledgeIndex for BotLibrary {
+    async fn add(&self, document: NewDocument) -> Result<i64> {
+        ensure!(
+            !document.parser_version.is_empty(),
+            "missing parser version"
+        );
+        ensure!(
+            !matches!(
+                document.parse_status,
+                ParseStatus::Running | ParseStatus::Ready
+            ),
+            "invalid initial parse status"
+        );
+        let bot = self.bot;
+        self.store.with_library(bot, move |db, _, _| {
+            let tx = db.transaction()?;
+            let (origin, mode, asset, root, path, authorized) = match document.source {
+                DocumentSource::Asset { id, origin } => {
+                    (origin.as_str(), "private_asset", Some(id), None, None, None)
+                }
+                DocumentSource::WorkspaceLink { root_id, relative_path, authorized_at } => (
+                    "workspace_link", "workspace_link", None,
+                    Some(root_id), Some(relative_path), Some(authorized_at),
+                ),
+            };
+            let row_id = tx.query_row(
+                "INSERT INTO documents(document_id, bot_id, title, kind, caption, source_uri, origin, storage_mode,
+                   asset_id, workspace_root_id, workspace_relative_path, authorized_at, parse_status, parser_version,
+                   created_at, updated_at, content_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15,
+                   (SELECT content_hash FROM library_assets WHERE bot_id = ?2 AND asset_id = ?9)) RETURNING id",
+                params![document.id.as_bytes(), bot.as_bytes(), document.title, document.kind, document.caption,
+                    document.source_uri, origin, mode, asset.as_ref().map(Uuid::as_bytes), root, path, authorized,
+                    document.parse_status.as_str(), document.parser_version, Utc::now().timestamp_millis()],
+                |row| row.get(0),
+            )?;
+            index_metadata(&tx, row_id)?;
+            commit(tx, bot)
+        }).await
+    }
+
+    async fn update_metadata(
+        &self,
+        id: Uuid,
+        title: String,
+        caption: Option<String>,
+        source_uri: Option<String>,
+    ) -> Result<Option<i64>> {
+        let bot = self.bot;
+        self.store.with_library(bot, move |db, _, _| {
+            let tx = db.transaction()?;
+            let row_id = tx.query_row(
+                "UPDATE documents SET title = ?3, caption = ?4, source_uri = ?5, updated_at = ?6
+                 WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0 RETURNING id",
+                params![bot.as_bytes(), id.as_bytes(), title, caption, source_uri, Utc::now().timestamp_millis()],
+                |row| row.get(0),
+            ).optional()?;
+            let Some(row_id) = row_id else { return Ok(None) };
+            index_metadata(&tx, row_id)?;
+            commit(tx, bot).map(Some)
+        }).await
+    }
+
+    async fn reindex(
+        &self,
+        id: Uuid,
+        parser_version: String,
+        content_hash: Option<Vec<u8>>,
+    ) -> Result<Option<i64>> {
+        ensure!(!parser_version.is_empty(), "missing parser version");
+        let bot = self.bot;
+        self.store.with_library(bot, move |db, _, _| {
+            let tx = db.transaction()?;
+            let changed = tx.execute(
+                "UPDATE documents SET document_revision = document_revision + 1, parser_version = ?3,
+                   content_hash = coalesce(?4, content_hash), chunker_version = NULL, updated_at = ?5,
+                   parse_status = 'pending', ocr_status = 'not_requested', embed_status = 'pending'
+                 WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0
+                   AND source_status = 'available' AND authorization_revoked = 0",
+                params![bot.as_bytes(), id.as_bytes(), parser_version, content_hash, Utc::now().timestamp_millis()],
+            )?;
+            if changed == 0 { return Ok(None) }
+            clear_chunks(&tx, id)?;
+            commit(tx, bot).map(Some)
+        }).await
+    }
+
+    async fn remove(&self, id: Uuid) -> Result<Option<i64>> {
+        let bot = self.bot;
+        self.store
+            .with_library(bot, move |db, _, _| {
+                let tx = db.transaction()?;
+                let row_id: Option<i64> = tx
+                    .query_row(
+                        "UPDATE documents SET removed_from_library = 1, updated_at = ?3
+                 WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0 RETURNING id",
+                        params![bot.as_bytes(), id.as_bytes(), Utc::now().timestamp_millis()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(row_id) = row_id else {
+                    return Ok(None);
+                };
+                clear_chunks(&tx, id)?;
+                tx.execute("DELETE FROM documents_fts WHERE rowid = ?1", [row_id])?;
+                commit(tx, bot).map(Some)
+            })
+            .await
+    }
+
+    async fn document(&self, id: Uuid) -> Result<Option<(i64, Document)>> {
+        let bot = self.bot;
+        self.store.with_library(bot, move |db, _, _| {
+            let doc = db.query_row(
+                &format!("{SELECT_DOCUMENT} WHERE d.bot_id = ?1 AND d.document_id = ?2 AND d.removed_from_library = 0"),
+                params![bot.as_bytes(), id.as_bytes()], read_document,
+            ).optional()?;
+            doc.map(|doc| Ok((revision(db, bot)?, doc))).transpose()
+        }).await
+    }
+
+    async fn search(&self, query: &str, limit: u32) -> Result<Documents> {
+        let bot = self.bot;
+        let browse = query.trim().is_empty();
+        let fts = lexical::build_fts_query(query);
+        self.store
+            .with_library(bot, move |db, _, _| {
+                let library_revision = revision(db, bot)?;
+                let documents = if browse {
+                    db.prepare_cached(&format!(
+                        "{SELECT_DOCUMENT} WHERE d.bot_id = ?1 AND d.removed_from_library = 0
+                         ORDER BY d.created_at DESC, d.id DESC LIMIT ?2"
+                    ))?
+                    .query_map(params![bot.as_bytes(), limit], read_document)?
+                    .collect::<rusqlite::Result<_>>()?
+                } else if let Some(fts) = fts {
+                    db.prepare_cached(&format!(
+                        "{SELECT_DOCUMENT}
+                    JOIN documents_fts ON documents_fts.rowid = d.id
+                    WHERE d.bot_id = ?1 AND d.removed_from_library = 0 AND documents_fts MATCH ?2
+                    ORDER BY rank, d.created_at DESC, d.id DESC LIMIT ?3"
+                    ))?
+                    .query_map(params![bot.as_bytes(), fts, limit], read_document)?
+                    .collect::<rusqlite::Result<_>>()?
+                } else {
+                    Vec::new()
+                };
+                Ok(Documents {
+                    library_revision,
+                    documents,
+                })
+            })
+            .await
+    }
+}
+
+const SELECT_DOCUMENT: &str = "SELECT d.document_id, d.title, d.kind, d.caption, d.source_uri,
+    coalesce(a.filename, d.workspace_relative_path), d.origin, d.storage_mode, d.asset_id,
+    d.created_at, d.updated_at, d.document_revision, d.parser_version,
+    d.source_status, d.parse_status, d.ocr_status, d.embed_status, d.chunker_version, d.content_hash
+    FROM documents d LEFT JOIN library_assets a ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id";
+
+fn read_document(row: &Row<'_>) -> rusqlite::Result<Document> {
+    Ok(Document {
+        id: Uuid::from_bytes(row.get(0)?),
+        title: row.get(1)?,
+        kind: row.get(2)?,
+        caption: row.get(3)?,
+        source_uri: row.get(4)?,
+        filename: row
+            .get::<_, Option<String>>(5)?
+            .and_then(|path| path.rsplit(['/', '\\']).next().map(str::to_owned)),
+        origin: row.get(6)?,
+        storage_mode: row.get(7)?,
+        asset_id: row.get::<_, Option<_>>(8)?.map(Uuid::from_bytes),
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+        document_revision: row.get(11)?,
+        parser_version: row.get(12)?,
+        source_status: row.get(13)?,
+        parse_status: row.get(14)?,
+        ocr_status: row.get(15)?,
+        embed_status: row.get(16)?,
+        chunker_version: row.get(17)?,
+        content_hash: row.get(18)?,
+    })
+}
+
+fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
+    let doc = tx.query_row(
+        &format!("{SELECT_DOCUMENT} WHERE d.id = ?1"),
+        [row_id],
+        read_document,
+    )?;
+    let fields = [Some(doc.title), doc.filename, doc.caption, doc.source_uri];
+    let tokens =
+        lexical::tokenize_for_fts(&fields.into_iter().flatten().collect::<Vec<_>>().join(" "));
+    tx.execute(
+        "INSERT OR REPLACE INTO documents_fts(rowid, tokens) VALUES (?1, ?2)",
+        params![row_id, tokens],
+    )?;
+    Ok(())
+}
+
+fn clear_chunks(tx: &Transaction<'_>, id: Uuid) -> Result<()> {
+    // The schema cascades embeddings and removes each chunk's FTS row.
+    tx.execute(
+        "DELETE FROM document_chunks WHERE document_id = ?1",
+        [id.as_bytes()],
+    )?;
+    Ok(())
+}
+
+fn revision(db: &Connection, bot: Uuid) -> Result<i64> {
+    Ok(db
+        .query_row(
+            "SELECT library_revision FROM library_revisions WHERE bot_id = ?1",
+            [bot.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// The only publication point for visible changes to a live Bot's Library.
+pub(super) fn commit(tx: Transaction<'_>, bot: Uuid) -> Result<i64> {
+    let revision = tx.query_row(
+        "INSERT INTO library_revisions(bot_id, library_revision) VALUES (?1, 1)
+         ON CONFLICT(bot_id) DO UPDATE SET library_revision = library_revision + 1 RETURNING library_revision",
+        [bot.as_bytes()], |row| row.get(0),
+    )?;
+    tx.commit()?;
+    Ok(revision)
+}

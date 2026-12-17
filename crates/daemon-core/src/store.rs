@@ -9,6 +9,7 @@ mod credential_requests;
 mod devices;
 pub mod events;
 pub(crate) use events::bot_exists;
+pub mod knowledge;
 mod library;
 pub(crate) mod mcp;
 pub mod notifications;
@@ -409,6 +410,7 @@ impl Database {
 #[derive(Clone)]
 pub struct Store {
     db: Arc<connection::Slot>,
+    library_workers: Arc<tokio::sync::Semaphore>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
     desktop_devices: watch::Sender<Arc<[Device]>>,
@@ -477,6 +479,7 @@ impl Store {
             scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
+            library_workers: Arc::new(tokio::sync::Semaphore::new(knowledge::WORKER_LIMIT)),
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
