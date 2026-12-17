@@ -246,9 +246,14 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
     let profile = daemon_home(&db).join("chromium").join(bot);
     fs::create_dir_all(profile.parent().unwrap()).unwrap();
     fs::write(&profile, b"not a directory").unwrap();
-    assert_eq!(delete().await, StatusCode::NO_CONTENT);
     let assets = daemon_home(&db).join(LIBRARY_ASSETS).join(bot);
-    fs::create_dir_all(&assets).unwrap();
+    fs::create_dir_all(assets.parent().unwrap()).unwrap();
+    fs::write(&assets, b"not a directory").unwrap();
+    assert_eq!(delete().await, StatusCode::NO_CONTENT);
+    // Only the Library fault is transient. The automatic worker must finish
+    // that half even though the profile fault persists until manual retry.
+    fs::remove_file(&assets).unwrap();
+    fs::create_dir(&assets).unwrap();
     assert_eq!(pending().await, json!([{"bot": bot, "state": "cleaning"}]));
     timeout(DEADLINE, async {
         while pending().await != json!([{"bot": bot, "state": "failed"}]) {
@@ -257,6 +262,8 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
     })
     .await
     .unwrap();
+    assert!(!assets.exists());
+    fs::create_dir(&assets).unwrap();
     fs::remove_file(&profile).unwrap();
     fs::create_dir(&profile).unwrap();
     let request = |token: &str| reader.post(&retry).bearer_auth(token).send();

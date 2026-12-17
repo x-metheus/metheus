@@ -286,10 +286,10 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const botDialog = action?.kind === "rename" ? undefined : action;
   useEffect(() => {
     // A paired desktop or a list event can confirm removal before DELETE returns.
-    if (botDialog?.kind === "delete" && bots.data && !bots.data.some(item => item.id === botDialog.bot.id)) {
+    if (botDialog?.kind === "delete" && bots.data && isCurrentConnection(scope) && !bots.data.some(item => item.id === botDialog.bot.id)) {
       setBotAction(undefined, botDialog);
     }
-  }, [botDialog, bots.data]);
+  }, [botDialog, bots.data, scope]);
   const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!botDialog);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
@@ -459,11 +459,12 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         const id = botDialog.bot.id;
         try {
           await agentDaemon.remove(id, scope);
-        } catch {
+        } catch (error) {
           if (!isCurrentConnection(scope)) return;
           // A dropped response (or a repeated DELETE returning 404) says
           // nothing about the commit. Reconcile without resubmitting it.
           const current = await agentDaemon.bots(undefined, scope);
+          if (!Array.isArray(current) || current.some(item => !item?.id)) throw error;
           if (current.some(item => item.id === id)) throw new DeletionFailed();
         }
         if (!isCurrentConnection(scope)) return;

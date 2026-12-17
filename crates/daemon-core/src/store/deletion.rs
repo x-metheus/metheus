@@ -21,14 +21,29 @@ enum CleanupState {
     Failed,
 }
 
+struct Markers {
+    library: bool,
+    profile: bool,
+}
+
 impl Database {
-    fn marked(&self, bot: Uuid) -> Result<bool> {
+    fn deletion_markers(&self, bot: Uuid) -> Result<Markers> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_profile_deletions WHERE bot_id = ?1)
-                 OR EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1),
+                    EXISTS(SELECT 1 FROM pending_profile_deletions WHERE bot_id = ?1)",
             [bot.as_bytes()],
-            |row| row.get(0),
+            |row| {
+                Ok(Markers {
+                    library: row.get(0)?,
+                    profile: row.get(1)?,
+                })
+            },
         )?)
+    }
+
+    fn marked(&self, bot: Uuid) -> Result<bool> {
+        let markers = self.deletion_markers(bot)?;
+        Ok(markers.library || markers.profile)
     }
 }
 
@@ -64,16 +79,11 @@ impl Store {
         retry_library: bool,
     ) -> Result<bool> {
         self.run(move |db| {
-            let (library, profile): (bool, bool) = db.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1),
-                        EXISTS(SELECT 1 FROM pending_profile_deletions WHERE bot_id = ?1)",
-                [bot.as_bytes()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            if library && retry_library {
+            let markers = db.deletion_markers(bot)?;
+            if markers.library && retry_library {
                 db.finish_library_deletion(bot);
             }
-            Ok(profile)
+            Ok(markers.profile)
         })
         .await
     }
