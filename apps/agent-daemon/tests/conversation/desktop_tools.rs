@@ -865,7 +865,7 @@ async fn steering_preserves_a_remote_device_explicitly_named_by_another_sender()
     let mut other = super::work_control::ToolExecutor::connect(&daemon, &client, &phone).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
-    let text = "Read Documents/label.txt on Laptop.";
+    let text = "Read Documents/label.txt on Laptop and report back to this device.";
     let mut chat = ReplyStream::new(daemon.send_as(&client, id, text, &phone).await);
     let held = provider.next().await;
     let _later = daemon
@@ -930,6 +930,103 @@ async fn steering_preserves_a_remote_device_explicitly_named_by_another_sender()
 }
 
 #[tokio::test]
+async fn revoking_the_author_during_review_blocks_dispatch_to_the_named_laptop() {
+    revoke_remote_author(true).await;
+}
+
+#[tokio::test]
+async fn revoking_the_author_after_review_blocks_native_release_on_the_named_laptop() {
+    revoke_remote_author(false).await;
+}
+
+async fn revoke_remote_author(during_review: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) =
+        super::host_tools::start_automatic(directory.path(), &provider, super::MODEL).await;
+    let client = http_client();
+    let laptop = pair(&daemon, &client, "Laptop").await;
+    let phone = pair(&daemon, &client, "Phone").await;
+    let url = format!("{}/api/desktop-tools", daemon.url);
+    let mut peer = ReplyStream::new(client.get(&url).bearer_auth(&laptop).send().await.unwrap());
+    let destination: Ready = serde_json::from_value(peer.expect("ready").await).unwrap();
+    let mut author = ReplyStream::new(client.get(&url).bearer_auth(&phone).send().await.unwrap());
+    let ready: Ready = serde_json::from_value(author.expect("ready").await).unwrap();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let _first = daemon
+        .send_as(&client, bot, "Read Documents/label.txt on Laptop.", &phone)
+        .await;
+    let held = provider.next().await;
+    let mut chat = ReplyStream::new(
+        daemon
+            .send_as(&client, bot, "Include the date.", &laptop)
+            .await,
+    );
+    held.text("Checking.").await;
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "read").await;
+    tool(
+        call,
+        0,
+        "read",
+        json!({"target":"Laptop", "path":"Documents/label.txt"}),
+    )
+    .await;
+    let reviewer = provider.next().await;
+    assert!(
+        reviewer.body["messages"][0]["content"]
+            .to_string()
+            .contains("Bot approval reviewer")
+    );
+    let revoke = async {
+        client
+            .post(format!(
+                "{}/api/devices/paired/{}/revoke",
+                daemon.url, ready.device
+            ))
+            .bearer_auth(SETTINGS_TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let allow = reviewer.text(r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#);
+    let call = if during_review {
+        revoke.await;
+        allow.await;
+        let call = tokio::select! {
+            event = peer.next() => panic!("Laptop received a revoked author's operation: {event:?}"),
+            call = provider.next() => call,
+        };
+        assert!(
+            latest_result(&call).contains("approval expired"),
+            "{}",
+            latest_result(&call)
+        );
+        call
+    } else {
+        allow.await;
+        let request: Call = serde_json::from_value(peer.expect("request").await).unwrap();
+        revoke.await;
+        let release = client
+            .post(format!(
+                "{url}/{}/{}/authorize",
+                destination.session, request.id
+            ))
+            .bearer_auth(&laptop)
+            .send()
+            .await
+            .unwrap();
+        assert!(!release.status().is_success());
+        provider.next().await
+    };
+    chat_reply(call, &mut chat, "Please confirm the device.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -955,7 +1052,8 @@ async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
             .await,
     );
     let held = provider.next().await;
-    let read = "Read Documents/label.txt on this computer. Please call me Cedar.";
+    let read =
+        "Read Documents/label.txt on this computer. Report back to Phone. Please call me Cedar.";
     let mut second = ReplyStream::new(daemon.send_as(&client, bot, read, &laptop).await);
     let mut third = ReplyStream::new(
         daemon
@@ -983,6 +1081,20 @@ async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
     .await;
     let call = tokio::select! {
         _ = phone_peer.execute_next(async { Execution::Denied {} }) => panic!("the later sender inherited the Laptop read"),
+        call = provider.next() => call,
+    };
+    assert!(latest_result(&call).contains("Ask in Chat"));
+    // The normalized path is not a literal quote. Phone's unrelated follow-up
+    // still cannot authorize the read on Phone.
+    tool(
+        call,
+        4,
+        "read",
+        json!({"target":"Phone", "path":"./Documents/label.txt"}),
+    )
+    .await;
+    let call = tokio::select! {
+        _ = phone_peer.execute_next(async { Execution::Denied {} }) => panic!("Phone inherited a nonliteral read"),
         call = provider.next() => call,
     };
     assert!(latest_result(&call).contains("Ask in Chat"));
@@ -1162,6 +1274,11 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             .await
             .unwrap(),
     );
+    let held = provider.next().await;
+    let _later = daemon
+        .send_as(&client, bot, "Include the date.", &mac)
+        .await;
+    held.text("Checking.").await;
     provider
         .next()
         .await
@@ -1178,6 +1295,10 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             ),
         ])
         .await;
+    for _ in 0..2 {
+        super::host_tools::review(&mut provider,
+            r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#).await;
+    }
     let report = mac_peer.expect("request").await;
     let notes = windows_peer.expect("request").await;
     assert_eq!(report["arguments"]["path"], "East/report.txt");

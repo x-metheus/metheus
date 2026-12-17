@@ -351,6 +351,7 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
     deliver(&mut world, 43, "Actually, don't stop the Alder lookup.");
     let second = freeze(&world, 2);
     assert!(second.authored_evidence(quote, None).is_none());
+    assert!(second.authored_evidence("Alder lookup.", None).is_none());
     assert_eq!(first.authored_evidence(quote, None).unwrap().message_id, 36);
     world
         .get_mut::<Conversation>(agent)
@@ -399,6 +400,12 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             "Stop the Alder lookup. Don't send mail. Don't stop the lookup.",
             false,
         ),
+        ("Stop the Alder lookup. Don't stop the lookup.", false),
+        ("Stop the Alder lookup. Scratch that.", false),
+        ("Stop the Alder lookup. I take that back.", false),
+        ("Stop the Alder lookup. Never mind.", false),
+        ("Stop the Alder lookup. Check Birch instead.", false),
+        ("Stop the Alder lookup. Don't email anyone.", true),
         ("Stop the Alder lookup. Never send the archive.", true),
         ("Don't publish anything. Stop the Alder lookup.", true),
     ]
@@ -412,16 +419,31 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             allowed,
             "{message}"
         );
+        assert_eq!(
+            input.authored_evidence("Alder lookup.", None).is_some(),
+            allowed,
+            "partial quote: {message}"
+        );
+        assert_eq!(
+            input.authored_evidence(message, None).is_some(),
+            allowed,
+            "whole message: {message}"
+        );
     }
     assert!(
         freeze(&world, 20)
             .authored_evidence("Don't publish anything.", None)
             .is_some()
     );
+    let correction = "Check the Alder label instead.";
+    deliver(&mut world, 79, correction);
+    let revised = freeze(&world, 21);
+    assert!(revised.authored_evidence(correction, None).is_some());
+    assert!(revised.authored_evidence(quote, None).is_none());
     let retracted = "I said 'Stop the Alder lookup.' but I revoke that instruction.";
-    deliver(&mut world, 70, retracted);
+    deliver(&mut world, 80, retracted);
     assert!(
-        freeze(&world, 21)
+        freeze(&world, 22)
             .authored_evidence(retracted, None)
             .is_none()
     );

@@ -550,6 +550,8 @@ impl<H: Serve> Serve for WholeCompletions<H> {
                 }
                 Some(Ok(frame)) if content_progress(&frame) => {
                     deadline = hard_stop.min(TokioInstant::now() + self.idle);
+                    #[cfg(test)]
+                    let _ = tests::CONTENT_PROGRESS.try_with(|progress| progress.send(()));
                 }
                 _ => {}
             }

@@ -139,26 +139,30 @@ impl ModelUserInput {
         if evidence.is_empty() {
             return None;
         }
-        for message in self.batch().iter().rev() {
-            let Some(text) = message.text() else { continue };
-            if text.contains(evidence) {
-                // A repeated quote inside a withdrawal is not a renewed grant.
-                if let Some(desktop) = message.desktop
-                    && !desktop.paired(&store?.desktop_device_snapshot())
-                {
-                    return None;
-                }
-                // Check both sides of every occurrence without treating the
-                // quoted instruction itself as a reversal (e.g. "Don't send").
-                let context = text.replace(evidence, " that ");
-                return (!withdraws_instruction(&context, evidence) && !explicit_retraction(text))
-                    .then_some(message.source);
-            }
-            if withdraws_instruction(text, evidence) {
-                return None;
-            }
+        let batch = self.batch();
+        let index = batch
+            .iter()
+            .rposition(|message| message.text().is_some_and(|text| text.contains(evidence)))?;
+        let (message, later) = batch[index..].split_first()?;
+        if let Some(desktop) = message.desktop
+            && !desktop.paired(&store?.desktop_device_snapshot())
+        {
+            return None;
         }
-        None
+        // A quote may omit the action or include the entire withdrawal. Use
+        // the original instruction to interpret negations throughout the batch.
+        let text = message.text()?;
+        let instruction = instruction_words(text);
+        if negated_quote(text, evidence)
+            || withdraws_instruction(&instruction, &instruction)
+            || later.iter().filter_map(AuthoredMessage::text).any(|text| {
+                let words = instruction_words(text);
+                words.contains(" instead ") || withdraws_instruction(&words, &instruction)
+            })
+        {
+            return None;
+        }
+        Some(message.source)
     }
 }
 
@@ -178,45 +182,61 @@ impl AuthoredInputs<'_, '_> {
     }
 }
 
-// A model may quote the entire message, including the withdrawal itself.
-fn explicit_retraction(text: &str) -> bool {
-    let text = text.to_lowercase();
-    [
-        "take that back",
-        "take it back",
-        "revoke that instruction",
-        "withdraw that instruction",
-        "retract that instruction",
-    ]
-    .iter()
-    .any(|phrase| text.contains(phrase))
-}
+const NEGATIONS: [&str; 3] = [" don't ", " do not ", " never "];
 
-/// Fail closed on explicit reversals, even when the tool quotes the earlier
-/// instruction verbatim. The Bot must still resolve intent in context.
-fn withdraws_instruction(text: &str, evidence: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let text = text.to_lowercase().replace('’', "'");
+fn instruction_words(text: &str) -> String {
     let words = text
+        .to_lowercase()
+        .replace('’', "'")
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .map(|word| word.trim_matches('\''))
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let padded = format!(" {words} ");
-    // A separate prohibition (e.g. don't email) does not undo a stop request.
-    for marker in [" don't ", " do not ", " never "] {
+    format!(" {words} ")
+}
+
+fn negated_quote(text: &str, evidence: &str) -> bool {
+    // "Use blue instead" can itself be the new instruction. A subsequent
+    // sentence replacing this instruction still invalidates the quote.
+    if text
+        .split(". ")
+        .flat_map(|sentence| sentence.split(['!', '?', ';', '\n']))
+        .skip(1)
+        .any(|sentence| instruction_words(sentence).contains(" instead "))
+    {
+        return true;
+    }
+    // A positive fragment can be quoted from inside a prohibition.
+    text.match_indices(evidence).any(|(start, _)| {
+        let clause = text[..start]
+            .rsplit(['.', '!', '?', ';', ',', '\n'])
+            .next()
+            .unwrap_or_default();
+        let prefix = instruction_words(clause);
+        NEGATIONS.iter().any(|marker| prefix.contains(marker))
+    })
+}
+
+/// Fail closed on explicit reversals, even when the tool quotes the earlier
+/// instruction verbatim. The Bot must still resolve intent in context.
+fn withdraws_instruction(padded: &str, instruction: &str) -> bool {
+    for marker in NEGATIONS {
         for (index, _) in padded.match_indices(marker) {
             let rest = &padded[index + marker.len()..];
             let Some(action) = rest.split_whitespace().next() else {
                 return true;
             };
+            // An unrelated prohibition (e.g. "don't email") is not its
+            // own reversal. Look for an affirmative occurrence of that action.
             if matches!(action, "do" | "it" | "that" | "proceed" | "continue" | "go")
-                || evidence
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word.eq_ignore_ascii_case(action))
+                || instruction
+                    .match_indices(&format!(" {action} "))
+                    .any(|(i, _)| {
+                        !NEGATIONS
+                            .iter()
+                            .any(|negation| instruction[..=i].ends_with(negation))
+                    })
             {
                 return true;
             }
@@ -240,7 +260,6 @@ fn withdraws_instruction(text: &str, evidence: &str) -> bool {
         " retract ",
         " take that back ",
         " take it back ",
-        " instead ",
         " keep going ",
         " keep it running ",
         " let it continue ",
@@ -260,7 +279,7 @@ fn withdraws_instruction(text: &str, evidence: &str) -> bool {
             "しないで",
         ]
         .iter()
-        .any(|phrase| text.contains(phrase))
+        .any(|phrase| padded.contains(phrase))
 }
 
 struct StepInput {

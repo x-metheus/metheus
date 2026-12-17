@@ -396,7 +396,40 @@ async fn all_wires_distinguish_explicit_provider_errors_from_unfinished_streams(
 }
 
 #[tokio::test]
-async fn all_wires_preserve_open_failures_before_any_sse_frame() {
+async fn all_wires_return_immediate_encoding_errors_without_opening_a_stream() {
+    use futures::FutureExt;
+
+    for wire in WIRES {
+        let mut request = CompletionRequest::new("Hello");
+        // Reach each wire's encoder. HTTP errors arrive later, inside Reply::Stream.
+        request.tool_choice = Some(ToolChoice::Specific {
+            function_names: Vec::new(),
+        });
+        let diagnostic = match wire {
+            Wire::Messages => "Only one tool may be specified",
+            Wire::Chat => "exactly one specific tool",
+            Wire::Responses | Wire::Custom => "requires at least one function name",
+        };
+        // Request a whole reply from the erased handler. A streaming Dispatch
+        // would rewrap even a synchronous setup failure as a one-item stream.
+        let reply = wire
+            .handler("http://127.0.0.1:1/v1")
+            .handle(
+                completion(request),
+                Dispatch::new(EffectId::from_raw(1), false),
+            )
+            .now_or_never()
+            .unwrap_or_else(|| panic!("{wire:?} waited for a stream"));
+        let error = failure(reply);
+        assert_eq!(error.kind, ErrorKind::Request, "{wire:?}: {error:?}");
+        assert!(error.message.contains(diagnostic), "{wire:?}: {error:?}");
+        assert_eq!(error.http_status, None, "{wire:?}");
+        assert!(!error.retryable, "{wire:?}");
+    }
+}
+
+#[tokio::test]
+async fn all_wires_preserve_http_failures_before_any_sse_frame() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let router = Router::new().fallback(post(|| async {
@@ -421,6 +454,10 @@ async fn all_wires_preserve_open_failures_before_any_sse_frame() {
         assert!(!error.retryable, "{wire:?}");
     }
     server.abort();
+}
+
+tokio::task_local! {
+    pub(super) static CONTENT_PROGRESS: mpsc::UnboundedSender<()>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -458,7 +495,8 @@ async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() 
             }));
             let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
             let start = tokio::time::Instant::now();
-            let run = tokio::spawn(async move {
+            let (progress, mut received) = mpsc::unbounded_channel();
+            let run = tokio::spawn(CONTENT_PROGRESS.scope(progress, async move {
                 wire.handler(&endpoint)
                     .handle(
                         completion(CompletionRequest::new("Hello")),
@@ -467,7 +505,7 @@ async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() 
                     .await
                     .into_outcome()
                     .await
-            });
+            }));
             // Keep the virtual clock stationary while loopback I/O is pending.
             let opening = std::time::Instant::now();
             let frames = loop {
@@ -493,9 +531,6 @@ async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() 
                     json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
                 );
             }
-            if !matches!(stall, Stall::FirstContent) {
-                send(wire.draft());
-            }
             let expiry = match stall {
                 Stall::FirstContent => 300,
                 Stall::Idle => 120,
@@ -504,8 +539,19 @@ async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() 
             };
             let mut elapsed = 0;
             loop {
-                for _ in 0..32 {
-                    tokio::task::yield_now().await;
+                if matches!(stall, Stall::HardCap)
+                    || (elapsed == 0 && !matches!(stall, Stall::FirstContent))
+                {
+                    send(wire.draft());
+                    // Advance only after WholeCompletions reset the idle deadline.
+                    let sent = std::time::Instant::now();
+                    while received.try_recv().is_err() {
+                        assert!(
+                            !run.is_finished() && sent.elapsed() < Duration::from_secs(5),
+                            "{wire:?} {stall:?} did not consume the frame at {elapsed}s"
+                        );
+                        tokio::task::yield_now().await;
+                    }
                 }
                 assert!(!run.is_finished(), "{wire:?} {stall:?} at {elapsed}s");
                 if elapsed == expiry - 1 {
@@ -514,9 +560,6 @@ async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() 
                 let step = (expiry - 1 - elapsed).min(90);
                 advance(Duration::from_secs(step)).await;
                 elapsed += step;
-                if matches!(stall, Stall::HardCap) {
-                    send(wire.draft());
-                }
             }
             if matches!(stall, Stall::Cancel) {
                 run.abort();

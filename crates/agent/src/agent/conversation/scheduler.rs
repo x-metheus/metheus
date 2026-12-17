@@ -277,17 +277,24 @@ pub(super) enum Target {
 
 /// Only ordinary chat may pass a run of held cards. Recovery and other
 /// independent starts still form an ordering barrier for this Bot.
-pub(super) enum Block {
-    ChatNext,
-    Cards,
-    CardsNoted,
-    All,
+#[derive(Default)]
+pub(super) struct Block {
+    block_starts: bool,
+    card: CardNote,
+}
+
+#[derive(Default)]
+enum CardNote {
+    #[default]
+    None,
+    Pending,
+    Noted,
 }
 
 impl Block {
-    fn chat_note(block: Option<&mut Self>) -> Option<&'static str> {
-        if let Some(block @ Self::Cards) = block {
-            *block = Self::CardsNoted;
+    fn chat_note(&mut self) -> Option<&'static str> {
+        if matches!(self.card, CardNote::Pending) {
+            self.card = CardNote::Noted;
             Some("A pending card submission will be handled in a separate turn.")
         } else {
             None
@@ -347,7 +354,7 @@ impl Conversations {
             match command {
                 RuntimeCommand::Message(request) if request.continuation.is_none() => {
                     if request.card_response.is_none() {
-                        blocked.insert(request.bot, Block::ChatNext);
+                        blocked.entry(request.bot).or_default();
                     }
                 }
                 RuntimeCommand::Recover(_) | RuntimeCommand::Message(_) => {
@@ -380,23 +387,24 @@ impl Conversations {
                 return Ok(Some(Ready {
                     request,
                     target: Target::Steer(root),
-                    inform: Block::chat_note(blocked.get_mut(&bot)),
+                    inform: blocked.get_mut(&bot).and_then(Block::chat_note),
                 }));
             }
             (_, command) => command,
         };
-        if matches!(blocked.get(&bot), Some(Block::All)) {
-            self.deferred.push_back(command);
-            return Ok(None);
-        }
         if let RuntimeCommand::Message(request) = &command
             && request.card_response.is_some()
             && request.continuation.is_none()
             && (active.is_some() || blocked.contains_key(&bot))
         {
-            if !matches!(blocked.get(&bot), Some(Block::CardsNoted)) {
-                blocked.insert(bot, Block::Cards);
+            let block = blocked.entry(bot).or_default();
+            if matches!(block.card, CardNote::None) {
+                block.card = CardNote::Pending;
             }
+            self.deferred.push_back(command);
+            return Ok(None);
+        }
+        if blocked.get(&bot).is_some_and(|block| block.block_starts) {
             self.deferred.push_back(command);
             return Ok(None);
         }
@@ -408,7 +416,7 @@ impl Conversations {
                     return Ok(Some(Ready {
                         request,
                         target: Target::Start(snapshot),
-                        inform: Block::chat_note(blocked.get_mut(&bot)),
+                        inform: blocked.get_mut(&bot).and_then(Block::chat_note),
                     }));
                 }
                 RuntimeCommand::Message(request)
@@ -425,7 +433,7 @@ impl Conversations {
             }
             (_, command) => command,
         };
-        blocked.insert(bot, Block::All);
+        blocked.entry(bot).or_default().block_starts = true;
         self.deferred.push_back(held);
         Ok(None)
     }

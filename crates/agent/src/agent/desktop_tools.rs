@@ -92,25 +92,30 @@ impl ModelUserInput {
             .or_else(|| function.arguments.get("path"))?
             .as_str()?
             .trim();
-        let mut named = false;
-        let mut same_device = None;
+        if argument.is_empty() {
+            return None;
+        }
         for message in self.messages.iter().rev() {
             let Some(sender) = message.desktop else {
                 continue;
             };
-            if sender.0 == device.id() {
-                same_device.get_or_insert(sender);
-            }
-            let Some(text) = message.text().filter(|text| text.contains(argument)) else {
-                continue;
-            };
-            named = true;
-            // Validate the model's selector against this same instruction. A
-            // device name inside a path or command is not a destination.
-            let context = text.replace(argument, " ").to_lowercase();
-            let matches = if context.contains("this computer") || context.contains("this device") {
-                sender.0 == device.id()
-            } else {
+            let Some(text) = message.text() else { continue };
+            for (index, _) in text.match_indices(argument) {
+                // Scope names to the instruction containing this argument. In
+                // "A on Laptop and B on this computer", Laptop only owns A.
+                let before = text[..index].to_lowercase();
+                let after = text[index + argument.len()..].to_lowercase();
+                let mut prefix = before.as_str();
+                let mut suffix = after.as_str();
+                for boundary in [" and ", ". ", ";", "\n", ", then "] {
+                    if let Some((_, last)) = prefix.rsplit_once(boundary) {
+                        prefix = last;
+                    }
+                    if let Some((first, _)) = suffix.split_once(boundary) {
+                        suffix = first;
+                    }
+                }
+                let context = format!("{prefix} {suffix}");
                 let mut targets = devices.iter().filter(|candidate| {
                     candidate.revoked_at.is_none()
                         && context
@@ -120,16 +125,18 @@ impl ModelUserInput {
                                     && !context[i + name.len()..].starts_with(char::is_alphanumeric)
                             })
                 });
-                match targets.next() {
+                // A unique explicit name takes precedence. Deictic or unnamed
+                // requests belong only to the author of this exact argument.
+                let matches = match targets.next() {
                     Some(target) => target.id == device.id() && targets.next().is_none(),
                     None => sender.0 == device.id(),
+                };
+                if matches {
+                    return Some(sender);
                 }
-            };
-            if matches {
-                return Some(sender);
             }
         }
-        if named { None } else { same_device }
+        None
     }
 
     // Only project tags into the model's history. Rig IDs, attachments, and
@@ -366,7 +373,7 @@ fn select_target(
             continue;
         }
         // Re-admission after consent must keep the original session, even if it disconnected.
-        let target = match target {
+        let mut target = match target {
             Some(target) if target.place.matches(selector) => target.clone(),
             Some(_) => {
                 call.insert(Outcome::refused(
@@ -417,14 +424,15 @@ fn select_target(
                     } else {
                         source.copied()
                     };
-                    if !origin.is_some_and(|origin| origin.0.bot == bot)
-                        || !sender.is_some_and(|s| s.paired(&devices))
-                    {
+                    let Some(sender) = sender.filter(|s| {
+                        origin.is_some_and(|origin| origin.0.bot == bot) && s.paired(&devices)
+                    }) else {
                         call.insert(Outcome::refused(
                             "A paired user message is required. Ask in Chat which target to use.",
                         ));
                         continue;
-                    }
+                    };
+                    target.approval = target.approval.with_author(sender.0);
                 }
                 let path = if operation == OperationKind::Shell {
                     "cwd"
@@ -542,8 +550,8 @@ impl Call {
                         operation,
                         arguments: ReviewArguments::Device(request.clone()),
                     };
-                    let check =
-                        approvals::Check::paired_devices(destination.bot, vec![destination.device]);
+                    let devices = destination.approval.pairings(destination.device).collect();
+                    let check = approvals::Check::paired_devices(destination.bot, devices);
                     let decision = if repeat {
                         approvals::authorize_repeat(store, proposal, check).await
                     } else {

@@ -389,6 +389,37 @@ async fn queued_manual_retry_reserves_the_next_start_but_allows_live_steering() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn live_steering_keeps_the_pending_card_note_across_a_queued_manual_retry() {
+    let mut fixture = Fixture::new().await;
+    fixture.send(fixture.request(1));
+    fixture.rig.app.update();
+    let active = fixture.turn();
+    fixture.card(2);
+    fixture
+        .commands
+        .send(RuntimeCommand::Recover(UserMessageSource {
+            bot: fixture.bot,
+            message_id: 3,
+        }))
+        .unwrap();
+    fixture.rig.app.update();
+    fixture.send(fixture.request(4));
+    fixture.rig.app.update();
+    fixture
+        .rig
+        .answer(fixture.rig.root, vec![AssistantContent::text("Draft")]);
+    fixture.rig.app.update();
+    assert_eq!(fixture.turn(), active);
+    assert_eq!(fixture.inputs(), [1, 4]);
+    fixture.assert_pending_card_note();
+    let queue = &fixture.rig.app.world().resource::<Conversations>().deferred;
+    assert!(
+        matches!(&queue[0], RuntimeCommand::Message(request) if request.card_response.is_some())
+    );
+    assert!(matches!(&queue[1], RuntimeCommand::Recover(source) if source.message_id == 3));
+}
+
+#[tokio::test(start_paused = true)]
 async fn starting_and_active_chat_overtake_a_card_with_a_plugin_note() {
     for active in [false, true] {
         let mut fixture = Fixture::new().await;
