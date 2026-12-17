@@ -8,7 +8,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use metheus_protocol::library::{
-    LibraryAction, LibraryFilter, LibraryItem, LibraryMetadata, LibraryPage,
+    LibraryAction, LibraryFilter, LibraryItem, LibraryLocator, LibraryMetadata, LibraryPage,
 };
 use ring::digest;
 use serde::Deserialize;
@@ -23,6 +23,16 @@ use crate::store::knowledge::{Document, KnowledgeIndex};
 pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.both(Shared::Device, "/bots/{bot}/library", get(list));
     routes.both(Shared::Device, "/bots/{bot}/library/search", post(search));
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/preview",
+        post(preview),
+    );
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/revisions/{revision}/pages/{page}",
+        get(pdf_page),
+    );
     routes.both(
         Shared::Device,
         "/bots/{bot}/library/{document}",
@@ -167,6 +177,42 @@ async fn remove(
         .map_err(store_error)?
         .ok_or_else(document_not_found)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Preview {
+    document_revision: i64,
+    locator: Option<LibraryLocator>,
+}
+
+async fn preview(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+    RequestJson(input): RequestJson<Preview>,
+) -> Result<Json<String>, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .preview_text(document, input.document_revision, input.locator)
+        .await
+        .map_err(store_error)?
+        .map(Json)
+        .ok_or_else(document_not_found)
+}
+
+async fn pdf_page(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document, revision, page)): RequestPath<(Uuid, Uuid, i64, u32)>,
+) -> Result<axum::response::Response, ApiError> {
+    let png = daemon
+        .store
+        .knowledge_index(bot)
+        .render_pdf_page(document, revision, page)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(super::uploads::download("image/png", png))
 }
 
 async fn metadata(

@@ -798,6 +798,8 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
                 .await?
                 .is_none()
         );
+        let (_, metadata) = owner.document(id).await?.unwrap();
+        assert_eq!(metadata.source_status, "disconnected");
         assert!(owner.search_hits("Instructions", 5).await?.hits.is_empty());
     }
     store
@@ -930,6 +932,17 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
     assert_eq!(citations[1]["locator"]["sheet"], "Garden");
     assert_eq!(citations[1]["locator"]["rowStart"], 3);
     assert_eq!(citations[1]["locator"]["rowEnd"], 11);
+    let mut locator: metheus_protocol::library::LibraryLocator =
+        serde_json::from_value(citations[1]["locator"].clone())?;
+    assert_eq!(
+        owner
+            .preview_text(id, 1, Some(locator.clone()))
+            .await?
+            .as_deref(),
+        Some("Orchid orchid orchid")
+    );
+    locator.row_end = Some(12);
+    assert!(owner.preview_text(id, 1, Some(locator)).await?.is_none());
     owner.reindex(id, "pdf-v1".into(), None).await?;
     owner.run_next(Stage::Parse, "pdf-v1", prepare).await?;
     assert!(
