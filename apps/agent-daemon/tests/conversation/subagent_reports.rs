@@ -119,16 +119,15 @@ async fn unrelated_reports_stay_out_of_memory_then_join_chat_once() {
     daemon.stop().await;
 }
 
-#[tokio::test]
-async fn current_and_awaited_delegations_reach_the_next_step_together() {
-    let directory = tempfile::tempdir().unwrap();
-    let client = http_client();
-    let mut provider = Provider::start().await;
-    let (daemon, _) = start(directory.path(), &provider).await;
-    let bot = daemon.create(&client).await;
-    let id = bot_id(&bot);
-    let (agent, previous) = delegate(&daemon, &client, &mut provider, id, "Check Alder").await;
-    let mut chat = ReplyStream::new(daemon.send(&client, id, "Compare the two.").await);
+// The independent task signals that Rig dispatched the reply containing wait.
+async fn compare_while_waiting(
+    daemon: &Daemon,
+    client: &Client,
+    provider: &mut Provider,
+    id: &str,
+) -> (ReplyStream, ProviderCall, ProviderCall) {
+    let (agent, previous) = delegate(daemon, client, provider, id, "Check Alder").await;
+    let chat = ReplyStream::new(daemon.send(client, id, "Compare the two.").await);
     provider
         .next()
         .await
@@ -143,6 +142,19 @@ async fn current_and_awaited_delegations_reach_the_next_step_together() {
         .await;
     let current = provider.next().await;
     assert!(current.last_message().to_string().contains("Check Birch"));
+    (chat, previous, current)
+}
+
+#[tokio::test]
+async fn current_and_awaited_delegations_reach_the_next_step_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (mut chat, previous, current) =
+        compare_while_waiting(&daemon, &client, &mut provider, id).await;
     answer(current, "Birch 812").await;
     wait_for_commit(directory.path(), "Birch 812").await;
     answer(previous, "Alder 471").await;
@@ -159,6 +171,52 @@ async fn current_and_awaited_delegations_reach_the_next_step_together() {
             .any(|message| message["tool_call_id"] == "hold")
     );
     chat_reply(step, &mut chat, "Birch has more.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn chat_releases_the_wait_but_the_delegation_completes_only_after_its_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (_compare, reader, other) =
+        compare_while_waiting(&daemon, &client, &mut provider, id).await;
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "Give me a progress update.").await);
+    let resumed = provider.next().await;
+    super::bot_cards::expect_tool_result(&resumed, "hold", "new user message");
+    assert!(
+        resumed
+            .last_message()
+            .to_string()
+            .contains("Give me a progress update.")
+    );
+    chat_reply(resumed, &mut chat, "Both checks are still running.").await;
+    let alder_status = |snapshot: &Value| {
+        timeline_items(snapshot)
+            .iter()
+            .find(|item| item["message"]["text"] == "Check Alder")
+            .unwrap()["work"]["status"]
+            .clone()
+    };
+    assert_eq!(alder_status(&daemon.snapshot(&client, id).await), "waiting");
+    for (call, report) in [(reader, "Alder 471"), (other, "Birch 812")] {
+        answer(call, report).await;
+        wait_for_commit(directory.path(), report).await;
+    }
+    let mut next = ReplyStream::new(daemon.send(&client, id, "What did you find?").await);
+    let call = provider.next().await;
+    let history = call.body["messages"].to_string();
+    for report in ["Alder 471", "Birch 812"] {
+        assert_eq!(history.matches(report).count(), 1, "{history}");
+    }
+    chat_reply(call, &mut next, "Birch has more.").await;
+    assert_eq!(
+        alder_status(&daemon.snapshot(&client, id).await),
+        "completed"
+    );
     daemon.stop().await;
 }
 

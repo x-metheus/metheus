@@ -16,6 +16,7 @@ use super::work_control::{Tasks, activity};
 
 #[cfg(test)]
 mod tests;
+mod waits;
 
 pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
@@ -40,6 +41,8 @@ pub(super) fn install(app: &mut App) {
         redirect,
     )
     .register_required_components::<SpawnedBy, Receipts>()
+    .add_observer(waits::on_acceptance)
+    .add_observer(waits::on_wait)
     .add_observer(skip_on_acceptance)
     .add_observer(record_delivery)
     .add_systems(
