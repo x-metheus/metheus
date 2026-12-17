@@ -13,6 +13,8 @@ import { shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { commands } from "../lib/generated/bindings.ts";
 import { AgentMessageAttachments, type MessageAttachmentContext } from "./AgentMessageAttachments.tsx";
+import { LibraryPreview } from "./LibraryPreview.tsx";
+import { insertCitations, type CitationNode } from "./replyCitations.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { RemoteImage } from "./AgentAttachmentPreview.tsx";
 
@@ -152,6 +154,7 @@ function rehypeReplyImages(attachments?: MessageAttachmentContext) {
     const images: RemoteImage[] = [];
     const attachedCount = attachments?.message.attachments?.filter(attachment => isAttachmentImage(attachment.mediaType)).length ?? 0;
     moveReplyImages(tree.children, images, new Set(), maxReplyImages - attachedCount);
+    if (attachments?.message.citations?.length) insertCitations(tree, attachments);
     // Keep the strip outside the text bubble without reparsing the Markdown.
     const content: ReplyContent = {
       type: "element", tagName: "div", properties: {},
@@ -165,6 +168,12 @@ function rehypeReplyImages(attachments?: MessageAttachmentContext) {
 
 const replyComponents: Components = {
   ...components,
+  sup: ({ node, children }) => {
+    const data = (node as CitationNode | undefined)?.data;
+    if (!data?.citation) return <sup>{children}</sup>;
+    const { context: { scope, botId }, citation } = data;
+    return <LibraryPreview key={JSON.stringify([scope, botId, citation])} scope={scope} botId={botId} source={citation} />;
+  },
   div: ({ node, children, ...props }) => {
     const content = (node as ReplyContent | undefined)?.data;
     if (!content?.replyImages) return <div {...props}>{children}</div>;

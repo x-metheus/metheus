@@ -154,6 +154,11 @@ impl TextBody {
         &self.mime
     }
 
+    /// Decode a complete bounded body for archival. Never publish a truncated response.
+    pub fn complete(&self) -> Option<Cow<'_, str>> {
+        (!self.truncated).then(|| self.encoding.decode(&self.bytes).0)
+    }
+
     /// Caps the output after processing so HTML parsing and redaction see the full decoded input.
     pub fn finish(self, transform: impl FnOnce(Cow<'_, str>) -> String) -> (String, bool) {
         let mut text = transform(self.encoding.decode(&self.bytes).0);

@@ -15,10 +15,10 @@ use crate::store::knowledge::{
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
-pub(super) struct Format {
+pub(in crate::store::knowledge) struct Format {
     pub media_type: &'static str,
     pub parser: &'static str,
-    status: ParseStatus,
+    pub status: ParseStatus,
 }
 
 impl Format {
@@ -26,7 +26,10 @@ impl Format {
         Self::for_file(&upload.filename, upload.media_type.as_deref())
     }
 
-    pub(super) fn for_file(name: &str, declared: Option<&str>) -> Result<Self> {
+    pub(in crate::store::knowledge) fn for_file(
+        name: &str,
+        declared: Option<&str>,
+    ) -> Result<Self> {
         ensure!(
             name.len() <= 255
                 && !name.contains(['/', '\\', ':'])

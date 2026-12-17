@@ -58,7 +58,7 @@ impl Store {
                 Ok(())
             }).await?;
         }
-        Ok(())
+        self.recover_workspace_links().await
     }
 }
 
@@ -206,7 +206,7 @@ impl BotLibrary {
                 &format!("UPDATE documents SET {} = 'running', updated_at = ?3
                     WHERE id = (SELECT id FROM documents WHERE bot_id = ?1 AND parser_version IS NOT NULL AND (?2 IS NULL OR parser_version = ?2)
                         AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0
-                        AND (?4 IS NULL OR (document_id = ?4 AND storage_mode = 'private_asset'))
+                        AND (?4 IS NULL OR document_id = ?4)
                         AND {} ORDER BY created_at, id LIMIT 1) RETURNING id", stage.column(), stage.eligible()),
                 params![bot.as_bytes(), parser_version, Utc::now().timestamp_millis(), target.as_ref().map(Uuid::as_bytes)],
                 |row| row.get(0),
@@ -225,7 +225,8 @@ impl BotLibrary {
                 output,
                 IndexResult::Prepared(_) | IndexResult::PreparedNeedsOcr(_)
             );
-        let progress = self.store.with_library_write(bot, move |_, db, _, commit| {
+        let events = self.store.library_events.clone();
+        let progress = self.store.with_verified_library(bot, Some(claim.id), move |db, _, _, _| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {
@@ -249,7 +250,7 @@ impl BotLibrary {
             if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) = output {
                 publish(&tx, claim.id)?;
             }
-            commit(tx).map(JobProgress::Published)
+            super::commit(tx, bot, &events).map(JobProgress::Published)
         }).await?;
         if wake && matches!(progress, JobProgress::Published(_)) {
             self.store.library_changes.notify_one();

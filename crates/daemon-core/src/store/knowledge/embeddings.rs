@@ -138,7 +138,7 @@ impl BotLibrary {
         let bot = self.bot;
         let model = provider.model_id().to_owned();
         let width = provider.dimensions();
-        let mut rows = self.store.with_library(bot, move |db, _, _| {
+        let mut rows = self.store.with_verified_library(bot, Some(doc.id), move |db, _, _, _| {
             let mut stmt = db.prepare_cached(&format!(
                 "SELECT c.chunk_id, c.text FROM document_chunks c JOIN documents d ON d.document_id = c.document_id
                  WHERE d.bot_id = ?1 AND {MISSING} AND d.document_id = ?4 AND d.document_revision = ?5

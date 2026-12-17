@@ -12,7 +12,7 @@ import { commands, type ScreenGrant, type AttachmentResponse, type CancellationH
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
-  DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
+  DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
@@ -250,6 +250,7 @@ const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
 export type LibrarySearch = { filter: LibraryFilter; query: string };
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
+const libraryItemPath = (botId: string, id: string) => `${botPath(botId)}/library/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
@@ -484,6 +485,25 @@ export const agentDaemon = {
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<CardReceipt>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
+  libraryMetadata: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<LibraryMetadata>(libraryItemPath(botId, id), { signal }, scope),
+  libraryPassage: (botId: string, id: string, documentRevision: number, locator: LibraryLocator | undefined, signal: AbortSignal, scope: ConnectionScope) =>
+    json<string>(`${libraryItemPath(botId, id)}/preview`, { method: "POST", body: JSON.stringify({ documentRevision, locator }), signal }, scope),
+  libraryPdfPage: (botId: string, id: string, revision: number, page: number, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
+      `${libraryItemPath(botId, id)}/revisions/${revision}/pages/${page}`, cancellationId)),
+  async disconnectWorkspaceLink(botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) {
+    const { status, outcome } = await request(`${libraryItemPath(botId, id)}/authorization`, { method: "DELETE", signal }, scope);
+    if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  },
+  async removeLibraryItem(botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) {
+    try {
+      const { status, outcome } = await request(libraryItemPath(botId, id), { method: "DELETE", signal }, scope);
+      if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+    } catch (error) {
+      if (!(error instanceof DaemonError && error.status === 404 && error.code === "library_document_not_found")) throw error;
+    }
+  },
   async library(id: string, signal: AbortSignal, scope: ConnectionScope,
     { filter, query }: LibrarySearch = { filter: "all", query: "" }, cursor: string | null = null) {
     const path = `${botPath(id)}/library`;

@@ -1,6 +1,7 @@
 //! Bounded Library reads share the same admission and visibility rules as ranked hits.
 
 use anyhow::Result;
+use metheus_protocol::library::LibraryLocator;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -81,21 +82,25 @@ impl BotLibrary {
         let permit = self.store.library_workers.clone().acquire_owned().await?;
         let Some((doc, bytes, mut deleted)) = self
             .store
-            .with_library(bot, move |db, directory, deleted| {
+            .with_verified_library(bot, Some(id), move |db, directory, deleted, linked| {
                 let Some(doc) = readable_document(db, bot, id, revision)? else {
                     return Ok(None);
                 };
-                let (Some(asset), Some(size), Some(hash)) =
-                    (doc.asset_id, doc.byte_size, doc.content_hash.as_deref())
-                else {
-                    return Ok(None);
-                };
-                if doc.storage_mode != "private_asset"
-                    || doc.parser_version.as_deref() != Some(spreadsheet::VERSION)
-                {
+                if doc.parser_version.as_deref() != Some(spreadsheet::VERSION) {
                     return Ok(None);
                 }
-                let bytes = assets::read_original(directory()?, asset, size.try_into()?, hash)?;
+                let bytes = match (
+                    linked,
+                    doc.asset_id,
+                    doc.byte_size,
+                    doc.content_hash.as_deref(),
+                ) {
+                    (Some(bytes), None, _, _) => bytes,
+                    (None, Some(asset), Some(size), Some(hash)) => {
+                        assets::read_original(directory()?, asset, size.try_into()?, hash)?
+                    }
+                    _ => return Ok(None),
+                };
                 Ok(Some((doc, bytes, deleted)))
             })
             .await?
@@ -116,7 +121,7 @@ impl BotLibrary {
             return Ok(None);
         };
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_verified_library(bot, Some(id), move |db, _, _, _| {
                 Ok(readable_document(db, bot, id, Some(doc.document_revision))?
                     .filter(|current| {
                         current.asset_id == doc.asset_id && current.content_hash == doc.content_hash
@@ -135,7 +140,7 @@ impl BotLibrary {
         target: ReadTarget,
     ) -> Result<Option<ReadPage>> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_verified_library(bot, Some(id), move |db, _, _, _| {
             let Some(document) = readable_document(db, bot, id, revision)? else {
                 return Ok(None);
             };
@@ -159,5 +164,76 @@ impl BotLibrary {
             }
             Ok(Some(ReadPage { document, chunks, more }))
         }).await
+    }
+
+    /// Preview only the cited passage, or the beginning of a document opened from the drawer.
+    /// An exact locator must never silently degrade to nearby text.
+    pub async fn preview_text(
+        &self,
+        id: Uuid,
+        revision: i64,
+        locator: Option<LibraryLocator>,
+    ) -> Result<Option<String>> {
+        let target = match &locator {
+            None => ReadTarget::Start,
+            Some(LibraryLocator {
+                sheet: Some(sheet),
+                row_start: Some(start),
+                row_end: Some(end),
+                cell_range: Some(range),
+                chunk_index: None,
+                section_path: None,
+                page_number: None,
+                slide_number: None,
+            }) => {
+                let Some(limit) = end.checked_sub(*start).and_then(|n| n.checked_add(1)) else {
+                    return Ok(None);
+                };
+                let rows = self
+                    .read_sheet(id, Some(revision), sheet.clone(), *start, Some(limit))
+                    .await?;
+                return Ok(rows
+                    .filter(|(_, rows)| rows.cell_range == *range)
+                    .map(|(_, rows)| rows.preview()));
+            }
+            Some(LibraryLocator {
+                chunk_index: Some(index),
+                ..
+            }) => ReadTarget::Chunk(*index),
+            Some(LibraryLocator {
+                section_path: Some(section),
+                ..
+            }) => ReadTarget::Section(section.clone()),
+            Some(_) => return Ok(None),
+        };
+        let Some(page) = self.read_chunks(id, Some(revision), target).await? else {
+            return Ok(None);
+        };
+        let passages = page
+            .chunks
+            .iter()
+            .filter(|chunk| match &locator {
+                None => true,
+                Some(at) if at.chunk_index.is_some() => chunk.locator(&page.document) == *at,
+                Some(at) => {
+                    *at == LibraryLocator {
+                        section_path: chunk.section_path.clone(),
+                        ..Default::default()
+                    }
+                }
+            })
+            .map(|chunk| chunk.text.as_str())
+            .collect::<Vec<_>>();
+        // Only a paired preview of this exact revision receives the full URL.
+        // Never return provenance alone for a stale or mismatched locator.
+        Ok((!passages.is_empty()).then(|| {
+            let mut text = page
+                .document
+                .web_capture()
+                .map(|capture| capture.header())
+                .unwrap_or_default();
+            text.push_str(&passages.join("\n\n"));
+            text
+        }))
     }
 }

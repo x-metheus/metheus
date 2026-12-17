@@ -144,7 +144,7 @@ impl BotLibrary {
         };
         let index = self.clone();
         let cleanup = Handle::current();
-        self.ingest(upload, Box::pin(body), move |receipt| StagedFile {
+        self.ingest(upload, Box::pin(body), None, move |receipt| StagedFile {
             id: receipt.asset_id,
             path,
             index,

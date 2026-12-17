@@ -39,7 +39,7 @@ pub(super) async fn authorize_attempt(
         (Some(model), Some(request))
             if !approvals::bypasses_review(&settings, &proposal)
                 && match &proposal.arguments {
-                    ReviewArguments::WorkspaceAttach => false,
+                    ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink => false,
                     ReviewArguments::BotComputer(review) => review.allows_review(&settings),
                     _ => true,
                 } =>
@@ -172,8 +172,11 @@ fn arguments_for_request<'args>(
     let mut value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
+        ReviewArguments::WebSnapshot { url } => json!({"mode":"web_snapshot", "url":url}),
         ReviewArguments::BotComputer(review) => return review.arguments(),
-        ReviewArguments::WorkspaceAttach => return Cow::Owned(json!({})),
+        ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink => {
+            return Cow::Owned(json!({}));
+        }
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(

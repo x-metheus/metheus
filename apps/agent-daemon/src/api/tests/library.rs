@@ -54,7 +54,7 @@ async fn library_metadata_matches_visible_items_only_in_the_owning_bot() -> anyh
     assert_eq!(item["embed_status"], "pending");
     assert_eq!(
         item["available_actions"],
-        json!(["preview", "open", "remove"])
+        json!(["preview", "disconnect", "remove"])
     );
     assert!(!metadata.to_string().contains("private-"));
     let page = get(fixture.bot, String::new())

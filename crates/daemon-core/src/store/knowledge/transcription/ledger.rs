@@ -9,9 +9,33 @@ use chrono::Utc;
 use metheus_protocol::library::TranscriptionSelection;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+impl Document {
+    /// Only private originals can be disclosed. A Workspace Link can have
+    /// the same media type and content hash as an approved private asset.
+    pub fn supports_transcription(&self) -> bool {
+        self.source_status == "available"
+            && self.storage_mode == "private_asset"
+            && self.asset_id.is_some()
+            && self
+                .media_type
+                .as_deref()
+                .is_some_and(|mime| mime == "application/pdf" || image_format(mime).is_some())
+    }
+}
+
+fn private_document(
+    db: &Connection,
+    bot: Uuid,
+    document: Uuid,
+    revision: Option<i64>,
+) -> Result<Document> {
+    readable_document(db, bot, document, revision)?
+        .filter(Document::supports_transcription)
+        .context("private PDF or image unavailable")
+}
+
 fn source(db: &Connection, bot: Uuid, document: Uuid, revision: i64) -> Result<Document> {
-    let doc =
-        readable_document(db, bot, document, Some(revision))?.context("document unavailable")?;
+    let doc = private_document(db, bot, document, Some(revision))?;
     ensure!(
         doc.parse_status == ParseStatus::Ready
             || (doc.parse_status == ParseStatus::NeedsOcr
@@ -41,10 +65,6 @@ fn page_count(db: &Connection, doc: &Document) -> Result<u32> {
             |row| row.get(0),
         )?)
     } else {
-        ensure!(
-            doc.media_type.as_deref().and_then(image_format).is_some(),
-            "expected a PDF or image"
-        );
         Ok(1)
     }
 }
@@ -56,8 +76,7 @@ impl BotLibrary {
         let requests = self.store.library_vision.clone();
         self.store
             .with_library(bot, move |db, _, _| {
-                let doc =
-                    readable_document(db, bot, document, None)?.context("document unavailable")?;
+                let doc = private_document(db, bot, document, None)?;
                 let completed_pages = db
                     .prepare(
                         "SELECT page FROM vlm_usage WHERE document_id = ?1

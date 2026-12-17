@@ -239,6 +239,16 @@ fn serve(
         .block_on(store.recover_library_deletions(&home))
         .map_err(schema::OpenError::OpenFailed)?;
     runtime
+        .block_on(
+            store.bind_library_workspace(
+                instance
+                    .config
+                    .host_tools_enabled
+                    .then(|| instance.workspace.clone()),
+            ),
+        )
+        .map_err(schema::OpenError::OpenFailed)?;
+    runtime
         .block_on(store.recover_library_jobs())
         .map_err(schema::OpenError::OpenFailed)?;
     runtime

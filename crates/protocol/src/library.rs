@@ -168,6 +168,7 @@ pub struct LibraryLocator {
 pub enum LibraryAction {
     Preview,
     Open,
+    Disconnect,
     Remove,
     Transcribe,
 }

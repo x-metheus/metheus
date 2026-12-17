@@ -169,7 +169,7 @@ impl Proposal {
             .as_deref()
             .and_then(image_format)
             .context("expected image")?;
-        let bytes = library.private_bytes(&self.doc).await?;
+        let bytes = library.document_bytes(&self.doc).await?;
         tokio::task::spawn_blocking(move || {
             let image = decode_static_image(format, &bytes, assets::IMAGE_DIMENSION)
                 .context("invalid image")?;

@@ -8,8 +8,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use metheus_protocol::library::{
-    LibraryAction, LibraryFilter, LibraryItem, LibraryMetadata, LibraryPage, TranscriptionPlan,
-    TranscriptionRequest, TranscriptionStatus,
+    LibraryAction, LibraryFilter, LibraryItem, LibraryLocator, LibraryMetadata, LibraryPage,
+    TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
 };
 use ring::digest;
 use serde::Deserialize;
@@ -39,6 +39,21 @@ pub(super) fn routes(routes: &mut Routes<'_>) {
         delete(cancel),
     );
     routes.both(Shared::Device, "/bots/{bot}/library/search", post(search));
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/authorization",
+        delete(disconnect),
+    );
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/preview",
+        post(preview),
+    );
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/revisions/{revision}/pages/{page}",
+        get(pdf_page),
+    );
     routes.both(
         Shared::Device,
         "/bots/{bot}/library/{document}",
@@ -237,6 +252,20 @@ fn document_not_found() -> ApiError {
     )
 }
 
+async fn disconnect(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .revoke_workspace_link(document)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn remove(
     State(daemon): State<Daemon>,
     RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
@@ -249,6 +278,42 @@ async fn remove(
         .map_err(store_error)?
         .ok_or_else(document_not_found)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Preview {
+    document_revision: i64,
+    locator: Option<LibraryLocator>,
+}
+
+async fn preview(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+    RequestJson(input): RequestJson<Preview>,
+) -> Result<Json<String>, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .preview_text(document, input.document_revision, input.locator)
+        .await
+        .map_err(store_error)?
+        .map(Json)
+        .ok_or_else(document_not_found)
+}
+
+async fn pdf_page(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document, revision, page)): RequestPath<(Uuid, Uuid, i64, u32)>,
+) -> Result<axum::response::Response, ApiError> {
+    let png = daemon
+        .store
+        .knowledge_index(bot)
+        .render_pdf_page(document, revision, page)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(super::uploads::download("image/png", png))
 }
 
 async fn metadata(
@@ -273,23 +338,24 @@ fn item(
     document: Document,
     local_time: &impl Fn(i64) -> anyhow::Result<String>,
 ) -> Result<LibraryItem, ApiError> {
-    let available_actions = if document.source_status == "available" {
+    let available_actions = if document.source_status != "available" {
+        vec![LibraryAction::Remove]
+    } else if document.storage_mode == "workspace_link" {
+        vec![
+            LibraryAction::Preview,
+            LibraryAction::Disconnect,
+            LibraryAction::Remove,
+        ]
+    } else {
         let mut actions = vec![
             LibraryAction::Preview,
             LibraryAction::Open,
             LibraryAction::Remove,
         ];
-        if document.asset_id.is_some()
-            && document.media_type.as_deref().is_some_and(|mime| {
-                mime == "application/pdf"
-                    || metheus_daemon_core::attachments::image_format(mime).is_some()
-            })
-        {
+        if document.supports_transcription() {
             actions.push(LibraryAction::Transcribe);
         }
         actions
-    } else {
-        vec![LibraryAction::Remove]
     };
     Ok(LibraryItem {
         document_id: document.id,

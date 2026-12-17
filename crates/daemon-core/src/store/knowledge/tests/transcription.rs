@@ -239,6 +239,56 @@ async fn image(owner: &BotLibrary) -> Result<Document> {
 }
 
 #[tokio::test]
+async fn workspace_link_cannot_reuse_private_transcription_before_or_after_revocation() -> Result<()>
+{
+    let (dir, _home, owner) = private_library().await?;
+    let fake = Counting::default();
+    configure(&owner, "original").await?;
+    let private = image(&owner).await?;
+    approve(&owner, &private, vec![1], &fake).await?;
+
+    let root = dir.path().canonicalize()?.join("linked");
+    std::fs::create_dir(&root)?;
+    std::fs::write(root.join("same.png"), ocr::screenshot()?)?;
+    owner
+        .store
+        .bind_library_workspace(Some(root.clone()))
+        .await?;
+    owner.store.recover_library_jobs().await?;
+    let revision = owner.store.approval_context(owner.bot, None).await?.0;
+    let (id, _) = owner
+        .link_workspace(
+            metheus_private_fs::open_absolute_dir(&root)?,
+            "same.png".into(),
+            crate::approvals::Authorization::WorkspaceLink(revision),
+        )
+        .await?;
+    let linked = ocr::wait_for_ocr(&owner, id, "unavailable").await?;
+    assert_eq!(linked.content_hash, private.content_hash);
+    for revoked in [false, true] {
+        if revoked {
+            assert!(owner.revoke_workspace_link(id).await?.is_some());
+        }
+        assert!(owner.transcription_status(id).await.is_err());
+        assert!(
+            owner
+                .transcription_plan(id, request(&linked), &fake)
+                .await
+                .is_err()
+        );
+        assert!(
+            owner
+                .request_transcription(id, request(&linked), &fake)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(owner.search_chunks("ZXQuay1", 5).await?.len(), 1);
+    assert_eq!(*fake.0.lock().unwrap(), vec![1]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn model_switch_and_same_content_require_ownership_and_reuse_only_this_bots_cache()
 -> Result<()> {
     let (_dir, _home, owner) = private_library().await?;
