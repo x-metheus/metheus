@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
-import { authorizedSource, sourceLocation, type LibrarySource } from "../lib/botLibrary.ts";
+import { authorizedSource, canTranscribe, sourceLocation, type LibrarySource } from "../lib/botLibrary.ts";
 import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -13,6 +13,7 @@ import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 
 import { problemFromError } from "../lib/problems.ts";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
+import { TranscriptionDialog } from "./TranscriptionDialog.tsx";
 
 type SourceProps = { scope: ConnectionScope; botId: string; source: LibrarySource };
 
@@ -36,12 +37,17 @@ function PreviewDialog({ scope, botId, source }: SourceProps) {
   const transfer = useRef<AbortController | null>(null);
   const [state, setState] = useState<"busy" | "saved">();
   const [failure, setFailure] = useState<Error>();
+  const [transcribing, setTranscribing] = useState(false);
   useEffect(() => {
     if (preview.isFetching) setState(undefined);
     return () => transfer.current?.abort();
   }, [preview.isFetching]);
   const error = preview.error ?? failure;
-  const data = !error && !preview.isFetching ? preview.data : undefined;
+  const authorized = !error ? preview.data : undefined;
+  const data = !preview.isFetching ? authorized : undefined;
+  // A passage without a physical PDF page is not evidence for page one.
+  const current = authorized?.item.media_type === "application/pdf" ? authorized.page : 1;
+  const transcription = authorized && current && canTranscribe(authorized.item) ? { item: authorized.item, current } : undefined;
   async function original(action: "open" | "save") {
     if (transfer.current || !data) return;
     const controller = new AbortController();
@@ -80,7 +86,12 @@ function PreviewDialog({ scope, botId, source }: SourceProps) {
       : data.text !== undefined ? <pre className="max-h-[60dvh] overflow-y-auto whitespace-pre-wrap wrap-anywhere text-sm">{data.text}</pre>
       : <p role="status">{translate(locale, "conversation.contentUnavailable")}</p>}
     {state === "saved" && data && <p role="status">{translate(locale, "library.saved")}</p>}
+    {transcribing && transcription &&
+      <TranscriptionDialog scope={scope} botId={botId} {...transcription} close={() => setTranscribing(false)} />}
     <DialogFooter>
+      {data && transcription && <Button variant="outline" disabled={state === "busy"} onClick={() => setTranscribing(true)}>
+        {translate(locale, "library.transcribe")}
+      </Button>}
       {error ? <Button variant="outline" onClick={() => { setFailure(undefined); void preview.refetch(); }}>{translate(locale, "conversation.retry")}</Button>
         : data?.item.asset_id && data.item.available_actions.includes("open") && <>
           <Button variant="outline" disabled={state === "busy"} onClick={() => void original("save")}>{translate(locale, "library.save")}</Button>

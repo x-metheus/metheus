@@ -490,7 +490,14 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET" | "DELETE", ["settings", "mcp", "authorization", _], None)
         | ("POST", ["settings", "mcp", "authorization", _, "callback"], None) => true,
         ("GET", ["bots", _, "library", document], None) => uuid::Uuid::parse_str(document).is_ok(),
-        ("POST", ["bots", bot, "library", document, "preview"], None)
+        ("DELETE", ["bots", bot, "library", document, "transcription", request], None) => {
+            [bot, document, request]
+                .iter()
+                .all(|id| uuid::Uuid::parse_str(id).is_ok())
+        }
+        ("GET" | "POST", ["bots", bot, "library", document, "transcription"], None)
+        | ("POST", ["bots", bot, "library", document, "transcription", "plan"], None)
+        | ("POST", ["bots", bot, "library", document, "preview"], None)
         | ("DELETE", ["bots", bot, "library", document, "authorization"], None)
         | ("DELETE", ["bots", bot, "library", document], None) => {
             uuid::Uuid::parse_str(bot).is_ok() && uuid::Uuid::parse_str(document).is_ok()

@@ -986,6 +986,48 @@ fn library_queries_use_the_authenticated_json_proxy() {
 }
 
 #[test]
+fn library_transcription_only_allows_scoped_status_plan_request_and_cancel() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = "ab193370-7814-45b9-9f33-6af3cf97818b";
+    let doc = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
+    let path = format!("/bots/{bot}/library/{doc}/transcription");
+    let id = uuid::Uuid::new_v4();
+    for request in [
+        json!({"method":"GET", "path":path.replace(bot, "bad")}),
+        json!({"method":"POST", "path":path.replace(doc, "search")}),
+        json!({"method":"GET", "path":format!("{path}/plan")}),
+        json!({"method":"GET", "path":format!("{path}?approve=true")}),
+        json!({"method":"POST", "path":format!("{path}/{id}")}),
+        json!({"method":"DELETE", "path":format!("{path}/plan")}),
+        json!({"method":"DELETE", "path":format!("{path}/{id}?all=true")}),
+        json!({"method":"DELETE", "path":path}),
+    ] {
+        let error = json_request(&window, &fixture.origin, request).unwrap_err();
+        assert_eq!(error["code"], "shell_daemon_request_denied");
+    }
+    for (method, suffix) in [
+        ("GET", ""),
+        ("POST", "/plan"),
+        ("POST", ""),
+        ("DELETE", "/78475ac5-aed3-4dc7-9e9b-1c1ba27863d8"),
+    ] {
+        let route = format!("{path}{suffix}");
+        let server = fixture.reply(format!("{method} {route} HTTP/1.1"), "200 OK", "{}");
+        let body = (method == "POST")
+            .then_some(r#"{"document_revision":1,"selection":{"kind":"first"},"max_tokens":null}"#);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":method,"path":route,"body":body}),
+        )
+        .unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn library_removal_allows_only_a_single_document_through_the_authenticated_json_proxy() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
@@ -2073,7 +2115,7 @@ impl LocalFixture {
 
     fn reply(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         status: &'static str,
         body: &'static str,
     ) -> thread::JoinHandle<()> {
@@ -2084,7 +2126,7 @@ impl LocalFixture {
 
     fn serve(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         respond: impl FnOnce(&mut TcpStream) + Send + 'static,
     ) -> thread::JoinHandle<()> {
         self.serve_request(expected_request, move |request| {
@@ -2095,7 +2137,7 @@ impl LocalFixture {
 
     fn serve_request(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         respond: impl FnOnce(&mut WireRequest) + Send + 'static,
     ) -> thread::JoinHandle<()> {
         self.serve_request_with_token(expected_request, "fixture", respond)
@@ -2103,10 +2145,11 @@ impl LocalFixture {
 
     fn serve_request_with_token(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         token: &'static str,
         respond: impl FnOnce(&mut WireRequest) + Send + 'static,
     ) -> thread::JoinHandle<()> {
+        let expected_request = expected_request.into();
         let listener = self.listener.try_clone().expect("share fixture listener");
         let id = self.id;
         thread::spawn(move || {

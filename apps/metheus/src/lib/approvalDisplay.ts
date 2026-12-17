@@ -1,4 +1,4 @@
-import type { BotApproval, TransferLocation } from "./generated/daemonApi.ts";
+import type { BotApproval, TranscriptionPlan, TransferLocation } from "./generated/daemonApi.ts";
 import { translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 
@@ -45,6 +45,21 @@ function browserOperation(locale: Locale, tool: string, operation: string): stri
   return operation;
 }
 
+export function transcriptionDetails(locale: Locale, plan: TranscriptionPlan) {
+  const numbers = new Intl.NumberFormat(locale);
+  const pages = (values: number[]) => values.map(n => numbers.format(n)).join(", ") || "—";
+  return translate(locale, "conversation.approval.transcribe", {
+    provider: plan.provider, model: plan.model, filename: JSON.stringify(plan.filename),
+    bot: plan.bot_id, document: plan.document_id, revision: numbers.format(plan.document_revision),
+    selected: pages(plan.selected_pages), total: numbers.format(plan.total_pages),
+    send: pages(plan.send_pages), count: numbers.format(plan.send_pages.length),
+    retry: pages(plan.retry_pages), tokens: numbers.format(plan.max_tokens),
+  }) + " " + translate(locale, "library.transcription.limits", {
+    cached: pages(plan.selected_pages.filter(page => plan.cached_pages.includes(page))),
+    limit: numbers.format(plan.document_page_limit), remaining: numbers.format(plan.remaining_tokens),
+  });
+}
+
 export function approvalOperation(locale: Locale, { display, operation, target, tool }: BotApproval): string {
   if (display) {
     switch (display.kind) {
@@ -60,18 +75,7 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
         return translate(locale, `conversation.approval.${display.kind}`, { cwd: JSON.stringify(display.cwd), port: String(display.port), command: display.command });
       case "unserve":
         return translate(locale, "conversation.approval.unserve", { port: String(display.port), command: display.command });
-      case "library_transcription": {
-        const { plan } = display;
-        const numbers = new Intl.NumberFormat(locale);
-        const pages = (values: number[]) => values.map(n => numbers.format(n)).join(", ") || "—";
-        return translate(locale, "conversation.approval.transcribe", {
-          provider: plan.provider, model: plan.model, filename: JSON.stringify(plan.filename),
-          bot: plan.bot_id, document: plan.document_id, revision: numbers.format(plan.document_revision),
-          selected: pages(plan.selected_pages), total: numbers.format(plan.total_pages),
-          send: pages(plan.send_pages), count: numbers.format(plan.send_pages.length),
-          retry: pages(plan.retry_pages), tokens: numbers.format(plan.max_tokens),
-        });
-      }
+      case "library_transcription": return transcriptionDetails(locale, display.plan);
       case "workspace_attach":
         return translate(locale, "conversation.approval.attach", { paths: JSON.stringify(display.paths) });
       case "transfer": return operation;

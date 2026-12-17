@@ -49,6 +49,7 @@ import { BotEditFailures } from "./BotEditor.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { BotShortcuts } from "./BotShortcuts.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
+import { TranscriptionApprovalProvider } from "./TranscriptionDialog.tsx";
 import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
@@ -410,7 +411,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       switchSpace(baseUrl, id);
     },
   };
-  return <ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
+  return <TranscriptionApprovalProvider><ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
@@ -477,7 +478,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       }
       setBotAction(undefined, botDialog);
     }} />}
-  </ConversationLayout>;
+  </ConversationLayout></TranscriptionApprovalProvider>;
 }
 
 class DeletionFailed extends Error {}

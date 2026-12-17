@@ -22,7 +22,7 @@ import { TooltipProvider } from "../src/components/ui/tooltip.tsx";
 import type { AgentSettings, BotCardPart, BotPermissionSettings, ConversationSnapshot, ProviderConfigurations, VaultCredential } from "../src/lib/agentDaemon.ts";
 import { useSyncAppearance } from "../src/lib/appearance.ts";
 import { MotionProvider } from "../src/lib/MotionProvider.tsx";
-import { closeSettings, restoreMotionPreference, setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
+import { closeBotDetails, closeSettings, restoreMotionPreference, setUiConnectionGeneration } from "../src/lib/appUiStore.ts";
 import { createConversationFeed, reconcileConversationSnapshot } from "../src/lib/conversationSession.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaemon.ts";
@@ -1087,6 +1087,202 @@ const libraryFile = {
 };
 const libraryPage = { bot_id: "planner", library_revision: 1, local_now: "2026-04-01T10:00:00Z", next_cursor: null, items: [libraryFile] };
 
+const scan = { ...libraryFile, storage_mode: "private_asset", media_type: "application/pdf", title: "Scan", filename: "bill.pdf",
+  available_actions: ["preview", "transcribe"], parse_status: "needs_ocr", ocr_status: "unavailable" };
+const scanPath = "/bots/planner/library/doc/transcription";
+const scanStatus = { document_revision: 1, total_pages: 27, completed_pages: [1], active_requests: [] };
+const scanPlan = { bot_id: "planner", document_id: "doc", document_revision: 1, filename: "bill.pdf", total_pages: 27,
+  selected_pages: [1, 2, 3], send_pages: [2, 3], cached_pages: [1, 24], retry_pages: [2], max_tokens: 5000, remaining_tokens: 75000,
+  document_page_limit: 43, model: "Vision Z", provider: "North (https://north.example)" };
+
+function buttonText(browser: Window, label: string) {
+  const button = Array.from(browser.document.querySelectorAll<BrowserButton>("button")).find(b => b.textContent === label);
+  if (!button) throw new Error(`Missing button ${label}`);
+  return button;
+}
+
+test.each([
+  ["en", "Transcribe Scan", "Cancel request pending", "Request approval", "Transcription unavailable"],
+  ["zh-Hans", "转录「Scan」", "取消请求 pending", "请求审批", "暂时无法转录"],
+  ["zh-Hant", "轉錄「Scan」", "取消要求 pending", "請求核准", "目前無法轉錄"],
+  ["ja", "「Scan」を文字起こし", "リクエスト pending をキャンセル", "承認をリクエスト", "文字起こしを利用できません"],
+] as const)("%s can cancel before approval and cannot request transcription when planning fails", async (locale, title, cancel, request, error) => {
+  let active = true;
+  const requests: string[] = [];
+  await withSettingsResponses({
+    "/bots/planner/library": { ...libraryPage, items: [{ ...scan, media_type: "image/png", kind: "image" }] },
+    [scanPath]: () => ({ ...scanStatus, total_pages: 1, completed_pages: [], active_requests: active ? ["pending"] : [] }),
+    [`DELETE ${scanPath}/pending`]: () => { active = false; return new Response(null, { status: 204 }); },
+    [`POST ${scanPath}/plan`]: () => Response.json({ code: "request_invalid", message: "unconfigured" }, { status: 409 }),
+    [`POST ${scanPath}`]: () => requests.push("requested"),
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start([locale]);
+    const text = () => browser.document.body.textContent;
+    const open = await waitForSettingsElement(browser, `button[aria-label="${title}"]`) as BrowserButton;
+    await act(async () => open.click());
+    await waitForText(text, cancel);
+    await act(async () => buttonText(browser, cancel).click());
+    await waitForText(text, error);
+    expect(active).toBe(false);
+    expect(text()).not.toContain(request);
+    expect(text()).not.toContain("unconfigured");
+    expect(requests).toEqual([]);
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
+test("a held Library request uses the live approval plan and refreshes the published title and badge after failed local OCR", async () => {
+  const request = Promise.withResolvers<unknown>();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let started = 0;
+  let published = false;
+  const status = () => ({ document_revision: 1, total_pages: 3, completed_pages: published ? [1, 2, 3] : [1],
+    active_requests: started && !published ? ["live"] : [] });
+  const event = (allowed: boolean) => {
+    const approval = { id: "live", bot: "planner", botName: "Planner", tool: "library_transcribe", status: allowed ? "allowed" : "pending",
+      target: "Vision endpoint", operation: "", reason: "Ask", display: { kind: "library_transcription", plan: { ...scanPlan, total_pages: 3, model: "New model" } } };
+    const data = { kind: "approval", position: "2", settled: allowed, approval };
+    stream.enqueue(new TextEncoder().encode(`id: ${allowed ? 3 : 2}\nevent: item\ndata: ${JSON.stringify(data)}\n\n`));
+  };
+  await withSettingsResponses({
+    "/health": daemonHealth, "/bots": [planner], "/settings": configuredSettings,
+    "/bots/planner": { ...plannerConversation, work: [] }, "/bots/planner/credential-requests": [],
+    "/bots/planner/scheduled-tasks": { plans: [], failures: [] }, "/conversations/events": openEventStream,
+    "/bots/planner/events": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      { headers: { "content-type": "text/event-stream" } }),
+    "/bots/planner/library": () => ({ ...libraryPage, library_revision: published ? 2 : 1, items: [{ ...scan, ocr_status: "failed",
+      title: published ? "Hotel invoice" : "Scan", parse_status: published ? "ready" : "needs_ocr" }] }),
+    [scanPath]: status,
+    [`POST ${scanPath}/plan`]: () => ({ ...scanPlan, total_pages: 3, ...(published && { send_pages: [], cached_pages: [1, 2, 3], retry_pages: [], max_tokens: 0 }) }),
+    [`POST ${scanPath}`]: () => { started++; event(false); return request.promise; },
+    "POST /bots/planner/approvals/live": (options: RequestInit) => {
+      published = JSON.parse(String(options.body)).decision === "approve";
+      event(true);
+      request.resolve(status());
+      return new Response(null, { status: 204 });
+    },
+  }, async (browser, start, client) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    const details = await waitForSettingsElement(browser, 'button[aria-label="Bot details"]') as BrowserButton;
+    await act(async () => details.click());
+    const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
+    await act(async () => drawer.querySelectorAll<BrowserButton>('[role="tab"]')[1]!.click());
+    const action = await waitForSettingsElement(browser, 'button[aria-label="Transcribe Scan"]') as BrowserButton;
+    await act(async () => action.click());
+    await waitForText(text, "Vision Z");
+    await act(async () => buttonText(browser, "Whole file").click());
+    await waitForText(text, "Request approval");
+    await act(async () => buttonText(browser, "Request approval").click());
+    await act(async () => { await refreshBotLibraries(client, scope); });
+    const dialog = browser.document.querySelector('[role="dialog"]')!;
+    await waitForText(() => dialog.textContent, "New model");
+    expect(dialog.textContent).not.toContain("Vision Z");
+    expect(published).toBe(false);
+    await act(async () => buttonText(browser, "Approve once").click());
+    await waitForText(() => drawer.textContent, "Hotel invoice");
+    expect(drawer.querySelector('[role="listitem"] [data-slot="badge"]')?.textContent).toBe("Ready");
+    await waitForText(() => dialog.textContent, "Send 0 page images");
+    expect(started).toBe(1);
+  }, workspace(), 19).finally(() => { request.resolve(status()); closeBotDetails(); });
+});
+
+test("the drawer reuses one pending Conversation approval and can stop a paired desktop’s request", async () => {
+  const decisions: unknown[] = [];
+  const approval = { id: "remote", bot: "planner", botName: "Planner", tool: "library_transcribe", status: "pending",
+    target: "Vision endpoint", operation: "", reason: "Ask", display: { kind: "library_transcription", plan: scanPlan } };
+  let active = true;
+  await withSettingsResponses({
+    "/health": daemonHealth, "/bots": [planner], "/settings": configuredSettings,
+    "/bots/planner": { ...plannerConversation, work: [], items: [{ kind: "approval", position: "1", settled: false, approval }] },
+    "/bots/planner/scheduled-tasks": { plans: [], failures: [] }, "/bots/planner/credential-requests": [],
+    "/conversations/events": openEventStream, "/bots/planner/events": openEventStream,
+    "/bots/planner/library": { ...libraryPage, items: [scan] },
+    [scanPath]: () => ({ ...scanStatus, active_requests: active ? ["remote"] : [], completed_pages: active ? [1] : [1, 2] }),
+    [`POST ${scanPath}/plan`]: { ...scanPlan, cached_pages: [1, 2], send_pages: [3] },
+    "POST /bots/planner/approvals/remote": (options: RequestInit) => {
+      decisions.push(JSON.parse(String(options.body)));
+      return new Response(null, { status: 204 });
+    },
+    [`DELETE ${scanPath}/remote`]: () => { active = false; return new Response(null, { status: 204 }); },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Approve once");
+    const details = await waitForSettingsElement(browser, 'button[aria-label="Bot details"]') as BrowserButton;
+    await act(async () => details.click());
+    const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
+    await act(async () => drawer.querySelectorAll<BrowserButton>('[role="tab"]')[1]!.click());
+    const action = await waitForSettingsElement(browser, 'button[aria-label="Transcribe Scan"]') as BrowserButton;
+    await act(async () => action.click());
+    await waitForText(text, "Cancel request remote");
+    const dialog = browser.document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Vision Z");
+    expect(dialog.textContent).toContain("Approve once");
+    expect(text().split("Approve once")).toHaveLength(2);
+    expect(decisions).toEqual([]);
+    await act(async () => buttonText(browser, "Approve once").click());
+    expect(decisions).toEqual([{ decision: "approve" }]);
+    await act(async () => buttonText(browser, "Cancel request remote").click());
+    await waitForText(text, "2 of 27 pages");
+    expect(active).toBe(false);
+    expect(dialog.textContent).not.toContain("Cancel request");
+  }, workspace(), 19).finally(() => closeBotDetails());
+});
+
+test("only eligible Library actions plan remote pages, enforce one approval and recover from an uncertain dispatch", async () => {
+  const plans: unknown[] = [];
+  const requests: unknown[] = [];
+  let stale = false;
+  await withSettingsResponses({
+    "/bots/planner/library": { ...libraryPage, items: [scan,
+      { ...scan, document_id: "txt", media_type: "text/plain" }, { ...scan, document_id: "missing", source_status: "disconnected" },
+      { ...scan, document_id: "link", storage_mode: "workspace_link" }, { ...scan, document_id: "no", available_actions: ["preview"] }] },
+    [scanPath]: () => stale ? { ...scanStatus, document_revision: 2 } : scanStatus,
+    [`POST ${scanPath}/plan`]: (options: RequestInit) => {
+      const input = JSON.parse(String(options.body));
+      plans.push(input);
+      return input.selection.kind === "pages" ? { ...scanPlan, selected_pages: input.selection.value, send_pages: input.selection.value, retry_pages: [] } : scanPlan;
+    },
+    [`POST ${scanPath}`]: (options: RequestInit) => {
+      requests.push(JSON.parse(String(options.body)));
+      return Response.json({ code: "request_invalid", message: "interrupted" }, { status: 409 });
+    },
+  }, async (browser, start, client) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Scan");
+    const buttons = browser.document.querySelectorAll<BrowserButton>('button[aria-label="Transcribe Scan"]');
+    expect(buttons.length).toBe(1);
+    expect(plans).toEqual([]);
+    await act(async () => buttons[0]!.click());
+    await waitForText(text, "Vision Z");
+    for (const detail of ["North", "1, 2, 3", "(2, 3)", "Cached pages (1)", "5,000", "75,000", "43", "27", "20", "may cost extra"]) expect(text()).toContain(detail);
+    expect(plans).toEqual([{ document_revision: 1, selection: { kind: "first" }, max_tokens: null }]);
+    await act(async () => buttonText(browser, "Whole file").click());
+    await waitForText(text, "Select up to 20 pages");
+    expect(plans.length).toBe(1);
+    await act(async () => buttonText(browser, "Page or range").click());
+    const range = browser.document.querySelector<BrowserInput>('input[placeholder="4, 6-8"]')!;
+    await act(async () => changeInput(browser, range, "3-23"));
+    expect(text()).toContain("Select up to 20 pages");
+    await act(async () => changeInput(browser, range, "4, 6-8"));
+    await waitForText(text, "4, 6, 7, 8");
+    expect(requests).toEqual([]);
+    await act(async () => buttonText(browser, "Request approval").click());
+    await waitForText(text, "Transcription interrupted");
+    await act(async () => { await refreshBotLibraries(client, scope); });
+    expect(requests).toEqual([{ document_revision: 1, selection: { kind: "pages", value: [4, 6, 7, 8] }, max_tokens: 5000 }]);
+    stale = true;
+    await act(async () => { await refreshBotLibraries(client, scope); });
+    await waitForText(text, "This source has changed");
+    expect(text()).not.toContain("Request approval");
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
 test("disconnecting a Workspace Link revokes access and keeps its row for removal", async () => {
   let revoked = false;
   const linked = { ...libraryFile, storage_mode: "workspace_link", origin: "workspace_link", asset_id: null,
@@ -1196,6 +1392,51 @@ function citedReply(locator: LibraryLocator, botId = "planner") {
     afterUtf16: 4, documentId: "doc", documentRevision: 1, title: "Source", botId, locator,
   }] }} attachmentContext={{ scope, botId: "planner", connected: true, reuseDisabled: false, onReuse: () => {} }} />;
 }
+
+test("transcription starts from the validated citation page and only sends a new request for missing pages", async () => {
+  const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: { contentType: "image/png", bytes: [137, 80, 78, 71] } },
+  } });
+  const selections: unknown[] = [];
+  const requests: unknown[] = [];
+  try {
+    await withSettingsResponses({
+      "/bots/planner/library/doc": { bot_id: "planner", item: scan },
+      [scanPath]: () => ({ ...scanStatus, completed_pages: requests.length ? [1, 2, 3] : [1] }),
+      [`POST ${scanPath}/plan`]: (options: RequestInit) => {
+        const { selection } = JSON.parse(String(options.body));
+        selections.push(selection);
+        const pages = selection.kind === "current" ? [selection.value] : selection.value;
+        return { ...scanPlan, selected_pages: pages, send_pages: pages.filter((n: number) => n > 1) };
+      },
+      [`POST ${scanPath}`]: (options: RequestInit) => {
+        requests.push(JSON.parse(String(options.body)));
+        return { ...scanStatus, completed_pages: [1, 2, 3] };
+      },
+    }, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const text = () => browser.document.body.textContent;
+      const cite = await waitForSettingsElement(browser, 'button[title*="Page 7"]') as BrowserButton;
+      await act(async () => cite.click());
+      await waitForSettingsElement(browser, 'img[src^="blob:"]');
+      await act(async () => buttonText(browser, "Transcribe").click());
+      await waitForText(text, "Vision Z");
+      expect(selections).toEqual([{ kind: "current", value: 7 }]);
+      await act(async () => buttonText(browser, "Page or range").click());
+      const range = browser.document.querySelector<BrowserInput>('input[placeholder="4, 6-8"]')!;
+      await act(async () => changeInput(browser, range, "1-3"));
+      await waitForText(text, "Select only missing pages");
+      await act(async () => buttonText(browser, "Select only missing pages").click());
+      await waitForText(text, "Selected pages 2, 3");
+      await act(async () => buttonText(browser, "Request approval").click());
+      await waitForText(text, "3 of 27 pages");
+      expect(requests).toEqual([{ document_revision: 1, selection: { kind: "pages", value: [2, 3] }, max_tokens: 5000 }]);
+    }, citedReply({ ...passage, pageNumber: 7 }), 19);
+  } finally {
+    preview.mockRestore();
+  }
+});
 
 test("a clicked claim opens its cited physical page, then loses access after paired removal", async () => {
   let removed = false;

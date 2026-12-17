@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { ActionMessageSchema } from "@a2ui/web_core/v1_0";
-import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import { act, createElement, Fragment, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -3887,6 +3887,71 @@ test("a Library change replaces a pending filtered read even before any page has
     expect(reads).toBe(2);
     close();
   } finally {
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("paired transcription commits refresh search, title, badge and coverage and reconnect never replays a request", async () => {
+  const baseUrl = daemonScope.expectedOrigin;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const client = new QueryClient();
+  const stop = new AbortController();
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let revision = 1;
+  const unexpected: string[] = [];
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, options) => {
+    if (url === `${baseUrl}/health`) return Response.json(daemonHealth);
+    if (url === `${baseUrl}/conversations/events`) {
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller;
+        controller.enqueue(encoder.encode("event: caught_up\ndata: null\n\n"));
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
+    const path = `${baseUrl}/bots/${bot.id}/library`;
+    if (url === `${path}/bill/transcription` && !options?.method) return Response.json({ document_revision: 4,
+      total_pages: 2, completed_pages: revision === 3 ? [1, 2] : revision === 2 ? [1] : [], active_requests: revision < 3 ? ["remote"] : [] });
+    if (url === `${path}/search` && options?.method === "POST" && JSON.parse(String(options.body)).query === "invoice") {
+      return Response.json({ bot_id: bot.id, library_revision: revision, local_now: localNow, next_cursor: null,
+        items: revision < 2 ? [] : [{ document_id: "bill", title: "Invoice 93", parse_status: revision < 3 ? "needs_ocr" : "ready" }] });
+    }
+    unexpected.push(`${options?.method} ${url}`);
+    throw new Error("Unexpected dispatch");
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const results = new InfiniteQueryObserver(client, daemonQueries.library(daemonScope, bot.id, { filter: "all", query: "invoice" }));
+    const coverage = new QueryObserver(client, daemonQueries.transcriptionStatus(daemonScope, bot.id, "bill"));
+    const closeSearch = results.subscribe(() => {});
+    const closeCoverage = coverage.subscribe(() => {});
+    let refreshed = Promise.withResolvers<void>();
+    const sync = syncConversations((signal, receive) => followConversationSync(daemonScope, signal, receive), stop.signal, {
+      refreshLibraries: async change => { await refreshBotLibraries(client, daemonScope, change); refreshed.resolve(); }, reconnectDelayMs: 0,
+    });
+    await refreshed.promise;
+    expect(results.getCurrentResult().data?.pages[0]?.items).toEqual([]);
+    expect(coverage.getCurrentResult().data?.active_requests).toEqual(["remote"]);
+    refreshed = Promise.withResolvers<void>();
+    revision = 2;
+    stream.enqueue(encoder.encode(`event: library_changed\ndata: ${JSON.stringify({ bot_id: bot.id, library_revision: 2 })}\n\n`));
+    await refreshed.promise;
+    expect(results.getCurrentResult().data?.pages[0]?.items[0]).toMatchObject({ title: "Invoice 93", parse_status: "needs_ocr" });
+    expect(coverage.getCurrentResult().data?.completed_pages).toEqual([1]);
+    refreshed = Promise.withResolvers<void>();
+    revision = 3;
+    stream.close();
+    await refreshed.promise;
+    expect(results.getCurrentResult().data?.pages[0]?.items[0]?.parse_status).toBe("ready");
+    expect(coverage.getCurrentResult().data).toMatchObject({ completed_pages: [1, 2], active_requests: [] });
+    expect(unexpected).toEqual([]);
+    closeSearch();
+    closeCoverage();
+    stop.abort();
+    await sync;
+  } finally {
+    stop.abort();
     client.clear();
     fetcher.mockRestore();
     restoreNative();

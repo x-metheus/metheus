@@ -1,7 +1,7 @@
 import { decodeAttachmentText, isAttachmentImage } from "./agentAttachments.ts";
 import { agentDaemon, DaemonError } from "./agentDaemon.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
-import type { LibraryCitation, LibraryLocator } from "./generated/daemonApi.ts";
+import type { LibraryCitation, LibraryItem, LibraryLocator, TranscriptionSelection } from "./generated/daemonApi.ts";
 import { translate } from "./i18n/catalogs.ts";
 import type { Locale } from "./i18n/locale.ts";
 
@@ -18,6 +18,36 @@ export function sourceLocation(locale: Locale, at: LibraryLocator) {
   else if (at.rowStart) labels.push(translate(locale, "library.rows", { range: format.formatRange(at.rowStart, at.rowEnd ?? at.rowStart) }));
   if (!labels.length && at.chunkIndex != null) labels.push(translate(locale, "library.passage", { number: format.format(at.chunkIndex + 1) }));
   return labels.join(" · ");
+}
+
+export function canTranscribe(item: LibraryItem) {
+  return item.storage_mode === "private_asset" && !!item.asset_id && item.source_status === "available" &&
+    item.available_actions?.includes("transcribe") && !!item.media_type &&
+    (item.media_type === "application/pdf" || isAttachmentImage(item.media_type));
+}
+
+export function transcriptionSelection(mode: "default" | "range" | "whole", range: string, total: number,
+  current?: number): TranscriptionSelection | undefined {
+  if (total < 1) return;
+  if (mode === "whole") return total <= 20 ? { kind: "whole" } : undefined;
+  if (mode === "default") {
+    if (current === undefined) return { kind: "first" };
+    if (Number.isSafeInteger(current) && current >= 1 && current <= total) return { kind: "current", value: current };
+    return;
+  }
+  const pages = new Set<number>();
+  for (const part of range.split(",")) {
+    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(part.trim());
+    if (!match) return;
+    const start = Number(match[1]);
+    const end = Number(match[2] ?? match[1]);
+    if (start < 1 || end < start || end > total || pages.size + (end - start + 1) > 20) return;
+    for (let page = start; page <= end; page++) {
+      if (pages.has(page)) return;
+      pages.add(page);
+    }
+  }
+  return { kind: "pages", value: [...pages].sort((a, b) => a - b) };
 }
 
 function unavailable() {

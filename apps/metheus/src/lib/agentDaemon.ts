@@ -14,7 +14,8 @@ import type {
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
   DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
+  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
+  VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
@@ -251,6 +252,7 @@ export type LibrarySearch = { filter: LibraryFilter; query: string };
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const libraryItemPath = (botId: string, id: string) => `${botPath(botId)}/library/${encodeURIComponent(id)}`;
+const transcriptionPath = (botId: string, id: string) => `${libraryItemPath(botId, id)}/transcription`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
@@ -485,6 +487,16 @@ export const agentDaemon = {
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<CardReceipt>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
+  transcriptionStatus: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<TranscriptionStatus>(transcriptionPath(botId, id), { signal }, scope),
+  transcriptionPlan: (botId: string, id: string, input: TranscriptionRequest, signal: AbortSignal, scope: ConnectionScope) =>
+    json<TranscriptionPlan>(`${transcriptionPath(botId, id)}/plan`, { method: "POST", body: JSON.stringify(input), signal }, scope),
+  requestTranscription: (botId: string, id: string, input: TranscriptionRequest, scope: ConnectionScope) =>
+    json<TranscriptionStatus>(transcriptionPath(botId, id), { method: "POST", body: JSON.stringify(input) }, scope),
+  async cancelTranscription(botId: string, id: string, requestId: string, scope: ConnectionScope) {
+    const { status, outcome } = await request(`${transcriptionPath(botId, id)}/${encodeURIComponent(requestId)}`, { method: "DELETE" }, scope);
+    if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  },
   libraryMetadata: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<LibraryMetadata>(libraryItemPath(botId, id), { signal }, scope),
   libraryPassage: (botId: string, id: string, documentRevision: number, locator: LibraryLocator | undefined, signal: AbortSignal, scope: ConnectionScope) =>

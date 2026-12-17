@@ -1,5 +1,6 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -31,6 +32,7 @@ import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
+import { TranscriptionApproval } from "./TranscriptionDialog.tsx";
 import { ConversationInput } from "./ConversationInput.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -210,6 +212,7 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
 }) {
   const { locale } = useDisplayLanguage();
   const { timeline, pending, connection, waitingForUser } = session;
+  const target = useContext(TranscriptionApproval);
   const { end: scrolledAway } = useMessageScrollerScrollable();
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && !providerMissing && !workNeedsProvider(work)));
@@ -237,9 +240,15 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
       case "approval": {
         const { approval } = part;
         const id = `approval-${approval.id}`;
-        return <TimelineItem key={id} messageId={id} live={live}>
-          <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
-        </TimelineItem>;
+        const prompt = <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />;
+        if (target && approval.status === "pending" && approval.display?.kind === "library_transcription") {
+          const { plan } = approval.display;
+          if (bot.id === target.botId && plan.bot_id === bot.id && plan.document_id === target.id &&
+            plan.document_revision === target.revision && target.requests.includes(approval.id)) {
+            return createPortal(prompt, target.element, id);
+          }
+        }
+        return <TimelineItem key={id} messageId={id} live={live}>{prompt}</TimelineItem>;
       }
       case "computer_help": {
         const id = `computer-help-${part.help.id}`;

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { FileCodeIcon, FileSpreadsheetIcon, FileTypeIcon, GlobeIcon, LibraryIcon, PresentationIcon, UploadIcon } from "lucide-react";
+import { ScanTextIcon, FileCodeIcon, FileSpreadsheetIcon, FileTypeIcon, GlobeIcon, LibraryIcon, PresentationIcon, UploadIcon } from "lucide-react";
 import { useInView } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FileIcon, FileTextIcon, ImageIcon, SearchIcon, Trash2Icon } from "@/components/icons";
@@ -14,7 +14,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { attachmentAccept, validateAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon } from "../lib/agentDaemon.ts";
-import { libraryDay, libraryTimestamp } from "../lib/botLibrary.ts";
+import { canTranscribe, libraryDay, libraryTimestamp } from "../lib/botLibrary.ts";
 import { daemonQueries, refreshBotLibraries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { LibraryFilter, LibraryItem, LibraryPage } from "../lib/generated/daemonApi.ts";
@@ -22,6 +22,7 @@ import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { isCurrentConnection } from "../lib/pairing.ts";
 import { problemFromError } from "../lib/problems.ts";
+import { TranscriptionDialog } from "./TranscriptionDialog.tsx";
 import { LibraryPreview } from "./LibraryPreview.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 
@@ -36,6 +37,7 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
   const [value, setValue] = useState("");
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [confirm, setConfirm] = useState<LibraryItem>();
+  const [transcription, setTranscription] = useState<LibraryItem>();
   const [pending, setPending] = useState<{ upload: File } | { remove: string } | { disconnect: string }>();
   const uploading = !!pending && "upload" in pending;
   const removing = pending && "remove" in pending ? pending.remove : undefined;
@@ -107,6 +109,7 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
       {problem && <ProblemDisplay problem={problem} />}
       {notice === "removeFailed" ? <Alert variant="destructive"><AlertDescription>{translate(locale, "library.removeFailed")}</AlertDescription></Alert>
         : notice && <p role="status" className="text-sm text-muted-foreground">{translate(locale, "library.removed")}</p>}
+      {transcription && <TranscriptionDialog scope={scope} botId={botId} item={transcription} close={() => setTranscription(undefined)} />}
       {confirm && <AlertDialog open onOpenChange={open => { if (!open) setConfirm(undefined); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -124,7 +127,7 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
       {day !== "results" && <h2 className="text-xs font-medium text-muted-foreground">{translate(locale, `library.${day}`)}</h2>}
       <ItemGroup>
         {items.map(item => <LibraryRow key={item.document_id} item={item} scope={scope} botId={botId}
-          busy={!!pending} onRemove={() => setConfirm(item)} onDisconnect={() => void change({ disconnect: item.document_id })} />)}
+          busy={!!pending} onTranscribe={() => setTranscription(item)} onRemove={() => setConfirm(item)} onDisconnect={() => void change({ disconnect: item.document_id })} />)}
       </ItemGroup>
     </section>)}
     {library.isPending || library.isFetchingNextPage ? <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -165,7 +168,9 @@ function groupItems(pages: LibraryPage[], ranked: boolean, removing?: string) {
 
 function statusOf(item: LibraryItem) {
   if (item.source_status === "disconnected") return "disconnected";
-  if ([item.parse_status, item.ocr_status, item.embed_status].includes("failed")) return "failed";
+  // Successful visual transcription publishes ready text without rewriting local OCR history.
+  if (item.parse_status === "failed" || item.embed_status === "failed" ||
+    (item.ocr_status === "failed" && item.parse_status !== "ready")) return "failed";
   if (item.ocr_status === "running" || item.embed_status === "running") return "indexing";
   switch (item.parse_status) {
     case "ready": case "needs_ocr": case "unsupported_pending": return item.parse_status;
@@ -187,8 +192,8 @@ function fileIcon(item: LibraryItem) {
   }
 }
 
-function LibraryRow({ item, scope, botId, busy, onRemove, onDisconnect }: LibraryProps & {
-  item: LibraryItem; busy: boolean; onRemove: () => void; onDisconnect: () => void;
+function LibraryRow({ item, scope, botId, busy, onTranscribe, onRemove, onDisconnect }: LibraryProps & {
+  item: LibraryItem; busy: boolean; onTranscribe: () => void; onRemove: () => void; onDisconnect: () => void;
 }) {
   const { locale } = useDisplayLanguage();
   const status = statusOf(item);
@@ -218,6 +223,8 @@ function LibraryRow({ item, scope, botId, busy, onRemove, onDisconnect }: Librar
       </div>
     </ItemContent>
     <ItemActions className="relative">
+      {canTranscribe(item) && <Button size="icon-sm" variant="ghost" disabled={busy} title={translate(locale, "library.transcribe")}
+        aria-label={translate(locale, "library.transcribeItem", { title: item.title })} onClick={onTranscribe}><ScanTextIcon /></Button>}
       {item.available_actions?.includes("disconnect") && <Button size="sm" variant="outline" disabled={busy}
         aria-label={translate(locale, "library.disconnectItem", { title: item.title })} onClick={onDisconnect}>
         {translate(locale, "library.disconnect")}
