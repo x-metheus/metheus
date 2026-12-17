@@ -241,6 +241,7 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
                         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
     )?;
     assert!(store.delete_bot(bot).await.is_err());
+    assert!(store.pending_deletions().await?.is_empty());
     assert!(store.bot_exists(bot).await?);
     assert!(!job.has_changed()?);
     main.execute_batch("DROP TRIGGER reject_marker")?;
@@ -283,10 +284,18 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
         )
     };
     assert_eq!(pending()?, 1);
+    // Neither a duplicate retry nor a second marker may bypass runtime teardown.
+    assert!(!store.claim_deletion(bot).await?);
+    assert_eq!(
+        serde_json::to_value(store.pending_deletions().await?)?,
+        json!([{"bot": bot, "state": "cleaning"}])
+    );
     let knowledge = rusqlite::Connection::open(&instance.knowledge_database)?;
     knowledge.execute_batch("DROP TRIGGER block_cleanup")?;
     store.recover_library_deletions(&home).await?;
     assert_eq!(pending()?, 0);
+    // The profile alone still prevents a completion announcement.
+    assert_eq!(store.pending_deletions().await?.len(), 1);
     assert!(index.search("private", 1).await.is_err());
     assert!(late_commit().await.is_err());
     assert!(store.watch_library_deletion(bot).await.is_err());
@@ -296,6 +305,53 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
             .get::<_, i64>(0))?,
         0
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_cleanup_retries_only_the_remaining_marker_after_restart() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut home = DaemonHome::at(directory.path())?.lock()?;
+    let instance = Instance::initialize(&mut home)?;
+    let open = || {
+        Store::recover_on_startup(
+            schema::open(&instance.database)?,
+            schema::open_knowledge(&instance.knowledge_database)?,
+            vault::KeySource::Fixture,
+        )
+    };
+    let store = open()?;
+    store.recover_library_deletions(&home).await?;
+    let bot = store.create_bot("Owner".into()).await?.id;
+    assert!(store.delete_bot(bot).await?);
+    drop(store);
+    let assets = directory.path().join(LIBRARY_ASSETS).join(bot.to_string());
+    fs::create_dir_all(&assets)?;
+    let root = directory.path().join("chromium");
+    fs::create_dir_all(&root)?;
+    let profile = root.join(bot.to_string());
+    fs::write(&profile, b"not a directory")?;
+    let store = open()?;
+    store.recover_library_deletions(&home).await?;
+    let profiles =
+        crate::bot_computer::Profiles::recover(&store, home.directory().try_clone()?, None).await;
+    assert_eq!(
+        serde_json::to_value(store.pending_deletions().await?)?,
+        json!([{"bot": bot, "state": "cleaning"}])
+    );
+    fs::remove_file(&profile)?;
+    fs::create_dir(&profile)?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !store.pending_deletions().await.unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    assert!(!profile.exists());
+    fs::create_dir(&profile)?;
+    profiles.retry(bot).await?;
+    assert!(profile.exists());
+    assert!(assets.exists());
     Ok(())
 }
 

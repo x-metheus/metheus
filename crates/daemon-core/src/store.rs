@@ -9,7 +9,9 @@ mod credential_requests;
 mod devices;
 pub mod events;
 pub(crate) use events::bot_exists;
+mod deletion;
 pub mod knowledge;
+pub use deletion::PendingDeletion;
 mod library;
 pub(crate) mod mcp;
 pub mod notifications;
@@ -43,7 +45,7 @@ pub use search::{MessageMatch, MessageSearchPage, SearchKind};
 pub use subagents::SubagentFailure;
 pub use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -371,6 +373,7 @@ impl Drop for ActiveExecution {
 struct Database {
     connection: Connection,
     library: library::Library,
+    cleaning: HashSet<Uuid>,
     scheduled_pauses: Arc<bot_computer::Pauses>,
     settings: Settings,
     web_search_configured: bool,
@@ -493,6 +496,7 @@ impl Store {
                 web_search_configured: web_search::configured(&connection),
                 connection,
                 library: library::Library::new(knowledge),
+                cleaning: HashSet::new(),
                 settings,
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
@@ -825,6 +829,9 @@ impl Store {
             tx.commit()?;
             store.live.discard_bot(bot);
             if deleted {
+                // Reserve cleanup until the runtime hands off to the profile worker.
+                // No retry can observe committed markers before this lease ends.
+                db.cleaning.insert(bot);
                 store.activities.discard_bot(bot);
                 store.bot_list_changed();
                 db.finish_library_deletion(bot);

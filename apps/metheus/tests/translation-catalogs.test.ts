@@ -109,6 +109,16 @@ checkTranslations("App text", catalogs, new Set(["native.notification.title", "n
 checkTranslations("Problem messages", problemCatalogs);
 checkTranslations("Problem controls", problemControls);
 
+test("each language distinguishes deletion failure, cleanup, completion and both retry actions", () => {
+  for (const [locale, catalog] of Object.entries(catalogs)) {
+    const labels = [catalog["conversation.nav.deleteFailed"], catalog["conversation.nav.cleaning"],
+      catalog["conversation.nav.cleanupFailed"], catalog["conversation.nav.cleanupComplete"],
+      catalog["conversation.nav.cleanupUnknown"], catalog["conversation.nav.checkCleanup"], catalog["conversation.nav.retryCleanup"]];
+    expect(new Set(labels.filter(label => label?.trim())).size, locale).toBe(7);
+    expect(labels.join(""), locale).not.toContain("{name}");
+  }
+});
+
 test("each language names Motion, distinguishes all three levels and supplies search terms", () => {
   for (const [locale, catalog] of Object.entries(catalogs)) {
     expect(catalog["general.motion"]?.trim(), locale).toBeTruthy();
