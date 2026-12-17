@@ -600,6 +600,15 @@ async fn forwards_text_and_image_through_chat_completions() {
     let token = super::host_tools::pair(&daemon, &client, "Chat").await;
     let mut changes = daemon.notifications(&client, &token).await;
     let sample = stage(&daemon, &client, bot_id(&bot), &token, "sample.txt", TEXT).await;
+    let gbk = stage(
+        &daemon,
+        &client,
+        bot_id(&bot),
+        &token,
+        "GBK.txt",
+        b"\xd6\xd0\xce\xc4".as_slice(),
+    )
+    .await;
     let pixel = stage(
         &daemon,
         &client,
@@ -614,7 +623,7 @@ async fn forwards_text_and_image_through_chat_completions() {
             &daemon,
             &client,
             bot_id(&bot),
-            json!({"text": "What are the sample and pixel colors?", "attachments": [sample, pixel]}),
+            json!({"text": "What are the sample and pixel colors?", "attachments": [sample, pixel, gbk]}),
         )
         .await,
     );
@@ -635,6 +644,10 @@ async fn forwards_text_and_image_through_chat_completions() {
     assert_eq!(
         message["content"][2]["image_url"]["url"],
         format!("data:image/png;base64,{PNG}")
+    );
+    assert_eq!(
+        message["content"][3],
+        json!({"type": "text", "text": "中文"})
     );
     chat_reply(call, &mut stream, "Cobalt and red").await;
 

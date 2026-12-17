@@ -188,9 +188,12 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               </Attachment>;
             })}
           </AttachmentGroup>}>
-        <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
-          aria-describedby={attachmentProblem.control["aria-describedby"]}
-          disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
+        {session.submitting && attachments.length > 0
+          ? <InputGroupButton type="button" size="icon-sm" aria-label={translate(locale, "conversation.cancel")} title={translate(locale, "conversation.cancel")}
+              onClick={session.cancelSend}><XIcon /></InputGroupButton>
+          : <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
+              aria-describedby={attachmentProblem.control["aria-describedby"]}
+              disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>}
         <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label={translate(locale, "conversation.sendMessage")} title={translate(locale, "conversation.sendMessage")} disabled={!readyForMessage}>
           {session.submitting ? <Spinner /> : <ArrowUpIcon />}
         </InputGroupButton>
