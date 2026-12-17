@@ -271,6 +271,7 @@ class Meter:
 
         status, outcome = "released", "disconnected"
         sent_headers = False
+        error_status = None
         client = HTTPConnection("127.0.0.1", port)
         try:
             client.timeout = _remaining(deadline)
@@ -329,7 +330,7 @@ class Meter:
             handler.send_error(403)
         except (HTTPException, OSError):
             if not sent_headers:
-                handler.send_error(504 if time.monotonic_ns() >= deadline else 502)
+                error_status = 504 if time.monotonic_ns() >= deadline else 502
         finally:
             done.set()
             if timer:
@@ -363,6 +364,9 @@ class Meter:
                 self.ledger.note_evidence(attempt, saved=False)
             else:
                 self.ledger.note_evidence(attempt, saved=True)
+        # Close admission and account for the hold before the caller can retry.
+        if error_status is not None:
+            handler.send_error(error_status)
 
 
 def simulated_text(endpoint, prompt, reply, record):

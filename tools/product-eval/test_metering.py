@@ -423,7 +423,19 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.start(retries=2, concurrency=2)
         meter = metering.Meter(self.ledger, self.trial, fault="drop")
         with meter.serve(self.respond, self.record) as provider:
-            self.assertEqual(send(provider), (502, []))
+            # Observe the ledger at the response boundary, before a fast retry can race cleanup.
+            handler = provider.RequestHandlerClass
+            send_error = handler.send_error
+            stops = []
+
+            def observe_error(request, code):
+                stops.append(self.ledger.snapshot()["stop"])
+                send_error(request, code)
+
+            with patch.object(handler, "send_error", observe_error):
+                self.assertEqual(send(provider), (502, []))
+            self.assertIsNotNone(stops[0])
+            self.assertEqual(stops[0]["reason"], "disconnect")
             self.assertEqual(send(provider), (403, []))
             self.assertEqual(send(provider, dict(REQUEST, instructions="different task")), (403, []))
         hold, = self.ledger.snapshot()["attempts"]
