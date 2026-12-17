@@ -1,5 +1,5 @@
 import { DaemonError, type ConversationSyncFrame, type DeviceNotification } from "./agentDaemon.ts";
-import type { ConversationPreview } from "./generated/daemonApi.ts";
+import type { ConversationPreview, LibraryChanged } from "./generated/daemonApi.ts";
 import type { CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect } from "./daemonReconnect.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -13,7 +13,8 @@ type FollowConversationSync = (
 export async function syncConversations(
   follow: FollowConversationSync,
   signal: AbortSignal,
-  { notify, refreshBots, previews, credentials, onProblem, reconnectDelayMs = 1000 }: {
+  { notify, refreshBots, refreshLibraries, previews, credentials, onProblem, reconnectDelayMs = 1000 }: {
+    refreshLibraries?: (change?: LibraryChanged) => void;
     previews?: (changes: ConversationPreview[]) => void;
     refreshBots?: (event: "caught_up" | "bot_list_changed" | "bot_profile_changed") => void;
     notify?: (notification: DeviceNotification) => void;
@@ -44,6 +45,7 @@ export async function syncConversations(
           onProblem?.(undefined);
           lastNotification = 0n;
           refreshBots?.(frame.event);
+          refreshLibraries?.();
           if (credentials) void credentials.loadPending(catchUpSignal).then(snapshot => {
             if (catchUpSignal.aborted) return;
             // Live events can arrive after the snapshot was read and before it was delivered.
@@ -55,6 +57,8 @@ export async function syncConversations(
             }
             credentials.attention(new Map(pending));
           }, report);
+        } else if (frame.event === "library_changed") {
+          if (caughtUp) refreshLibraries?.(frame.data);
         } else if (frame.event === "conversation_previews") {
           if (caughtUp) previews?.(frame.data);
         } else if (frame.event === "bot_profile_changed" || frame.event === "bot_list_changed") {

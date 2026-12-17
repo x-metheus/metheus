@@ -5,8 +5,9 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{Asset, AssetOrigin, BotLibrary, Format, commit, insert_document};
+use super::{Asset, AssetOrigin, BotLibrary, Format, insert_document};
 use crate::attachments::{self, Stored, Submission};
+use crate::store::knowledge::commit;
 use crate::store::library::Library;
 
 impl Library {
@@ -44,7 +45,7 @@ impl BotLibrary {
     /// Never turn a committed message into a failed admission. The intent survives
     /// both a failed projection and a failed acknowledgement for the next replay.
     pub(in crate::store) fn publish_submissions(&self, main: &Connection, library: &mut Library) {
-        match library.access(main, self.bot, |db, _, _| project(main, db, self.bot)) {
+        match library.access(main, self.bot, |db, _, _| project(main, db, self)) {
             Ok(ids) if !ids.is_empty() => self.dispatch_text(ids),
             Ok(_) => {}
             Err(error) => crate::logging::failure(
@@ -56,17 +57,18 @@ impl BotLibrary {
     }
 
     pub(super) async fn recover_submissions(&self) -> Result<()> {
-        let bot = self.bot;
+        let index = self.clone();
         self.store
-            .with_library_state(bot, move |main, db, _, _| {
+            .with_library_state(self.bot, move |main, db, _, _| {
                 // Startup dispatches all pending documents after sweeping.
-                project(main, db, bot).map(drop)
+                project(main, db, &index).map(drop)
             })
             .await
     }
 }
 
-fn project(main: &Connection, db: &mut Connection, bot: Uuid) -> Result<Vec<Uuid>> {
+fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result<Vec<Uuid>> {
+    let bot = index.bot;
     let pending = main
         .prepare(
             "SELECT p.message_id, p.asset_id, m.created_at FROM pending_library_submissions p
@@ -120,7 +122,7 @@ fn project(main: &Connection, db: &mut Connection, bot: Uuid) -> Result<Vec<Uuid
         )? != 0;
     }
     if changed {
-        commit(tx, bot)?;
+        commit(tx, bot, &index.store.library_events)?;
     } else {
         tx.commit()?;
     }

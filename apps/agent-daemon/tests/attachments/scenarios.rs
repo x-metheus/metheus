@@ -377,6 +377,7 @@ async fn forwards_text_and_image_through_chat_completions() {
     let daemon = start(&db, &provider, VISION_MODEL).await;
     let bot = daemon.create(&client).await;
     let token = super::host_tools::pair(&daemon, &client, "Chat").await;
+    let mut changes = daemon.notifications(&client, &token).await;
     let sample = stage(&daemon, &client, bot_id(&bot), &token, "sample.txt", TEXT).await;
     let pixel = stage(
         &daemon,
@@ -398,6 +399,10 @@ async fn forwards_text_and_image_through_chat_completions() {
     );
     let call = provider.next().await;
     call.assert_request(super::CHAT_PATH, VISION_MODEL, super::BOOTSTRAP_KEY);
+    assert_eq!(
+        changes.until("library_changed").await,
+        json!({"bot_id": bot_id(&bot), "library_revision": 1})
+    );
     let message = &call.chat_messages()[0];
     assert_eq!(message["role"], "user");
     assert_eq!(
