@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 use encoding_rs::GB18030;
 
 mod chunker;
+mod docx;
+mod office;
 pub use chunker::ChunkBudget;
+pub(super) use docx::parse_docx;
 
 text_enum!(ExtractionMethod {
     Parser => "parser", OsOcr => "os_ocr", Vlm => "vlm",

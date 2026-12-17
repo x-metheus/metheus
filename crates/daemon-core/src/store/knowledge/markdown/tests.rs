@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn docx_retains_word_structure_and_resolves_localized_styles() -> Result<()> {
+    let sections = parse_docx(include_bytes!("fixtures/filing.docx"))?;
+    let chunks = ChunkBudget::default().split(sections)?;
+    let paths: Vec<_> = chunks
+        .iter()
+        .map(|chunk| chunk.section_path.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "采购合同",
+            "采购合同 > Settlement",
+            "采购合同 > Settlement > 境内交割",
+            "采购合同 > Warranty"
+        ]
+    );
+    assert!(chunks[1].markdown.contains("1. 核对发票\n2. Remit balance"));
+    let delivery = &chunks[2].markdown;
+    assert!(
+        delivery.contains("| 仓库 | Carrier |\n| --- | --- |\n| 海淀库区 | Kingston \\| South |")
+    );
+    assert!(delivery.contains("签收[^7]"));
+    assert!(delivery.contains("[^7]: 验收以回执为准。"));
+    assert!(!delivery.contains("ignored separator"));
+    Ok(())
+}
+
+#[test]
 fn adjacent_prose_windows_share_short_paragraphs_but_never_cross_a_heading() -> Result<()> {
     let section = parse_text(
         "brief.md",

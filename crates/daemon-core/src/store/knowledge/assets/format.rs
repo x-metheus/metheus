@@ -72,7 +72,7 @@ impl Format {
         } else if matches!(media_type, DOCX | PPTX | XLSX | XLS | ODS) {
             (
                 match media_type {
-                    DOCX => "docx-v1",
+                    DOCX => super::DOCX_PARSER_VERSION,
                     PPTX => "pptx-v1",
                     _ => "sheet-v1",
                 },

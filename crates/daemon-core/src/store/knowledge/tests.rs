@@ -5,6 +5,8 @@ use tokio::time::timeout;
 
 use super::*;
 
+mod docx;
+
 const DEADLINE: Duration = Duration::from_secs(5);
 
 async fn private_library() -> Result<(

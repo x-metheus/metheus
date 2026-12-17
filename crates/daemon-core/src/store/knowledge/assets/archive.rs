@@ -4,7 +4,7 @@ use std::io::{self, Cursor, Read};
 
 use anyhow::{Result, ensure};
 use metheus_protocol::library::MAX_DOCUMENT_BYTES;
-use zip::ZipArchive;
+use zip::{ZipArchive, unstable::read::ZipIterable};
 
 const MAX_ENTRIES: usize = 2048;
 const MAX_EXPANDED: u64 = 64 * 1024 * 1024;
@@ -18,22 +18,33 @@ pub fn checked_archive(bytes: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
         bytes.len() <= MAX_DOCUMENT_BYTES && bytes.starts_with(b"PK\x03\x04"),
         "invalid package"
     );
+    // Check the raw count (including duplicate names) before ZipArchive builds
+    // its per-entry directory, including for ZIP64 packages.
+    ensure!(
+        ZipIterable::try_new(Cursor::new(bytes), zip::read::Config::default())?.len()
+            <= MAX_ENTRIES,
+        "too many package parts"
+    );
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     ensure!(
         archive.offset() == 0
             && archive.len() <= MAX_ENTRIES
             && !archive.has_duplicate_names()
-            && !archive.has_overlapping_files()?,
+            && !archive.has_overlapping_entries()?,
         "invalid package directory"
     );
+    archive.validate_header_consistency()?;
     let mut remaining = MAX_EXPANDED;
     for index in 0..archive.len() {
         let file = archive.by_index(index)?;
+        let name = file.name()?;
+        let path = name.strip_suffix('/').unwrap_or(&name);
         ensure!(
             !file.encrypted()
                 && !file.is_symlink()
                 && file.enclosed_name().is_some()
-                && !file.name()?.split(['/', '\\']).any(|part| part == ".."),
+                && !path.contains([':', '\\', '\0'])
+                && !path.split('/').any(|part| matches!(part, "" | "." | "..")),
             "unsafe package part"
         );
         let expected = file.size();
