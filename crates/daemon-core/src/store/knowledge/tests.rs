@@ -214,6 +214,78 @@ async fn pdf_scans_keep_searchable_text_on_other_physical_pages() -> Result<()> 
 }
 
 #[tokio::test]
+async fn removing_a_private_pdf_reclaims_its_original_and_derived_data() -> Result<()> {
+    let (dir, _home, owner) = private_library().await?;
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let asset = doc.asset_id.unwrap();
+    let original = dir
+        .path()
+        .join(crate::instance::LIBRARY_ASSETS)
+        .join(owner.bot.to_string())
+        .join(format!("{asset}.original"));
+    assert!(original.is_file());
+    assert!(owner.thumbnail(asset).await?.is_some());
+    assert!(!owner.search_chunks("Reference", 1).await?.is_empty());
+    ocr::wait_for_ocr(&owner, doc.id, "unavailable").await?;
+    let revision = owner.search("ledger", 1).await?.library_revision;
+    owner
+        .store
+        .with_library(owner.bot, |db, _, _| {
+            db.execute_batch(
+            "INSERT INTO chunk_embeddings SELECT chunk_id, 'fixture', X'12' FROM document_chunks;
+             CREATE TRIGGER interrupt BEFORE UPDATE ON library_revisions
+             BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )?;
+            Ok(())
+        })
+        .await?;
+    assert!(owner.remove(doc.id).await.is_err());
+    assert!(owner.asset(asset).await?.is_some());
+    assert_eq!(
+        owner.search_chunks("Reference", 1).await?[0].document_id,
+        doc.id
+    );
+    owner
+        .store
+        .with_library(owner.bot, |db, _, _| {
+            db.execute_batch("DROP TRIGGER interrupt")?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(owner.remove(doc.id).await?, Some(revision + 1));
+    assert!(!original.try_exists()?);
+    assert!(owner.thumbnail(asset).await?.is_none());
+    assert!(owner.asset(asset).await?.is_none());
+    assert!(owner.search("ledger", 1).await?.documents.is_empty());
+    assert!(owner.search_chunks("Reference", 1).await?.is_empty());
+    owner
+        .store
+        .with_library(owner.bot, |db, _, _| {
+            for table in [
+                "pdf_pages",
+                "document_chunks",
+                "documents_fts",
+                "document_chunks_fts",
+                "chunk_embeddings",
+            ] {
+                let count: i64 =
+                    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(count, 0, "{table}");
+            }
+            Ok(())
+        })
+        .await?;
+    // A crash between the tombstone commit and unlink must leave no orphan on recovery.
+    std::fs::write(&original, b"interrupted unlink")?;
+    owner.store.recover_uploads().await?;
+    assert!(!original.try_exists()?);
+    assert!(owner.document(doc.id).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn pdf_page_images_are_bounded_and_tied_to_the_live_revision() -> Result<()> {
     let (_dir, _home, owner) = private_library().await?;
     let ledger = upload_pdf(&owner, "ledger.pdf").await?;
@@ -398,6 +470,44 @@ async fn failed_reply_transactions_discard_private_files_without_publishing() ->
 }
 
 #[tokio::test]
+async fn removing_before_message_projection_keeps_the_committed_original_readable() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let asset = doc.asset_id.unwrap();
+    let bot = owner.bot;
+    let bytes = owner.asset(asset).await?.unwrap().content;
+    owner.store.with_connection(move |main| {
+        main.execute("INSERT INTO messages(id,bot_id,role,text,created_at) VALUES(1,?1,0,'Sent',100)", [bot.as_bytes()])?;
+        main.execute("INSERT INTO pending_library_submissions(message_id,bot_id,asset_id) VALUES(1,?1,?2)", params![bot.as_bytes(),asset.as_bytes()])?;
+        Ok(())
+    }).await?;
+    assert!(owner.remove(doc.id).await?.is_some());
+    assert_eq!(
+        owner.store.attachment(bot, asset).await?.unwrap().content,
+        bytes
+    );
+    owner.store.recover_uploads().await?;
+    assert_eq!(
+        owner.store.attachment(bot, asset).await?.unwrap().content,
+        bytes
+    );
+    assert!(owner.search("", 1).await?.documents.is_empty());
+    owner
+        .store
+        .with_library(bot, move |db, _, _| {
+            let count: i64 = db.query_row(
+                "SELECT count(*) FROM document_messages WHERE document_id = ?1 AND message_id = 1",
+                [doc.id.as_bytes()],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 1);
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn streaming_caps_and_deletion_interrupt_before_publication() -> Result<()> {
     use futures::stream;
     let (dir, _home, owner) = private_library().await?;
@@ -556,9 +666,8 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
 {
     use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
 
-    let file = tempfile::NamedTempFile::new()?;
-    let store = Store::open(file.path())?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
     let id = upload(&owner, ParseStatus::Pending).await?;
     let prepare = |_| async {
         prepare_markdown(
@@ -732,9 +841,8 @@ async fn paused_indexing_releases_store_and_late_results_cannot_publish() -> Res
 }
 
 async fn check_late_results(stage: Stage, initial: ParseStatus) -> Result<()> {
-    let file = tempfile::NamedTempFile::new()?;
-    let store = Store::open(file.path())?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
     for action in ["reindex", "remove", "delete_bot"] {
         let id = upload(&owner, initial).await?;
         let index = owner.clone();
@@ -840,9 +948,8 @@ async fn upload(index: &BotLibrary, status: ParseStatus) -> Result<Uuid> {
 
 #[tokio::test]
 async fn metadata_replacement_reindex_and_tombstone_publish_once_or_roll_back() -> Result<()> {
-    let file = tempfile::NamedTempFile::new()?;
-    let store = Store::open(file.path())?;
-    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
     let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
     let mut changes = store.subscribe_library_changes();
     let id = upload(&owner, ParseStatus::Failed).await?;

@@ -37,7 +37,8 @@ impl Library {
                 let id = metadata.id;
                 let content = self
                     .access(main, bot, |db, directory, _| {
-                        let asset = Asset::find(db, bot, id)?.context("missing attachment")?;
+                        let asset =
+                            Asset::find(main, db, bot, id)?.context("missing attachment")?;
                         budget.prepare(db, bot, asset, directory)
                     })
                     .unwrap_or_else(|error| {

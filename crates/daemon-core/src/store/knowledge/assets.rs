@@ -22,6 +22,7 @@ use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 mod archive;
 pub use archive::checked_archive;
 mod cleanup;
+pub(super) use cleanup::{retire_original, unlink};
 mod format;
 mod prompt;
 mod submissions;
@@ -108,7 +109,7 @@ impl BotLibrary {
         // Store operations run on a blocking worker. If the HTTP task disappears
         // while queued or syncing the file, abort before the SQLite commit.
         let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
-        self.store.with_library_write(bot, move |db, directory, commit| {
+        self.store.with_library_write(bot, move |_, db, directory, commit| {
             ensure!(!request.is_closed(), "upload cancelled");
             let _permit = permit;
             let tx = db.transaction()?;
@@ -271,8 +272,8 @@ impl BotLibrary {
     pub async fn asset(&self, id: Uuid) -> Result<Option<Stored>> {
         let bot = self.bot;
         self.store
-            .with_library(bot, move |db, directory, _| {
-                Asset::find(db, bot, id)?
+            .with_library_state(bot, move |main, db, directory, _| {
+                Asset::find(main, db, bot, id)?
                     .map(|asset| asset.read(directory()?))
                     .transpose()
             })
@@ -287,15 +288,26 @@ struct Asset {
 }
 
 impl Asset {
-    fn find(db: &rusqlite::Connection, bot: Uuid, id: Uuid) -> Result<Option<Self>> {
+    fn find(
+        main: &rusqlite::Connection,
+        db: &rusqlite::Connection,
+        bot: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Self>> {
+        // A committed message owns the original even before document_messages
+        // is projected. Both reads run under the same Store lease as removal.
+        let pending: bool = main.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_library_submissions WHERE bot_id = ?1 AND asset_id = ?2)",
+            params![bot.as_bytes(), id.as_bytes()], |row| row.get(0),
+        )?;
         let asset = db
             .query_row(
                 "SELECT a.filename, a.media_type, a.byte_size, a.content_hash FROM library_assets a
              LEFT JOIN documents d ON d.bot_id = a.bot_id AND d.asset_id = a.asset_id
              WHERE a.bot_id = ?1 AND a.asset_id = ?2 AND (
                 (d.id IS NULL AND a.upload_key IS NOT NULL) OR d.removed_from_library = 0
-                OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
-                params![bot.as_bytes(), id.as_bytes()],
+                OR ?3 OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
+                params![bot.as_bytes(), id.as_bytes(), pending],
                 |row| {
                     let metadata = Metadata {
                         id,

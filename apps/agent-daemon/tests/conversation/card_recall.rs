@@ -606,6 +606,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
     let call = provider.next().await;
     let latest = result(&call, "latest");
     assert_eq!(latest["historical"], true);
+    assert!(latest.get("attachments").is_none());
     assert_eq!(latest["card"]["revision"], 2);
     assert_eq!(
         latest["card"]["messages"][0]["createSurface"]["dataModel"]["mail/items"],

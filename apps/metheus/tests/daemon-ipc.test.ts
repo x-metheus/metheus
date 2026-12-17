@@ -57,6 +57,30 @@ test("upload reads only the native slice requests and returns the paired receipt
   }
 });
 
+test("an unreadable composer file stops the native stream and identifies the attachment", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, __, chunks) => {
+    await chunks.onmessage({ connectionGeneration: "12", offset: 0, length: 1 });
+    throw new Error("Stream stopped");
+  });
+  const file = new File(["a"], "missing.txt");
+  const read = spyOn(file, "slice").mockImplementation(() => { throw new Error("File deleted"); });
+  try {
+    await expect(agentDaemon.send(botId, "Read", [file], scope)).rejects.toMatchObject({
+      problem: { code: "desktop_attachment_unreadable", params: { name: file.name } },
+    });
+    expect(cancel).toHaveBeenCalledWith(register.mock.calls[0]?.[0]);
+  } finally {
+    read.mockRestore();
+    upload.mockRestore();
+    cancel.mockRestore();
+    register.mockRestore();
+    bootstrap.mockRestore();
+  }
+});
+
 test.each(["chunk", "receipt"] as const)("a stale Library upload %s cannot update the next connection", async stale => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });

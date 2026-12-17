@@ -24,7 +24,7 @@ impl Library {
         self.access(main, bot, |db, _, _| {
             let mut resolved = Vec::with_capacity(submissions.len());
             for Submission::Reference { id } in submissions {
-                let Some(asset) = Asset::find(db, bot, id)? else {
+                let Some(asset) = Asset::find(main, db, bot, id)? else {
                     return Ok(None);
                 };
                 resolved.push(asset.metadata);
@@ -96,7 +96,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
         let document = if let Some(id) = existing {
             id
         } else {
-            let metadata = Asset::find(&tx, bot, asset)?
+            let metadata = Asset::find(main, &tx, bot, asset)?
                 .context("missing submitted asset")?
                 .metadata;
             let format = Format::for_file(&metadata.name, Some(&metadata.media_type))?;
