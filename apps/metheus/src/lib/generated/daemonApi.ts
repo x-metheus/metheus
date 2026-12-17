@@ -787,6 +787,22 @@ export type UpdateDataModel = {
 	value: Value,
 };
 
+/**  A chat upload has no document until message submission. Retry returns the same IDs. */
+export type UploadReceipt = {
+	asset_id: string,
+	document_id: string | null,
+	filename: string,
+	media_type: string,
+	byte_size: number,
+};
+
+/**
+ *  Destination of a raw request body sent to `POST /bots/{bot}/uploads`.
+ *  Send a UUID `Idempotency-Key` and the UTF-8 basename encoded as unpadded
+ *  base64url in `X-Metheus-Filename`. Content-Type may be application/octet-stream.
+ */
+export type UploadTarget = "chat" | "library";
+
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
 /**  Safe metadata for a saved Vault Credential. */

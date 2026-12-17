@@ -16,6 +16,7 @@ mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
 mod update;
+mod uploads;
 mod vault;
 mod web_search;
 mod webhooks;
@@ -28,7 +29,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{get, patch, post};
@@ -67,6 +68,8 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
         .register::<BotCapabilities>()
+        .register::<metheus_protocol::library::UploadTarget>()
+        .register::<metheus_protocol::library::UploadReceipt>()
         .register::<metheus_protocol::library::LibraryPage>()
         .register::<metheus_protocol::library::LibraryMetadata>()
         .register::<metheus_protocol::library::LibraryChanged>()
@@ -158,6 +161,7 @@ impl Api {
             get(bot_capabilities),
         );
         library::routes(&mut routes);
+        uploads::routes(&mut routes);
         routes.both(Conversation, "/bots/{bot}/timeline", get(read_timeline));
         routes.both(Conversation, "/bots/{bot}/messages", post(send_message));
         routes.both(
@@ -188,11 +192,6 @@ impl Api {
         routes.both(Conversation, "/bots/{bot}/events", get(events::read));
         routes.both(Conversation, "/conversations/events", get(events::sync));
         routes.both(Conversation, "/conversations/search", post(search_messages));
-        routes.both(
-            Conversation,
-            "/bots/{bot}/attachments/{id}",
-            get(read_attachment),
-        );
         routes.both(Conversation, "/recall/status", get(recall_status));
         routes.both(
             Settings,
@@ -499,36 +498,6 @@ async fn delete_bot(
     } else {
         Err(BOT_NOT_FOUND)
     }
-}
-
-async fn read_attachment(
-    State(daemon): State<Daemon>,
-    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
-) -> Result<impl IntoResponse, ApiError> {
-    let attachment = daemon
-        .store
-        .attachment(bot, id)
-        .await
-        .map_err(store_error)?
-        .ok_or(ATTACHMENT_NOT_FOUND)?;
-    let content = attachment.content.ok_or(ApiError::coded(
-        StatusCode::GONE,
-        DaemonProblem::AttachmentUnavailable,
-        "attachment content is unavailable",
-    ))?;
-    let media_type = match attachment.metadata.media_type.as_str() {
-        "text/plain" => "text/plain; charset=utf-8",
-        media_type => media_type,
-    };
-    Ok((
-        [
-            (header::CONTENT_TYPE, media_type),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        content,
-    )
-        .into_response())
 }
 
 #[derive(Deserialize)]

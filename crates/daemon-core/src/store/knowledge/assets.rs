@@ -1,0 +1,306 @@
+//! Bot-private originals. The only filename on disk is derived from the asset UUID.
+
+use std::io::{Read, Write};
+
+use anyhow::{Context, Result, ensure};
+use cap_std::fs::{Dir, OpenOptions};
+use chrono::Utc;
+use futures::{Stream, StreamExt};
+use metheus_private_fs::is_singly_linked_file;
+use metheus_protocol::library::{MAX_DOCUMENT_BYTES, UploadReceipt, UploadTarget};
+use ring::digest::{SHA256, digest};
+use rusqlite::{OptionalExtension, Transaction, params};
+use uuid::Uuid;
+
+use super::{AssetOrigin, BotLibrary, commit, insert_document};
+use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
+
+mod archive;
+pub use archive::checked_archive;
+mod cleanup;
+mod format;
+use format::Format;
+
+#[derive(Debug)]
+pub enum UploadError {
+    Invalid,
+    TooLarge,
+    Quota,
+    KeyConflict,
+}
+
+impl std::fmt::Display for UploadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Library upload rejected: {self:?}")
+    }
+}
+impl std::error::Error for UploadError {}
+
+#[derive(Debug)]
+pub struct Upload {
+    pub target: UploadTarget,
+    pub key: Uuid,
+    pub filename: String,
+    pub media_type: Option<String>,
+}
+
+impl BotLibrary {
+    /// Consume raw frames under a shared memory bound. Disconnect, deletion or a
+    /// failed check drops the buffer without leaving any unverified file behind.
+    pub async fn upload<B: AsRef<[u8]>, E>(
+        &self,
+        upload: Upload,
+        mut body: impl Stream<Item = Result<B, E>> + Unpin,
+    ) -> Result<UploadReceipt> {
+        let format = Format::for_upload(&upload)?;
+        let mut deleted = self.store.watch_library_deletion(self.bot).await?;
+        let permit = tokio::select! {
+            _ = deleted.changed() => return Err(super::LibraryBotUnavailable.into()),
+            permit = self.store.library_transfers.clone().acquire_owned() => permit?,
+        };
+        let mut bytes = Vec::new();
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = deleted.changed() => return Err(super::LibraryBotUnavailable.into()),
+                frame = body.next() => frame,
+            };
+            let Some(frame) = frame else { break };
+            let chunk = frame.map_err(|_| UploadError::Invalid)?;
+            ensure!(
+                chunk.as_ref().len() <= format.limit() - bytes.len(),
+                UploadError::TooLarge
+            );
+            bytes.extend_from_slice(chunk.as_ref());
+        }
+        let (permit, bytes, hash) = tokio::task::spawn_blocking(move || -> Result<_> {
+            format.verify(&bytes)?;
+            let hash = digest(&SHA256, &bytes);
+            Ok((permit, bytes, hash))
+        })
+        .await??;
+        let bot = self.bot;
+        let quota = self.store.library_quota;
+        let index = self.clone();
+        // Store operations run on a blocking worker. If the HTTP task disappears
+        // while queued or syncing the file, abort before the SQLite commit.
+        let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
+        self.store.with_library(bot, move |db, directory, _| {
+            ensure!(!request.is_closed(), "upload cancelled");
+            let _permit = permit;
+            let tx = db.transaction()?;
+            if let Some(receipt) = upload.retry(&tx, bot, hash.as_ref())? {
+                return Ok(receipt);
+            }
+            let used: u64 = tx.query_row(
+                "SELECT coalesce(sum(byte_size), 0) FROM library_assets WHERE bot_id = ?1",
+                [bot.as_bytes()], |row| row.get(0),
+            )?;
+            ensure!(bytes.len() as u64 <= quota.saturating_sub(used), UploadError::Quota);
+            let id = Uuid::new_v4();
+            let receipt = UploadReceipt {
+                asset_id: id,
+                document_id: (upload.target == UploadTarget::Library).then(Uuid::new_v4),
+                filename: upload.filename,
+                media_type: format.media_type.into(),
+                byte_size: bytes.len() as u32,
+            };
+            tx.execute("INSERT INTO library_assets(asset_id, bot_id, filename, media_type, byte_size, content_hash, upload_key, created_at)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id.as_bytes(), bot.as_bytes(), receipt.filename, receipt.media_type, receipt.byte_size,
+                    hash.as_ref(), upload.key.to_string(), Utc::now().timestamp_millis()])?;
+            if let Some(document) = receipt.document_id {
+                insert_document(&tx, bot, format.document(document, id, receipt.filename.clone(), AssetOrigin::LibraryUpload))?;
+            }
+            publish(directory()?, id, &bytes, || {
+                ensure!(!request.is_closed(), "upload cancelled");
+                if receipt.document_id.is_some() {
+                    commit(tx, bot)?;
+                } else {
+                    tx.commit()?;
+                }
+                Ok(())
+            })?;
+            if let Some(id) = receipt.document_id && format.parser == super::TEXT_PARSER_VERSION {
+                index.dispatch_text([id]);
+            }
+            Ok(receipt)
+        }).await
+    }
+
+    /// Queue newly committed or recovered private documents. Claims remain versioned
+    /// and conditional, so redundant dispatch after a retry is harmless.
+    pub fn dispatch_text<I>(&self, documents: I)
+    where
+        I: IntoIterator<Item = Uuid> + Send + 'static,
+        I::IntoIter: Send,
+    {
+        let mut index = self.clone();
+        tokio::spawn(async move {
+            for id in documents {
+                if index.store.shutdown().requested() {
+                    break;
+                }
+                index.job_document = Some(id);
+                let reader = &index;
+                let result = index
+                    .parse_next_text(|doc| async move {
+                        let id = doc.asset_id.context("missing private asset id")?;
+                        reader
+                            .asset(id)
+                            .await?
+                            .and_then(|asset| asset.content)
+                            .context("missing private asset")
+                    })
+                    .await;
+                if let Err(error) = result {
+                    if error.is::<super::LibraryBotUnavailable>() {
+                        break;
+                    }
+                    crate::logging::failure(
+                        "library_text_failed",
+                        "Could not index Library text",
+                        &error,
+                    );
+                }
+            }
+        });
+    }
+
+    /// Generate a bounded PNG on demand so there is no second copy to invalidate or sweep.
+    pub async fn thumbnail(&self, id: Uuid) -> Result<Option<Vec<u8>>> {
+        let permit = self.store.library_transfers.clone().acquire_owned().await?;
+        let Some(asset) = self.asset(id).await? else {
+            return Ok(None);
+        };
+        let Some(format) = image_format(&asset.metadata.media_type) else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let image = decode_static_image(
+                format,
+                asset.content.as_deref().unwrap_or_default(),
+                format::IMAGE_DIMENSION,
+            )
+            .ok_or(UploadError::Invalid)?;
+            let mut png = std::io::Cursor::new(Vec::new());
+            image
+                .thumbnail(256, 256)
+                .write_to(&mut png, image::ImageFormat::Png)?;
+            Ok(Some(png.into_inner()))
+        })
+        .await?
+    }
+
+    /// Read only the current Bot's verified original, including retained Timeline references.
+    pub async fn asset(&self, id: Uuid) -> Result<Option<Stored>> {
+        let bot = self.bot;
+        self.store.with_library(bot, move |db, directory, _| {
+            let record = db.query_row(
+                "SELECT a.filename, a.media_type, a.byte_size, a.content_hash FROM library_assets a
+                 LEFT JOIN documents d ON d.bot_id = a.bot_id AND d.asset_id = a.asset_id
+                 WHERE a.bot_id = ?1 AND a.asset_id = ?2 AND (d.id IS NULL OR d.removed_from_library = 0
+                    OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
+                params![bot.as_bytes(), id.as_bytes()], |row| {
+                    let metadata = Metadata {
+                        id,
+                        name: row.get(0)?,
+                        media_type: row.get(1)?,
+                        available: true,
+                    };
+                    Ok((metadata, row.get::<_, u64>(2)?, row.get::<_, Vec<u8>>(3)?))
+                },
+            ).optional()?;
+            let Some((metadata, size, hash)) = record else { return Ok(None) };
+            let content = read_original(directory()?, id, size, &hash)?;
+            Ok(Some(Stored { metadata, content: Some(content) }))
+        }).await
+    }
+}
+
+/// Never overwrite another file. Retire a new file on any write, sync or SQL
+/// failure. Startup reclaims the same name if the process dies before commit.
+fn publish(dir: Dir, id: Uuid, bytes: &[u8], commit: impl FnOnce() -> Result<()>) -> Result<()> {
+    let name = original(id);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = dir.open_with(&name, &options)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        dir.open(".")?.sync_all()?;
+        commit()
+    })();
+    if result.is_err() {
+        dir.remove_file(name)?;
+    }
+    result
+}
+
+fn original(id: Uuid) -> String {
+    format!("{id}.original")
+}
+
+fn read_original(dir: Dir, id: Uuid, size: u64, hash: &[u8]) -> Result<Vec<u8>> {
+    let (file, _) = crate::workspace_path::open_regular(dir, &original(id))?;
+    let metadata = file.metadata()?;
+    ensure!(
+        is_singly_linked_file(&metadata)
+            && metadata.len() == size
+            && size <= MAX_DOCUMENT_BYTES as u64,
+        "invalid private asset"
+    );
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(size + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == size && digest(&SHA256, &bytes).as_ref() == hash,
+        "private asset changed"
+    );
+    Ok(bytes)
+}
+
+impl Upload {
+    fn retry(&self, tx: &Transaction<'_>, bot: Uuid, hash: &[u8]) -> Result<Option<UploadReceipt>> {
+        let prior = tx.query_row(
+            "SELECT a.asset_id, a.filename, a.media_type, a.byte_size, a.content_hash,
+                    d.document_id, d.origin, d.removed_from_library
+             FROM library_assets a LEFT JOIN documents d ON a.asset_id = d.asset_id AND a.bot_id = d.bot_id
+             WHERE a.bot_id = ?1 AND a.upload_key = ?2",
+            params![bot.as_bytes(), self.key.to_string()], |row| {
+                let receipt = UploadReceipt {
+                    asset_id: Uuid::from_bytes(row.get(0)?),
+                    filename: row.get(1)?,
+                    media_type: row.get(2)?,
+                    byte_size: row.get(3)?,
+                    document_id: row.get::<_, Option<_>>(5)?.map(Uuid::from_bytes),
+                };
+                Ok((receipt, row.get::<_, Vec<u8>>(4)?, row.get::<_, Option<String>>(6)?, row.get::<_, Option<bool>>(7)?))
+            }).optional()?;
+        let Some((mut receipt, stored_hash, origin, removed)) = prior else {
+            return Ok(None);
+        };
+        ensure!(
+            removed != Some(true)
+                && self.filename == receipt.filename
+                && hash == stored_hash
+                && matches!(
+                    (self.target, origin.as_deref()),
+                    (UploadTarget::Chat, None | Some("chat_upload"))
+                        | (UploadTarget::Library, Some("library_upload"))
+                ),
+            UploadError::KeyConflict
+        );
+        if self.target == UploadTarget::Chat {
+            receipt.document_id = None;
+        }
+        Ok(Some(receipt))
+    }
+}

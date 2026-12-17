@@ -230,13 +230,19 @@ fn serve(
     let remote = remote
         .map(|config| runtime.block_on(remote::Listener::bind(config)))
         .transpose()?;
-    let store = Store::recover_on_startup(connection, knowledge, key_source)
+    let mut store = Store::recover_on_startup(connection, knowledge, key_source)
         .map_err(schema::OpenError::OpenFailed)?;
+    if let Ok(bytes) = std::env::var("METHEUS_LIBRARY_QUOTA_BYTES") {
+        store = store.with_library_quota(bytes.parse().context("invalid Library quota")?);
+    }
     runtime
         .block_on(store.recover_library_deletions(&home))
         .map_err(schema::OpenError::OpenFailed)?;
     runtime
         .block_on(store.recover_library_jobs())
+        .map_err(schema::OpenError::OpenFailed)?;
+    runtime
+        .block_on(store.recover_uploads())
         .map_err(schema::OpenError::OpenFailed)?;
     let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();

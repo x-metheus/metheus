@@ -65,6 +65,26 @@ impl Store {
         + Send
         + 'static,
     ) -> Result<T> {
+        self.with_library_state(bot, move |_, knowledge, assets, cancellation| {
+            operation(knowledge, assets, cancellation)
+        })
+        .await
+    }
+
+    /// Inspect committed submission intents under the same lease as asset cleanup.
+    /// A separate read before admission would race a message commit.
+    pub(super) async fn with_library_state<T: Send + 'static>(
+        &self,
+        bot: Uuid,
+        operation: impl FnOnce(
+            &Connection,
+            &mut Connection,
+            &dyn Fn() -> io::Result<Dir>,
+            watch::Receiver<()>,
+        ) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T> {
         self.run(move |db| {
             let live: bool = db.connection.query_row(
                 "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
@@ -83,7 +103,12 @@ impl Store {
                 .entry(bot)
                 .or_insert_with(|| watch::Sender::new(()))
                 .subscribe();
-            operation(&mut library.knowledge, &assets, cancellation)
+            operation(
+                &db.connection,
+                &mut library.knowledge,
+                &assets,
+                cancellation,
+            )
         })
         .await
     }

@@ -43,6 +43,307 @@ async fn download(daemon: &Daemon, client: &Client, bot: &str, attachment: &str)
         .expect("read Conversation attachment")
 }
 
+fn upload(
+    client: &Client,
+    url: &str,
+    token: &str,
+    target: &str,
+    key: Uuid,
+    name: &str,
+) -> reqwest::RequestBuilder {
+    client
+        .post(format!("{url}/uploads?target={target}"))
+        .bearer_auth(token)
+        .header("idempotency-key", key.to_string())
+        .header(
+            "x-metheus-filename",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(name),
+        )
+}
+
+#[tokio::test]
+async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_download()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(
+        &directory.path().join(".metheus/metheus.sqlite3"),
+        &provider,
+    )
+    .await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Library").await;
+    let url = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let other = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let key = Uuid::new_v4();
+    // Cross the old 2 MiB JSON ceiling with an opaque binary stream.
+    let mut bytes = b"%PDF-1.7\n1 0 obj\n<< /Length 2097152 >>\nstream\n".to_vec();
+    bytes.resize(bytes.len() + 2 * 1024 * 1024, 0xff);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+    for (bearer, version, expected) in [
+        (
+            super::SETTINGS_TOKEN,
+            metheus_protocol::PROTOCOL_VERSION,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            token.as_str(),
+            metheus_protocol::MIN_CLIENT_PROTOCOL_VERSION - 1,
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let denied = upload(&client, &url, bearer, "library", key, "private.pdf")
+            .header(metheus_protocol::PROTOCOL_VERSION_HEADER, version)
+            .body("%PDF-1.7\n%%EOF")
+            .send()
+            .await?;
+        assert_eq!(denied.status(), expected);
+    }
+    let send = |bot: &str| {
+        upload(&client, bot, &token, "library", key, "清单-manifest.pdf")
+            .body(bytes.clone())
+            .send()
+    };
+    let (first, retry) = tokio::try_join!(send(&url), send(&url))?;
+    let receipt: Value = first.error_for_status()?.json().await?;
+    assert_eq!(receipt, retry.error_for_status()?.json::<Value>().await?);
+    assert_ne!(
+        receipt["asset_id"],
+        send(&other)
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["asset_id"]
+    );
+    let page: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query":"manifest"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["library_revision"], 1);
+    let item = &page["items"][0];
+    assert_eq!(item["parse_status"], "unsupported_pending");
+    assert_eq!(item["origin"], "library_upload");
+    assert_eq!(item["document_id"], receipt["document_id"]);
+    let asset = receipt["asset_id"].as_str().unwrap();
+    let get = |bot: &str| {
+        client
+            .get(format!("{bot}/attachments/{asset}"))
+            .bearer_auth(&token)
+            .send()
+    };
+    assert_eq!(get(&other).await?.status(), StatusCode::NOT_FOUND);
+    let operator = client
+        .get(format!("{url}/attachments/{asset}"))
+        .send()
+        .await?;
+    assert_eq!(operator.status(), StatusCode::NOT_FOUND);
+    let cancelled = client
+        .delete(format!("{url}/uploads/{asset}"))
+        .bearer_auth(&token)
+        .send()
+        .await?;
+    assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
+    let original = get(&url).await?.error_for_status()?;
+    assert_eq!(original.headers()["content-type"], "application/pdf");
+    assert_eq!(original.bytes().await?.as_ref(), bytes);
+    assert_eq!(
+        upload(&client, &url, &token, "library", key, "清单-manifest.pdf")
+            .body("%PDF-1.7\nchanged\n%%EOF")
+            .send()
+            .await?
+            .status(),
+        StatusCode::CONFLICT
+    );
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn staged_upload_verifies_format_quota_and_thumbnail_without_publishing() -> anyhow::Result<()>
+{
+    let directory = tempfile::tempdir()?;
+    let provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let png = STANDARD.decode(PNG)?;
+    let mut command = Daemon::command(&db, &provider);
+    command.env("METHEUS_LIBRARY_QUOTA_BYTES", png.len().to_string());
+    let daemon = Daemon::launch(command).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Composer").await;
+    let url = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let put = |name: &str| upload(&client, &url, &token, "chat", Uuid::new_v4(), name);
+    for name in ["../escape.png", "other.jpg", "false.txt", "archive.docx"] {
+        assert_eq!(
+            put(name).body(png.clone()).send().await?.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        put("bad.png")
+            .body(png[..28].to_vec())
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        put("bad.png")
+            .header("content-type", "image/jpeg")
+            .body(png.clone())
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    let receipt: Value = put("sample.png")
+        .body(png.clone())
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(receipt["document_id"].is_null());
+    assert_eq!(
+        put("again.png").body(png).send().await?.status(),
+        StatusCode::INSUFFICIENT_STORAGE
+    );
+    let page: Value = client
+        .get(format!("{url}/library"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["items"], json!([]));
+    let id = receipt["asset_id"].as_str().unwrap();
+    let thumbnail = client
+        .get(format!("{url}/attachments/{id}/thumbnail"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(thumbnail.headers()["content-type"], "image/png");
+    assert!(thumbnail.bytes().await?.starts_with(b"\x89PNG"));
+    let cancel = client
+        .delete(format!("{url}/uploads/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await?;
+    assert_eq!(cancel.status(), StatusCode::NO_CONTENT);
+    let original = client
+        .get(format!("{url}/attachments/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await?;
+    assert_eq!(original.status(), StatusCode::NOT_FOUND);
+    put("abandoned.png")
+        .body(STANDARD.decode(PNG)?)
+        .send()
+        .await?
+        .error_for_status()?;
+    daemon.stop().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let assets = super::daemon_home(&db)
+        .join("library-assets")
+        .join(url.rsplit('/').next().unwrap());
+    assert_eq!(std::fs::read_dir(assets)?.count(), 0);
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_text_is_indexed_after_upload_and_requeued_on_restart() -> anyhow::Result<()> {
+    use metheus_daemon_core::store::{
+        Store,
+        knowledge::{KnowledgeIndex, TEXT_PARSER_VERSION},
+        schema,
+        vault::KeySource,
+    };
+    let directory = tempfile::tempdir()?;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Reader").await;
+    let bot = Uuid::parse_str(bot_id(&daemon.create(&client).await))?;
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "route.md")
+        .body("# Inventory\n\nShip the persimmons to Shanghai.")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let open = || -> anyhow::Result<_> {
+        Ok(Store::recover_on_startup(
+            schema::open(&db)?,
+            schema::open_knowledge(&super::daemon_home(&db).join("knowledge.db"))?,
+            KeySource::Fixture,
+        )?
+        .knowledge_index(bot))
+    };
+    let ready = async |url: String| {
+        tokio::time::timeout(super::DEADLINE, async {
+            loop {
+                let item: Value = client
+                    .get(format!("{url}/bots/{bot}/library/{id}"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                match item["item"]["parse_status"].as_str() {
+                    Some("ready") => return Ok::<_, anyhow::Error>(()),
+                    Some("pending" | "running") => tokio::task::yield_now().await,
+                    _ => anyhow::bail!("unexpected status {item}"),
+                }
+            }
+        })
+        .await?
+    };
+    ready(daemon.url.clone()).await?;
+    daemon.stop().await;
+    {
+        let index = open()?;
+        assert_eq!(
+            index.search_chunks("persimmons", 1).await?[0].document_id,
+            id
+        );
+        index.reindex(id, TEXT_PARSER_VERSION.into(), None).await?;
+    }
+    let daemon = Daemon::start(&db, &provider).await;
+    ready(daemon.url.clone()).await?;
+    daemon.stop().await;
+    assert_eq!(
+        open()?.search_chunks("Shanghai", 1).await?[0]
+            .section_path
+            .as_deref(),
+        Some("Inventory")
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn forwards_text_and_image_through_chat_completions() {
     let directory = tempfile::tempdir().unwrap();
