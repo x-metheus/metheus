@@ -57,6 +57,13 @@ pub fn prepare_markdown(
     sections: impl IntoIterator<Item = MarkdownSection>,
     budget: ChunkBudget,
 ) -> Result<IndexResult> {
+    Ok(IndexResult::Prepared(prepare_chunks(sections, budget)?))
+}
+
+pub(super) fn prepare_chunks(
+    sections: impl IntoIterator<Item = MarkdownSection>,
+    budget: ChunkBudget,
+) -> Result<PreparedIndex> {
     let version = format!("markdown-v1:{}:{}", budget.max_tokens, budget.overlap);
     let chunks = budget
         .split(sections)?
@@ -70,47 +77,45 @@ pub fn prepare_markdown(
             (section, tokens)
         })
         .collect::<Vec<_>>();
-    Ok(IndexResult::Prepared(PreparedIndex(Box::new(
-        move |tx, id| {
-            clear_chunks(tx, id)?;
-            tx.execute(
-                "UPDATE documents SET chunker_version = ?2 WHERE document_id = ?1",
-                params![id.as_bytes(), version],
-            )?;
-            let mut insert = tx.prepare(
-                "INSERT INTO document_chunks(document_id, chunk_index, text, section_path, page_number,
+    Ok(PreparedIndex(Box::new(move |tx, id| {
+        clear_chunks(tx, id)?;
+        tx.execute(
+            "UPDATE documents SET chunker_version = ?2 WHERE document_id = ?1",
+            params![id.as_bytes(), version],
+        )?;
+        let mut insert = tx.prepare(
+            "INSERT INTO document_chunks(document_id, chunk_index, text, section_path, page_number,
                      sheet, row_start, row_end, extraction_method)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING chunk_id",
+        )?;
+        let mut index =
+            tx.prepare("INSERT INTO document_chunks_fts(rowid, tokens) VALUES (?1, ?2)")?;
+        for (position, (section, tokens)) in chunks.into_iter().enumerate() {
+            let (page, sheet, start, end) = match section.locator {
+                Locator::Document => (None, None, None, None),
+                Locator::Page(n) | Locator::Slide(n) => (Some(n), None, None, None),
+                Locator::Sheet {
+                    name,
+                    row_start,
+                    row_end,
+                } => (None, Some(name), Some(row_start), Some(row_end)),
+            };
+            let row_id: i64 = insert.query_row(
+                params![
+                    id.as_bytes(),
+                    position,
+                    section.markdown,
+                    section.section_path,
+                    page,
+                    sheet,
+                    start,
+                    end,
+                    section.extraction_method.as_str()
+                ],
+                |row| row.get(0),
             )?;
-            let mut index =
-                tx.prepare("INSERT INTO document_chunks_fts(rowid, tokens) VALUES (?1, ?2)")?;
-            for (position, (section, tokens)) in chunks.into_iter().enumerate() {
-                let (page, sheet, start, end) = match section.locator {
-                    Locator::Document => (None, None, None, None),
-                    Locator::Page(n) | Locator::Slide(n) => (Some(n), None, None, None),
-                    Locator::Sheet {
-                        name,
-                        row_start,
-                        row_end,
-                    } => (None, Some(name), Some(row_start), Some(row_end)),
-                };
-                let row_id: i64 = insert.query_row(
-                    params![
-                        id.as_bytes(),
-                        position,
-                        section.markdown,
-                        section.section_path,
-                        page,
-                        sheet,
-                        start,
-                        end,
-                        section.extraction_method.as_str()
-                    ],
-                    |row| row.get(0),
-                )?;
-                index.execute(params![row_id, tokens])?;
-            }
-            Ok(())
-        },
-    ))))
+            index.execute(params![row_id, tokens])?;
+        }
+        Ok(())
+    })))
 }

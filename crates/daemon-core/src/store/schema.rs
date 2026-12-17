@@ -42,10 +42,16 @@ const MIGRATIONS: &[Migration] = &[Migration {
     disable_foreign_keys: false,
 }];
 
-const KNOWLEDGE_MIGRATIONS: &[Migration] = &[Migration {
-    apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v1.sql"))?),
-    disable_foreign_keys: false,
-}];
+const KNOWLEDGE_MIGRATIONS: &[Migration] = &[
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v1.sql"))?),
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v2.sql"))?),
+        disable_foreign_keys: false,
+    },
+];
 
 #[derive(Clone, Copy)]
 struct Schema {

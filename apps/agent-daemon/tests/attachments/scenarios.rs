@@ -61,6 +61,33 @@ fn upload(
         )
 }
 
+async fn wait_for_parse(
+    client: &Client,
+    token: &str,
+    url: &str,
+    id: Uuid,
+    status: &str,
+) -> anyhow::Result<Value> {
+    tokio::time::timeout(super::DEADLINE, async {
+        loop {
+            let item: Value = client
+                .get(format!("{url}/library/{id}"))
+                .bearer_auth(token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            match item["item"]["parse_status"].as_str() {
+                Some(actual) if actual == status => return Ok(item),
+                Some("pending" | "running") => tokio::task::yield_now().await,
+                _ => anyhow::bail!("unexpected status {item}"),
+            }
+        }
+    })
+    .await?
+}
+
 #[tokio::test]
 async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_download()
 -> anyhow::Result<()> {
@@ -123,6 +150,10 @@ async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_downl
             .json::<Value>()
             .await?["asset_id"]
     );
+    // The opaque stream has valid upload framing but no PDF page tree. Its
+    // metadata and original remain available even when parsing fails.
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let failed = wait_for_parse(&client, &token, &url, id, "failed").await?;
     let page: Value = client
         .post(format!("{url}/library/search"))
         .bearer_auth(&token)
@@ -132,9 +163,10 @@ async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_downl
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(page["library_revision"], 1);
     let item = &page["items"][0];
-    assert_eq!(item["parse_status"], "unsupported_pending");
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["library_revision"], failed["library_revision"]);
+    assert_eq!(item["parse_status"], "failed");
     assert_eq!(item["origin"], "library_upload");
     assert_eq!(item["document_id"], receipt["document_id"]);
     let asset = receipt["asset_id"].as_str().unwrap();
@@ -167,6 +199,101 @@ async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_downl
             .status(),
         StatusCode::CONFLICT
     );
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> anyhow::Result<()> {
+    use metheus_daemon_core::store::knowledge::{IndexResult, JobProgress, KnowledgeIndex, Stage};
+    let directory = tempfile::tempdir()?;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Library").await;
+    let bot = daemon.create(&client).await;
+    let other = daemon.create(&client).await;
+    let url = format!("{}/bots/{}", daemon.url, bot_id(&bot));
+    let receipt: Value = upload(
+        &client,
+        &url,
+        &token,
+        "library",
+        Uuid::new_v4(),
+        "ledger.pdf",
+    )
+    .body(&include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf")[..])
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
+    let asset = receipt["asset_id"].as_str().unwrap();
+    let get = |id: &str| {
+        client
+            .get(format!(
+                "{}/bots/{id}/attachments/{asset}/thumbnail",
+                daemon.url
+            ))
+            .bearer_auth(&token)
+            .send()
+    };
+    assert_eq!(get(bot_id(&other)).await?.status(), StatusCode::NOT_FOUND);
+    let thumbnail = get(bot_id(&bot)).await?.error_for_status()?;
+    assert_eq!(thumbnail.headers()["content-type"], "image/png");
+    assert_eq!(thumbnail.headers()["cache-control"], "no-store");
+    let png = thumbnail.bytes().await?;
+    assert!(png.len() <= 64 * 1024);
+    let pixels = image::load_from_memory_with_format(&png, image::ImageFormat::Png)?.to_luma8();
+    assert_eq!(pixels.height(), 256);
+    assert!((180..=256).contains(&pixels.width()));
+    // The first page contains only text at the top. The next has a receipt below.
+    let dark = || pixels.enumerate_pixels().filter(|(_, _, p)| p[0] < 220);
+    assert!(dark().filter(|(_, y, _)| *y < 102).count() >= 8);
+    assert!(dark().filter(|(_, y, _)| *y >= 102).count() < 64);
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let owner = Uuid::parse_str(bot_id(&bot))?;
+    let parsed = async |daemon: &Daemon| {
+        wait_for_parse(
+            &client,
+            &token,
+            &format!("{}/bots/{owner}", daemon.url),
+            id,
+            "needs_ocr",
+        )
+        .await
+    };
+    parsed(&daemon).await?;
+    daemon.stop().await;
+    {
+        let index = open_library(&db, owner)?;
+        assert_eq!(
+            index.search_chunks("采购合同", 1).await?[0].page_number,
+            Some(1)
+        );
+        // Recreate the Phase 2A state with the original verified bytes in place.
+        index.reindex(id, "pdf-pending".into(), None).await?;
+        assert!(matches!(
+            index
+                .run_next(Stage::Parse, "pdf-pending", |_| async {
+                    Ok(IndexResult::UnsupportedPending)
+                })
+                .await?,
+            JobProgress::Published(_)
+        ));
+        assert!(index.search_chunks("采购合同", 1).await?.is_empty());
+    }
+    let daemon = Daemon::start(&db, &provider).await;
+    let recovered = parsed(&daemon).await?;
+    daemon.stop().await;
+    {
+        let index = open_library(&db, owner)?;
+        let hits = index.search_chunks("請求書", 1).await?;
+        assert_eq!((hits[0].document_id, hits[0].page_number), (id, Some(4)));
+    }
+    let daemon = Daemon::start(&db, &provider).await;
+    assert_eq!(parsed(&daemon).await?, recovered);
     daemon.stop().await;
     Ok(())
 }
@@ -270,14 +397,53 @@ async fn staged_upload_verifies_format_quota_and_thumbnail_without_publishing() 
     Ok(())
 }
 
+fn open_library(
+    db: &Path,
+    bot: Uuid,
+) -> anyhow::Result<metheus_daemon_core::store::knowledge::BotLibrary> {
+    use metheus_daemon_core::store::{Store, schema, vault::KeySource};
+    Ok(Store::recover_on_startup(
+        schema::open(db)?,
+        schema::open_knowledge(&super::daemon_home(db).join("knowledge.db"))?,
+        KeySource::Fixture,
+    )?
+    .knowledge_index(bot))
+}
+
 #[tokio::test]
 async fn private_text_is_indexed_after_upload_and_requeued_on_restart() -> anyhow::Result<()> {
-    use metheus_daemon_core::store::{
-        Store,
-        knowledge::{KnowledgeIndex, TEXT_PARSER_VERSION},
-        schema,
-        vault::KeySource,
-    };
+    private_document_round_trip(
+        "route.md",
+        b"# Inventory\n\nShip the persimmons to Shanghai.",
+        "persimmons",
+        "Shanghai",
+        "Inventory",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn private_docx_is_searchable_by_table_cell_and_requeued_on_restart() -> anyhow::Result<()> {
+    private_document_round_trip(
+        "filing.docx",
+        include_bytes!(
+            "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/filing.docx"
+        ),
+        "海淀库区",
+        "Kingston",
+        "采购合同 > Settlement > 境内交割",
+    )
+    .await
+}
+
+async fn private_document_round_trip(
+    filename: &str,
+    bytes: &'static [u8],
+    query: &str,
+    after_restart: &str,
+    section: &str,
+) -> anyhow::Result<()> {
+    use metheus_daemon_core::store::knowledge::KnowledgeIndex;
     let directory = tempfile::tempdir()?;
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let provider = Provider::start().await;
@@ -286,60 +452,47 @@ async fn private_text_is_indexed_after_upload_and_requeued_on_restart() -> anyho
     let token = super::host_tools::pair(&daemon, &client, "Reader").await;
     let bot = Uuid::parse_str(bot_id(&daemon.create(&client).await))?;
     let url = format!("{}/bots/{bot}", daemon.url);
-    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "route.md")
-        .body("# Inventory\n\nShip the persimmons to Shanghai.")
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), filename)
+        .body(bytes)
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
     let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
-    let open = || -> anyhow::Result<_> {
-        Ok(Store::recover_on_startup(
-            schema::open(&db)?,
-            schema::open_knowledge(&super::daemon_home(&db).join("knowledge.db"))?,
-            KeySource::Fixture,
-        )?
-        .knowledge_index(bot))
-    };
+    let open = || open_library(&db, bot);
     let ready = async |url: String| {
-        tokio::time::timeout(super::DEADLINE, async {
-            loop {
-                let item: Value = client
-                    .get(format!("{url}/bots/{bot}/library/{id}"))
-                    .bearer_auth(&token)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                match item["item"]["parse_status"].as_str() {
-                    Some("ready") => return Ok::<_, anyhow::Error>(()),
-                    Some("pending" | "running") => tokio::task::yield_now().await,
-                    _ => anyhow::bail!("unexpected status {item}"),
-                }
-            }
-        })
-        .await?
+        wait_for_parse(&client, &token, &format!("{url}/bots/{bot}"), id, "ready").await
     };
     ready(daemon.url.clone()).await?;
+    let page: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query": query}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["items"][0]["document_id"], receipt["document_id"]);
     daemon.stop().await;
     {
         let index = open()?;
-        assert_eq!(
-            index.search_chunks("persimmons", 1).await?[0].document_id,
-            id
-        );
-        index.reindex(id, TEXT_PARSER_VERSION.into(), None).await?;
+        let page = index.search_hits(query, 1).await?;
+        let hit = &page.hits[0];
+        assert_eq!(hit.chunk.as_ref().unwrap().document_id, id);
+        index
+            .reindex(id, hit.document.parser_version.clone().unwrap(), None)
+            .await?;
     }
     let daemon = Daemon::start(&db, &provider).await;
     ready(daemon.url.clone()).await?;
     daemon.stop().await;
     assert_eq!(
-        open()?.search_chunks("Shanghai", 1).await?[0]
+        open()?.search_chunks(after_restart, 1).await?[0]
             .section_path
             .as_deref(),
-        Some("Inventory")
+        Some(section)
     );
     Ok(())
 }
