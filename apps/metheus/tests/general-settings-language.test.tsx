@@ -1528,6 +1528,29 @@ test("a foreign Bot citation cannot request metadata or a body", async () => {
   }, citedReply(passage, "other"), 19);
 });
 
+test.each([
+  ["invoice.pdf", "application/pdf"],
+  ["agreement.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+])("Timeline saves a retained %s without a Library entry or inline preview", async (name, mediaType) => {
+  const save = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "0", status: 200, outcome: { kind: "success", value: name },
+  } });
+  try {
+    await withSettingsResponses({}, async (browser, start) => {
+      initializeConnection(await daemonBootstrap());
+      await start(["en"]);
+      const button = await waitForSettingsElement(browser, `button[title="View ${name}"]`) as BrowserButton;
+      await act(async () => button.click());
+      await waitForText(() => browser.document.body.textContent, "Save submitted content");
+      await act(async () => [...browser.document.querySelectorAll("button")].find(b => b.textContent === "Save submitted content")!.click());
+      expect(save).toHaveBeenCalledWith(scope, { path: "/bots/planner/attachments/retained", filename: name }, null);
+    }, <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
+      message={{ id: 1, role: "user", text: "Read this.", attachments: [{ id: "retained", name, mediaType, available: true }] }} />, 19);
+  } finally {
+    save.mockRestore();
+  }
+});
+
 for (const surface of ["Library", "Conversation"]) {
   test.each([
     { encoding: "GBK", bytes: [0xd6, 0xd0, 0xce, 0xc4], expected: "中文" },
