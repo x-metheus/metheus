@@ -20,12 +20,14 @@ pub(super) fn screenshot() -> Result<Vec<u8>> {
 pub(super) async fn wait_for_ocr(owner: &BotLibrary, id: Uuid, expected: &str) -> Result<Document> {
     // Native recognition can take several seconds on a cold runner.
     timeout(Duration::from_secs(30), async {
+        // Subscribe before reading so a commit during the read also wakes us.
+        let mut changes = owner.store.subscribe_library_changes();
         loop {
             let (_, doc) = owner.document(id).await?.unwrap();
             if doc.ocr_status == expected {
                 return Ok(doc);
             }
-            tokio::task::yield_now().await;
+            changes.recv().await?;
         }
     })
     .await?
