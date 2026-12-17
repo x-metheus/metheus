@@ -1,5 +1,5 @@
-//! The Store has one SQLite connection and associated runtime state. A worker
-//! owns both for the whole operation, including commit and snapshot publication.
+//! A Store worker owns both SQLite connections and the associated runtime state
+//! for the whole operation, including commit and snapshot publication.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Condvar, Mutex};

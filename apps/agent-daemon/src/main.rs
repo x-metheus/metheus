@@ -186,9 +186,12 @@ fn run(
             store::vault::export_native_key(&home, &destination)?;
         }
         Command::Start { home, options } => {
-            let backup = instance::database_backup_path(home.path());
+            let backups = [
+                instance::database_backup_path(home.path()),
+                instance::knowledge_backup_path(home.path()),
+            ];
             return serve(home, options, diagnostics, launch).inspect_err(|_| {
-                if backup.is_file() {
+                for backup in backups.iter().filter(|path| path.is_file()) {
                     tracing::error!(
                         error_code = "database_backup_retained",
                         backup_path = %backup.display(),
@@ -215,6 +218,7 @@ fn serve(
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
     let connection = schema::open(&instance.database)?;
+    let knowledge = schema::open_knowledge(&instance.knowledge_database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -226,8 +230,8 @@ fn serve(
     let remote = remote
         .map(|config| runtime.block_on(remote::Listener::bind(config)))
         .transpose()?;
-    let store =
-        Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
+    let store = Store::recover_on_startup(connection, knowledge, key_source)
+        .map_err(schema::OpenError::OpenFailed)?;
     let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();
         use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};

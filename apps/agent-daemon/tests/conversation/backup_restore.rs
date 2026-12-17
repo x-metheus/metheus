@@ -26,6 +26,7 @@ fn copy_snapshot(home: &Path, workspace: &Path, destination: &Path, fixture_file
         "instance-id",
         "settings-token",
         "metheus.sqlite3",
+        "knowledge.db",
         "metheus.sqlite3-wal",
         "metheus.sqlite3-shm",
     ] {
@@ -115,6 +116,15 @@ async fn offline_backup_restores_only_one_active_deployment() {
     assert!(source.join(LOG).is_file());
     assert!(source.join("metheus.sqlite3-wal").metadata().unwrap().len() > 32);
 
+    // Give the Library a durable value that a freshly initialized database lacks.
+    let bot_id = uuid::Uuid::parse_str(id).unwrap();
+    rusqlite::Connection::open(source.join("knowledge.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO library_revisions (bot_id, library_revision) VALUES (?1, 7)",
+            [bot_id.as_bytes()],
+        )
+        .unwrap();
     copy_snapshot(&source, &workspace, &backup, FILE);
     assert_eq!(
         fs::read_to_string(backup.join("config.toml")).unwrap(),
@@ -128,7 +138,12 @@ async fn offline_backup_restores_only_one_active_deployment() {
             fs::metadata(root).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        for file in ["instance-id", "settings-token", "metheus.sqlite3"] {
+        for file in [
+            "instance-id",
+            "settings-token",
+            "metheus.sqlite3",
+            "knowledge.db",
+        ] {
             assert_eq!(
                 fs::metadata(root.join(file)).unwrap().permissions().mode() & 0o777,
                 0o600,
@@ -154,6 +169,15 @@ async fn offline_backup_restores_only_one_active_deployment() {
     let mut restore_command = Daemon::command(&restored_db, &restore_provider);
     restore_command.arg("--file-logs");
     let daemon = Daemon::launch(restore_command).await;
+    let revision: i64 = rusqlite::Connection::open(restored.join("knowledge.db"))
+        .unwrap()
+        .query_row(
+            "SELECT library_revision FROM library_revisions WHERE bot_id = ?1",
+            [bot_id.as_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(revision, 7);
     assert!(Utc::now().timestamp_millis() < occurrence(&created["plan"]));
     assert_eq!(instance_id(&daemon).await, original_id);
     assert_eq!(daemon.read(&client, id).await, original_conversation);

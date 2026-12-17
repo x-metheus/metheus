@@ -10,6 +10,56 @@ use crate::approvals::Reason as ApprovalReason;
 use crate::credential_requests::{Persistence, RequestDraft, RequestedField};
 use crate::{approvals, credential_requests};
 
+#[test]
+fn library_submissions_follow_messages_but_deletion_outlives_the_bot() -> anyhow::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let db = super::schema::open(file.path())?;
+    db.execute_batch(
+        "INSERT INTO bots(id, name) VALUES (zeroblob(16), 'Owner'), (randomblob(16), 'Other');
+         INSERT INTO messages(id, bot_id, role, text, created_at) VALUES (1, zeroblob(16), 0, 'Upload', 100);
+         INSERT INTO pending_library_submissions (message_id, bot_id, asset_id) VALUES (1, zeroblob(16), randomblob(16));",
+    )?;
+    assert!(
+        db.execute(
+            "INSERT INTO pending_library_submissions (message_id, bot_id, asset_id)
+             SELECT 1, id, randomblob(16) FROM bots WHERE name = 'Other'",
+            [],
+        )
+        .is_err()
+    );
+    drop(db);
+    let db = super::schema::open(file.path())?;
+    assert_eq!(
+        db.query_row(
+            "SELECT message_id FROM pending_library_submissions",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        1
+    );
+    db.execute_batch(
+        "BEGIN;
+         INSERT INTO pending_library_deletions(bot_id) VALUES (zeroblob(16));
+         DELETE FROM messages;
+         DELETE FROM bots;
+         COMMIT;",
+    )?;
+    drop(db);
+    let db = super::schema::open(file.path())?;
+    assert_eq!(
+        db.execute("DELETE FROM pending_library_submissions", [])?,
+        0
+    );
+    assert_eq!(
+        db.execute(
+            "DELETE FROM pending_library_deletions WHERE bot_id = zeroblob(16)",
+            []
+        )?,
+        1
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn drain_waits_for_a_cancelled_callers_transaction_and_refuses_queued_work() {
     let file = tempfile::NamedTempFile::new().unwrap();

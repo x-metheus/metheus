@@ -4,8 +4,9 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
+use cap_std::fs::Dir;
 use metheus_daemon_instance::{DaemonIdentity, LockedDaemonHome, generate_token};
-use metheus_private_fs::create_private_dir;
+use metheus_private_fs::{create_private_dir, create_private_dir_at};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -17,6 +18,7 @@ const BACKUPS: &str = "backups";
 pub struct Instance {
     pub config: Config,
     pub database: PathBuf,
+    pub knowledge_database: PathBuf,
     pub workspace: PathBuf,
     pub id: Uuid,
     pub token: Zeroizing<String>,
@@ -42,10 +44,14 @@ impl Instance {
     pub fn initialize_with_config(home: &mut LockedDaemonHome, config: Config) -> Result<Self> {
         let workspace = workspace(home.path(), &config.workspace)?;
         let DaemonIdentity { id, token } = home.initialize(generate_token)?;
-        let database = prepare_database(home.path()).context("daemon_database_unavailable")?;
+        let database =
+            prepare_database(database_path(home.path())).context("daemon_database_unavailable")?;
+        let knowledge_database = prepare_database(home.path().join("knowledge.db"))
+            .context("daemon_database_unavailable")?;
         Ok(Self {
             config,
             database,
+            knowledge_database,
             workspace,
             id,
             token,
@@ -94,14 +100,30 @@ pub(crate) fn database_path(home: &Path) -> PathBuf {
     home.join("metheus.sqlite3")
 }
 
-/// The single snapshot retained until the upgraded daemon serves its local API.
+/// The main snapshot retained until the upgraded daemon serves its local API.
 /// Startup deletes this file, so its name must not resemble a copy a user would make.
 pub fn database_backup_path(home: &Path) -> PathBuf {
     home.join(BACKUPS).join("metheus.sqlite3.pre-upgrade.bak")
 }
 
-fn prepare_database(home: &Path) -> io::Result<PathBuf> {
-    let database = database_path(home);
+/// The Bot Library snapshot retained until both databases are serving.
+pub fn knowledge_backup_path(home: &Path) -> PathBuf {
+    home.join(BACKUPS).join("knowledge.db.pre-upgrade.bak")
+}
+
+/// Direct children are canonical Bot UUIDs. Deletion opens only the named child.
+pub const LIBRARY_ASSETS: &str = "library-assets";
+
+/// Open or create the owner's private asset directory under the locked Daemon Home.
+///
+/// # Errors
+/// Returns an I/O error if either directory is an alias or cannot be made private.
+pub fn prepare_library_assets(home: &Dir, bot: Uuid) -> io::Result<Dir> {
+    let root = create_private_dir_at(home, LIBRARY_ASSETS.as_ref())?;
+    create_private_dir_at(&root, bot.to_string().as_ref())
+}
+
+fn prepare_database(database: PathBuf) -> io::Result<PathBuf> {
     match private_file_options()
         .write(true)
         .create_new(true)
@@ -113,12 +135,10 @@ fn prepare_database(home: &Path) -> io::Result<PathBuf> {
     }
     private_file(&database)?;
     #[cfg(unix)]
-    for name in [
-        "metheus.sqlite3-wal",
-        "metheus.sqlite3-shm",
-        "metheus.sqlite3-journal",
-    ] {
-        match private_file(&home.join(name)) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = database.as_os_str().to_owned();
+        sidecar.push(suffix);
+        match private_file(Path::new(&sidecar)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -171,7 +191,7 @@ fn tighten_backup_files(directory: &Path) -> io::Result<()> {
 }
 
 fn require_regular_file(path: &Path) -> io::Result<()> {
-    if !fs::metadata(path)?.is_file() {
+    if !fs::symlink_metadata(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected a regular file",
@@ -210,6 +230,34 @@ mod tests {
     use super::*;
     use metheus_daemon_instance::DaemonHome;
 
+    #[test]
+    fn bot_asset_directories_are_private_and_never_follow_workspace_aliases() -> anyhow::Result<()>
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let profile = tempfile::tempdir()?;
+        let home = DaemonHome::at(profile.path())?.lock()?;
+        let root = profile.path().join("library-assets");
+        let bot = Uuid::new_v4();
+        let path = root.join(bot.to_string());
+        fs::create_dir_all(&path)?;
+        for dir in [&root, &path] {
+            set_mode(dir, 0o755)?;
+        }
+        let assets = prepare_library_assets(home.directory(), bot)?;
+        assets.write("thumbnail", b"private")?;
+        for dir in [&root, &path] {
+            assert_eq!(fs::metadata(dir)?.permissions().mode() & 0o777, 0o700);
+        }
+        let other = Uuid::new_v4();
+        assert!(!prepare_library_assets(home.directory(), other)?.exists("thumbnail"));
+        let workspace = profile.path().join("workspace");
+        fs::create_dir_all(&workspace)?;
+        let alias = Uuid::new_v4();
+        symlink(&workspace, root.join(alias.to_string()))?;
+        assert!(prepare_library_assets(home.directory(), alias).is_err());
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn startup_tightens_existing_permissions_before_sqlite_opens_any_files() {
@@ -234,6 +282,8 @@ mod tests {
             ("metheus.sqlite3-wal", ""),
             ("metheus.sqlite3-shm", ""),
             ("metheus.sqlite3-journal", ""),
+            ("knowledge.db", ""),
+            ("knowledge.db-journal", ""),
             ("backups/automatic.bak", "snapshot"),
             ("backups/manual.sqlite3", "operator snapshot"),
         ];
