@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { ActionMessageSchema } from "@a2ui/web_core/v1_0";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import { act, createElement, Fragment, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -43,7 +43,7 @@ import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
-import { daemonQueries } from "../src/lib/daemonQueries.ts";
+import { daemonQueries, refreshBotLibraries, retainBotLibraries } from "../src/lib/daemonQueries.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
@@ -3626,6 +3626,130 @@ test.each([
   } finally {
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("an open Library follows committed revisions and catches up after an offline removal", async () => {
+  const baseUrl = daemonScope.expectedOrigin;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const client = new QueryClient();
+  const stop = new AbortController();
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let connections = 0;
+  const reads: number[] = [];
+  let revision = 0;
+  const change = (revision: number, id = bot.id) =>
+    `event: library_changed\ndata: ${JSON.stringify({ bot_id: id, library_revision: revision })}\n\n`;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => {
+    if (url === `${baseUrl}/health`) return Response.json(daemonHealth);
+    if (url === `${baseUrl}/conversations/events`) {
+      connections++;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller;
+        controller.enqueue(encoder.encode(change(99) + "event: caught_up\ndata: null\n\n"));
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
+    if (url !== `${baseUrl}/bots/${bot.id}/library`) throw new Error(`Unexpected request to ${url}`);
+    reads.push(revision);
+    const items = revision === 1 || revision === 3
+      ? [{ title: "Inventory", parse_status: revision === 1 ? "pending" : "ready" }] : [];
+    return Response.json({ bot_id: bot.id, library_revision: revision, items, next_cursor: null });
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const query = daemonQueries.library(daemonScope, bot.id);
+    // Reopening must read even if the previous page is still considered fresh.
+    client.setQueryData(query.queryKey, { bot_id: bot.id, library_revision: 0, items: [], next_cursor: null });
+    const observer = new QueryObserver(client, { ...query, staleTime: Infinity });
+    let loaded = Promise.withResolvers<void>();
+    const close = observer.subscribe(result => {
+      if (result.isSuccess && !result.isStale && !result.isFetching) loaded.resolve();
+    });
+    await loaded.promise;
+    loaded = Promise.withResolvers<void>();
+    const sync = syncConversations((signal, receive) => followConversationSync(daemonScope, signal, receive), stop.signal, {
+      refreshLibraries: change => refreshBotLibraries(client, daemonScope, change), reconnectDelayMs: 0,
+    });
+    await loaded.promise;
+    loaded = Promise.withResolvers<void>();
+    revision = 1;
+    stream.enqueue(encoder.encode(change(1)));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.items[0]?.parse_status).toBe("pending");
+    loaded = Promise.withResolvers<void>();
+    revision = 3;
+    stream.enqueue(encoder.encode(change(1) + change(2, "other") + change(3)));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.items[0]?.parse_status).toBe("ready");
+    loaded = Promise.withResolvers<void>();
+    stream.close();
+    revision = 4;
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.items).toEqual([]);
+    expect(connections).toBe(2);
+    expect(reads).toEqual([0, 0, 1, 3, 4]);
+    close();
+    stop.abort();
+    await sync;
+  } finally {
+    stop.abort();
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("switching Bots or connection generations discards late Library pages and deletion evicts only the missing Bot", async () => {
+  const bootstrap = { connectionGeneration: "0" };
+  const restoreNative = installNativeFixture({ protocol, baseUrl: daemonScope.expectedOrigin, bootstrap });
+  const client = new QueryClient();
+  const first = deferredResponse<Response>();
+  const oldGeneration = deferredResponse<Response>();
+  const page = (id: string, revision: number) => ({ bot_id: id, library_revision: revision, items: [], next_cursor: null });
+  let reads = 0;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => {
+    if (url === `${daemonScope.expectedOrigin}/bots/${bot.id}/library`) return first.request();
+    if (url !== `${daemonScope.expectedOrigin}/bots/other/library`) throw new Error(`Unexpected request to ${url}`);
+    if (bootstrap.connectionGeneration === "1") return Response.json(page("other", 1));
+    return ++reads === 1 ? Response.json(page("other", 5)) : oldGeneration.request();
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const original = daemonQueries.library(daemonScope, bot.id);
+    const other = daemonQueries.library(daemonScope, "other");
+    const observer = new QueryObserver(client, original);
+    const loaded = Promise.withResolvers<void>();
+    const close = observer.subscribe(result => { if (result.isSuccess) loaded.resolve(); });
+    await first.started;
+    observer.setOptions(other);
+    first.resolve(Response.json(page(bot.id, 8)));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data).toEqual(page("other", 5));
+    expect(client.getQueryData(original.queryKey)).toBeUndefined();
+    close();
+
+    const late = client.fetchQuery(other);
+    await oldGeneration.started;
+    bootstrap.connectionGeneration = "1";
+    initializeConnection(await daemonBootstrap());
+    const current = { ...daemonScope, connectionGeneration: "1" };
+    const active = daemonQueries.library(current, "other");
+    await client.fetchQuery(active);
+    oldGeneration.resolve(Response.json(page("other", 6)));
+    await expect(late).rejects.toThrow();
+    expect(client.getQueryData(other.queryKey)).toEqual(page("other", 5));
+    expect(client.getQueryData(active.queryKey)).toEqual(page("other", 1));
+    const kept = daemonQueries.library(current, bot.id);
+    client.setQueryData(kept.queryKey, page(bot.id, 2));
+    retainBotLibraries(client, current, [bot]);
+    expect(client.getQueryState(active.queryKey)).toBeUndefined();
+    expect(client.getQueryData(kept.queryKey)).toEqual(page(bot.id, 2));
+    expect(client.getQueryData(other.queryKey)).toEqual(page("other", 5));
+  } finally {
+    client.clear();
     fetcher.mockRestore();
     restoreNative();
   }
