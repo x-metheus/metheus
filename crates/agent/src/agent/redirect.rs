@@ -1,15 +1,17 @@
-use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy_ecs::relationship::RelationshipTarget;
+use metheus_daemon_core::store::recovery::dispatch::Settlement;
 use rig_basics::subagents::{Awaiting, MESSAGE, Request, TASK, WAIT};
-use rig_core::message::{Message, ToolResultContent};
+use rig_core::message::{Message, ToolCall, ToolResultContent};
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::conversation::{AuthoredInputs, BotAgent};
+use super::tool_discovery::{Loading, Native};
+use super::tool_observability::{Receipts, capture_receipts};
 use super::work_control::{Tasks, activity};
 
 #[cfg(test)]
@@ -37,6 +39,7 @@ pub(super) fn install(app: &mut App) {
         ToolOptions::default(),
         redirect,
     )
+    .register_required_components::<SpawnedBy, Receipts>()
     .add_observer(skip_on_acceptance)
     .add_observer(record_delivery)
     .add_systems(
@@ -45,6 +48,7 @@ pub(super) fn install(app: &mut App) {
             skip_while_pending
                 .after(GateSystems::After)
                 .before(GateSystems::Fallback),
+            capture_receipts.in_set(PrepareSystems::Input),
             mask_superseded.in_set(PrepareSystems::Edit),
         ),
     );
@@ -244,23 +248,25 @@ pub(super) struct SupersededEntries(pub(super) Vec<MessageId>);
 
 fn mask_superseded(
     mut requests: Query<(Entity, &ForAgent, &mut ModelRequest), NewTurnCall>,
-    agents: Query<(&AgentId, &Revisions)>,
+    agents: Query<(&AgentId, &Revisions, Option<&Receipts>)>,
     mut commands: Commands,
 ) {
     for (call, &ForAgent(agent), mut request) in &mut requests {
-        let (Ok((recipient, revisions)), Some(history)) = (agents.get(agent), &mut request.history)
+        let (Ok((recipient, revisions, receipts)), Some(history)) =
+            (agents.get(agent), &mut request.history)
         else {
             continue;
         };
-        let mut prior_call = false;
+        let mut prior_calls = None;
         let mut edits = Vec::new();
         let mut superseded = Vec::new();
         for entry in history.entries() {
             let content = match entry.message {
-                Message::Assistant(_) => {
-                    prior_call = revisions
+                Message::Assistant(reply) => {
+                    prior_calls = revisions
                         .received
-                        .is_some_and(|correction| entry.id < correction);
+                        .filter(|correction| entry.id < *correction)
+                        .map(|_| CallRef::calls(entry.id, reply).collect::<Vec<_>>());
                     continue;
                 }
                 Message::User { content } => content,
@@ -282,19 +288,11 @@ fn mask_superseded(
                 superseded.push(entry.id);
                 let header = entry.author.and_then(Author::header).unwrap_or_default();
                 Some((Message::user(format!("{header}\n{SUPERSEDED}")), false))
-            } else if prior_call && content.iter().any(stale_tool_result) {
-                let mut content = content.clone();
-                for item in &mut content {
-                    if stale_tool_result(item)
-                        && let UserContent::ToolResult(result) = item
-                    {
-                        result.content = vec![ToolResultContent::text(SUPERSEDED)];
-                        result.is_error = true;
-                    }
-                }
-                Some((Message::User { content }, true))
             } else {
-                None
+                prior_calls
+                    .as_mut()
+                    .and_then(|calls| project_results(content, calls, receipts))
+                    .map(|message| (message, true))
             };
             if let Some((replacement, clear_facts)) = replacement
                 && let Some(mut revised) = history.entry(entry.index)
@@ -315,7 +313,45 @@ fn mask_superseded(
     }
 }
 
-fn stale_tool_result(content: &UserContent) -> bool {
-    matches!(content, UserContent::ToolResult(result)
-        if !matches!(result.name.as_str(), TASK | MESSAGE | WAIT))
+fn project_results(
+    content: &[UserContent],
+    calls: &mut Vec<(CallRef, &ToolCall)>,
+    receipts: Option<&Receipts>,
+) -> Option<Message> {
+    let mut revised = None;
+    for (index, item) in content.iter().enumerate() {
+        let Some(result) = item.as_tool_result() else {
+            continue;
+        };
+        // Rig pairs the nth result for an id with the nth call for that id.
+        // Coordination calls also occupy a place in the assistant reply.
+        let at = calls
+            .iter()
+            .position(|(_, call)| call.id == result.call)
+            .map(|index| calls.remove(index).0);
+        let name = result.name.as_str();
+        if matches!(name, TASK | MESSAGE | WAIT) {
+            continue;
+        }
+        let settlement = at
+            .and_then(|at| receipts?.0.get(&at).copied())
+            .unwrap_or(Settlement::Unknown);
+        let text = match settlement {
+            Settlement::Completed => {
+                format!("Executed. {name} completed. Earlier conclusions are obsolete.")
+            }
+            Settlement::Rejected => format!("Not executed. {name} did not run."),
+            Settlement::Unknown => format!(
+                "Outcome unknown for {name}. Verify external state before repeating. Fresh approval is required."
+            ),
+        };
+        revised.get_or_insert_with(|| content.to_vec())[index] =
+            UserContent::ToolResult(rig_core::message::ToolResult {
+                name: result.name.clone(),
+                call: result.call.clone(),
+                content: vec![ToolResultContent::text(text)],
+                is_error: !matches!(settlement, Settlement::Completed),
+            });
+    }
+    revised.map(|content| Message::User { content })
 }
