@@ -1,4 +1,5 @@
 pub(crate) mod frames;
+mod loop_breaker;
 pub(crate) mod model;
 pub(crate) mod steer;
 

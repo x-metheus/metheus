@@ -184,12 +184,7 @@ async fn wait_for_answer(
         Ok(Admission::Invalid(RequestValidationError(code, message))) => {
             return refused(code, message);
         }
-        Ok(Admission::Busy) => {
-            return refused(
-                "credential_request_pending",
-                "This Bot already has a pending credential request.",
-            );
-        }
+        Ok(Admission::Busy) => return busy(),
         Ok(Admission::Declined) => {
             return refused(
                 "credential_request_declined_this_turn",
@@ -228,6 +223,13 @@ impl Drop for Capture {
             }
         });
     }
+}
+
+pub(super) fn busy() -> ToolResult {
+    refused(
+        "credential_request_pending",
+        "This Bot already has a pending credential request.",
+    )
 }
 
 fn refused(code: &str, message: &str) -> ToolResult {
