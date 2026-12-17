@@ -37,6 +37,7 @@ pub(crate) struct ActiveRootModels<'w, 's> {
     scopes: ExecutionScopes<'w, 's>,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct ActiveRootModel {
     pub(crate) bot: Uuid,
     pub(crate) agent: Entity,
