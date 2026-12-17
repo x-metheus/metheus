@@ -88,7 +88,8 @@ impl Embedder {
                     Err(reason) => Availability::Unavailable { reason: *reason },
                 };
                 let _ = worker.0.model.set(loaded);
-                let _ = worker.0.status.send(state);
+                // Loading can finish before Recall or the Library subscribes.
+                worker.0.status.send_replace(state);
             });
         } else {
             let _ = embedder.0.model.set(Err(Unavailable::NotConfigured));
@@ -169,6 +170,30 @@ impl Embedder {
             .and_then(|model| model.as_ref().ok())
             .context("embedding model unavailable")
     }
+}
+
+#[tokio::test]
+async fn model_load_result_survives_until_the_first_subscriber() {
+    let directory = tempfile::tempdir().unwrap();
+    let embedder = Embedder::start(
+        &Handle::current(),
+        Some(ModelLocation::local(directory.path().to_owned())),
+    );
+    // The status endpoint only reads availability. Recall may subscribe later.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while embedder.availability() == Availability::Loading {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            embedder.availability(),
+            Availability::Unavailable {
+                reason: Unavailable::ModelMissing,
+            }
+        );
+        assert!(!embedder.wait_ready().await);
+    })
+    .await
+    .expect("loading finishes even without a subscriber");
 }
 
 /// Borrowed handle to the loaded local encoder inside [`Embedder::run_blocking`].
