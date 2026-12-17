@@ -875,8 +875,8 @@ pub async fn run(
                         card_response,
                         attachments,
                         desktop,
-                        model,
                         execution,
+                        ..
                     }) => {
                         ctx.recall.history_changed();
                         let receipt = card_response.as_ref().map(|response| {
@@ -891,7 +891,6 @@ pub async fn run(
                                 card_response: card_response.map(Box::new),
                                 attachments,
                                 desktop,
-                                model_snapshot: model,
                                 stream,
                                 execution,
                                 continuation: None,

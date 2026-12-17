@@ -31,14 +31,14 @@ use metheus_daemon_core::runtime_port::{RuntimeCommand, TurnRequest};
 use metheus_daemon_core::settings::ModelAdmissionSnapshot;
 use metheus_daemon_core::shutdown::Shutdown;
 use metheus_daemon_core::store::{
-    ActiveExecution, ActivityStart, Admission, History, Reply, ReplyParts, RestoredConversation,
-    Store,
+    ActiveExecution, ActivityStart, History, Reply, ReplyParts, RestoredConversation, Store,
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
 use metheus_protocol::conversation::ReplySegment;
 
 mod loop_breaker;
+pub(crate) mod scheduler;
 pub(crate) use loop_breaker::ToolFreeSummary;
 
 #[cfg(test)]
@@ -452,6 +452,10 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
     .add_observer(on_model_call_settled)
     .add_observer(on_settled)
     .add_systems(PreUpdate, deliver)
+    .add_systems(
+        AgentPass,
+        scheduler::separate_card_input.in_set(rig_ecs::stage::Stage::Gate),
+    )
     .add_systems(BetweenStages, commit_interim_replies)
     .add_systems(
         AgentPass,
@@ -472,6 +476,10 @@ fn delete_bot(
     if !world.resource::<Writer>().0.delete_bot_data(bot)? {
         return Ok(false);
     }
+    // Release held streams and leases before acknowledging Permanent Deletion.
+    conversations
+        .deferred
+        .retain(|command| command_bot(command) != bot);
     if let Some(root) = conversations.roots.remove(&bot) {
         // Rig's linked entities own Subagents, Inbox entries, and cancellable calls.
         world.despawn(root);
@@ -496,7 +504,6 @@ fn deliver(world: &mut World) {
     }
     let mut stopped = Vec::new();
     let mut event_batches = Vec::new();
-    let mut first = HashSet::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
         while let Ok(command) = conversations.pending.try_recv() {
@@ -524,14 +531,10 @@ fn deliver(world: &mut World) {
                     event_batches.push((events, observed));
                 }
                 RuntimeCommand::RecheckWork => {}
+                // Includes admissions made while the writer was processing deletion.
+                command if deleted.contains(&command_bot(&command)) => {}
                 command => conversations.deferred.push_back(command),
             }
-        }
-        if !deleted.is_empty() {
-            // Includes admissions made while the writer was processing the deletion request.
-            conversations
-                .deferred
-                .retain(|command| !deleted.contains(&command_bot(command)));
         }
         let mut blocked = HashSet::new();
         for _ in 0..conversations.deferred.len() {
@@ -539,7 +542,7 @@ fn deliver(world: &mut World) {
                 .deferred
                 .pop_front()
                 .expect("deferred command");
-            let request = match command {
+            let scheduler::Ready { request, target, after_interruption } = match command {
                 RuntimeCommand::DeleteBot { .. }
                 | RuntimeCommand::ArmScheduled { .. }
                 | RuntimeCommand::DisarmScheduled { .. }
@@ -547,67 +550,10 @@ fn deliver(world: &mut World) {
                 | RuntimeCommand::RecheckWork => {
                     unreachable!("applied before Inbox delivery")
                 }
-                RuntimeCommand::Message(request) => {
-                    if blocked.contains(&request.bot) {
-                        conversations
-                            .deferred
-                            .push_back(RuntimeCommand::Message(request));
-                        continue;
-                    }
-                    request
-                }
-                RuntimeCommand::Recover(source) => {
-                    let root = conversations.roots.get(&source.bot).copied();
-                    if !blocked.insert(source.bot)
-                        || first.contains(&source.bot)
-                        || root.is_some_and(|root| world.get::<ActiveTurn>(root).is_some())
-                    {
-                        conversations
-                            .deferred
-                            .push_back(RuntimeCommand::Recover(source));
-                        continue;
-                    }
-                    let history = if root.is_some() {
-                        History::Live
-                    } else {
-                        History::Restore
-                    };
-                    let queued = agent_wait("load_queued", || {
-                        world
-                            .resource::<Journal>()
-                            .store
-                            .load_queued(source, history)
-                    });
-                    match queued {
-                        Ok(Some((Admission::Accepted {
-                            history,
-                            message_id,
-                            text,
-                            card_response,
-                            attachments,
-                            desktop,
-                            model,
-                            execution,
-                        }, continuation))) => TurnRequest {
-                            bot: source.bot,
-                            history: history.map(|history| *history),
-                            message_id,
-                            text,
-                            card_response: card_response.map(Box::new),
-                            attachments,
-                            desktop,
-                            model_snapshot: model,
-                            stream: None,
-                            execution,
-                            continuation: continuation.map(Box::new),
-                        },
-                        Ok(None) => {
-                            conversations
-                                .deferred
-                                .push_back(RuntimeCommand::Recover(source));
-                            continue;
-                        }
-                        Ok(Some(_)) => unreachable!("queued work was already admitted"),
+                RuntimeCommand::Message(_) | RuntimeCommand::Recover(_) => {
+                    match conversations.schedule(world, command, &mut blocked) {
+                        Ok(Some(ready)) => ready,
+                        Ok(None) => continue,
                         Err(_) => {
                             tracing::error!(
                                 error_code = "queued_work_load_failed",
@@ -632,7 +578,7 @@ fn deliver(world: &mut World) {
                             }
                         }
                     }
-                    conversations.start_scheduled(world, *run, &mut first);
+                    conversations.start_scheduled(world, *run);
                     continue;
                 }
                 RuntimeCommand::ReplyCommitted {
@@ -662,15 +608,19 @@ fn deliver(world: &mut World) {
                 card_response,
                 attachments,
                 desktop,
-                model_snapshot,
                 stream,
                 execution,
                 continuation,
             } = request;
-            let Some(model) = resolve_model(world, &model_snapshot) else {
-                return;
+            let agent = match target {
+                scheduler::Target::Steer(root) => root,
+                scheduler::Target::Start(snapshot) => {
+                    let Some(model) = resolve_model(world, &snapshot) else {
+                        return;
+                    };
+                    conversations.root(world, bot, history, model)
+                }
             };
-            let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
             let mut incoming = if let Some(continuation) = &continuation {
                 let mut text = String::from(
@@ -723,6 +673,15 @@ fn deliver(world: &mut World) {
             if let Some(stream) = stream {
                 delivery.insert(ReplySubscriber(stream));
             }
+            if after_interruption {
+                world.spawn((
+                    Incoming::new(
+                        "The previous task was interrupted and unfinished. Explain this or ask the user before resuming it.",
+                        DeliveryMode::Inform,
+                    ).with_author(Author::plugin("metheus-daemon")),
+                    ForAgent(agent),
+                ));
+            }
         }
     });
     if !stopped.is_empty() {
@@ -741,7 +700,7 @@ fn deliver(world: &mut World) {
                     .0
                     .start_scheduled_event(event, history)
                 {
-                    Ok(Some(run)) => conversations.start_scheduled(world, run, &mut first),
+                    Ok(Some(run)) => conversations.start_scheduled(world, run),
                     Ok(None) => {}
                     Err(_) => {
                         world.write_message(rig_harness::AppExit::error());
@@ -751,8 +710,8 @@ fn deliver(world: &mut World) {
             }
             let _ = observed.send(());
         }
-        conversations.complete_prechecks(world, &mut first);
-        conversations.start_due(world, &mut first);
+        conversations.complete_prechecks(world);
+        conversations.start_due(world);
     });
 }
 
@@ -760,6 +719,7 @@ fn deliver_during_shutdown(world: &mut World, shutdown: &Shutdown) {
     let roots = {
         let mut conversations = world.resource_mut::<Conversations>();
         conversations.deferred.clear();
+        conversations.settled.clear();
         std::mem::take(&mut conversations.roots)
     };
     // Dropping the linked Rig entities cancels work without settling it as a user stop.
@@ -806,15 +766,11 @@ impl Conversations {
         bot: Uuid,
         history: Option<RestoredConversation>,
         model: Connection,
-        first: &mut HashSet<Uuid>,
     ) -> Entity {
         if let Some(&agent) = self.roots.get(&bot) {
-            // Rig can accept several messages into one new Turn in the same frame.
-            if world.get::<ActiveTurn>(agent).is_none()
-                && first.insert(bot)
-                && world
-                    .get::<Connection>(agent)
-                    .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
+            if world
+                .get::<Connection>(agent)
+                .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
             {
                 let choice = ModelChoice(model.spec.reference());
                 world.entity_mut(agent).insert((model, choice));
@@ -849,11 +805,10 @@ impl Conversations {
         }
         let agent = agent.id();
         self.roots.insert(bot, agent);
-        first.insert(bot);
         agent
     }
 
-    fn start_scheduled(&mut self, world: &mut World, run: Run, first: &mut HashSet<Uuid>) {
+    fn start_scheduled(&mut self, world: &mut World, run: Run) {
         let Run {
             id,
             bot,
@@ -878,7 +833,11 @@ impl Conversations {
                     let Some(model) = resolve_model(world, &snapshot) else {
                         return;
                     };
-                    let root = self.root(world, bot, action.history, model.clone(), first);
+                    // Runs dispatch to a child and never replace a foreground connection.
+                    let root = match self.roots.get(&bot) {
+                        Some(&root) => root,
+                        None => self.root(world, bot, action.history, model.clone()),
+                    };
                     scheduled_tasks::spawn(
                         world,
                         root,
@@ -895,7 +854,7 @@ impl Conversations {
         }
     }
 
-    fn complete_prechecks(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+    fn complete_prechecks(&mut self, world: &mut World) {
         for (bot, id, observation) in scheduled_tasks::completed_checks(world) {
             let history = self.scheduled_history(bot);
             match world
@@ -903,7 +862,7 @@ impl Conversations {
                 .0
                 .complete_precheck(id, observation, history)
             {
-                Ok(Some(run)) => self.start_scheduled(world, run, first),
+                Ok(Some(run)) => self.start_scheduled(world, run),
                 Ok(None) => {
                     world.resource::<Journal>().store.activities.finish(
                         bot,
@@ -939,7 +898,7 @@ impl Conversations {
         }
     }
 
-    fn start_due(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+    fn start_due(&mut self, world: &mut World) {
         let mut alarms = world.query_filtered::<Entity, (With<Alarm>, With<Due>)>();
         let due: Vec<_> = alarms.iter(world).collect();
         for entity in due {
@@ -955,7 +914,7 @@ impl Conversations {
                 alarm.deadline,
                 history,
             ) {
-                Ok(Some(run)) => self.start_scheduled(world, run, first),
+                Ok(Some(run)) => self.start_scheduled(world, run),
                 Ok(None) => {}
                 Err(_) => {
                     world.write_message(rig_harness::AppExit::error());
@@ -1490,6 +1449,12 @@ fn finish_turns(world: &mut World) {
                     streams,
                     executions,
                 });
+            } else if !conversations.deferred.is_empty()
+                && let Some(wake) = world.get_resource::<Wake>()
+            {
+                // An answerless Turn with no durable work can release the root
+                // without producing a writer callback to wake Rig.
+                wake.wake();
             }
         }
     });

@@ -24,6 +24,13 @@ pub struct UserMessageSource {
     pub message_id: i64,
 }
 
+/// Context for an already admitted input, reconstructed when it can run.
+pub struct RecoveredTurn {
+    pub admission: Admission,
+    pub continuation: Option<Continuation>,
+    pub after_interruption: bool,
+}
+
 #[derive(Default)]
 pub struct Settlement {
     pub started: Vec<i64>,
@@ -272,6 +279,35 @@ pub(super) fn restart(db: &mut Connection, configured: bool) -> Result<()> {
     Ok(())
 }
 
+/// Inspect the immediately preceding work for this Bot, including any
+/// intervening card or retry. Neither should inherit an earlier interruption.
+fn follows_interruption(db: &Connection, source: UserMessageSource) -> Result<bool> {
+    let prior = db
+        .query_row(
+            "SELECT w.status = 'interrupted' AND w.retry_leader IS NULL AND r.message_id IS NULL,
+                w.problem
+         FROM messages m JOIN conversation_work w ON w.message_id = m.id
+         LEFT JOIN card_responses r ON r.message_id = m.id
+         WHERE m.bot_id = ?1 AND m.id < ?2 ORDER BY m.id DESC LIMIT 1",
+            params![source.bot.as_bytes(), source.message_id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    let Some((true, problem)) = prior else {
+        return Ok(false);
+    };
+    // Legacy restart interruptions have no problem body. Context refusals
+    // also use `interrupted`, but do not indicate a daemon restart.
+    Ok(problem.is_none_or(|json| {
+        serde_json::from_str::<ProblemBody>(&json).is_ok_and(|body| {
+            matches!(
+                body.problem,
+                ProblemKind::Daemon(Problem::TurnDaemonInterrupted)
+            )
+        })
+    }))
+}
+
 fn read_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessageSource> {
     Ok(UserMessageSource {
         bot: Uuid::from_bytes(row.get(0)?),
@@ -336,7 +372,7 @@ impl Store {
         &self,
         source: UserMessageSource,
         history: super::History,
-    ) -> Result<Option<(Admission, Option<Continuation>)>> {
+    ) -> Result<Option<RecoveredTurn>> {
         let db = self.db.checkout()?;
         let Some(model) = db.settings.admission_snapshot() else {
             return Ok(None);
@@ -368,6 +404,11 @@ impl Store {
                 ))
             },
         )?;
+        // Only the first fresh chat after the interrupted work gets a note. A
+        // retry keeps its old turn ID, even when it has no continuation leader.
+        let after_interruption = previous.is_none()
+            && card_response.is_none()
+            && follows_interruption(&db.connection, source)?;
         let continuation = if let (Some(leader), Some(previous)) = (retry_leader, previous) {
             ensure!(
                 leader == source.message_id,
@@ -399,8 +440,8 @@ impl Store {
         for &id in input_ids {
             stored_attachments.extend(attachments::for_message(&db.connection, id)?);
         }
-        Ok(Some((
-            Admission::Accepted {
+        Ok(Some(RecoveredTurn {
+            admission: Admission::Accepted {
                 history,
                 message_id: source.message_id,
                 text,
@@ -411,7 +452,8 @@ impl Store {
                 execution: super::ActiveExecution::admit(&db.active_executions),
             },
             continuation,
-        )))
+            after_interruption,
+        }))
     }
 
     pub(crate) async fn retry(&self, source: UserMessageSource) -> Result<Retry> {
