@@ -14,6 +14,11 @@ const LEDGER_PDF: &[u8] =
     include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf");
 const TEXT: &str = "Calibration sample: cobalt.";
 const VISION_MODEL: &str = "gpt-4.1-mini";
+const SCAN_STATUS: &str = if cfg!(target_os = "macos") {
+    "ready"
+} else {
+    "needs_ocr"
+};
 
 async fn start(db: &Path, provider: &Provider, model: &str) -> Daemon {
     let mut command = Daemon::command(db, provider);
@@ -270,11 +275,7 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
             &token,
             &format!("{}/bots/{owner}", daemon.url),
             id,
-            if cfg!(target_os = "macos") {
-                "ready"
-            } else {
-                "needs_ocr"
-            },
+            SCAN_STATUS,
         )
         .await
     };
@@ -700,7 +701,7 @@ async fn large_text_and_binary_have_bounded_source_references_and_intact_origina
             invoice,
             "invoice.pdf",
             LEDGER_PDF,
-            "needs_ocr",
+            SCAN_STATUS,
         ),
     ] {
         assert_eq!(summary["filename"], name);
