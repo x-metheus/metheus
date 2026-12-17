@@ -23,17 +23,16 @@ impl Profiles {
             home: Arc::new(home),
             client: None,
         };
-        let pending = store
-            .with_connection(|db| {
-                let mut stmt = db.prepare("SELECT bot_id FROM pending_profile_deletions")?;
-                let rows = stmt.query_map([], |row| row.get(0).map(Uuid::from_bytes))?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
-            })
-            .await;
-        match pending {
-            Ok(bots) => {
-                for bot in bots {
-                    profiles.delete(bot).await;
+        // Library startup recovery already ran. Schedule surviving Library
+        // markers even if there is no profile left to remove.
+        match store.pending_deletions().await {
+            Ok(pending) => {
+                for deletion in pending {
+                    match store.claim_deletion(deletion.bot).await {
+                        Ok(true) => profiles.delete(deletion.bot).await,
+                        Ok(false) => (),
+                        Err(_) => report(),
+                    }
                 }
             }
             Err(_) => report(),
@@ -49,7 +48,60 @@ impl Profiles {
         self.delete(bot).await;
     }
 
+    // Called only after runtime teardown or during startup. Both paths have
+    // attempted the Library once and reserved this Bot under the Store lease.
     pub(crate) async fn delete(&self, bot: Uuid) {
+        self.attempt(bot, false).await;
+        if matches!(self.store.continue_deletion(bot, false).await, Ok(true)) {
+            self.schedule(bot, false);
+        }
+    }
+
+    pub(crate) async fn retry(&self, bot: Uuid) -> anyhow::Result<()> {
+        if self.store.claim_deletion(bot).await? {
+            self.schedule(bot, true);
+        }
+        Ok(())
+    }
+
+    fn schedule(&self, bot: Uuid, immediate: bool) {
+        let worker = self.clone();
+        tokio::spawn(async move {
+            let shutdown = worker.store.shutdown();
+            let mut delays = immediate
+                .then_some(0)
+                .into_iter()
+                .chain([1, 2, 4])
+                .peekable();
+            while let Some(seconds) = delays.next() {
+                tokio::select! {
+                    _ = shutdown.wait_for_request() => return,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(seconds)) => (),
+                }
+                worker.attempt(bot, true).await;
+                if !matches!(
+                    worker
+                        .store
+                        .continue_deletion(bot, delays.peek().is_none())
+                        .await,
+                    Ok(true)
+                ) {
+                    return;
+                }
+            }
+        });
+    }
+
+    async fn attempt(&self, bot: Uuid, retry_library: bool) {
+        match self
+            .store
+            .prepare_profile_deletion(bot, retry_library)
+            .await
+        {
+            Ok(true) => (),
+            Ok(false) => return,
+            Err(_) => return report(),
+        }
         if let Some(client) = &self.client
             && !client.delete(bot).await
         {

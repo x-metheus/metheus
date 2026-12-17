@@ -75,6 +75,7 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
         .register::<metheus_protocol::library::LibraryChanged>()
         .register::<metheus_protocol::library::LibraryFilter>()
         .register::<Space>()
+        .register::<crate::store::PendingDeletion>()
         .register::<computer::BotScreenPreview>()
         .register::<metheus_daemon_core::bot_computer::ScreenControl>()
         .register::<metheus_daemon_core::bot_computer::Action>()
@@ -150,6 +151,12 @@ impl Api {
             patch(rename_space).delete(delete_space),
         );
         routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
+        routes.both(Conversation, "/bot-deletions", get(pending_deletions));
+        routes.both(
+            Conversation,
+            "/bot-deletions/{bot}/retry",
+            post(retry_deletion),
+        );
         routes.both(
             Conversation,
             "/bots/{bot}",
@@ -487,6 +494,26 @@ async fn read_timeline(
         .map_err(store_error)?
         .map(Json)
         .ok_or(BOT_NOT_FOUND)
+}
+
+async fn pending_deletions(
+    State(daemon): State<Daemon>,
+) -> Result<Json<Vec<crate::store::PendingDeletion>>, ApiError> {
+    Ok(Json(
+        daemon
+            .store
+            .pending_deletions()
+            .await
+            .map_err(store_error)?,
+    ))
+}
+
+async fn retry_deletion(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    daemon.conversations.retry_deletion(bot).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_bot(
