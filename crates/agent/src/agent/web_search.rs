@@ -5,7 +5,7 @@ mod tests;
 
 use super::tool_discovery::{Loading, Native};
 use anyhow::Result;
-use reqwest::Client;
+use metheus_daemon_core::network::ServiceClient;
 use rig_core::tool::{Scope, ToolExecutionError, ToolResult};
 use rig_harness::prelude::{
     App, AppToolsExt, Commands, On, Outcome, Query, Res, Resource, SpawnedBy, TokioRuntime,
@@ -22,7 +22,7 @@ use super::spawn_tool_answer;
 
 #[derive(Clone, Resource)]
 struct SearchTool {
-    client: Client,
+    client: ServiceClient,
     store: Store,
 }
 

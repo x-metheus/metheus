@@ -1,3 +1,5 @@
+mod proxy;
+
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -290,6 +292,7 @@ impl Wire {
                     &String::from("fixture-key").into(),
                     ModelTokenLimits::default(),
                 )
+                .unwrap()
                 .handler
                 .0
             }

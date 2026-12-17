@@ -251,7 +251,7 @@ async fn unavailable_update_reasons_never_schedule_a_feed_request() {
             result = feed.listener.accept() => panic!("{reason} contacted the feed: {result:?}"),
             () = async {
                 if let Some(mut checker) = checker {
-                    checker.check_once(fixture.home.clone(), &fixture.client).await;
+                    checker.check_once(fixture.home.clone(), &fixture.update_client).await;
                 }
             } => {}
         }
@@ -284,7 +284,7 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
     let status = || request(&fixture).bearer_auth(device["token"].as_str().unwrap());
 
     tokio::join!(
-        checker.check_once(fixture.home.clone(), &fixture.client),
+        checker.check_once(fixture.home.clone(), &fixture.update_client),
         async {
             feed.announce("2.0.0").await;
             let archive = feed.request(ARCHIVE_V2_PATH).await;
@@ -333,7 +333,7 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
     ] {
         tokio::join!(
             checker
-                .check_once(fixture.home.clone(), &fixture.client)
+                .check_once(fixture.home.clone(), &fixture.update_client)
                 .with_subscriber(
                     tracing_subscriber::registry().with(fixture.diagnostics.error_layer())
                 ),
@@ -372,7 +372,7 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
     );
 
     tokio::join!(
-        checker.check_once(fixture.home.clone(), &fixture.client),
+        checker.check_once(fixture.home.clone(), &fixture.update_client),
         async {
             feed.announce("3.0.0").await;
             reply(feed.request(ARCHIVE_V3_PATH).await, ARCHIVE_V3).await;
@@ -394,7 +394,7 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
     );
 
     tokio::join!(
-        checker.check_once(fixture.home.clone(), &fixture.client),
+        checker.check_once(fixture.home.clone(), &fixture.update_client),
         async {
             feed.announce("2.0.0").await;
             reply(feed.request(ARCHIVE_V2_PATH).await, ARCHIVE_V2).await;
@@ -405,7 +405,7 @@ async fn signed_newer_release_is_downloaded_verified_and_published_together() {
 
     for version in ["1.0.0", "0.9.9"] {
         tokio::join!(
-            checker.check_once(fixture.home.clone(), &fixture.client),
+            checker.check_once(fixture.home.clone(), &fixture.update_client),
             feed.announce(version)
         );
         assert_response(status().send().await.unwrap(), StatusCode::OK, IDLE).await;
@@ -526,7 +526,7 @@ async fn failed_verification_preflight_and_partial_swap_leave_the_running_instal
     let status = || request(&fixture).bearer_auth(token);
     assert_response(status().send().await.unwrap(), StatusCode::OK, IDLE).await;
     tokio::join!(
-        checker.check_once(fixture.home.clone(), &fixture.client),
+        checker.check_once(fixture.home.clone(), &fixture.update_client),
         async {
             feed.announce("2.0.0").await;
             reply(feed.request(ARCHIVE_V2_PATH).await, &signed).await;
@@ -578,7 +578,7 @@ async fn a_claim_survives_disconnect_and_revocation_and_blocks_other_installs_th
         fs::create_dir(&model_cache).unwrap();
         fs::write(model_cache.join("version"), b"cached model").unwrap();
         let checking = tokio::spawn({
-            let (home, client) = (fixture.home.clone(), fixture.client.clone());
+            let (home, client) = (fixture.home.clone(), fixture.update_client.clone());
             async move { checker.check_once(home, &client).await }
         });
         let manifest = feed.request("/app-latest/latest.json").await;
@@ -784,7 +784,7 @@ async fn ready_to_install(feed: &Feed, startup: Startup<'_>, target: &str) -> (F
     let (fixture, checker) = Fixture::start_with_updates(startup).await;
     let mut checker = checker.unwrap();
     tokio::join!(
-        checker.check_once(fixture.home.clone(), &fixture.client),
+        checker.check_once(fixture.home.clone(), &fixture.update_client),
         async {
             feed.announce(target).await;
             reply(feed.request(archive_path).await, archive).await;
