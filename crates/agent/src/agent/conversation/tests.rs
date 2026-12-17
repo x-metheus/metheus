@@ -629,6 +629,38 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .message_id,
         103
     );
+    // An explicit later "Cancel that stop request." still revokes an earlier
+    // "Stop the Alder lookup." instruction.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 104, quote);
+    deliver(&mut world, 105, "Cancel that stop request.");
+    assert!(freeze(&world, 36).authored_evidence(quote, None).is_none());
+    // Shared subject words ("Alder") in an unrelated earlier instruction must
+    // not cause an unrelated prohibition to reject a repeated stop quote.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(
+        &mut world,
+        106,
+        "Email me the Alder report. Stop the Alder lookup.",
+    );
+    deliver(
+        &mut world,
+        107,
+        "Don't email anyone. Stop the Alder lookup.",
+    );
+    assert_eq!(
+        freeze(&world, 37)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        107
+    );
 }
 
 #[test]
