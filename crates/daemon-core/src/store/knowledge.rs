@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::Store;
 use crate::lexical;
 
+pub mod assets;
 mod chunks;
 mod jobs;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
@@ -37,6 +38,8 @@ impl std::error::Error for LibraryBotUnavailable {}
 pub struct BotLibrary {
     store: Store,
     bot: Uuid,
+    /// A targeted worker must never claim work meant for another source reader.
+    job_document: Option<Uuid>,
 }
 
 impl Store {
@@ -44,6 +47,7 @@ impl Store {
         BotLibrary {
             store: self.clone(),
             bot,
+            job_document: None,
         }
     }
 }
@@ -157,32 +161,37 @@ pub struct Documents {
     pub documents: Vec<Document>,
 }
 
-impl KnowledgeIndex for BotLibrary {
-    async fn add(&self, document: NewDocument) -> Result<i64> {
-        ensure!(
-            !document.parser_version.is_empty(),
-            "missing parser version"
-        );
-        ensure!(
-            !matches!(
-                document.parse_status,
-                ParseStatus::Running | ParseStatus::Ready
-            ),
-            "invalid initial parse status"
-        );
-        let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
-            let tx = db.transaction()?;
-            let (origin, mode, asset, root, path, authorized) = match document.source {
-                DocumentSource::Asset { id, origin } => {
-                    (origin.as_str(), "private_asset", Some(id), None, None, None)
-                }
-                DocumentSource::WorkspaceLink { root_id, relative_path, authorized_at } => (
-                    "workspace_link", "workspace_link", None,
-                    Some(root_id), Some(relative_path), Some(authorized_at),
-                ),
-            };
-            let row_id = tx.query_row(
+/// Insert and index a document inside the caller's asset or projection transaction.
+fn insert_document(tx: &Transaction<'_>, bot: Uuid, document: NewDocument) -> Result<()> {
+    ensure!(
+        !document.parser_version.is_empty(),
+        "missing parser version"
+    );
+    ensure!(
+        !matches!(
+            document.parse_status,
+            ParseStatus::Running | ParseStatus::Ready
+        ),
+        "invalid initial parse status"
+    );
+    let (origin, mode, asset, root, path, authorized) = match document.source {
+        DocumentSource::Asset { id, origin } => {
+            (origin.as_str(), "private_asset", Some(id), None, None, None)
+        }
+        DocumentSource::WorkspaceLink {
+            root_id,
+            relative_path,
+            authorized_at,
+        } => (
+            "workspace_link",
+            "workspace_link",
+            None,
+            Some(root_id),
+            Some(relative_path),
+            Some(authorized_at),
+        ),
+    };
+    let row_id = tx.query_row(
                 "INSERT INTO documents(document_id, bot_id, title, kind, caption, source_uri, origin, storage_mode,
                    asset_id, workspace_root_id, workspace_relative_path, authorized_at, parse_status, parser_version,
                    created_at, updated_at, content_hash)
@@ -193,9 +202,19 @@ impl KnowledgeIndex for BotLibrary {
                     document.parse_status.as_str(), document.parser_version, Utc::now().timestamp_millis()],
                 |row| row.get(0),
             )?;
-            index_metadata(&tx, row_id)?;
-            commit(tx, bot)
-        }).await
+    index_metadata(tx, row_id)
+}
+
+impl KnowledgeIndex for BotLibrary {
+    async fn add(&self, document: NewDocument) -> Result<i64> {
+        let bot = self.bot;
+        self.store
+            .with_library(bot, move |db, _, _| {
+                let tx = db.transaction()?;
+                insert_document(&tx, bot, document)?;
+                commit(tx, bot)
+            })
+            .await
     }
 
     async fn update_metadata(

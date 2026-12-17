@@ -411,6 +411,8 @@ impl Database {
 pub struct Store {
     db: Arc<connection::Slot>,
     library_workers: Arc<tokio::sync::Semaphore>,
+    library_transfers: Arc<tokio::sync::Semaphore>,
+    library_quota: u64,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
     desktop_devices: watch::Sender<Arc<[Device]>>,
@@ -480,6 +482,8 @@ impl Store {
             mcp_directory_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
             library_workers: Arc::new(tokio::sync::Semaphore::new(knowledge::WORKER_LIMIT)),
+            library_transfers: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_quota: 512 * 1024 * 1024,
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
@@ -834,7 +838,24 @@ impl Store {
             .map(ConversationSnapshot::into_conversation))
     }
 
+    /// Configure the per-Bot byte quota before sharing the Store with workers.
+    #[must_use]
+    pub fn with_library_quota(mut self, bytes: u64) -> Self {
+        self.library_quota = bytes;
+        self
+    }
+
+    /// Resolve a paired download, including message rows whose bytes live on disk.
     pub async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
+        let message = self.message_attachment(bot, id).await?;
+        if message.as_ref().is_some_and(|item| item.content.is_some()) {
+            return Ok(message);
+        }
+        Ok(self.knowledge_index(bot).asset(id).await?.or(message))
+    }
+
+    /// Local Conversation access alone does not authorize private Library downloads.
+    pub async fn message_attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
         self.run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
             .await
     }

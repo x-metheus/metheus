@@ -266,34 +266,51 @@ fn validated_content(media_type: &str, content: String) -> Option<Vec<u8>> {
 }
 
 fn valid_image(format: ImageFormat, bytes: &[u8]) -> bool {
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return false;
-    }
+    bytes.len() <= MAX_IMAGE_BYTES
+        && decode_static_image(format, bytes, MAX_IMAGE_DIMENSION).is_some()
+}
+
+/// Bound decoder allocations and reject animations before using an image as a still.
+pub(crate) fn decode_static_image(
+    format: ImageFormat,
+    bytes: &[u8],
+    dimension: u32,
+) -> Option<DynamicImage> {
     let input = Cursor::new(bytes);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
-    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_width = Some(dimension);
+    limits.max_image_height = Some(dimension);
     limits.max_alloc = Some(64 * 1024 * 1024);
     match format {
-        ImageFormat::Gif => GifDecoder::new(input).is_ok_and(|mut decoder| {
-            if decoder.set_limits(limits).is_err() {
-                return false;
-            }
+        ImageFormat::Gif => {
+            let mut decoder = GifDecoder::new(input).ok()?;
+            decoder.set_limits(limits).ok()?;
             let mut frames = decoder.into_frames();
-            frames.next().is_some_and(|frame| frame.is_ok()) && frames.next().is_none()
-        }),
-        ImageFormat::Png => PngDecoder::with_limits(input, limits).is_ok_and(|decoder| {
-            matches!(decoder.is_apng(), Ok(false)) && DynamicImage::from_decoder(decoder).is_ok()
-        }),
-        ImageFormat::WebP => WebPDecoder::new(input).is_ok_and(|mut decoder| {
-            !decoder.has_animation()
-                && decoder.set_limits(limits).is_ok()
-                && DynamicImage::from_decoder(decoder).is_ok()
-        }),
+            let frame = frames.next()?.ok()?;
+            frames
+                .next()
+                .is_none()
+                .then(|| DynamicImage::ImageRgba8(frame.into_buffer()))
+        }
+        ImageFormat::Png => {
+            let decoder = PngDecoder::with_limits(input, limits).ok()?;
+            if decoder.is_apng().ok()? {
+                return None;
+            }
+            DynamicImage::from_decoder(decoder).ok()
+        }
+        ImageFormat::WebP => {
+            let mut decoder = WebPDecoder::new(input).ok()?;
+            if decoder.has_animation() {
+                return None;
+            }
+            decoder.set_limits(limits).ok()?;
+            DynamicImage::from_decoder(decoder).ok()
+        }
         _ => {
             let mut reader = ImageReader::with_format(input, format);
             reader.limits(limits);
-            reader.decode().is_ok()
+            reader.decode().ok()
         }
     }
 }

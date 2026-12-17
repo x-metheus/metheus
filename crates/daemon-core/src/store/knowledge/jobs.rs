@@ -9,21 +9,21 @@ use uuid::Uuid;
 use super::{BotLibrary, Document, SELECT_DOCUMENT, Store, commit, read_document};
 
 impl Store {
+    pub(super) async fn library_bots(&self) -> Result<Vec<Uuid>> {
+        self.run(|db| {
+            Ok(db
+                .connection
+                .prepare("SELECT id FROM bots EXCEPT SELECT bot_id FROM pending_library_deletions")?
+                .query_map([], |row| row.get(0).map(Uuid::from_bytes))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+    }
+
     /// Requeue claims interrupted by a prior process. Called after replaying
     /// permanent deletions and before admitting workers or serving requests.
     pub async fn recover_library_jobs(&self) -> Result<()> {
-        let bots = self
-            .run(|db| {
-                Ok(db
-                    .connection
-                    .prepare(
-                        "SELECT id FROM bots EXCEPT SELECT bot_id FROM pending_library_deletions",
-                    )?
-                    .query_map([], |row| row.get(0).map(Uuid::from_bytes))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?)
-            })
-            .await?;
-        for bot in bots {
+        for bot in self.library_bots().await? {
             self.with_library(bot, move |db, _, _| {
                 let tx = db.transaction()?;
                 let recovered = tx.execute(
@@ -140,14 +140,16 @@ impl BotLibrary {
 
     async fn claim(&self, stage: Stage, parser_version: String) -> Result<Option<Document>> {
         let bot = self.bot;
+        let target = self.job_document;
         self.store.with_library(bot, move |db, _, _| {
             let tx = db.transaction()?;
             let row_id: Option<i64> = tx.query_row(
                 &format!("UPDATE documents SET {} = 'running', updated_at = ?3
                     WHERE id = (SELECT id FROM documents WHERE bot_id = ?1 AND parser_version = ?2
                         AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0
+                        AND (?4 IS NULL OR (document_id = ?4 AND storage_mode = 'private_asset'))
                         AND {} ORDER BY created_at, id LIMIT 1) RETURNING id", stage.column(), stage.eligible()),
-                params![bot.as_bytes(), parser_version, Utc::now().timestamp_millis()],
+                params![bot.as_bytes(), parser_version, Utc::now().timestamp_millis(), target.as_ref().map(Uuid::as_bytes)],
                 |row| row.get(0),
             ).optional()?;
             let Some(row_id) = row_id else { return Ok(None) };
