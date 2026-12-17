@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use rusqlite::params;
 
-use super::{BotLibrary, Document, IndexResult, JobProgress, PreparedIndex, Stage, Store, commit};
+use super::{BotLibrary, Document, IndexResult, JobProgress, PreparedIndex, Stage, Store};
 use crate::embedder::{Availability, DIMENSIONS, Embedder};
 
 const BATCH_SIZE: usize = 4;
@@ -116,7 +116,7 @@ impl Store {
 impl BotLibrary {
     async fn requeue_embeddings(&self, provider: Arc<dyn EmbeddingProvider>) -> Result<()> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_library_write(bot, move |db, _, commit| {
             let tx = db.transaction()?;
             let changed = tx.execute(&format!(
                 "UPDATE documents SET embed_status = 'pending'
@@ -125,7 +125,7 @@ impl BotLibrary {
                    AND embed_status IN ('ready', 'failed') AND EXISTS (
                        SELECT 1 FROM document_chunks c WHERE c.document_id = documents.document_id AND {MISSING})"
             ), params![bot.as_bytes(), provider.model_id(), provider.dimensions() * 4])?;
-            if changed > 0 { commit(tx, bot)?; }
+            if changed > 0 { commit(tx)?; }
             Ok(())
         }).await
     }
