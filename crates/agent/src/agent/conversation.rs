@@ -39,6 +39,7 @@ use metheus_protocol::conversation::ReplySegment;
 
 mod loop_breaker;
 pub(crate) mod scheduler;
+mod unpublished_drafts;
 pub(crate) use loop_breaker::ToolFreeSummary;
 
 #[cfg(test)]
@@ -448,6 +449,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
     .add_observer(on_delivery)
     .add_observer(on_turn)
     .add_observer(on_model_request)
+    .add_observer(unpublished_drafts::project)
     .add_observer(on_tool_request)
     .add_observer(on_model_call_settled)
     .add_observer(on_settled)

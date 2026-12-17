@@ -324,6 +324,61 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
 }
 
 #[tokio::test]
+async fn steer_keeps_an_accepted_interim_reply_but_never_publishes_a_plain_draft() {
+    let mut provider = Provider::start().await;
+    let profile = tempfile::tempdir().unwrap();
+    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut first = ReplyStream::new(daemon.send(&client, bot, "Review the totals.").await);
+    let call = provider.next().await;
+    let mut second = ReplyStream::new(daemon.send(&client, bot, "Include tax.").await);
+    call.text_and_tools("Checking tax.", &[("list", "vault_list", json!({}))])
+        .await;
+    let interim = first.expect("committed").await;
+    assert_eq!(interim["interim"], true);
+    assert_eq!(interim["text"], "Checking tax.");
+
+    let call = provider.next().await;
+    let mut third = ReplyStream::new(daemon.send(&client, bot, "Exclude shipping.").await);
+    call.text("Total is 15.").await;
+    let continuation = provider.next().await;
+    let messages = continuation.chat_messages();
+    let replies = messages
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["content"], "Checking tax.");
+    assert_eq!(replies[0]["tool_calls"][0]["id"], "list");
+    assert!(messages.iter().any(|item| item["tool_call_id"] == "list"));
+    assert_eq!(
+        replies[1]["content"],
+        "[Unsent draft. The user never saw this reply.]\nTotal is 15."
+    );
+    continuation.text("Total is 12.").await;
+    for stream in [&mut first, &mut second, &mut third] {
+        let reply = stream.expect("committed").await;
+        assert_eq!(reply["text"], "Total is 12.");
+        assert_eq!(turn_id(&reply), turn_id(&interim));
+        assert!(stream.next().await.is_none());
+    }
+    assert_eq!(
+        transcript(&daemon.read(&client, bot).await),
+        [
+            ("user", "Review the totals."),
+            ("user", "Include tax."),
+            ("assistant", "Checking tax."),
+            ("user", "Exclude shipping."),
+            ("assistant", "Total is 12.")
+        ]
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
     let mut provider = Provider::start().await;
     let profile = tempfile::tempdir().unwrap();
