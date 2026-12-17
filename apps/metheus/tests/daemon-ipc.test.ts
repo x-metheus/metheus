@@ -28,6 +28,36 @@ const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
 const attachmentPath = `/bots/${botId}/attachments/${attachmentId}`;
 
+test("Library transcription uses paired JSON, never replays an interrupted approval and rejects stale cancellation", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const signal = new AbortController().signal;
+  const path = `/bots/${botId}/library/${attachmentId}/transcription`;
+  const input = { document_revision: 7, selection: { kind: "current", value: 4 }, max_tokens: null } as const;
+  const request = spyOn(commands, "daemonJsonRequest").mockImplementation(async (_, { method, path: route }) => {
+    if (method === "POST" && route === path) return { status: "ok", data: { connectionGeneration: "12", status: 409,
+      outcome: { kind: "problem", problem: { code: "request_invalid", message: "Interrupted" } } } };
+    if (method === "DELETE") return { status: "ok", data: { connectionGeneration: "11", status: 204, outcome: { kind: "empty" } } };
+    return { status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "json", body: { document_revision: 7 } } } };
+  });
+  try {
+    await agentDaemon.transcriptionStatus(botId, attachmentId, signal, scope);
+    await agentDaemon.transcriptionPlan(botId, attachmentId, input, signal, scope);
+    await expect(agentDaemon.requestTranscription(botId, attachmentId, input, scope)).rejects.toMatchObject({ status: 409 });
+    await expect(agentDaemon.cancelTranscription(botId, attachmentId, "one/id", scope)).rejects.toMatchObject({ code: "desktop_connection_changed" });
+    expect(request.mock.calls.map(call => call.slice(0, 2))).toEqual([
+      [scope, { method: "GET", path, body: null }],
+      [scope, { method: "POST", path: `${path}/plan`, body: JSON.stringify(input) }],
+      [scope, { method: "POST", path, body: JSON.stringify(input) }],
+      [scope, { method: "DELETE", path: `${path}/one%2Fid`, body: null }],
+    ]);
+  } finally {
+    request.mockRestore();
+    register.mockRestore();
+    bootstrap.mockRestore();
+  }
+});
+
 test("Library removal uses a bodyless paired DELETE and accepts only committed or already missing items", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });

@@ -113,7 +113,11 @@ test("every Display Language distinguishes Library filters, time groups and proc
   for (const catalog of Object.values(catalogs)) {
     const labels = ["all", "media", "files", "today", "week", "older", "indexing", "ready", "needs_ocr",
       "unsupported_pending", "disconnected", "failed", "loading", "error", "empty", "noResults", "upload", "remove", "removeItem",
-      "confirm", "confirmDetail", "removed", "removeFailed", "open", "save", "saved", "unavailable", "page", "slide", "rows", "passage"] as const;
+      "confirm", "confirmDetail", "removed", "removeFailed", "open", "save", "saved", "unavailable", "page", "slide", "rows", "passage",
+      "transcribe", "transcribeItem", "transcription.limits", "transcription.coverage", "transcription.first", "transcription.range",
+      "transcription.whole", "transcription.selection", "transcription.invalid", "transcription.request", "transcription.missing",
+      "transcription.active", "transcription.cancel", "transcription.cancelFailed", "transcription.cancelled", "transcription.interrupted",
+      "transcription.unavailable", "transcription.statusError", "transcription.complete"] as const;
     const messages = labels.map(name => catalog[`library.${name}`]);
     expect(messages.every(message => message?.trim())).toBe(true);
     expect(new Set(messages).size).toBe(labels.length);

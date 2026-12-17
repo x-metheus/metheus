@@ -4,7 +4,7 @@ import { loadLibraryPreview, type LibrarySource } from "./botLibrary.ts";
 import { waitFor } from "./daemonIpc.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
-import type { Bot, LibraryChanged, LibraryPage, McpApp } from "./generated/daemonApi.ts";
+import type { Bot, LibraryChanged, LibraryPage, McpApp, TranscriptionRequest } from "./generated/daemonApi.ts";
 import { isCurrentConnection } from "./pairing.ts";
 
 const mcpAppsKey = ["mcp-apps"] as const;
@@ -16,8 +16,8 @@ export function refreshBotLibraries(client: QueryClient, scope: ConnectionScope,
   const filters: QueryFilters = {
     queryKey: botId ? [...librariesKey(scope), botId] : librariesKey(scope),
     predicate: ({ queryKey }) => {
-      // Recheck open previews on every mutation. Only lists carry a snapshot revision.
-      if (typeof change !== "object" || queryKey[3] === "preview") return true;
+      // Only paginated lists carry a snapshot revision. Recheck open document views.
+      if (typeof change !== "object" || typeof queryKey[3] === "string") return true;
       const data = client.getQueryData<InfiniteData<LibraryPage>>(queryKey);
       return !data || data.pages.some(page => page.library_revision < change.library_revision);
     },
@@ -73,6 +73,16 @@ export const daemonQueries = {
   botPermissions: (scope: ConnectionScope) => queryOptions({
     queryKey: ["bot-permissions"] as const,
     queryFn: ({ signal }) => agentDaemon.botPermissions(signal, scope),
+  }),
+  transcriptionStatus: (scope: ConnectionScope, botId: string, id: string) => queryOptions({
+    queryKey: [...librariesKey(scope), botId, "transcription", id] as const,
+    queryFn: ({ signal }) => agentDaemon.transcriptionStatus(botId, id, signal, scope),
+    gcTime: 0, retry: false, networkMode: "always",
+  }),
+  transcriptionPlan: (scope: ConnectionScope, botId: string, id: string, input: TranscriptionRequest | undefined) => queryOptions({
+    queryKey: [...librariesKey(scope), botId, "plan", id, input] as const,
+    queryFn: input ? ({ signal }) => agentDaemon.transcriptionPlan(botId, id, input, signal, scope) : skipToken,
+    gcTime: 0, retry: false, networkMode: "always",
   }),
   libraryPreview: (scope: ConnectionScope, botId: string, source: LibrarySource) => queryOptions({
     queryKey: [...librariesKey(scope), botId, "preview", source] as const,
