@@ -1,0 +1,101 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
+import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
+import { authorizedSource, sourceLocation, type LibrarySource } from "../lib/botLibrary.ts";
+import { daemonQueries } from "../lib/daemonQueries.ts";
+import type { ConnectionScope } from "../lib/generated/bindings.ts";
+import { translate } from "../lib/i18n/catalogs.ts";
+import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
+
+import { problemFromError } from "../lib/problems.ts";
+import { ProblemDisplay } from "./ProblemDisplay.tsx";
+
+type SourceProps = { scope: ConnectionScope; botId: string; source: LibrarySource };
+
+export function LibraryPreview({ scope, botId, source }: SourceProps) {
+  const { locale } = useDisplayLanguage();
+  const [open, setOpen] = useState(false);
+  const location = source.locator && sourceLocation(locale, source.locator);
+  const label = location ? `${source.title} · ${location}` : source.title;
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger render={<Button variant={source.locator ? "secondary" : "link"} size="xs"
+      className={source.locator ? "mx-1 max-w-full align-baseline" : "h-auto min-w-0 max-w-full p-0 after:absolute after:inset-0"} />} title={label}>
+      <span className="truncate" dir="auto">{label}</span>
+    </DialogTrigger>
+    {open && <PreviewDialog scope={scope} botId={botId} source={source} />}
+  </Dialog>;
+}
+
+function PreviewDialog({ scope, botId, source }: SourceProps) {
+  const { locale } = useDisplayLanguage();
+  const preview = useQuery(daemonQueries.libraryPreview(scope, botId, source));
+  const transfer = useRef<AbortController | null>(null);
+  const [state, setState] = useState<"busy" | "saved">();
+  const [failure, setFailure] = useState<Error>();
+  useEffect(() => {
+    if (preview.isFetching) setState(undefined);
+    return () => transfer.current?.abort();
+  }, [preview.isFetching]);
+  const error = preview.error ?? failure;
+  const data = !error && !preview.isFetching ? preview.data : undefined;
+  async function original(action: "open" | "save") {
+    if (transfer.current || !data) return;
+    const controller = new AbortController();
+    transfer.current = controller;
+    setState("busy");
+    const { signal } = controller;
+    try {
+      const item = await authorizedSource(scope, botId, source, signal);
+      if (!item.available_actions.includes("open") || !item.asset_id || item.asset_id !== data.item.asset_id) {
+        throw new DaemonError(404, { code: "library_document_not_found" });
+      }
+      if (action === "open") await agentDaemon.openAttachment(botId, item.asset_id, signal, scope);
+      else await agentDaemon.saveAttachment(botId, item.asset_id, item.filename ?? item.title, signal, scope);
+      await authorizedSource(scope, botId, source, signal);
+      setState(action === "save" ? "saved" : undefined);
+    } catch (cause) {
+      if (!signal.aborted) {
+        setState(undefined);
+        setFailure(cause instanceof Error ? cause : new Error());
+      }
+    } finally {
+      transfer.current = null;
+    }
+  }
+  return <DialogContent closeLabel={translate(locale, "conversation.close")} className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+    <DialogHeader className="min-w-0 pr-8">
+      <DialogTitle className="wrap-anywhere">{source.title}</DialogTitle>
+      <DialogDescription className="wrap-anywhere">{source.locator ? sourceLocation(locale, source.locator)
+        : data?.page ? translate(locale, "library.page", { number: data.page.toLocaleString(locale) })
+        : translate(locale, "conversation.attachment.preview")}</DialogDescription>
+    </DialogHeader>
+    {error ? error instanceof DaemonError && (error.status === 404 || error.status === 410)
+      ? <Alert><AlertDescription>{translate(locale, "library.unavailable")}</AlertDescription></Alert>
+      : <ProblemDisplay problem={problemFromError(error)} />
+      : !data ? <Spinner /> : data.image ? <PreviewImage image={data.image} title={source.title} />
+      : data.text !== undefined ? <pre className="max-h-[60dvh] overflow-y-auto whitespace-pre-wrap wrap-anywhere text-sm">{data.text}</pre>
+      : <p role="status">{translate(locale, "conversation.contentUnavailable")}</p>}
+    {state === "saved" && data && <p role="status">{translate(locale, "library.saved")}</p>}
+    <DialogFooter>
+      {error ? <Button variant="outline" onClick={() => { setFailure(undefined); void preview.refetch(); }}>{translate(locale, "conversation.retry")}</Button>
+        : data?.item.asset_id && data.item.available_actions.includes("open") && <>
+          <Button variant="outline" disabled={state === "busy"} onClick={() => void original("save")}>{translate(locale, "library.save")}</Button>
+          <Button disabled={state === "busy"} onClick={() => void original("open")}>{translate(locale, "library.open")}</Button>
+        </>}
+    </DialogFooter>
+  </DialogContent>;
+}
+
+function PreviewImage({ image, title }: { image: Blob; title: string }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const src = URL.createObjectURL(image);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [image]);
+  return url && <img className="max-h-[65dvh] w-full object-contain" src={url} alt={title} />;
+}

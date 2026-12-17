@@ -1,6 +1,7 @@
 //! Bounded Library reads share the same admission and visibility rules as ranked hits.
 
 use anyhow::Result;
+use metheus_protocol::library::LibraryLocator;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -163,5 +164,66 @@ impl BotLibrary {
             }
             Ok(Some(ReadPage { document, chunks, more }))
         }).await
+    }
+
+    /// Preview only the cited passage, or the beginning of a document opened from the drawer.
+    /// An exact locator must never silently degrade to nearby text.
+    pub async fn preview_text(
+        &self,
+        id: Uuid,
+        revision: i64,
+        locator: Option<LibraryLocator>,
+    ) -> Result<Option<String>> {
+        let target = match &locator {
+            None => ReadTarget::Start,
+            Some(LibraryLocator {
+                sheet: Some(sheet),
+                row_start: Some(start),
+                row_end: Some(end),
+                cell_range: Some(range),
+                chunk_index: None,
+                section_path: None,
+                page_number: None,
+                slide_number: None,
+            }) => {
+                let Some(limit) = end.checked_sub(*start).and_then(|n| n.checked_add(1)) else {
+                    return Ok(None);
+                };
+                let rows = self
+                    .read_sheet(id, Some(revision), sheet.clone(), *start, Some(limit))
+                    .await?;
+                return Ok(rows
+                    .filter(|(_, rows)| rows.cell_range == *range)
+                    .map(|(_, rows)| rows.preview()));
+            }
+            Some(LibraryLocator {
+                chunk_index: Some(index),
+                ..
+            }) => ReadTarget::Chunk(*index),
+            Some(LibraryLocator {
+                section_path: Some(section),
+                ..
+            }) => ReadTarget::Section(section.clone()),
+            Some(_) => return Ok(None),
+        };
+        let Some(page) = self.read_chunks(id, Some(revision), target).await? else {
+            return Ok(None);
+        };
+        let passages = page
+            .chunks
+            .iter()
+            .filter(|chunk| match &locator {
+                None => true,
+                Some(at) if at.chunk_index.is_some() => chunk.locator(&page.document) == *at,
+                Some(at) => {
+                    *at == LibraryLocator {
+                        section_path: chunk.section_path.clone(),
+                        ..Default::default()
+                    }
+                }
+            })
+            .map(|chunk| chunk.text.as_str())
+            .collect::<Vec<_>>();
+        Ok((!passages.is_empty()).then(|| passages.join("\n\n")))
     }
 }

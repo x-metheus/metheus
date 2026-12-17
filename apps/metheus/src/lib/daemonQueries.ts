@@ -1,5 +1,6 @@
 import { infiniteQueryOptions, queryOptions, skipToken, type InfiniteData, type QueryClient, type QueryFilters } from "@tanstack/react-query";
 import { agentDaemon, probePairedDaemonProtocol, type LibrarySearch } from "./agentDaemon.ts";
+import { loadLibraryPreview, type LibrarySource } from "./botLibrary.ts";
 import { waitFor } from "./daemonIpc.ts";
 import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
@@ -9,20 +10,22 @@ import { isCurrentConnection } from "./pairing.ts";
 const mcpAppsKey = ["mcp-apps"] as const;
 const librariesKey = (scope: ConnectionScope) => ["bot-library", scope] as const;
 
-export function refreshBotLibraries(client: QueryClient, scope: ConnectionScope, change?: LibraryChanged) {
+export function refreshBotLibraries(client: QueryClient, scope: ConnectionScope, change?: LibraryChanged | string) {
   if (!isCurrentConnection(scope)) return;
-  // Each filter and search can have a different snapshot, even for the same Bot.
-  const filters: QueryFilters = change ? {
-    queryKey: [...librariesKey(scope), change.bot_id],
+  const botId = typeof change === "string" ? change : change?.bot_id;
+  const filters: QueryFilters = {
+    queryKey: botId ? [...librariesKey(scope), botId] : librariesKey(scope),
     predicate: ({ queryKey }) => {
+      // Recheck open previews on every mutation. Only lists carry a snapshot revision.
+      if (typeof change !== "object" || queryKey[3] === "preview") return true;
       const data = client.getQueryData<InfiniteData<LibraryPage>>(queryKey);
       return !data || data.pages.some(page => page.library_revision < change.library_revision);
     },
-  } : { queryKey: librariesKey(scope) };
+  };
   // Even adjacent revisions carry no item data. Restart a pending first read
   // so a snapshot taken before this commit cannot win a race with the refetch.
   void client.cancelQueries(filters, { silent: true });
-  void client.invalidateQueries(filters);
+  return client.invalidateQueries(filters);
 }
 
 export function retainBotLibraries(client: QueryClient, scope: ConnectionScope, bots: Bot[]) {
@@ -70,6 +73,11 @@ export const daemonQueries = {
   botPermissions: (scope: ConnectionScope) => queryOptions({
     queryKey: ["bot-permissions"] as const,
     queryFn: ({ signal }) => agentDaemon.botPermissions(signal, scope),
+  }),
+  libraryPreview: (scope: ConnectionScope, botId: string, source: LibrarySource) => queryOptions({
+    queryKey: [...librariesKey(scope), botId, "preview", source] as const,
+    queryFn: ({ signal }) => loadLibraryPreview(scope, botId, source, signal),
+    gcTime: 0, retry: false, networkMode: "always",
   }),
   library: (scope: ConnectionScope, botId: string,
     search: LibrarySearch = { filter: "all", query: "" }) => infiniteQueryOptions({

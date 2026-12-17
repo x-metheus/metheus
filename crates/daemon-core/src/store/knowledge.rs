@@ -388,7 +388,8 @@ impl BotLibrary {
 const SELECT_DOCUMENT: &str = "SELECT d.document_id, d.title, d.kind, d.caption, d.source_uri,
     coalesce(a.filename, d.workspace_relative_path), d.origin, d.storage_mode, d.asset_id,
     d.created_at, d.updated_at, d.document_revision, d.parser_version,
-    d.source_status, d.parse_status, d.ocr_status, d.embed_status, d.chunker_version, d.content_hash,
+    CASE WHEN d.authorization_revoked = 0 THEN d.source_status ELSE 'disconnected' END,
+    d.parse_status, d.ocr_status, d.embed_status, d.chunker_version, d.content_hash,
     a.media_type, a.byte_size
     FROM documents d LEFT JOIN library_assets a ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id";
 

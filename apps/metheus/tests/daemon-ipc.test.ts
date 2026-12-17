@@ -28,6 +28,31 @@ const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
 const attachmentPath = `/bots/${botId}/attachments/${attachmentId}`;
 
+test("Library removal uses a bodyless paired DELETE and accepts only committed or already missing items", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const request = spyOn(commands, "daemonJsonRequest").mockResolvedValueOnce({ status: "ok", data: {
+    connectionGeneration: "12", status: 204, outcome: { kind: "empty" },
+  } }).mockResolvedValueOnce({ status: "ok", data: {
+    connectionGeneration: "12", status: 404, outcome: { kind: "problem", problem: { code: "library_document_not_found", message: "Document not found" } },
+  } }).mockResolvedValue({ status: "ok", data: {
+    connectionGeneration: "11", status: 204, outcome: { kind: "empty" },
+  } });
+  const remove = () => agentDaemon.removeLibraryItem(botId, attachmentId, new AbortController().signal, scope);
+  try {
+    await remove();
+    expect(request.mock.calls[0]?.slice(0, 2)).toEqual([scope, {
+      method: "DELETE", path: `/bots/${botId}/library/${attachmentId}`, body: null,
+    }]);
+    await remove();
+    await expect(remove()).rejects.toMatchObject({ code: "desktop_connection_changed" });
+  } finally {
+    request.mockRestore();
+    register.mockRestore();
+    bootstrap.mockRestore();
+  }
+});
+
 test.each(["chat", "library"] as const)("%s upload reads only native slice requests and returns the paired receipt", async target => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
