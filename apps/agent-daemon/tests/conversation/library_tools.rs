@@ -79,6 +79,43 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
             summary["document_id"]
         );
     }
+    let history = daemon.read(&client, bot).await;
+    let reader = daemon.create(&client).await;
+    let mut provenance = ReplyStream::new(
+        daemon
+            .send(
+                &client,
+                bot_id(&reader),
+                "我之前把 north.md 发给谁了？发过几次？",
+            )
+            .await,
+    );
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "library_search").await;
+    let query = json!({"query":"NORTH.md", "scope":"source_bot", "kind":"files"});
+    call.tools(&[("locate", "library_search", query.clone())])
+        .await;
+    let call = provider.next().await;
+    assert!(!call.body.to_string().contains("Kestrel"));
+    let page: Value = serde_json::from_str(&output(&call, "locate"))?;
+    let messages = &history["messages"];
+    let hit = &page["hits"][0];
+    assert_eq!(
+        page,
+        json!({"hits":[{
+            "document_id":first, "bot_id":bot, "bot_name":owner["name"], "kind":"file",
+            "title":"north.md", "locator":"north.md", "created_at":hit["created_at"],
+            "source_message_ids":[messages[2]["id"], messages[0]["id"]],
+            "source_message_created_at":hit["source_message_created_at"],
+        }]})
+    );
+    assert_eq!(
+        hit["source_message_created_at"].as_array().unwrap().len(),
+        2
+    );
+    assert!(hit["created_at"].is_string());
+    chat_reply(call, &mut provenance, "发过两次。").await;
+
     let mut stream = ReplyStream::new(
         daemon
             .send(&client, bot, "Delegate a permissions check.")
@@ -115,6 +152,22 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
     assert!(!output(&child, "guess").contains("Kestrel"));
     child.text("Unavailable.").await;
     provider.next().await.text("Checked.").await;
+    client
+        .delete(format!("{url}/library/{}", first.unwrap()))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut check = ReplyStream::new(daemon.send(&client, bot_id(&reader), "现在还在吗？").await);
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "library_search").await;
+    call.tools(&[("removed", "library_search", query)]).await;
+    let call = provider.next().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&output(&call, "removed"))?,
+        json!({"hits":[]})
+    );
+    chat_reply(call, &mut check, "文件已移除。").await;
     daemon.stop().await;
     Ok(())
 }
@@ -281,7 +334,7 @@ async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> 
     Ok(())
 }
 
-fn output(call: &ProviderCall, id: &str) -> String {
+pub(super) fn output(call: &ProviderCall, id: &str) -> String {
     call.body["messages"]
         .as_array()
         .unwrap()

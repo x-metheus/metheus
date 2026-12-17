@@ -1,6 +1,8 @@
 //! Deferred tools for the Library of the Bot that owns the interactive turn.
 
-use metheus_daemon_core::store::knowledge::{BotLibrary, LibraryEvidence, ReadTarget};
+use metheus_daemon_core::recall::{LookupScope, RecallScope};
+use metheus_daemon_core::store::Store;
+use metheus_daemon_core::store::knowledge::{LibraryEvidence, ReadTarget};
 use metheus_protocol::library::LibraryFilter;
 use rig_core::tool::{Scope, ToolExecutionError, ToolOutput, ToolResult};
 use rig_harness::prelude::{
@@ -12,7 +14,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ReplyTurn};
+use super::conversation::{BotAgent, ReplyTurn, TurnDelivery};
+use super::recall::scope_for_turn;
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use super::tool_discovery::{Loading, Native};
@@ -34,8 +37,8 @@ struct Search {
     #[serde(default)]
     #[schemars(schema_with = "kind_schema")]
     kind: LibraryFilter,
-    #[serde(default, rename = "scope")]
-    _scope: ScopeArg,
+    #[serde(default)]
+    scope: LookupScope,
 }
 
 fn kind_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -61,7 +64,7 @@ pub(super) fn register(app: &mut App) {
     Native::root_only(
         Loading::Deferred,
         SEARCH,
-        "Search this Bot's Library for uploaded documents",
+        "Search this Bot's Library for uploaded documents or find which Bot received a file",
     )
     .aliases(&[
         "find files",
@@ -71,6 +74,8 @@ pub(super) fn register(app: &mut App) {
         "资料库搜索",
         "查找文件",
         "搜索附件",
+        "which Bot received",
+        "文件发给了哪个助手",
     ])
     .register(app);
     Native::root_only(
@@ -98,13 +103,19 @@ pub(super) fn register(app: &mut App) {
          specified file, then effective date or version. Upload order alone cannot establish currency. \
          Use library_read to verify details. Metadata alone cannot support content claims. Append \
          each exact citation marker immediately after the claim it supports. Cite conflicting \
-         sources separately and ask which applies if material.",
+         sources separately and ask which applies if material. For file attribution, search by title \
+         with scope source_bot for other Bots' metadata only. Check source_message_ids with recall \
+         (scope source_bot, context_window 2) for the conversation and actual sends. Cite the owning \
+         Bot and each send's date (source_message_created_at follows the IDs, latest 16 first). \
+         created_at dates the Library entry only. Without a message link \
+         report only who holds it. Never claim ownership, read or summarize another Bot's file. \
+         Direct the user to that Bot for contents.",
         options(),
         called::<Search>,
     )
     .add_open_tool(
         READ,
-        "Read a specified new attachment directly by document_id. For search hits pass \
+        "Current Bot only. Read a specified new attachment directly by document_id. For search hits pass \
          document_revision and either chunk_index (zero-based, with neighbors) or exact section_path. \
          Omit both for a short document or its first chunks. For private spreadsheets, use the \
          summaries to find the exact sheet name. To inspect cells pass sheet instead of a chunk or \
@@ -124,7 +135,8 @@ pub(super) fn register(app: &mut App) {
 trait Lookup: Clone + Send + Sync + 'static {
     fn execute(
         self,
-        library: BotLibrary,
+        store: Store,
+        scope: RecallScope,
         evidence: LibraryEvidence,
     ) -> impl Future<Output = anyhow::Result<Option<Value>>> + Send;
 }
@@ -132,25 +144,38 @@ trait Lookup: Clone + Send + Sync + 'static {
 impl Lookup for Search {
     async fn execute(
         self,
-        library: BotLibrary,
+        store: Store,
+        scope: RecallScope,
         evidence: LibraryEvidence,
     ) -> anyhow::Result<Option<Value>> {
         let query = self.query.trim();
         if query.is_empty() || query.len() > 4096 {
             return Ok(None);
         }
-        Ok(Some(
-            library.search_evidence(query, self.kind, &evidence).await?,
-        ))
+        Ok(Some(match self.scope {
+            LookupScope::CurrentBot => {
+                store
+                    .knowledge_index(scope.bot_id)
+                    .search_evidence(query, self.kind, &evidence)
+                    .await?
+            }
+            LookupScope::SourceBot => {
+                store
+                    .search_library_provenance(scope, query, self.kind)
+                    .await?
+            }
+        }))
     }
 }
 
 impl Lookup for Read {
     async fn execute(
         self,
-        library: BotLibrary,
+        store: Store,
+        scope: RecallScope,
         evidence: LibraryEvidence,
     ) -> anyhow::Result<Option<Value>> {
+        let library = store.knowledge_index(scope.bot_id);
         if let Some(sheet) = self.sheet {
             if self.chunk_index.is_some() || self.section_path.is_some() {
                 return Ok(None);
@@ -187,7 +212,7 @@ fn called<A: Lookup>(
     called: On<ToolCalled<A>>,
     bots: Query<&BotAgent>,
     calls: Query<&CallOf>,
-    turns: Query<(&TurnOf, &ReplyTurn)>,
+    turns: Query<(&TurnOf, &ReplyTurn, Option<&TurnDelivery>)>,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -196,20 +221,23 @@ fn called<A: Lookup>(
         .get(called.call)
         .ok()
         .and_then(|call| turns.get(call.0).ok());
-    let (Ok(&BotAgent(bot)), Some((_, turn))) = (
+    let (Ok(&BotAgent(bot)), Some((_, turn, delivery))) = (
         bots.get(called.agent),
-        turn.filter(|(owner, _)| owner.0 == called.agent),
+        turn.filter(|(owner, _, _)| owner.0 == called.agent),
     ) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Library access requires a Bot conversation.",
         ));
         return;
     };
-    let library = journal.store.knowledge_index(bot);
+    let scope = scope_for_turn(bot, delivery);
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        called.args.clone().execute(library, turn.evidence.clone()),
+        called
+            .args
+            .clone()
+            .execute(journal.store.clone(), scope, turn.evidence.clone()),
         |result| match result {
             Some(Ok(Some(output))) => ToolResult::success(ToolOutput::json(output)),
             Some(Ok(None)) => ToolResult::failed(ToolExecutionError::invalid_args(
