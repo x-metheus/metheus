@@ -32,12 +32,14 @@ test("a mixed chat upload sends native binary files and reuses historical refere
   ];
   const ids = files.map(() => crypto.randomUUID());
   const historical = { id: crypto.randomUUID(), name: "photo.jpg", available: true, mediaType: "image/jpeg" };
-  const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request) => ({
-    status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+  const write = spyOn(commands, "writeDaemonUploadChunk").mockResolvedValue({ status: "ok", data: null });
+  const upload = spyOn(commands, "uploadDaemonAttachment").mockImplementation(async (_, request, chunks) => {
+    if (request.filename === "GBK.txt") await chunks.onmessage({ connectionGeneration: "0", offset: 0, length: 4 });
+    return { status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
       asset_id: ids[files.findIndex(file => file.name === request.filename)]!, document_id: null,
       filename: request.filename, byte_size: request.byteSize, media_type: "application/octet-stream",
-    } } },
-  }));
+    } } } };
+  });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
   try {
     await agentDaemon.send("my-bot", "Review", [historical, ...files], scope);
@@ -45,12 +47,14 @@ test("a mixed chat upload sends native binary files and reuses historical refere
       botId: "my-bot", target: "chat", filename: file.name, byteSize: file.size, idempotencyKey: expect.stringMatching(/^[a-f\d-]{36}$/),
     })));
     expect(new Set(upload.mock.calls.map(([, request]) => request.idempotencyKey)).size).toBe(files.length);
+    expect(write).toHaveBeenCalledWith(upload.mock.calls[0]![0], 0, [0xd6, 0xd0, 0xce, 0xc4]);
     expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
       text: "Review", requestId: expect.any(String), attachments: [historical.id, ...ids].map(id => ({ type: "reference", id })),
     });
   } finally {
     fetcher.mockRestore();
     upload.mockRestore();
+    write.mockRestore();
     restoreNative();
   }
 });
