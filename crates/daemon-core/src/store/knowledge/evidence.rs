@@ -139,11 +139,8 @@ fn metadata(doc: &Document) -> Value {
         "source_uri": origin, "created_at": doc.created_at, "updated_at": doc.updated_at,
         "parse_status": doc.parse_status.as_str(),
     });
-    if doc.origin == super::AssetOrigin::WebSnapshot.as_str() {
-        item["captured_at"] = json!(
-            chrono::DateTime::from_timestamp_millis(doc.created_at)
-                .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-        );
+    if let Some(capture) = doc.web_capture() {
+        item["captured_at"] = json!(capture.timestamp());
     }
     item
 }

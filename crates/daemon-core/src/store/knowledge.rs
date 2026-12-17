@@ -254,18 +254,33 @@ impl KnowledgeIndex for BotLibrary {
         source_uri: Option<String>,
     ) -> Result<Option<i64>> {
         let bot = self.bot;
-        self.store.with_library_write(bot, move |_, db, _, commit| {
-            let tx = db.transaction()?;
-            let row_id = tx.query_row(
-                "UPDATE documents SET title = ?3, caption = ?4, source_uri = ?5, updated_at = ?6
+        self.store
+            .with_library_write(bot, move |_, db, _, commit| {
+                let tx = db.transaction()?;
+                let row_id = tx
+                    .query_row(
+                        "UPDATE documents SET title = ?3, caption = ?4,
+                   source_uri = CASE WHEN origin = 'web_snapshot' THEN source_uri ELSE ?5 END,
+                   updated_at = ?6
                  WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0 RETURNING id",
-                params![bot.as_bytes(), id.as_bytes(), title, caption, source_uri, Utc::now().timestamp_millis()],
-                |row| row.get(0),
-            ).optional()?;
-            let Some(row_id) = row_id else { return Ok(None) };
-            index_metadata(&tx, row_id)?;
-            commit(tx).map(Some)
-        }).await
+                        params![
+                            bot.as_bytes(),
+                            id.as_bytes(),
+                            title,
+                            caption,
+                            source_uri,
+                            Utc::now().timestamp_millis()
+                        ],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(row_id) = row_id else {
+                    return Ok(None);
+                };
+                index_metadata(&tx, row_id)?;
+                commit(tx).map(Some)
+            })
+            .await
     }
 
     async fn reindex(

@@ -60,9 +60,32 @@ pub struct Upload {
     pub media_type: Option<String>,
 }
 
-struct WebCapture {
+pub(super) struct WebCapture {
     url: Url,
     captured_at: DateTime<Utc>,
+}
+
+impl WebCapture {
+    pub(super) fn timestamp(&self) -> String {
+        self.captured_at
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+    }
+
+    pub(super) fn header(&self) -> String {
+        format!("Source: {}\nCaptured: {}\n\n", self.url, self.timestamp())
+    }
+}
+
+impl Document {
+    pub(super) fn web_capture(&self) -> Option<WebCapture> {
+        if self.origin != AssetOrigin::WebSnapshot.as_str() {
+            return None;
+        }
+        Some(WebCapture {
+            url: Url::parse(self.source_uri.as_deref()?).ok()?,
+            captured_at: DateTime::from_timestamp_millis(self.created_at)?,
+        })
+    }
 }
 
 impl BotLibrary {
@@ -80,10 +103,8 @@ impl BotLibrary {
             ),
             media_type: Some("text/markdown".into()),
         };
-        let timestamp = captured_at.to_rfc3339_opts(SecondsFormat::Millis, true);
-        let original = format!("Source: {url}\nCaptured: {timestamp}\n\n{markdown}");
-        let body = futures::stream::iter([Ok::<_, ()>(original)]);
         let capture = WebCapture { url, captured_at };
+        let body = futures::stream::iter([Ok::<_, ()>(capture.header()), Ok(markdown)]);
         let receipt = self
             .ingest(upload, body, Some(capture), std::convert::identity)
             .await?;
@@ -244,11 +265,10 @@ impl BotLibrary {
                 // Keep the exact source URL in the private original and metadata
                 // index. Never copy its path or query into model-visible chunks.
                 let bytes = if doc.origin == AssetOrigin::WebSnapshot.as_str() {
-                    std::str::from_utf8(bytes)?
-                        .split_once("\n\n")
-                        .context("missing web provenance")?
-                        .1
-                        .as_bytes()
+                    let capture = doc.web_capture().context("missing web provenance")?;
+                    bytes
+                        .strip_prefix(capture.header().as_bytes())
+                        .context("web provenance changed")?
                 } else {
                     bytes
                 };

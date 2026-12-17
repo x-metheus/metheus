@@ -183,7 +183,35 @@ async fn web_snapshot_keeps_private_provenance_and_issues_bounded_citations() ->
     assert_eq!(read["captured_at"], capture);
     assert!(read.to_string().contains("Jasmine"));
     assert!(!read.to_string().contains("private/tea"));
+    let locator = metheus_protocol::library::LibraryLocator {
+        chunk_index: Some(hit["chunk_index"].as_u64().unwrap() as u32),
+        section_path: Some("Inventory > 茶叶".into()),
+        ..Default::default()
+    };
+    // Renaming must not rewrite the original capture location.
+    owner
+        .update_metadata(id, format!("Archived {title}"), None, None)
+        .await?;
+    for target in [None, Some(locator.clone())] {
+        let preview = owner.preview_text(id, 1, target).await?.unwrap();
+        assert!(preview.contains(url) && preview.contains(capture));
+        assert!(preview.contains("Jasmine 438"));
+    }
+    assert!(
+        owner
+            .preview_text(id, 2, Some(locator.clone()))
+            .await?
+            .is_none()
+    );
     let other = owner.store.create_bot("Visitor".into()).await?.id;
+    assert!(
+        owner
+            .store
+            .knowledge_index(other)
+            .preview_text(id, 1, Some(locator.clone()))
+            .await?
+            .is_none()
+    );
     let scope = crate::recall::RecallScope {
         bot_id: other,
         through: i64::MAX,
@@ -213,6 +241,7 @@ async fn web_snapshot_keeps_private_provenance_and_issues_bounded_citations() ->
         Some(assets::UploadError::Quota)
     ));
     owner.remove(id).await?;
+    assert!(owner.preview_text(id, 1, Some(locator)).await?.is_none());
     assert!(owner.asset(asset).await?.is_none());
     assert!(owner.search("Jasmine", 1).await?.documents.is_empty());
     let (replacement, _) = save(owner.clone()).await?;
