@@ -26,21 +26,36 @@ struct Migration {
 }
 
 // Entry n advances the schema to version n + 1. Append new steps here.
-const MIGRATIONS: &[Migration] = &[Migration {
-    apply: |tx| {
-        tx.execute_batch(include_str!("schema/v1.sql"))?;
-        let mut key = Zeroizing::new([0_u8; 32]);
-        SystemRandom::new()
-            .fill(&mut *key)
-            .map_err(|_| anyhow::anyhow!("generate recovery fingerprint key"))?;
-        tx.execute(
-            "INSERT INTO recovery_fingerprint_key VALUES (1, ?1)",
-            [&key[..]],
-        )?;
-        Ok(())
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(include_str!("schema/v1.sql"))?;
+            let mut key = Zeroizing::new([0_u8; 32]);
+            SystemRandom::new()
+                .fill(&mut *key)
+                .map_err(|_| anyhow::anyhow!("generate recovery fingerprint key"))?;
+            tx.execute(
+                "INSERT INTO recovery_fingerprint_key VALUES (1, ?1)",
+                [&key[..]],
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
     },
-    disable_foreign_keys: false,
-}];
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "ALTER TABLE conversation_work
+             ADD COLUMN awaiting_first_dispatch INTEGER NOT NULL DEFAULT 0
+             CHECK (awaiting_first_dispatch IN (0, 1));
+             CREATE INDEX conversation_work_pending_dispatch ON conversation_work(message_id)
+             WHERE awaiting_first_dispatch = 1;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+];
 
 #[derive(Debug)]
 pub enum OpenError {

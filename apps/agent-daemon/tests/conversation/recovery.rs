@@ -174,6 +174,18 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
         "provider_unconfigured"
     );
     assert_eq!(daemon.read(&client, id).await, before);
+    let awaiting = |message_id: i64| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT awaiting_first_dispatch FROM conversation_work WHERE message_id = ?1",
+                [message_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(!awaiting(active_id));
+    assert!(awaiting(queued_id));
     put_settings(
         &client,
         &daemon,
@@ -204,6 +216,7 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
         ]
     );
     events.expect_work(queued_id, "running").await;
+    super::activity_status::expect_running_dispatch(&db, false).await;
     call.text("Second swatch is violet.").await;
     events.expect("committed").await;
     events.expect_work(queued_id, "completed").await;

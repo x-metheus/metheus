@@ -57,6 +57,79 @@ pub(super) async fn status_frame(stream: &mut ReplyStream) -> Value {
     .expect("Activity Status frame")
 }
 
+// First dispatch is durable but not yet part of the conversation protocol.
+// The provider can receive a request before its Started observer commits.
+pub(super) async fn expect_running_dispatch(db: &std::path::Path, awaiting: bool) {
+    let db = rusqlite::Connection::open(db).unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            let matches: bool = db
+                .query_row(
+                    "SELECT status = 'running' AND awaiting_first_dispatch = ?1
+                 FROM conversation_work ORDER BY message_id DESC LIMIT 1",
+                    [awaiting],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if matches {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("running work reached its expected dispatch state");
+}
+
+#[tokio::test]
+async fn a_provider_retry_never_reopens_first_dispatch() {
+    let mut provider = Provider::start().await;
+    let profile = tempfile::tempdir().unwrap();
+    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "Review the draft.")
+            .await,
+    );
+    let first = provider.next().await;
+    expect_running_dispatch(&db, false).await;
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TRIGGER reject_second_dispatch_update BEFORE UPDATE OF awaiting_first_dispatch ON conversation_work
+         WHEN NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'duplicate acknowledgment'); END;",
+    ).unwrap();
+    first.server_error().await;
+    let retry = provider.next().await;
+    expect_running_dispatch(&db, false).await;
+    chat_reply(retry, &mut reply, "Reviewed.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_dispatch_write_fails_the_turn_without_publishing_a_reply() {
+    let provider = Provider::start().await;
+    let profile = tempfile::tempdir().unwrap();
+    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TRIGGER refuse_dispatch BEFORE UPDATE OF awaiting_first_dispatch ON conversation_work
+         WHEN NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
+    ).unwrap();
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, "Review the draft.").await);
+    let error = reply.expect("error").await;
+    assert_eq!(error["code"], "turn_result_unsaved");
+    assert_eq!(
+        timeline_items(&daemon.snapshot(&client, bot).await).len(),
+        1
+    );
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor() {
     let mut provider = Provider::start().await;

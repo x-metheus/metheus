@@ -486,6 +486,26 @@ impl ConversationWriter {
         })
     }
 
+    pub fn acknowledge_dispatch(
+        &self,
+        bot: Uuid,
+        turn: Uuid,
+        message_ids: Vec<i64>,
+    ) -> Result<(), WriterError> {
+        self.request_blocking("acknowledge_dispatch", |reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .acknowledge_dispatch(bot, turn, message_ids)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = reply.send(result);
+                })
+            })
+        })
+    }
+
     pub fn delegated(&self, source: UserMessageSource, turn: Uuid, report: Report) -> bool {
         self.commit_blocking("commit_delegation", |committed| {
             ConversationCommand::run(move |ctx| {
