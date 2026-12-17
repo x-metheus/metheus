@@ -16,6 +16,7 @@ use tauri::{App, WebviewWindow};
 use super::*;
 use crate::{decode_connection, LocalDaemon};
 
+mod opened_files;
 mod uploads;
 
 const ATTACHMENT_PATH: &str =
@@ -384,7 +385,7 @@ fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope(
 #[test]
 fn remote_attachment_open_uses_a_private_copy_of_the_paired_bytes_until_retirement() {
     let fixture = LocalFixture::new();
-    let (_app, window) = fixture.app();
+    let (_app, window) = opened_files::desktop(&fixture, fixture.home.path());
     // Exercise the remote client against a loopback test server without a local identity.
     let connection = Connection {
         base_url: fixture.origin.clone(),

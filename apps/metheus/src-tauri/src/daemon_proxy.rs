@@ -26,6 +26,7 @@ use crate::http::{read_bounded_into, remote_client, ReadBoundedError};
 use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
+pub(super) mod opened_files;
 pub(super) mod screen;
 pub(super) mod sse;
 
@@ -58,8 +59,7 @@ pub(super) struct Proxy {
     remote: OnceCell<Client>,
     protocol_mismatch: Mutex<Option<PeerProtocolMismatch>>,
     retired: CancellationToken,
-    // The OS opens files asynchronously. Keep private copies alive until disconnect or exit.
-    opened_files: Mutex<Vec<tempfile::TempPath>>,
+    opened_files: opened_files::OpenedFiles,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
 }
 
@@ -97,7 +97,7 @@ impl Proxy {
             remote: OnceCell::new(),
             protocol_mismatch: Mutex::new(None),
             retired: CancellationToken::new(),
-            opened_files: Mutex::default(),
+            opened_files: opened_files::OpenedFiles::default(),
             requests: Mutex::new(HashMap::new()),
         }
     }
@@ -109,13 +109,7 @@ impl Proxy {
             let _requests = self.requests();
             self.retired.cancel();
         }
-        let copies = std::mem::take(
-            &mut *self
-                .opened_files
-                .lock()
-                .expect("opened files lock poisoned"),
-        );
-        drop(copies);
+        self.opened_files.retire();
     }
 
     pub(super) fn require_generation(
@@ -771,15 +765,18 @@ async fn send_json_request<R: Runtime>(
         outgoing = outgoing.header(CONTENT_TYPE, "application/json").body(body);
     }
     let response = outgoing.send().await.map_err(daemon_request_error)?;
-    let status = response.status().as_u16();
+    let status = response.status();
     let outcome = json_outcome(response, message_submission, &request.path).await?;
+    proxy
+        .opened_files
+        .observe(&request.method, &request.path, status, &outcome);
     if let (false, JsonOutcome::ProtocolMismatch { protocol_version }) = (update_request, &outcome)
     {
         proxy.remember_protocol_conflict(*protocol_version);
     }
     Ok(JsonResponse {
         connection_generation: scope.connection_generation,
-        status,
+        status: status.as_u16(),
         outcome,
     })
 }
