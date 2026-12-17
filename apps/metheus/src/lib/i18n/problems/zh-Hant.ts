@@ -271,6 +271,7 @@ export const zhHantProblems = problemMessages({
   attachment_count_exceeded: "一則訊息最多可包含 {max_count} 個附件。請先移除一個附件，再加入新的附件。",
   attachment_metadata_invalid: "有一個附件的名稱或檔案類型無效。請移除該附件，再重新附加檔案。",
   attachment_not_found: "這個附件在目前的對話中無法使用。",
+  library_document_not_found: "這個項目在目前 Bot 的資料庫中無法使用。",
   attachment_unavailable: "這個附件的內容已無法取得。如果你還有原始檔案，請重新附加。",
   turn_runtime_unavailable: "Agent Daemon 無法開始這項工作。請重新啟動 Agent Daemon，查看對話後再試一次。",
   event_cursor_invalid: "無法從上次更新的位置繼續對話。請重新載入對話。",

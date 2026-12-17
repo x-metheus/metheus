@@ -271,6 +271,7 @@ export const jaProblems = problemMessages({
   attachment_count_exceeded: "1 件のメッセージには {max_count} 個まで添付できます。別のファイルを追加するには、添付ファイルを 1 個削除してください。",
   attachment_metadata_invalid: "添付ファイルの名前または形式が無効です。該当するファイルを削除し、添付し直してください。",
   attachment_not_found: "この会話ではこの添付ファイルを利用できません。",
+  library_document_not_found: "この Bot のライブラリではこの項目を利用できません。",
   attachment_unavailable: "この添付ファイルの内容は利用できなくなりました。元のファイルがある場合は、添付し直してください。",
   turn_runtime_unavailable: "Agent Daemon がこの処理を開始できませんでした。Agent Daemon を再起動し、会話を確認してから、もう一度お試しください。",
   event_cursor_invalid: "会話を前回の更新位置から再開できません。会話を再読み込みしてください。",

@@ -339,6 +339,8 @@ export type PreparedCallback = {
 export type Problem =
 /**  The requested Bot does not exist. */
 { code: "bot_not_found" } |
+/**  The document is not visible in this Bot's Library. */
+{ code: "library_document_not_found" } |
 /**  Work needs an active provider and model. */
 { code: "provider_unconfigured" } |
 /**  Switching providers or models needs confirmation because work is active. */

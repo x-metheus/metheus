@@ -681,6 +681,10 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "//other.example/bots"}),
         json!({"method": "GET", "path": "/bots?unexpected=1"}),
         json!({"method": "PUT", "path": "/bots"}),
+        json!({"method": "GET", "path": "/bots/abc/library?query=private"}),
+        json!({"method": "POST", "path": "/bots/abc/library/search?query=private"}),
+        json!({"method": "GET", "path": "/bots/abc/library/search"}),
+        json!({"method": "GET", "path": "/bots/abc/library/def/content"}),
         json!({"method": "GET", "path": "/conversations/search"}),
         json!({"method": "POST", "path": "/conversations/search?query=private"}),
         json!({"method": "DELETE", "path": "/spaces"}),
@@ -746,6 +750,35 @@ fn spaces_can_be_listed_created_renamed_and_deleted_through_the_authenticated_js
         ),
     ] {
         let server = fixture.reply(line, "200 OK", "[]");
+        let response = json_request(&window, &fixture.origin, request).unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn library_queries_use_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (request, line) in [
+        (
+            json!({"method":"GET", "path":"/bots/abc/library"}),
+            "GET /bots/abc/library HTTP/1.1",
+        ),
+        (
+            json!({"method":"GET", "path":"/bots/abc/library?filter=media&limit=2&cursor=opaque"}),
+            "GET /bots/abc/library?filter=media&limit=2&cursor=opaque HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/bots/abc/library/search", "body":r#"{"query":"report"}"#}),
+            "POST /bots/abc/library/search HTTP/1.1",
+        ),
+        (
+            json!({"method":"GET", "path":"/bots/abc/library/e30e61e5-aaea-4840-a622-ebe5167d4df5"}),
+            "GET /bots/abc/library/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1",
+        ),
+    ] {
+        let server = fixture.reply(line, "200 OK", "{}");
         let response = json_request(&window, &fixture.origin, request).unwrap();
         assert_eq!(response["status"], 200);
         server.join().unwrap();

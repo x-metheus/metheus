@@ -443,6 +443,8 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
     match (method.as_str(), path, query) {
         ("GET" | "POST", ["bots" | "spaces"], None)
         | ("POST", ["conversations", "search"], None)
+        | ("POST", ["bots", _, "library", "search"], None)
+        | ("GET", ["bots", _, "library"], None)
         | ("PATCH" | "DELETE", ["spaces", _], None)
         | ("GET" | "PATCH" | "DELETE", ["bots", _], None)
         | (
@@ -477,6 +479,17 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("POST", ["settings", "mcp", _, "authorization"], None)
         | ("GET" | "DELETE", ["settings", "mcp", "authorization", _], None)
         | ("POST", ["settings", "mcp", "authorization", _, "callback"], None) => true,
+        ("GET", ["bots", _, "library", document], None) => uuid::Uuid::parse_str(document).is_ok(),
+        ("GET", ["bots", _, "library"], Some(query)) => {
+            query.split('&').all(|pair| match pair.split_once('=') {
+                Some(("filter", "all" | "media" | "files")) => true,
+                Some(("limit", limit)) => {
+                    !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit())
+                }
+                Some(("cursor", cursor)) => valid_segment(cursor),
+                _ => false,
+            })
+        }
         ("GET", ["bots", _, "timeline"], Some(query)) => {
             let Some((before, limit)) = query
                 .strip_prefix("before=")

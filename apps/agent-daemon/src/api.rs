@@ -6,6 +6,7 @@ mod credential_requests;
 mod desktop;
 mod diagnostics;
 mod events;
+mod library;
 mod mcp;
 mod pairing;
 mod providers;
@@ -66,6 +67,10 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
         .register::<BotCapabilities>()
+        .register::<metheus_protocol::library::LibraryPage>()
+        .register::<metheus_protocol::library::LibraryMetadata>()
+        .register::<metheus_protocol::library::LibraryChanged>()
+        .register::<metheus_protocol::library::LibraryFilter>()
         .register::<Space>()
         .register::<computer::BotScreenPreview>()
         .register::<metheus_daemon_core::bot_computer::ScreenControl>()
@@ -152,6 +157,7 @@ impl Api {
             "/bots/{bot}/capabilities",
             get(bot_capabilities),
         );
+        library::routes(&mut routes);
         routes.both(Conversation, "/bots/{bot}/timeline", get(read_timeline));
         routes.both(Conversation, "/bots/{bot}/messages", post(send_message));
         routes.both(
@@ -814,6 +820,9 @@ const STORAGE_FAILED: ApiError = ApiError::coded(
 );
 
 fn store_error(error: anyhow::Error) -> ApiError {
+    if error.is::<crate::store::knowledge::LibraryBotUnavailable>() {
+        return BOT_NOT_FOUND;
+    }
     if error.is::<crate::store::UnknownSpace>() {
         return ApiError::field(
             StatusCode::BAD_REQUEST,

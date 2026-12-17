@@ -9,6 +9,7 @@ publish = false
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 specta = { workspace = true, features = ["serde_json", "uuid"] }
+specta-typescript.workspace = true
 uuid.workspace = true
 zeroize = { workspace = true, features = ["serde"] }
 

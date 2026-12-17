@@ -2,6 +2,7 @@
 
 use anyhow::{Result, ensure};
 use chrono::Utc;
+use metheus_protocol::library::LibraryFilter;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use uuid::Uuid;
 
@@ -17,6 +18,18 @@ pub(super) const WORKER_LIMIT: usize = 2;
 
 #[cfg(test)]
 mod tests;
+
+/// The owning Bot is absent or has entered Permanent Deletion.
+#[derive(Debug)]
+pub struct LibraryBotUnavailable;
+
+impl std::fmt::Display for LibraryBotUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("library_bot_unavailable")
+    }
+}
+
+impl std::error::Error for LibraryBotUnavailable {}
 
 /// A Library handle retains the originating Bot, never a connection or permission
 /// to use one. Each operation goes through Store admission again.
@@ -125,6 +138,8 @@ pub struct Document {
     pub origin: String,
     pub storage_mode: String,
     pub asset_id: Option<Uuid>,
+    pub media_type: Option<String>,
+    pub byte_size: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub document_revision: i64,
@@ -264,7 +279,28 @@ impl KnowledgeIndex for BotLibrary {
     }
 
     async fn search(&self, query: &str, limit: u32) -> Result<Documents> {
+        self.search_page(query, LibraryFilter::All, limit, 0).await
+    }
+}
+
+impl BotLibrary {
+    /// Filter before taking a page, retaining the search order and revision of this read.
+    ///
+    /// # Errors
+    /// Returns an error on failed Bot admission or database access.
+    pub async fn search_page(
+        &self,
+        query: &str,
+        filter: LibraryFilter,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Documents> {
         let bot = self.bot;
+        let media = match filter {
+            LibraryFilter::All => None,
+            LibraryFilter::Media => Some(true),
+            LibraryFilter::Files => Some(false),
+        };
         let browse = query.trim().is_empty();
         let fts = lexical::build_fts_query(query);
         self.store
@@ -272,19 +308,22 @@ impl KnowledgeIndex for BotLibrary {
                 let library_revision = revision(db, bot)?;
                 let documents = if browse {
                     db.prepare_cached(&format!(
-                        "{SELECT_DOCUMENT} WHERE d.bot_id = ?1 AND d.removed_from_library = 0
-                         ORDER BY d.created_at DESC, d.id DESC LIMIT ?2"
+                        "{SELECT_DOCUMENT} {VISIBLE_DOCUMENTS}
+                         ORDER BY d.created_at DESC, d.id DESC LIMIT ?3 OFFSET ?4"
                     ))?
-                    .query_map(params![bot.as_bytes(), limit], read_document)?
+                    .query_map(params![bot.as_bytes(), media, limit, offset], read_document)?
                     .collect::<rusqlite::Result<_>>()?
                 } else if let Some(fts) = fts {
                     db.prepare_cached(&format!(
                         "{SELECT_DOCUMENT}
-                    JOIN documents_fts ON documents_fts.rowid = d.id
-                    WHERE d.bot_id = ?1 AND d.removed_from_library = 0 AND documents_fts MATCH ?2
-                    ORDER BY rank, d.created_at DESC, d.id DESC LIMIT ?3"
+                         JOIN documents_fts ON documents_fts.rowid = d.id
+                         {VISIBLE_DOCUMENTS} AND documents_fts MATCH ?3
+                         ORDER BY rank, d.created_at DESC, d.id DESC LIMIT ?4 OFFSET ?5"
                     ))?
-                    .query_map(params![bot.as_bytes(), fts, limit], read_document)?
+                    .query_map(
+                        params![bot.as_bytes(), media, fts, limit, offset],
+                        read_document,
+                    )?
                     .collect::<rusqlite::Result<_>>()?
                 } else {
                     Vec::new()
@@ -301,8 +340,13 @@ impl KnowledgeIndex for BotLibrary {
 const SELECT_DOCUMENT: &str = "SELECT d.document_id, d.title, d.kind, d.caption, d.source_uri,
     coalesce(a.filename, d.workspace_relative_path), d.origin, d.storage_mode, d.asset_id,
     d.created_at, d.updated_at, d.document_revision, d.parser_version,
-    d.source_status, d.parse_status, d.ocr_status, d.embed_status, d.chunker_version, d.content_hash
+    d.source_status, d.parse_status, d.ocr_status, d.embed_status, d.chunker_version, d.content_hash,
+    a.media_type, a.byte_size
     FROM documents d LEFT JOIN library_assets a ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id";
+
+// Private assets have a verified media type. Workspace Links only carry the document kind.
+const VISIBLE_DOCUMENTS: &str = "WHERE d.bot_id = ?1 AND d.removed_from_library = 0
+    AND (?2 IS NULL OR coalesce(a.media_type LIKE 'image/%', d.kind = 'image') = ?2)";
 
 fn read_document(row: &Row<'_>) -> rusqlite::Result<Document> {
     Ok(Document {
@@ -327,6 +371,8 @@ fn read_document(row: &Row<'_>) -> rusqlite::Result<Document> {
         embed_status: row.get(16)?,
         chunker_version: row.get(17)?,
         content_hash: row.get(18)?,
+        media_type: row.get(19)?,
+        byte_size: row.get(20)?,
     })
 }
 

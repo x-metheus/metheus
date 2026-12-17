@@ -4433,6 +4433,7 @@ dependencies = [
  "serde",
  "serde_json",
  "specta",
+ "specta-typescript",
  "uuid",
  "zeroize",
 ]
