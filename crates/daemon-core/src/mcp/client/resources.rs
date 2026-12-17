@@ -169,6 +169,13 @@ impl ResourceSession {
         .map_err(|_| Error::Unavailable)?;
         ensure_stream_open(*lifecycle.borrow())?;
         let request = Request::new(SubscribeRequestParams::new(uri));
+        // The first GET notification can overtake the subscribe POST response.
+        // Buffer it now. Only a successful subscription lets the caller drain
+        // the queue, and a failed attempt discards this dedicated session.
+        self.service
+            .service()
+            .subscribed
+            .store(true, Ordering::Release);
         request_peer(
             &self.service,
             ClientRequest::SubscribeRequest(request),
@@ -176,10 +183,6 @@ impl ResourceSession {
         )
         .await?;
         ensure_stream_open(*lifecycle.borrow())?;
-        self.service
-            .service()
-            .subscribed
-            .store(true, Ordering::Release);
         Ok(ActiveSubscription::Legacy(uri.to_owned()))
     }
 

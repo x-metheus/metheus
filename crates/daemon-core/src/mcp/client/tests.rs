@@ -755,6 +755,8 @@ async fn legacy_resource_subscription_uses_the_authorized_session_stream() {
     );
     let mut session = session.unwrap();
     let (send, updates) = mpsc::channel::<Result<Bytes, Infallible>>(1);
+    let update = json!({"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}});
+    let frame = Bytes::from(format!("data: {update}\n\n"));
     let (subscription, ()) = tokio::join!(session.subscribe(uri), async {
         let stream_request = fixture.request().await;
         assert_eq!(stream_request.method, Method::GET);
@@ -766,13 +768,22 @@ async fn legacy_resource_subscription_uses_the_authorized_session_stream() {
         let subscribe = fixture.next("resources/subscribe").await;
         subscribe.session_headers(token, version, session_id);
         assert_eq!(subscribe.body["params"], json!({"uri": uri}));
+        // The server accepts the subscription and emits the first update on
+        // the GET stream before the POST response reaches the client.
+        send.send(Ok(frame.clone())).await.unwrap();
+        drop(send.reserve().await.unwrap());
         subscribe.result(json!({}));
     });
     let mut subscription = subscription.unwrap();
-    let update = json!({"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}});
-    send.send(Ok(Bytes::from(format!("data: {update}\n\n"))))
-        .await
-        .unwrap();
+    assert_eq!(
+        timeout(DEADLINE, session.next_update(&mut subscription))
+            .await
+            .unwrap()
+            .unwrap()
+            .as_deref(),
+        Some(uri)
+    );
+    send.send(Ok(frame)).await.unwrap();
     assert_eq!(
         timeout(DEADLINE, session.next_update(&mut subscription))
             .await
