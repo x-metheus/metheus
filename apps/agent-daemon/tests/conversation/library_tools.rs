@@ -119,6 +119,82 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
     Ok(())
 }
 
+#[tokio::test]
+async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start(&path, &provider).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let deck = include_bytes!(
+        "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/dispatch.pptx"
+    );
+    let receipt: Value = attachments::upload(
+        &client,
+        &url,
+        &token,
+        "library",
+        Uuid::new_v4(),
+        "dispatch.pptx",
+    )
+    .body(deck.as_slice())
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
+    let id = serde_json::from_value(receipt["document_id"].clone())?;
+    attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "幻灯片中有哪些签收手续？").await);
+    provider
+        .next()
+        .await
+        .tools(&[("find", "library_search", json!({"query":"签收手续"}))])
+        .await;
+    let call = provider.next().await;
+    let page: Value = serde_json::from_str(&output(&call, "find"))?;
+    let hit = &page["hits"][0];
+    assert_eq!(hit["slide_number"], 3);
+    assert!(hit["page_number"].is_null());
+    let marker = hit["citation"].as_str().unwrap();
+    call.text_and_tools(
+        &format!("签收手续{marker}"),
+        &[(
+            "open",
+            "library_read",
+            json!({"document_id":id,"chunk_index":hit["chunk_index"]}),
+        )],
+    )
+    .await;
+    let interim = stream.until("committed").await;
+    assert_eq!(interim["text"], "签收手续");
+    assert_eq!(interim["citations"][0]["locator"]["slideNumber"], 3);
+    let call = provider.next().await;
+    assert!(output(&call, "open").contains("countersignature"));
+    client
+        .delete(format!("{url}/library/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    call.text(&format!("File no longer available.{marker}"))
+        .await;
+    let final_reply = stream.until("committed").await;
+    assert_eq!(final_reply["text"], "File no longer available.");
+    assert!(final_reply.get("citations").is_none());
+    let saved = daemon.snapshot(&client, bot).await;
+    assert_eq!(
+        timeline_items(&saved)[1]["message"]["citations"],
+        interim["citations"]
+    );
+    daemon.stop().await;
+    Ok(())
+}
+
 fn output(call: &ProviderCall, id: &str) -> String {
     call.body["messages"]
         .as_array()
