@@ -1,7 +1,7 @@
 //! One foreground start per Bot. The first pending Rig input reserves the root
 //! until `ActiveTurn` takes over. Both are linked to the Bot, so cancellation
 //! releases the reservation without a separate callback or timer.
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use bevy_ecs::relationship::RelationshipTarget;
 use rig_ecs::stage::AgentWork;
@@ -91,10 +91,30 @@ pub(super) enum Target {
     Steer(Entity),
 }
 
+/// Only ordinary chat may pass a run of held cards. Recovery and other
+/// independent starts still form an ordering barrier for this Bot.
+pub(super) enum Block {
+    ChatNext,
+    Cards,
+    CardsNoted,
+    All,
+}
+
+impl Block {
+    fn chat_note(block: Option<&mut Self>) -> Option<&'static str> {
+        if let Some(block @ Self::Cards) = block {
+            *block = Self::CardsNoted;
+            Some("A pending card submission will be handled in a separate turn.")
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) struct Ready {
     pub request: TurnRequest,
     pub target: Target,
-    pub after_interruption: bool,
+    pub inform: Option<&'static str>,
 }
 
 impl Ready {
@@ -126,22 +146,45 @@ impl Ready {
                 continuation: work.continuation.map(Box::new),
             },
             target: Target::Start(model),
-            after_interruption: work.after_interruption,
+            inform: work.after_interruption.then_some(
+                "The previous task was interrupted and unfinished. Explain this or ask the user before resuming it.",
+            ),
         }
     }
 }
 
 impl Conversations {
+    /// Look only at work already held when this frame began. A waiting chat
+    /// gets the next free start ahead of queued cards, but a fresh card on an
+    /// idle root must reserve its start immediately, even in a mixed frame.
+    pub(super) fn waiting_chat(&self) -> HashMap<Uuid, Block> {
+        let mut blocked = HashMap::new();
+        for command in self.deferred.iter().rev() {
+            match command {
+                RuntimeCommand::Message(request) if request.continuation.is_none() => {
+                    if request.card_response.is_none() {
+                        blocked.insert(request.bot, Block::ChatNext);
+                    }
+                }
+                RuntimeCommand::Recover(_) | RuntimeCommand::Message(_) => {
+                    blocked.remove(&command_bot(command));
+                }
+                _ => {}
+            }
+        }
+        blocked
+    }
+
     /// Decide and publish one input at a time in the exclusive delivery system.
     /// A held command keeps its stream and execution lease outside Rig's inbox.
     pub(super) fn schedule(
         &mut self,
         world: &World,
         command: RuntimeCommand,
-        blocked: &mut HashSet<Uuid>,
+        blocked: &mut HashMap<Uuid, Block>,
     ) -> anyhow::Result<Option<Ready>> {
         let bot = command_bot(&command);
-        if blocked.contains(&bot) {
+        if matches!(blocked.get(&bot), Some(Block::All)) {
             self.deferred.push_back(command);
             return Ok(None);
         }
@@ -149,6 +192,17 @@ impl Conversations {
             .roots
             .get(&bot)
             .and_then(|&root| TurnKind::foreground(world, root).map(|kind| (root, kind)));
+        if let RuntimeCommand::Message(request) = &command
+            && request.card_response.is_some()
+            && request.continuation.is_none()
+            && (active.is_some() || blocked.contains_key(&bot))
+        {
+            if !matches!(blocked.get(&bot), Some(Block::CardsNoted)) {
+                blocked.insert(bot, Block::Cards);
+            }
+            self.deferred.push_back(command);
+            return Ok(None);
+        }
         let store = &world.resource::<Journal>().store;
         let held = match (active, command) {
             (Some((root, TurnKind::InteractiveChat)), RuntimeCommand::Message(request))
@@ -157,7 +211,7 @@ impl Conversations {
                 return Ok(Some(Ready {
                     request,
                     target: Target::Steer(root),
-                    after_interruption: false,
+                    inform: Block::chat_note(blocked.get_mut(&bot)),
                 }));
             }
             (None, RuntimeCommand::Message(request)) => {
@@ -166,7 +220,7 @@ impl Conversations {
                     return Ok(Some(Ready {
                         request,
                         target: Target::Start(snapshot),
-                        after_interruption: false,
+                        inform: Block::chat_note(blocked.get_mut(&bot)),
                     }));
                 }
                 RuntimeCommand::Message(request)
@@ -183,7 +237,7 @@ impl Conversations {
             }
             (_, command) => command,
         };
-        blocked.insert(bot);
+        blocked.insert(bot, Block::All);
         self.deferred.push_back(held);
         Ok(None)
     }

@@ -512,6 +512,7 @@ fn deliver(world: &mut World) {
     let mut event_batches = Vec::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
+        let mut blocked = conversations.waiting_chat();
         while let Ok(command) = conversations.pending.try_recv() {
             match command {
                 RuntimeCommand::DeleteBot { bot, reply } => {
@@ -542,13 +543,12 @@ fn deliver(world: &mut World) {
                 command => conversations.deferred.push_back(command),
             }
         }
-        let mut blocked = HashSet::new();
         for _ in 0..conversations.deferred.len() {
             let command = conversations
                 .deferred
                 .pop_front()
                 .expect("deferred command");
-            let scheduler::Ready { request, target, after_interruption } = match command {
+            let scheduler::Ready { request, target, inform } = match command {
                 RuntimeCommand::DeleteBot { .. }
                 | RuntimeCommand::ArmScheduled { .. }
                 | RuntimeCommand::DisarmScheduled { .. }
@@ -679,12 +679,9 @@ fn deliver(world: &mut World) {
             if let Some(stream) = stream {
                 delivery.insert(ReplySubscriber(stream));
             }
-            if after_interruption {
+            if let Some(note) = inform {
                 world.spawn((
-                    Incoming::new(
-                        "The previous task was interrupted and unfinished. Explain this or ask the user before resuming it.",
-                        DeliveryMode::Inform,
-                    ).with_author(Author::plugin("metheus-daemon")),
+                    Incoming::new(note, DeliveryMode::Inform).with_author(Author::plugin("metheus-daemon")),
                     ForAgent(agent),
                 ));
             }
