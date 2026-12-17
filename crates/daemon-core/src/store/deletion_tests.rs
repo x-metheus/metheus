@@ -1,17 +1,26 @@
 use std::fs;
 
 use anyhow::Result;
+use metheus_daemon_instance::DaemonHome;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{MemoryWrite, Store, UserMessageSource};
+use super::{MemoryWrite, Store, UserMessageSource, schema, vault};
+use crate::instance::{Instance, LIBRARY_ASSETS};
 
 #[tokio::test]
 async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_conversations()
 -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let file = tempfile::NamedTempFile::new_in(&directory)?;
-    let store = Store::open(file.path())?;
+    let mut home = DaemonHome::at(directory.path())?.lock()?;
+    let instance = Instance::initialize(&mut home)?;
+    let file = instance.database;
+    let knowledge = instance.knowledge_database;
+    let library = schema::open_knowledge(&knowledge)?;
+    library.execute_batch(PRIVATE_LIBRARY)?;
+    let store =
+        Store::recover_on_startup(schema::open(&file)?, library, vault::KeySource::Fixture)?;
+    store.recover_library_deletions(&home).await?;
     let bot = Uuid::nil();
     store
         .with_connection(|db| {
@@ -30,6 +39,28 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
         MemoryWrite::Applied
     ));
     let other = store.create_bot("Other Bot".into()).await?.id;
+    store
+        .with_library(other, move |db, assets, _| {
+            assets()?.write("upload", b"other")?;
+            db.execute(
+                "INSERT INTO documents (id, document_id, bot_id, origin, storage_mode, title, kind,
+                     created_at, updated_at, workspace_root_id, workspace_relative_path, authorized_at)
+                 VALUES (3, ?1, ?1, 'workspace_link', 'workspace_link', 'other', 'file', 1, 1, 'root', 'original', 1)",
+                [other.as_bytes()],
+            )?;
+            db.execute(
+                "INSERT INTO document_chunks (chunk_id, document_id, chunk_index, text, extraction_method)
+                 VALUES (3, ?1, 0, 'other', 'text')",
+                [other.as_bytes()],
+            )?;
+            db.execute_batch(
+                "INSERT INTO documents_fts(rowid, tokens) VALUES (3, 'retained');
+                 INSERT INTO document_chunks_fts(rowid, tokens) VALUES (3, 'retained');
+                 INSERT INTO chunk_embeddings VALUES (3, 'model', X'12');",
+            )?;
+            Ok(())
+        })
+        .await?;
     let repeated = "The parcel arrives on Tuesday.";
     for id in [bot, other] {
         store
@@ -57,7 +88,39 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
         .await?;
     assert!(!fts_hits.is_empty(), "recall_fts indexed private-message");
 
-    let before = fs::read(file.path())?;
+    store
+        .with_library(bot, |_, assets, _| {
+            let dir = assets()?;
+            dir.write("upload", b"private-upload")?;
+            dir.create_dir("thumbnails")?;
+            dir.write("thumbnails/preview", b"private-preview")?;
+            Ok(())
+        })
+        .await?;
+    let workspace = instance.workspace;
+    fs::write(workspace.join("original"), b"original")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        &workspace,
+        directory
+            .path()
+            .join(LIBRARY_ASSETS)
+            .join(bot.to_string())
+            .join("link"),
+    )?;
+    let before = fs::read(&knowledge)?;
+    for marker in [
+        "private-document",
+        "private-tombstone",
+        "private-chunk",
+        "private-embedding",
+        "private_metadata",
+        "private_terms",
+        "private-staged",
+    ] {
+        assert!(contains(&before, marker), "fixture missing {marker}");
+    }
+    let before = fs::read(&file)?;
     for marker in [
         "name",
         "duties",
@@ -103,13 +166,129 @@ async fn deleting_a_bot_overwrites_its_records_but_keeps_shared_facts_and_other_
         let path = entry?.path();
         if path.is_file() {
             let bytes = fs::read(&path)?;
-            assert!(!contains(&bytes, "private-"), "deleted content in {path:?}");
+            for marker in ["private-", "private_metadata", "private_terms"] {
+                assert!(!contains(&bytes, marker), "deleted {marker} in {path:?}");
+            }
         }
     }
+    let root = directory.path().join(LIBRARY_ASSETS);
+    assert!(!root.join(bot.to_string()).try_exists()?);
+    assert_eq!(
+        fs::read(root.join(other.to_string()).join("upload"))?,
+        b"other"
+    );
+    assert_eq!(fs::read(workspace.join("original"))?, b"original");
+    store
+        .with_library(other, |db, _, _| {
+            let hits = db.query_row(
+                "SELECT count(*) FROM documents_fts('retained') d
+                 JOIN documents ON documents.id = d.rowid
+                 JOIN document_chunks USING(document_id)
+                 JOIN document_chunks_fts('retained') c ON c.rowid = chunk_id
+                 JOIN chunk_embeddings USING(chunk_id) WHERE embedding = X'12'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?;
+            assert_eq!(hits, 1);
+            for table in ["library_revisions", "library_assets", "document_messages"] {
+                let count = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get::<_, i64>(0)
+                })?;
+                assert_eq!(count, 0, "deleted Bot still present in {table}");
+            }
+            Ok(())
+        })
+        .await?;
     assert_eq!(store.inspect_memory(None).await?[0]["value"], "17 Elm Lane");
     assert_eq!(
         store.conversation(other).await?.unwrap().messages[0].text,
         repeated
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut home = DaemonHome::at(directory.path())?.lock()?;
+    let instance = Instance::initialize(&mut home)?;
+    let store = Store::recover_on_startup(
+        schema::open(&instance.database)?,
+        schema::open_knowledge(&instance.knowledge_database)?,
+        vault::KeySource::Fixture,
+    )?;
+    store.recover_library_deletions(&home).await?;
+    let bot = store.create_bot("Owner".into()).await?.id;
+    let other = store.create_bot("Other".into()).await?.id;
+    let mut job = store.watch_library_deletion(bot).await?;
+    let survivor = store.watch_library_deletion(other).await?;
+    let late_commit = || {
+        store.with_library(bot, move |db, assets, _| {
+            assets()?.write("thumbnail", b"late")?;
+            db.execute(
+                "INSERT INTO library_revisions VALUES (?1, 1)",
+                [bot.as_bytes()],
+            )?;
+            Ok(())
+        })
+    };
+    // A failed marker insert must roll back the Bot and leave its workers live.
+    let main = rusqlite::Connection::open(&instance.database)?;
+    main.execute_batch(
+        "CREATE TRIGGER reject_marker BEFORE INSERT ON pending_library_deletions
+                        BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )?;
+    assert!(store.delete_bot(bot).await.is_err());
+    assert!(store.bot_exists(bot).await?);
+    assert!(!job.has_changed()?);
+    main.execute_batch("DROP TRIGGER reject_marker")?;
+    // Even if a Bot row is present, a pending marker must suppress admission.
+    main.execute(
+        "INSERT INTO pending_library_deletions VALUES (?1)",
+        [bot.as_bytes()],
+    )?;
+    assert!(store.watch_library_deletion(bot).await.is_err());
+    assert!(late_commit().await.is_err());
+    main.execute_batch("DELETE FROM pending_library_deletions")?;
+    // Force the first cleanup to roll back after the main commit.
+    store
+        .with_library(bot, move |db, _, _| {
+            db.execute(
+                "INSERT INTO library_revisions VALUES (?1, 0)",
+                [bot.as_bytes()],
+            )?;
+            db.execute_batch(
+                "CREATE TRIGGER block_cleanup BEFORE DELETE ON library_revisions
+                          BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert!(store.delete_bot(bot).await?);
+    assert!(job.has_changed().is_err());
+    assert!(job.changed().await.is_err());
+    assert!(!survivor.has_changed()?);
+    assert!(store.watch_library_deletion(bot).await.is_err());
+    assert!(late_commit().await.is_err());
+    let pending = || {
+        main.query_row(
+            "SELECT count(*) FROM pending_library_deletions",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(pending()?, 1);
+    let knowledge = rusqlite::Connection::open(&instance.knowledge_database)?;
+    knowledge.execute_batch("DROP TRIGGER block_cleanup")?;
+    store.recover_library_deletions(&home).await?;
+    assert_eq!(pending()?, 0);
+    assert!(late_commit().await.is_err());
+    assert!(store.watch_library_deletion(bot).await.is_err());
+    assert!(!directory.path().join(LIBRARY_ASSETS).exists());
+    assert_eq!(
+        knowledge.query_row("SELECT count(*) FROM library_revisions", [], |row| row
+            .get::<_, i64>(0))?,
+        0
     );
     Ok(())
 }
@@ -119,6 +298,28 @@ fn contains(bytes: &[u8], text: &str) -> bool {
         .windows(text.len())
         .any(|window| window == text.as_bytes())
 }
+
+const PRIVATE_LIBRARY: &str = r#"
+BEGIN;
+INSERT INTO library_revisions VALUES (zeroblob(16), 3);
+INSERT INTO library_assets VALUES
+    (zeroblob(16), zeroblob(16), 'private-upload', 'text/plain', 14, X'00', NULL, 1),
+    (randomblob(16), zeroblob(16), 'private-staged', 'text/plain', 14, X'01', NULL, 2);
+INSERT INTO documents (id, document_id, bot_id, origin, storage_mode, asset_id, title, kind,
+                       created_at, updated_at, removed_from_library) VALUES
+    (1, zeroblob(16), zeroblob(16), 'chat_upload', 'private_asset', zeroblob(16), 'private-document', 'file', 1, 1, 0),
+    (2, randomblob(16), zeroblob(16), 'library_upload', 'private_asset', NULL, 'private-tombstone', 'file', 2, 2, 1);
+INSERT INTO documents (id, document_id, bot_id, origin, storage_mode, title, kind, created_at,
+                       updated_at, workspace_root_id, workspace_relative_path, authorized_at)
+    VALUES (4, randomblob(16), zeroblob(16), 'workspace_link', 'workspace_link', 'private-link', 'file', 1, 1, 'root', 'original', 1);
+INSERT INTO document_messages VALUES (zeroblob(16), 1, 1);
+INSERT INTO document_chunks (chunk_id, document_id, chunk_index, text, extraction_method)
+    VALUES (1, zeroblob(16), 0, 'private-chunk', 'text');
+INSERT INTO chunk_embeddings VALUES (1, 'model', CAST('private-embedding' AS BLOB));
+INSERT INTO documents_fts(rowid, tokens) VALUES (1, 'private_metadata');
+INSERT INTO document_chunks_fts(rowid, tokens) VALUES (1, 'private_terms');
+COMMIT;
+"#;
 
 // zeroblob(16) is the deleted Bot's nil UUID. Give each copy its own marker so a
 // surviving derived record can't be mistaken for the shared fact or repeated text.

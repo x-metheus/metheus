@@ -3,6 +3,7 @@ use super::{
     provision_settings, settings_command, tool_discovery_search::load_native,
     unauthenticated_client,
 };
+use metheus_daemon_core::instance::LIBRARY_ASSETS;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -89,6 +90,83 @@ async fn deletion_without_executor_removes_only_the_deleted_bots_profile() {
         assert_eq!(fs::read(root.join(id).join("Cookies")).unwrap(), b"private");
     }
     daemon.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deletion_retries_only_marked_library_assets_after_knowledge_cleanup() -> anyhow::Result<()>
+{
+    use metheus_daemon_core::store::schema;
+    use std::os::unix::fs::symlink;
+    use uuid::Uuid;
+
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let home = daemon_home(&db);
+    let root = home.join(LIBRARY_ASSETS);
+    let unknown = Uuid::new_v4();
+    let unclaimed = root.join(unknown.to_string());
+    fs::create_dir_all(&unclaimed)?;
+    fs::write(unclaimed.join("original"), b"preserve")?;
+    let knowledge = home.join("knowledge.db");
+    fs::File::create(&knowledge)?;
+    schema::open_knowledge(&knowledge)?.execute(
+        "INSERT INTO library_revisions VALUES (?1, 13)",
+        [unknown.as_bytes()],
+    )?;
+    assert!(!db.exists());
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    assert_eq!(
+        delete(&daemon, &unknown.to_string()).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    let bot = daemon.create(&http_client()).await;
+    let id = bot_id(&bot);
+    let key = Uuid::parse_str(id)?;
+    let linked = root.join(id);
+    symlink(&unclaimed, &linked)?;
+    let library = rusqlite::Connection::open(&knowledge)?;
+    library.execute(
+        "INSERT INTO library_revisions VALUES (?1, 7)",
+        [key.as_bytes()],
+    )?;
+    assert_eq!(delete(&daemon, id).await, reqwest::StatusCode::NO_CONTENT);
+    assert!(linked.is_symlink());
+    assert_eq!(
+        library.query_row(
+            "SELECT sum(library_revision) FROM library_revisions",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        13
+    );
+    drop(library);
+    daemon.stop().await;
+
+    let pending = || {
+        rusqlite::Connection::open(&db)?.query_row(
+            "SELECT count(*) FROM pending_library_deletions WHERE bot_id = ?1",
+            [key.as_bytes()],
+            |row| row.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(pending()?, 1);
+    fs::remove_file(&linked)?;
+    fs::create_dir(&linked)?;
+    fs::write(linked.join("thumbnail"), b"private")?;
+    let daemon = Daemon::start(&db, &provider).await;
+    assert!(!linked.exists());
+    assert_eq!(pending()?, 0);
+    daemon.stop().await;
+
+    // A later startup has no authority to sweep even this previously used UUID.
+    fs::create_dir(&linked)?;
+    let daemon = Daemon::start(&db, &provider).await;
+    assert!(linked.exists());
+    assert_eq!(fs::read(unclaimed.join("original"))?, b"preserve");
+    daemon.stop().await;
+    Ok(())
 }
 
 #[cfg(unix)]

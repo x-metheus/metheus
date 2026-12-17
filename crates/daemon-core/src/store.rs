@@ -9,6 +9,7 @@ mod credential_requests;
 mod devices;
 pub mod events;
 pub(crate) use events::bot_exists;
+mod library;
 pub(crate) mod mcp;
 pub mod notifications;
 mod observations;
@@ -368,7 +369,7 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
-    knowledge: Connection,
+    library: library::Library,
     scheduled_pauses: Arc<bot_computer::Pauses>,
     settings: Settings,
     web_search_configured: bool,
@@ -480,7 +481,7 @@ impl Store {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
-                knowledge,
+                library: library::Library::new(knowledge),
                 settings,
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
@@ -517,12 +518,7 @@ impl Store {
         // A cancelled async caller can leave its blocking SQLite operation in progress.
         let checkpoint = tokio::task::spawn_blocking(move || -> Result<()> {
             let db = db.checkout()?;
-            // The Library uses DELETE journaling. Returning the final worker lease
-            // must have completed its transaction, with no WAL to checkpoint.
-            debug_assert!(
-                db.knowledge.is_autocommit(),
-                "unfinished Library transaction during drain"
-            );
+            db.library.assert_idle();
             // Admission is closed. External readers must not consume the shutdown budget.
             db.connection.busy_timeout(std::time::Duration::ZERO)?;
             let busy: bool =
@@ -813,12 +809,14 @@ impl Store {
             let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
             if deleted {
                 tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
+                tx.execute("INSERT INTO pending_library_deletions VALUES (?1)", [key])?;
             }
             tx.commit()?;
             store.live.discard_bot(bot);
             if deleted {
                 store.activities.discard_bot(bot);
                 store.bot_list_changed();
+                db.finish_library_deletion(bot);
             }
             Ok(deleted)
         })
