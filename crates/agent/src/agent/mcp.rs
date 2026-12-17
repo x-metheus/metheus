@@ -8,7 +8,7 @@ use metheus_daemon_core::mcp::registration::{Args as RegisterArgs, confirm};
 use metheus_daemon_core::mcp::tools::{Call, CallArgs, Failure, INTERNAL, ListArgs};
 use metheus_daemon_core::mcp::{CALL, LIST, Registry};
 
-use super::approvals::authorize_attempt;
+use super::approvals::{RootCalls, authorize_attempt};
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::effect_owners::EffectOwners;
 use super::execution_permissions::ExecutionScopes;
@@ -96,7 +96,7 @@ fn call_called(
     registry: Res<Connections>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
-    (scopes, owners): (ExecutionScopes, EffectOwners),
+    (scopes, owners, roots): (ExecutionScopes, EffectOwners, RootCalls),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -123,7 +123,9 @@ fn call_called(
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        async move { registry.execute(call, authorize_attempt).await },
+        roots.scope(called.call, async move {
+            registry.execute(call, authorize_attempt).await
+        }),
         answer,
     ));
 }
@@ -131,7 +133,7 @@ fn call_called(
 fn register_called(
     called: On<ToolCalled<RegisterArgs>>,
     registry: Res<Connections>,
-    roots: Query<&BotAgent>,
+    (roots, calls): (Query<&BotAgent>, RootCalls),
     sources: Query<&UserMessageOrigin>,
     runtime: Res<TokioRuntime>,
     wake: Res<Wake>,
@@ -154,7 +156,9 @@ fn register_called(
     call.insert(spawn_tool_answer(
         &runtime,
         &wake,
-        async move { confirm(registry, source.bot, source.message_id, args).await },
+        calls.scope(called.call, async move {
+            confirm(registry, source.bot, source.message_id, args).await
+        }),
         answer,
     ));
 }

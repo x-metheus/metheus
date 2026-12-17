@@ -1,6 +1,6 @@
 //! Conversation SSE replay and ephemeral live state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::time::Duration;
 use std::vec::IntoIter;
@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
 use futures::{StreamExt, stream};
-use metheus_protocol::conversation::ActivityStatusUpdate;
+use metheus_protocol::conversation::{ActivityStatusUpdate, ChatWait};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::pairing::PairedDevice;
 use super::request::RequestPath;
 use super::{ApiError, BOT_NOT_FOUND, Daemon, DaemonProblem, event, sse_frame, store_error};
+use crate::store::events::ReplayBatch;
 use crate::store::{ConversationEvent, ConversationPreview, LiveEvent, Store};
 
 // WebKitGTK can hold the tail of an SSE burst until the next network read.
@@ -30,70 +31,92 @@ pub(super) async fn read(
     RequestPath(bot): RequestPath<Uuid>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
+    conversation_events(daemon.store, bot, headers)
+}
+
+fn conversation_events(
+    store: Store,
+    bot: Uuid,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
     let after = event_cursor(&headers)?;
     let catch_up = headers
         .get(metheus_protocol::conversation::CATCH_UP_HEADER)
         .is_some_and(|value| value == "1");
-    let store = daemon.store;
-    // Subscribe before reading SQLite so a commit at the end of replay wakes the stream.
-    let changes = store.watch_events();
-    // A list change may have removed this Bot. Ordinary events only wake the stream.
-    let list_version = *changes.borrow();
+    // Pairing already enforces one version header for devices. Operator requests
+    // without a version retain the legacy stream.
+    let mut versions = headers
+        .get_all(metheus_protocol::PROTOCOL_VERSION_HEADER)
+        .iter();
+    let chat_wait = versions
+        .next()
+        .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
+        .is_some_and(|v| v >= 19)
+        && versions.next().is_none();
+    let replay = store
+        .conversation_replay(bot, chat_wait)
+        .ok_or(BOT_NOT_FOUND)?;
     let subscription = store.subscribe_replies(bot).ok_or(BOT_NOT_FOUND)?;
-    let page = Vec::<ConversationEvent>::new().into_iter();
+    let page = IntoIter::<ConversationEvent>::default();
+    // Without the catch-up handshake an empty stream stays quiet until a
+    // value appears. The handshake always gets an authoritative frame, even null.
+    let baseline = (!catch_up).then_some(None);
     let durable = stream::try_unfold(
-        (store, changes, list_version, after, page, catch_up),
-        move |(store, mut changes, mut list_version, mut after, mut page, catch_up)| async move {
-            loop {
-                let current = *changes.borrow();
-                if current != list_version {
-                    list_version = current;
-                    if !store.bot_exists(bot).await.map_err(store_error)? {
-                        return Ok::<_, ApiError>(None);
+        (replay, after, page, baseline),
+        move |(mut replay, mut after, mut page, mut last)| async move {
+            let frame = loop {
+                if let Some(entry) = page.next() {
+                    after = entry.id;
+                    break (sse_frame(entry.into()), false);
+                }
+                match replay.read(after).await.map_err(store_error)? {
+                    None => return Ok::<_, ApiError>(None),
+                    Some(ReplayBatch::Page(events)) => page = events.into_iter(),
+                    Some(ReplayBatch::Current(wait)) => {
+                        let first = last.is_none();
+                        if chat_wait && last.as_ref() != Some(&wait) {
+                            let frame = event(ChatWait::NAME, &wait);
+                            last = Some(wait);
+                            break (frame, first);
+                        }
+                        last = Some(wait);
+                        if first {
+                            break (event("caught_up", ()), false);
+                        }
+                        replay.changed().await;
                     }
                 }
-                if let Some(event) = page.next() {
-                    after = event.id;
-                    return Ok(Some((
-                        sse_frame(event.into()),
-                        (store, changes, list_version, after, page, catch_up),
-                    )));
-                }
-                let events = store.events_after(bot, after).await.map_err(store_error)?;
-                if !events.is_empty() {
-                    page = events.into_iter();
-                } else if catch_up {
-                    // Only an empty durable read proves that every replay page has drained.
-                    return Ok(Some((
-                        event("caught_up", ()),
-                        (store, changes, list_version, after, page, false),
-                    )));
-                } else if changes.changed().await.is_err() {
-                    return Ok(None);
-                }
-            }
+            };
+            Ok(Some((frame, (replay, after, page, last))))
         },
     );
     let snapshot = subscription.snapshot;
-    let initial = [
+    let queued = VecDeque::from([
         event(ActivityStatusUpdate::NAME, snapshot.current_activity),
         event(
             "native_desktop_consent",
             snapshot.native_desktop_consent_pending,
         ),
-    ]
-    .into_iter();
+    ]);
     let events = stream::unfold(
-        Some((Box::pin(durable), initial, subscription.replies, None)),
+        Some((Box::pin(durable), queued, subscription.replies, None)),
         |state| async move {
-            let (mut durable, mut initial, mut replies, flush_at) = state?;
+            let (mut durable, mut queued, mut replies, flush_at) = state?;
             let next = async {
-                if let Some(frame) = initial.next() {
+                if let Some(frame) = queued.pop_front() {
                     return Some(Ok(frame));
                 }
                 // Poll live frames independently of the durable stream's SQLite read.
                 tokio::select! {
-                    event = durable.next() => event,
+                    // On deletion discard buffered durable pages. A failed settlement
+                    // can still have a final unsaved error on the closing channel.
+                    result = durable.next(), if !replies.is_closed() => result.map(|result| result.map(|(frame, marker)| {
+                        // Keep the barrier adjacent, even if a live reply is already queued.
+                        if marker {
+                            queued.push_back(event("caught_up", ()));
+                        }
+                        frame
+                    })),
                     reply = replies.recv() => match reply {
                         Ok(reply) => Some(Ok(sse_frame(reply.into()))),
                         // A gap in live state requires a fresh snapshot on reconnect.
@@ -113,7 +136,7 @@ pub(super) async fn read(
             };
             Some((
                 Ok::<_, Infallible>(event),
-                Some((durable, initial, replies, flush_at)),
+                Some((durable, queued, replies, flush_at)),
             ))
         },
     );
@@ -307,6 +330,215 @@ mod tests {
             .unwrap()
             .unwrap();
         str::from_utf8(&bytes).unwrap().to_owned()
+    }
+
+    fn subscribe(store: &Store, bot: Uuid, version: u32, after: i64) -> BodyDataStream {
+        let mut headers = HeaderMap::new();
+        headers.insert(metheus_protocol::PROTOCOL_VERSION_HEADER, version.into());
+        headers.insert(
+            metheus_protocol::conversation::CATCH_UP_HEADER,
+            "1".parse().unwrap(),
+        );
+        headers.insert("Last-Event-ID", after.into());
+        conversation_events(store.clone(), bot, headers)
+            .map_err(|error| error.1)
+            .unwrap()
+            .into_response()
+            .into_body()
+            .into_data_stream()
+    }
+
+    async fn initial_frames(stream: &mut BodyDataStream) {
+        assert!(
+            next_frame(stream)
+                .await
+                .starts_with("event: activity_status")
+        );
+        assert!(
+            next_frame(stream)
+                .await
+                .starts_with("event: native_desktop_consent")
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_wait_follows_all_replay_pages_even_after_a_lagged_connection()
+    -> anyhow::Result<()> {
+        use crate::store::events::{Activity, ActivityKind, ActivityStart};
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Test".into()).await?.id;
+        let caught_up = "event: caught_up\ndata: null\n\n";
+        for version in 15..=18 {
+            let mut stream = subscribe(&store, bot, version, 0);
+            initial_frames(&mut stream).await;
+            assert_eq!(next_frame(&mut stream).await, caught_up);
+        }
+        let mut lagged = subscribe(&store, bot, 19, 0);
+        initial_frames(&mut lagged).await;
+        assert_eq!(
+            next_frame(&mut lagged).await,
+            "event: chat_wait\ndata: null\n\n"
+        );
+        assert_eq!(next_frame(&mut lagged).await, caught_up);
+        let turn = Uuid::new_v4();
+        store.begin_activity(bot, turn, vec![1], ActivityStart::Message);
+        for i in 0..150 {
+            assert!(store.publish_activity_status(
+                bot,
+                turn,
+                Activity {
+                    kind: ActivityKind::Reading,
+                    app: None,
+                    text: Some(i.to_string())
+                }
+            ));
+        }
+        // A gap in live state closes the connection. Reconnect from the last numbered ID.
+        assert!(lagged.next().await.is_none());
+        for i in 0..137 {
+            store
+                .commit_reply(
+                    bot,
+                    Uuid::new_v4(),
+                    format!("Reply {i}").into(),
+                    None,
+                    Settlement::default(),
+                )
+                .await?;
+        }
+        let mut cursor = store.events_after(bot, 0).await?[0].id;
+        let mut stream = subscribe(&store, bot, 19, cursor);
+        initial_frames(&mut stream).await;
+        let mut count = 0;
+        loop {
+            let page = store.events_after(bot, cursor).await?;
+            if page.is_empty() {
+                break;
+            }
+            for entry in page {
+                let frame = next_frame(&mut stream).await;
+                cursor = entry.id;
+                assert!(frame.starts_with(&format!("id: {cursor}\n")), "{frame}");
+                count += 1;
+            }
+        }
+        assert!(count > 128);
+        assert_eq!(
+            next_frame(&mut stream).await,
+            "event: chat_wait\ndata: null\n\n"
+        );
+        assert_eq!(next_frame(&mut stream).await, caught_up);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_wait_timer_and_terminal_clear_are_unnumbered_and_follow_durable_work()
+    -> anyhow::Result<()> {
+        use crate::store::{Admission, History, MessageInput, work::UserMessageSource};
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Test".into()).await?.id;
+        store
+            .update_settings(
+                serde_json::from_value(json!({
+                    "provider": "openai", "model": "gpt-4o", "apiKey": "test-provider-key"
+                }))?,
+                Default::default(),
+            )
+            .await?;
+        let input = MessageInput::Text {
+            request_id: None,
+            text: "A".into(),
+            submissions: vec![],
+        };
+        let Admission::Accepted { message_id, .. } = store
+            .accept_message(bot, input, None, History::Live)
+            .await?
+        else {
+            anyhow::bail!("expected admission")
+        };
+        let snapshot = store.conversation_snapshot(bot).await?.unwrap();
+        let mut cursor = snapshot.cursor.parse()?;
+        let mut stream = subscribe(&store, bot, 19, cursor);
+        initial_frames(&mut stream).await;
+        assert_eq!(
+            next_frame(&mut stream).await,
+            "event: chat_wait\ndata: null\n\n"
+        );
+        assert_eq!(
+            next_frame(&mut stream).await,
+            "event: caught_up\ndata: null\n\n"
+        );
+        tokio::time::pause();
+        // No further writes. Expiry alone must wake a subscribed conversation.
+        let frame = loop {
+            let frame = next_frame(&mut stream).await;
+            if !frame.starts_with(':') {
+                break frame;
+            }
+        };
+        let data = frame.strip_prefix("event: chat_wait\ndata: ").unwrap();
+        let wait: Value = serde_json::from_str(data)?;
+        assert_eq!(wait["oldestMessageId"], message_id);
+        assert_eq!(wait["rootTurnId"], Value::Null);
+        assert_eq!(wait["rootBlockers"], json!([]));
+        assert_eq!(
+            store.conversation_snapshot(bot).await?.unwrap().cursor,
+            snapshot.cursor
+        );
+        let turn = Uuid::new_v4();
+        store
+            .start_work(
+                bot,
+                turn,
+                vec![UserMessageSource { bot, message_id }],
+                vec![],
+            )
+            .await?;
+        for entry in store.events_after(bot, cursor).await? {
+            cursor = entry.id;
+            assert!(
+                next_frame(&mut stream)
+                    .await
+                    .starts_with(&format!("id: {cursor}\n"))
+            );
+        }
+        // Running alone does not acknowledge dispatch. No duplicate before the burst flush.
+        assert!(next_frame(&mut stream).await.starts_with(':'));
+        store.begin_activity(
+            bot,
+            turn,
+            vec![message_id],
+            crate::store::events::ActivityStart::Message,
+        );
+        let changed = next_frame(&mut stream).await;
+        let data = changed.strip_prefix("event: chat_wait\ndata: ").unwrap();
+        let mut expected = wait;
+        expected["rootTurnId"] = json!(turn);
+        assert_eq!(serde_json::from_str::<Value>(data)?, expected);
+        tokio::time::resume();
+        store
+            .commit_reply(
+                bot,
+                turn,
+                "Done".to_owned().into(),
+                None,
+                Settlement::default(),
+            )
+            .await?;
+        for entry in store.events_after(bot, cursor).await? {
+            assert!(
+                next_frame(&mut stream)
+                    .await
+                    .starts_with(&format!("id: {}\n", entry.id))
+            );
+        }
+        assert_eq!(
+            next_frame(&mut stream).await,
+            "event: chat_wait\ndata: null\n\n"
+        );
+        Ok(())
     }
 
     #[tokio::test]

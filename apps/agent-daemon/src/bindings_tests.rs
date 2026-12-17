@@ -1,5 +1,6 @@
 use std::{borrow::Cow, collections::HashSet, env, fs, path::Path};
 
+use metheus_protocol::conversation::{ChatWait, RootBlockerKind, RootBlockingRequest};
 use serde_json::json;
 use specta::{Format, FormatError, Type, Types, datatype::DataType};
 use specta_typescript::{Number, Typescript};
@@ -39,6 +40,7 @@ impl Format for DaemonResponses {
         let number = <Number as Type>::definition(&mut Types::default());
         let json_numbers = Remapper::new()
             .rule(i64::definition(&mut Types::default()), number.clone())
+            .rule(usize::definition(&mut Types::default()), number.clone())
             .rule(u64::definition(&mut Types::default()), number);
         types.iter_mut(|ty| {
             if let Some(name) = ty.name.strip_suffix("_Serialize") {
@@ -50,8 +52,8 @@ impl Format for DaemonResponses {
             if ty.module_path == "metheus_protocol" && SHARED_TYPES.contains(&ty.name.as_ref()) {
                 ty.ty = None;
             }
-            if ty.name == "Value" && ty.module_path == "serde_json" {
-                // JSON.parse gives arbitrary card JSON a JavaScript number for every JSON number.
+            if (ty.name == "Value" && ty.module_path == "serde_json") || ty.name == "ChatWait" {
+                // JSON.parse reads card numbers, message IDs, counts and Unix ms as numbers.
                 ty.ty = ty.ty.take().map(|dt| json_numbers.remap_dt(dt));
             }
         });
@@ -98,17 +100,29 @@ fn daemon_api_matches_the_checked_in_typescript() {
         .lines()
         .map(|line| format!("{}\n", line.trim_end()))
         .collect();
+    assert!(generated.contains("chatWait?: ChatWait | null"));
     assert_snapshot("src/lib/generated/daemonApi.ts", &generated);
 }
 
 #[test]
 fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> {
+    use metheus_protocol::{
+        MIN_CLIENT_PROTOCOL_VERSION, MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    };
+    assert_eq!(
+        (
+            PROTOCOL_VERSION,
+            MIN_CLIENT_PROTOCOL_VERSION,
+            MIN_DAEMON_PROTOCOL_VERSION
+        ),
+        (19, 15, 15)
+    );
     let bot = Uuid::from_u128(1);
     let card = Uuid::from_u128(2);
     let work = Work {
         message_id: 4,
         status: "queued".into(),
-        reason: Some("provider_unconfigured"),
+        reason: None,
         problem: None,
     };
     let snapshot = ConversationSnapshot {
@@ -187,6 +201,17 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             app: None,
         }),
         activity_step: None,
+        chat_wait: Some(ChatWait {
+            oldest_message_id: 4,
+            latest_message_id: 4,
+            message_count: 1,
+            pending_since_ms: 1_730_000_000_000,
+            root_turn_id: Some(Uuid::from_u128(6)),
+            root_blockers: vec![RootBlockingRequest {
+                kind: RootBlockerKind::CredentialRequest,
+                request_id: Uuid::from_u128(5),
+            }],
+        }),
         native_desktop_consent_pending: false,
         cursor: i64::MAX.to_string(),
     };

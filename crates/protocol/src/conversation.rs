@@ -10,6 +10,38 @@ pub const CATCH_UP_HEADER: &str = "x-metheus-catch-up";
 /// Paired clients opt into initial and changed previews on the workspace stream.
 pub const PREVIEWS_HEADER: &str = "x-metheus-conversation-previews";
 
+/// Authored messages still awaiting first dispatch after the daemon's grace period.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatWait {
+    pub oldest_message_id: i64,
+    pub latest_message_id: i64,
+    pub message_count: usize,
+    pub pending_since_ms: i64,
+    pub root_turn_id: Option<Uuid>,
+    pub root_blockers: Vec<RootBlockingRequest>,
+}
+
+impl ChatWait {
+    pub const NAME: &str = "chat_wait";
+}
+
+/// A direct foreground tool request that requires human action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RootBlockingRequest {
+    pub kind: RootBlockerKind,
+    pub request_id: Uuid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RootBlockerKind {
+    Approval,
+    CredentialRequest,
+    ComputerHelp,
+}
+
 /// Provisional text for a reply segment, sent as a delta or a reconnect snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
