@@ -1,7 +1,8 @@
 //! Deliver Subagent reports and track their lifetime in the parent Agent's history.
 
+use bevy_ecs::system::SystemParam;
 use metheus_protocol::{Problem, ProblemKind};
-use rig_basics::subagents::{Report, Role, SpawnSubagent, SpawnedAgent};
+use rig_basics::subagents::{Awaits, Report, Role, SpawnSubagent, SpawnedAgent};
 use rig_core::effect::Answered;
 use rig_core::error::{ErrorKind, ErrorReport};
 use rig_core::tool::{ToolExecutionError, ToolResult};
@@ -10,7 +11,7 @@ use uuid::Uuid;
 
 use super::Writer;
 use super::autonomous_tasks::{BUDGET_EXHAUSTED, BUDGET_EXHAUSTED_CODE};
-use super::conversation::{BotAgent, owning_bot, reply_entry_id};
+use super::conversation::{BotAgent, ReplyTurn, owning_bot, reply_entry_id, scheduler};
 use super::execution_permissions::RunScope;
 use super::http_request::{self, scheduled_credential_failure};
 use super::memory::LiveSources;
@@ -46,6 +47,7 @@ pub(super) struct Work {
 }
 
 pub(super) fn install(app: &mut App) {
+    scheduler::install_reports(app);
     app.add_observer(on_spawned)
         .add_observer(on_instructions)
         .add_observer(on_model_failure)
@@ -425,6 +427,7 @@ type ReportingAgents<'w, 's> = Query<
     'w,
     's,
     (
+        Entity,
         &'static AgentId,
         &'static SpawnedBy,
         &'static Conversation,
@@ -434,11 +437,18 @@ type ReportingAgents<'w, 's> = Query<
     ),
 >;
 
+#[derive(SystemParam)]
+struct ReportRecipients<'w, 's> {
+    roots: Query<'w, 's, (&'static BotAgent, Option<&'static ActiveTurn>)>,
+    turns: Query<'w, 's, &'static ReplyTurn>,
+    waits: Query<'w, 's, (&'static CallOf, &'static Awaits, &'static Decision), Without<Outcome>>,
+}
+
 fn on_report(
     added: On<Add<Report>>,
     mut reports: Query<(&mut Incoming, &ForAgent)>,
     mut agents: ReportingAgents,
-    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
+    recipients: ReportRecipients,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
@@ -451,9 +461,9 @@ fn on_report(
     if super::scheduled_tasks::scheduled_id(sender).is_some() {
         return;
     }
-    let Some((_, _, conversation, mut work, staged, delegations)) = agents
+    let Some((child, _, _, conversation, mut work, staged, delegations)) = agents
         .iter_mut()
-        .find(|(id, parent, ..)| id.0 == sender && parent.parent() == recipient)
+        .find(|(_, id, parent, ..)| id.0 == sender && parent.parent() == recipient)
     else {
         return;
     };
@@ -463,10 +473,26 @@ fn on_report(
     if work.reported_turn == Some(turn.index) {
         return;
     }
+    let root = recipients.roots.get(recipient).ok();
     let coverage = if let Some(mut delegations) = delegations {
-        let Some(coverage) = delegations.reported(&incoming.author) else {
+        let active = root.and_then(|(_, active)| active.map(ActiveTurn::turn));
+        let current = active
+            .and_then(|turn| recipients.turns.get(turn).ok())
+            .map(|reply| reply.id);
+        let Some((coverage, created_here)) = delegations.reported_for(&incoming.author, current)
+        else {
             return;
         };
+        let awaited = recipients.waits.iter().any(|(call, target, decision)| {
+            Some(call.0) == active && target.0 == child && !decision.is_decided()
+        });
+        // Preserve Rig's Agent author for relevant reports. Only a User
+        // Steer triggers skip_steered.
+        if root.is_some() && !created_here && !awaited {
+            let report = added.entity;
+            commands
+                .queue(move |world: &mut World| scheduler::defer_report(world, recipient, report));
+        }
         Some(coverage)
     } else {
         None
@@ -504,7 +530,7 @@ fn on_report(
         commands.entity(added.entity).insert(TransientFailureReport);
         return;
     }
-    let (Ok((Some(bot), _)), Some(source)) = (owners.get(recipient), source) else {
+    let (Some((bot, _)), Some(source)) = (root, source) else {
         return;
     };
     match writer

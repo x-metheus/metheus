@@ -564,6 +564,82 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
     }
 }
 
+#[tokio::test]
+async fn coalesced_reports_keep_each_original_receipt_until_the_answer() -> anyhow::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    let mut reports = Vec::new();
+    let mut inputs = Vec::new();
+    let receipts = |turn| {
+        store
+            .with_connection(move |db| recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn)))
+    };
+    for name in ["Alder", "Birch"] {
+        let source = input(&store, bot, name).await;
+        let turn = Uuid::new_v4();
+        let named = delegation();
+        store.start_work(bot, turn, vec![source], vec![]).await?;
+        store.add_delegation(source, turn, named).await?;
+        let write = WorkspaceWrite::new(WriteArgs {
+            path: name.into(),
+            content: "draft".into(),
+        })
+        .unwrap();
+        store
+            .prepare_workspace_write(bot, Some(ReceiptOwner::Turn(turn)), &write)
+            .await?
+            .reserve(&store, |_| Ok(true))
+            .await
+            .unwrap()
+            .settle(EffectSettlement::Completed)
+            .await?;
+        store
+            .settle_reply_without_message(bot, turn, None, Settlement::default())
+            .await?;
+        store
+            .commit_subagent_report(bot, format!("Reviewed {name}").into(), named, name.into())
+            .await?;
+        assert_eq!(receipts(turn).await?.len(), 1);
+        assert_eq!(
+            store.report_source(bot, &named)?.unwrap().message_id,
+            source.message_id
+        );
+        reports.push(ReportCoverage {
+            named,
+            additional: vec![],
+        });
+        inputs.push(source.message_id);
+    }
+    let chat = input(&store, bot, "Both reviews?").await;
+    let turn = Uuid::new_v4();
+    let started = store
+        .start_work(bot, turn, vec![chat], reports.clone())
+        .await?;
+    assert_eq!(started, [chat.message_id, inputs[0], inputs[1]]);
+    assert_eq!(receipts(turn).await?.len(), 2);
+    for report in &reports {
+        assert!(store.report_source(bot, &report.named)?.is_some());
+    }
+    store
+        .settle_reply_without_message(
+            bot,
+            turn,
+            None,
+            Settlement {
+                started,
+                reports: reports.clone(),
+                ..Settlement::default()
+            },
+        )
+        .await?;
+    for report in reports {
+        assert!(store.report_source(bot, &report.named)?.is_none());
+    }
+    assert!(receipts(turn).await?.is_empty());
+    Ok(())
+}
+
 async fn schedule_releases(store: &Store, bot: Uuid) {
     let args = serde_json::from_value(json!({
         "action":"create", "name":"Releases", "instructions":"Check the release notes",
