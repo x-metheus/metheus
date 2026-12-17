@@ -41,6 +41,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
       - run: cargo check --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features --all-targets
+      - run: cargo test --locked -p metheus-daemon-core --lib windows_ocr_reads_uploaded_receipt_and_scanned_pdf
       # Limit concurrent PowerShell and daemon launches on hosted runners.
       - run: cargo test --locked -p metheus-daemon-instance -p metheus-local-tools -p metheus-private-fs -- --test-threads=1
 

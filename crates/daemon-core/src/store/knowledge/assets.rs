@@ -30,6 +30,7 @@ use format::Format;
 const DOCX_PARSER_VERSION: &str = "docx-v1";
 const PPTX_PARSER_VERSION: &str = "pptx-v1";
 const IMAGE_VERSION: &str = "image-v1";
+pub(super) const IMAGE_DIMENSION: u32 = 4096;
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -246,7 +247,7 @@ impl BotLibrary {
             let image = decode_static_image(
                 format,
                 asset.content.as_deref().unwrap_or_default(),
-                format::IMAGE_DIMENSION,
+                IMAGE_DIMENSION,
             )
             .ok_or(UploadError::Invalid)?;
             let mut png = std::io::Cursor::new(Vec::new());

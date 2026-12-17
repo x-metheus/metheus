@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use metheus_protocol::library::{MAX_DOCUMENT_BYTES, MAX_IMAGE_BYTES};
 
 use super::{
-    Upload, UploadError,
+    IMAGE_DIMENSION, Upload, UploadError,
     archive::{DOCX, ODS, PPTX, XLS, XLSX, verify_office},
 };
 use crate::attachments::{decode_static_image, image_format};
@@ -13,8 +13,6 @@ use crate::store::knowledge::{
     markdown::decode_text,
 };
 use uuid::Uuid;
-
-pub(super) const IMAGE_DIMENSION: u32 = 4096;
 
 #[derive(Clone, Copy)]
 pub(super) struct Format {
