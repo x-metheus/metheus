@@ -46,7 +46,8 @@ impl Library {
                         bytes,
                     }),
                     None => self.access(main, bot, |db, directory, _| {
-                        let asset = Asset::find(db, bot, id)?.context("missing attachment")?;
+                        let asset =
+                            Asset::find(main, db, bot, id)?.context("missing attachment")?;
                         budget.prepare(db, bot, asset, directory)
                     }),
                 }

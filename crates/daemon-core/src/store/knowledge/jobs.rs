@@ -28,7 +28,7 @@ impl Store {
     pub async fn recover_library_jobs(&self) -> Result<()> {
         let can_recognize = self.library_ocr.is_some();
         for bot in self.library_bots().await? {
-            self.with_library_write(bot, move |db, _, commit| {
+            self.with_library_write(bot, move |_, db, _, commit| {
                 let tx = db.transaction()?;
                 let recovered = tx.execute(
                     "UPDATE documents SET
@@ -200,7 +200,7 @@ impl BotLibrary {
     ) -> Result<Option<Document>> {
         let bot = self.bot;
         let target = self.job_document;
-        self.store.with_library_write(bot, move |db, _, commit| {
+        self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let row_id: Option<i64> = tx.query_row(
                 &format!("UPDATE documents SET {} = 'running', updated_at = ?3
@@ -225,7 +225,7 @@ impl BotLibrary {
                 output,
                 IndexResult::Prepared(_) | IndexResult::PreparedNeedsOcr(_)
             );
-        let progress = self.store.with_library_write(bot, move |db, _, commit| {
+        let progress = self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {

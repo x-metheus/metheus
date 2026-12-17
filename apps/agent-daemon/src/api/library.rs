@@ -1,4 +1,4 @@
-//! Paired Bot Library reads. Keep search text out of URLs and access logs.
+//! Paired Bot Library access. Keep search text out of URLs and access logs.
 
 use axum::{
     Json,
@@ -26,7 +26,7 @@ pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.both(
         Shared::Device,
         "/bots/{bot}/library/{document}",
-        get(metadata),
+        get(metadata).delete(remove),
     );
 }
 
@@ -147,6 +147,28 @@ fn invalid_cursor() -> ApiError {
     )
 }
 
+fn document_not_found() -> ApiError {
+    ApiError::coded(
+        StatusCode::NOT_FOUND,
+        DaemonProblem::LibraryDocumentNotFound,
+        "Document not found in this Bot's Library",
+    )
+}
+
+async fn remove(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .remove(document)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn metadata(
     State(daemon): State<Daemon>,
     RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
@@ -157,13 +179,7 @@ async fn metadata(
         .document(document)
         .await
         .map_err(store_error)?
-        .ok_or_else(|| {
-            ApiError::coded(
-                StatusCode::NOT_FOUND,
-                DaemonProblem::LibraryDocumentNotFound,
-                "Document not found in this Bot's Library",
-            )
-        })?;
+        .ok_or_else(document_not_found)?;
     Ok(Json(LibraryMetadata {
         bot_id: bot,
         library_revision,
