@@ -64,6 +64,18 @@ pub(super) fn prepare_chunks(
     sections: impl IntoIterator<Item = MarkdownSection>,
     budget: ChunkBudget,
 ) -> Result<PreparedIndex> {
+    let PreparedIndex(append) = prepare_append(sections, budget)?;
+    Ok(PreparedIndex(Box::new(move |tx, id| {
+        clear_chunks(tx, id)?;
+        append(tx, id)
+    })))
+}
+
+/// Keep already published chunks, their row IDs and model-tagged vectors intact.
+pub(super) fn prepare_append(
+    sections: impl IntoIterator<Item = MarkdownSection>,
+    budget: ChunkBudget,
+) -> Result<PreparedIndex> {
     let version = format!("markdown-v1:{}:{}", budget.max_tokens, budget.overlap);
     let chunks = budget
         .split(sections)?
@@ -78,7 +90,11 @@ pub(super) fn prepare_chunks(
         })
         .collect::<Vec<_>>();
     Ok(PreparedIndex(Box::new(move |tx, id| {
-        clear_chunks(tx, id)?;
+        let offset: usize = tx.query_row(
+            "SELECT coalesce(max(chunk_index) + 1, 0) FROM document_chunks WHERE document_id = ?1",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )?;
         tx.execute(
             "UPDATE documents SET chunker_version = ?2 WHERE document_id = ?1",
             params![id.as_bytes(), version],
@@ -103,7 +119,7 @@ pub(super) fn prepare_chunks(
             let row_id: i64 = insert.query_row(
                 params![
                     id.as_bytes(),
-                    position,
+                    offset + position,
                     section.markdown,
                     section.section_path,
                     page,
