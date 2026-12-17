@@ -4649,6 +4649,7 @@ dependencies = [
  "unicode-ident",
  "url",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "xml",
  "zeroize",
