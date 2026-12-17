@@ -201,6 +201,16 @@ def upstream_reply(cfg, request, tool_step):
     return delta, finish, answer.get("usage"), estimated_tokens(upstream)
 
 
+def chat_frames(model, delta, finish, usage):
+    chunk = {"id": "memory-eval", "object": "chat.completion.chunk", "created": 0, "model": model}
+    content = {"role": "assistant", **delta}
+    if calls := content.get("tool_calls"):
+        content["tool_calls"] = [dict(call, index=index, type="function") for index, call in enumerate(calls)]
+    yield dict(chunk, choices=[{"index": 0, "delta": content, "finish_reason": None}])
+    if finish is not TRUNCATE_STREAM:
+        yield dict(chunk, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], usage=usage)
+
+
 def responses_frames(model, delta, finish, usage):
     response_id = uuid4().hex
     output = []
@@ -341,27 +351,31 @@ class CompletionHandler(BaseHTTPRequestHandler):
                     return
             else:
                 delta, finish = script_reply(transcript, kind, marker, tool_step)
-            if responses:
-                frames = responses_frames(request["model"], delta, finish, call["usage"])
-                if not wire.get("stream"):
-                    self.send_json(list(frames)[-1]["response"], truncate=finish is TRUNCATE_STREAM)
-                    return
+            truncate = finish is TRUNCATE_STREAM
+            if wire.get("stream"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 first = True
-                for frame in frames:
-                    self.wfile.write(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n".encode())
-                    if first and frame.get("delta") and self.server.observe_stream:
+                frames = responses_frames if responses else chat_frames
+                for frame in frames(request["model"], delta, finish, call["usage"]):
+                    event = f"event: {frame['type']}\n" if responses else ""
+                    self.wfile.write(f"{event}data: {json.dumps(frame)}\n\n".encode())
+                    # Match the metered peer's first text token metric for tool-only calls.
+                    if responses:
+                        text_delta = frame["type"] == "response.output_text.delta" and frame["delta"]
+                    else:
+                        text_delta = frame["choices"][0]["delta"].get("content")
+                    if first and text_delta and self.server.observe_stream:
                         self.server.observe_stream("first_token", call)
                         first = False
-                    if finish is TRUNCATE_STREAM and frame["type"] == "response.output_text.delta":
+                    if truncate and (not responses or frame.get("delta")):
                         return
                 return
-            if wire.get("stream"):
-                self.send_error(400, "Expected a non-streaming Chat Completions request")
+            if responses:
+                frames = responses_frames(request["model"], delta, finish, call["usage"])
+                self.send_json(list(frames)[-1]["response"], truncate=truncate)
                 return
-            truncate = finish is TRUNCATE_STREAM
             choice = {"index": 0, "finish_reason": "stop" if truncate else finish,
                       "message": {"role": "assistant", **delta}}
             self.send_json({"id": "memory-eval", "object": "chat.completion", "created": 0,

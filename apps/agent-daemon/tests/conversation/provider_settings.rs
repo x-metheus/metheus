@@ -90,7 +90,7 @@ impl Upstream {
         assert_eq!(call.uri.path(), format!("/{service}/responses"));
         assert_auth(&call.headers, key);
         assert_eq!(call.body["model"], model);
-        assert_ne!(call.body["stream"], true);
+        assert_eq!(call.body["stream"], true);
         call
     }
 
@@ -133,7 +133,7 @@ fn assert_auth(headers: &HeaderMap, key: Option<&str>) {
 async fn responses_failure(uri: Uri, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     assert_auth(&headers, Some(OPENAI_KEY));
     assert_eq!(body["model"], MODEL);
-    assert_ne!(body["stream"], true);
+    assert_eq!(body["stream"], true);
     let status = match uri.path() {
         "/auth-failure/responses" => StatusCode::UNAUTHORIZED,
         "/rate-limit/responses" => StatusCode::TOO_MANY_REQUESTS,

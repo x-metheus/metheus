@@ -12,7 +12,6 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from urllib.error import HTTPError
 
 from memory_observations import wait_signals
 from offline import serving
@@ -77,14 +76,29 @@ class ScriptedCompletions(unittest.TestCase):
             self.assertIsNotNone(provider.calls[0]["finished"])
             pending.result(timeout=2)
 
-    def test_streaming_chat_is_rejected(self):
+    def test_streaming_replies_report_progress_even_when_the_terminal_frame_is_missing(self):
         api = memory_fixture()
-        with serving(api.Provider(SimpleNamespace(mode="offline"), {}, "\x00")) as provider:
-            with self.assertRaises(HTTPError) as error:
-                api.post(api.provider_url(provider) + "/chat/completions",
-                         {"model": "model", "messages": [], "stream": True}, api.LOOPBACK_KEY)
-            with error.exception as response:
-                self.assertEqual(response.code, 400)
+        workload = {"advertised_model_metadata": {"model": {}}}
+        for route, field in (("chat/completions", "messages"), ("responses", "input")):
+            for finish in ("stop", api.TRUNCATE_STREAM):
+                with self.subTest(route=route, interrupted=finish != "stop"):
+                    observed = []
+                    provider = api.Provider(SimpleNamespace(mode="offline"), workload, "\x00",
+                                            scripted_reply=lambda *_: ({"content": "Ready"}, finish),
+                                            observe_stream=lambda kind, _: observed.append(kind))
+                    body = {"model": "model", field: [{"role": "user", "content": "Hello"}], "stream": True}
+                    with serving(provider), api.post(api.provider_url(provider) + "/" + route, body,
+                                                     api.LOOPBACK_KEY) as response:
+                        self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+                        frames = [json.loads(line[6:]) for line in response if line.startswith(b"data: ")]
+                    if field == "messages":
+                        self.assertEqual(frames[0]["choices"][0]["delta"]["content"], "Ready")
+                        terminal = frames[-1]["choices"][0]["finish_reason"] == "stop"
+                    else:
+                        self.assertEqual(frames[1]["delta"], "Ready")
+                        terminal = frames[-1]["type"] == "response.completed"
+                    self.assertEqual(terminal, finish == "stop")
+                    self.assertEqual(observed, ["first_token", "finished"])
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux process and lease checks")

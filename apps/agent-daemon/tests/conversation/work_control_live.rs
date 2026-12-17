@@ -201,7 +201,7 @@ async fn route(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    assert_ne!(body["stream"], true);
+    assert_eq!(body["stream"], true);
     if let Some([system, brief, continuation @ ..]) = body["messages"].as_array().map(Vec::as_slice)
     {
         let subagent = text_parts(system).any(|text| text.contains("<subagent_role>"));
@@ -236,7 +236,7 @@ async fn route(
         }
     }
 
-    // Forward the complete model response and sanitize upstream errors.
+    // Relay streamed bytes and sanitize upstream HTTP errors.
     match gateway
         .client
         .post(&gateway.endpoint)
@@ -245,10 +245,10 @@ async fn route(
         .send()
         .await
     {
-        Ok(response) if response.status().is_success() => match response.json::<Value>().await {
-            Ok(body) => Json(body).into_response(),
-            Err(_) => StatusCode::BAD_GATEWAY.into_response(),
-        },
+        Ok(response) if response.status().is_success() => Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(axum::body::Body::from_stream(response.bytes_stream()))
+            .unwrap(),
         Ok(response) => {
             eprintln!("live model returned HTTP {}", response.status().as_u16());
             StatusCode::BAD_GATEWAY.into_response()

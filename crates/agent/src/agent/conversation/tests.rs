@@ -81,7 +81,7 @@ async fn a_second_device_can_send_while_the_admitted_model_is_held() {
             .await
     });
     let mut held = calls.recv().await.unwrap();
-    assert!(!held.streaming);
+    assert!(held.streaming);
     assert!(
         matches!(&**held.request.chat_history.last().unwrap(), Message::User {content} if content[0].as_text() == Some("Read the label."))
     );
