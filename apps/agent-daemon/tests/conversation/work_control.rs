@@ -250,7 +250,7 @@ async fn wait_for_reply(daemon: &Daemon, client: &reqwest::Client, bot: &str, te
 
 #[tokio::test]
 async fn only_the_corrected_subagent_step_can_write_the_label() {
-    const TASK: &str = "Save the north label in north.txt.";
+    const TASK: &str = "Log the job in job.txt, then save the north label in north.txt.";
     const CORRECTION: &str = "Use south.txt instead and leave north.txt untouched.";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -268,9 +268,16 @@ async fn only_the_corrected_subagent_step_can_write_the_label() {
             json!({"description": "Save label", "prompt": TASK, "tools": ["write"]}),
         )])
         .await;
-    let (root, old) = provider.delegated_calls(TASK).await;
+    let (root, log) = provider.delegated_calls(TASK).await;
     let target = task_id(&root, "Save label").to_owned();
     chat_reply(root, &mut initial, "Saving the label.").await;
+    let write = |path| json!({"target": "host", "path": path, "content": "label"});
+    log.tools(&[("logged", "write", write("job.txt"))]).await;
+    let old = provider.next().await;
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("job.txt")).unwrap(),
+        "label"
+    );
 
     let mut correction = ReplyStream::new(daemon.send(&client, id, CORRECTION).await);
     provider
@@ -288,11 +295,26 @@ async fn only_the_corrected_subagent_step_can_write_the_label() {
         "Switched to south.txt.",
     )
     .await;
-    let write = |path| json!({"target": "host", "path": path, "content": "label"});
     old.tools(&[("obsolete", "write", write("north.txt"))])
         .await;
     let corrected = provider.next().await;
     assert!(corrected.body["messages"].to_string().contains(CORRECTION));
+    for (call, receipt) in [
+        ("logged", "Executed. write completed"),
+        ("obsolete", "Not executed. write did not run"),
+    ] {
+        assert!(
+            corrected.chat_messages().iter().any(|message| {
+                message["role"] == "tool"
+                    && message["tool_call_id"] == call
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(receipt))
+            }),
+            "missing {receipt} in {}",
+            corrected.body["messages"]
+        );
+    }
     assert!(!workspace.join("north.txt").try_exists().unwrap());
     corrected
         .tools(&[("current", "write", write("south.txt"))])
@@ -381,6 +403,10 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
     assert!(
         !history.contains(OBSOLETE),
         "the obsolete report cannot supply active evidence"
+    );
+    assert!(
+        !task_id(&alder, "Read parcel label").is_empty(),
+        "the old task result still identifies the coordinating Subagent"
     );
     assert!(
         alder

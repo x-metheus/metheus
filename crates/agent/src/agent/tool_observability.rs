@@ -1,11 +1,12 @@
-//! Record Rig tool execution in the daemon's structured log.
+//! Record tool settlements for corrections and execution activity for the daemon log.
 
 use std::collections::HashMap;
 
+use metheus_daemon_core::store::recovery::dispatch::{DispatchError, Settlement};
 use metheus_protocol::{Problem, ProblemKind};
-use rig_core::effect::{Answered, Disposition, EffectId};
+use rig_core::effect::{Answered, Disposition, EffectId, EffectRecord};
 use rig_core::error::ErrorKind;
-use rig_core::tool::{ToolErrorKind, ToolExecutionError, ToolResult};
+use rig_core::tool::{ExitStatus, ToolErrorKind, ToolExecutionError, ToolResult};
 use rig_harness::prelude::*;
 use uuid::Uuid;
 
@@ -15,6 +16,89 @@ use metheus_daemon_core::activity_problems;
 use metheus_daemon_core::desktop_tools::DesktopApproval;
 use metheus_daemon_core::logging::{Activity, ActivityKind, DestinationKind, TerminalStatus};
 use metheus_protocol::operation::OperationKind;
+
+/// Rig's CallRef is the assistant MessageId and the tool's index in that reply.
+/// Keep the receipts on the Agent that owns those conversation-local identities.
+#[derive(Component, Default)]
+pub(super) struct Receipts(pub(super) HashMap<CallRef, Settlement>);
+
+fn settlement(record: &EffectRecord, interrupted: Option<&Interrupted>) -> Settlement {
+    if !matches!(
+        record.disposition,
+        Disposition::Ran | Disposition::AnsweredBeforeStart
+    ) {
+        return Settlement::Unknown;
+    }
+    // Use the original answer, before any model-facing review or compression.
+    let result = match interrupted {
+        Some(Interrupted::Started) => return Settlement::Unknown,
+        Some(Interrupted::Settled(result)) => result,
+        None => match &record.outcome {
+            Ok(Answered::ToolResult { result }) => result,
+            Err(report) if report.refusal => return refusal(report.code.as_deref()),
+            _ => return Settlement::Unknown,
+        },
+    };
+    if result.is_success() {
+        if record.disposition == Disposition::AnsweredBeforeStart && interrupted.is_none() {
+            // A gate can supply synthetic feedback without an execution receipt.
+            return Settlement::Unknown;
+        }
+        // Host shells can return usable output even on a timeout or signal.
+        // Only a normal exit is completed in host_tools::shell::settlement.
+        return match record
+            .published
+            .as_ref()
+            .map(|facts| facts.get::<ExitStatus>())
+        {
+            None | Some(Ok(None | Some(ExitStatus::Exited(_)))) => Settlement::Completed,
+            _ => Settlement::Unknown,
+        };
+    }
+    if let Some(error) = result.refusal() {
+        return refusal(error.code());
+    }
+    if result.is_skipped() {
+        return Settlement::Rejected;
+    }
+    Settlement::Unknown
+}
+
+fn refusal(refusal_code: Option<&str>) -> Settlement {
+    // A failed guard settlement or a lost handler task (BoundTool::serve)
+    // also travels through Rig as a refusal, potentially after dispatch.
+    if refusal_code == Some(DispatchError::OutcomeUnknown.code())
+        || refusal_code == Some("effect_storage_unavailable")
+    {
+        Settlement::Unknown
+    } else {
+        Settlement::Rejected
+    }
+}
+
+type SettledReplyCalls = (Added<Settled>, With<InReply>);
+
+/// Commit writes records before the next request is prepared, sometimes in this
+/// very pass. Unlike activity logging, this includes calls that never started.
+pub(super) fn capture_receipts(
+    calls: Query<(&Effect, &ForAgent, Option<&Interrupted>), SettledReplyCalls>,
+    mut records: MessageReader<EffectRecorded>,
+    mut agents: Query<&mut Receipts>,
+) {
+    let replies: HashMap<_, _> = records
+        .read()
+        // A replacement owns the superseded call's place in the reply.
+        .filter(|EffectRecorded(record)| record.disposition != Disposition::Superseded)
+        .filter_map(|EffectRecorded(record)| Some((record.id, (record.call?, record))))
+        .collect();
+    for (effect, &ForAgent(agent), interrupted) in &calls {
+        if let Some(&(at, record)) = replies.get(&effect.id())
+            && let Ok(mut receipts) = agents.get_mut(agent)
+        {
+            receipts.0.insert(at, settlement(record, interrupted));
+        }
+    }
+}
 
 struct Execution {
     bot: Uuid,
