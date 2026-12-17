@@ -36,7 +36,7 @@ export async function authorizedSource(scope: ConnectionScope, botId: string, so
 export async function loadLibraryPreview(scope: ConnectionScope, botId: string, source: LibrarySource, signal: AbortSignal) {
   const item = await authorizedSource(scope, botId, source, signal);
   const { documentId, documentRevision, locator } = source;
-  const pdf = item.media_type === "application/pdf";
+  const pdf = !!item.asset_id && item.media_type === "application/pdf";
   const page = pdf ? (locator ? locator.pageNumber : 1) : undefined;
   let image: Blob | undefined;
   let text: string | undefined;

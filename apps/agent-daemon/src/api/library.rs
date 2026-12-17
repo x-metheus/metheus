@@ -25,6 +25,11 @@ pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.both(Shared::Device, "/bots/{bot}/library/search", post(search));
     routes.both(
         Shared::Device,
+        "/bots/{bot}/library/{document}/authorization",
+        axum::routing::delete(disconnect),
+    );
+    routes.both(
+        Shared::Device,
         "/bots/{bot}/library/{document}/preview",
         post(preview),
     );
@@ -165,6 +170,20 @@ fn document_not_found() -> ApiError {
     )
 }
 
+async fn disconnect(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .revoke_workspace_link(document)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(document_not_found)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn remove(
     State(daemon): State<Daemon>,
     RequestPath((bot, document)): RequestPath<(Uuid, Uuid)>,
@@ -237,14 +256,20 @@ fn item(
     document: Document,
     local_time: &impl Fn(i64) -> anyhow::Result<String>,
 ) -> Result<LibraryItem, ApiError> {
-    let available_actions = if document.source_status == "available" {
+    let available_actions = if document.source_status != "available" {
+        vec![LibraryAction::Remove]
+    } else if document.storage_mode == "workspace_link" {
+        vec![
+            LibraryAction::Preview,
+            LibraryAction::Disconnect,
+            LibraryAction::Remove,
+        ]
+    } else {
         vec![
             LibraryAction::Preview,
             LibraryAction::Open,
             LibraryAction::Remove,
         ]
-    } else {
-        vec![LibraryAction::Remove]
     };
     Ok(LibraryItem {
         document_id: document.id,

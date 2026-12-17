@@ -1,4 +1,4 @@
-//! Local recognition runs only for private images and physical PDF pages without text.
+//! Local recognition runs only for images and physical PDF pages without text.
 
 use std::sync::Arc;
 
@@ -63,7 +63,7 @@ impl BotLibrary {
                     .render_pdf_page(doc.id, revision, number)
                     .await?
                     .context("PDF page no longer available")?,
-                None => self.private_bytes(&doc).await?,
+                None => self.document_bytes(&doc).await?,
             };
             let recognize = recognize.clone();
             let slot = permit.clone();

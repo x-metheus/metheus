@@ -29,7 +29,7 @@ mod format;
 mod prompt;
 mod submissions;
 mod workspace;
-use format::Format;
+pub(super) use format::Format;
 pub use workspace::StagedFile;
 
 const DOCX_PARSER_VERSION: &str = "docx-v1";
@@ -217,7 +217,7 @@ impl BotLibrary {
         }).await
     }
 
-    /// Queue newly committed or recovered private documents. Claims remain versioned
+    /// Queue newly committed or recovered documents. Claims remain versioned
     /// and conditional, so redundant dispatch after a retry is harmless.
     pub fn dispatch_private<I>(&self, documents: I)
     where
@@ -230,7 +230,7 @@ impl BotLibrary {
                 let result = tokio::select! {
                     biased;
                     _ = index.store.shutdown().wait_for_request() => break,
-                    result = index.parse_private(id) => result,
+                    result = index.parse_document(id) => result,
                 };
                 if let Err(error) = result {
                     if error.is::<super::LibraryBotUnavailable>() {
@@ -246,7 +246,7 @@ impl BotLibrary {
         });
     }
 
-    async fn parse_private(&self, id: Uuid) -> Result<()> {
+    async fn parse_document(&self, id: Uuid) -> Result<()> {
         enum Parser {
             Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
             Pdf,
@@ -298,10 +298,10 @@ impl BotLibrary {
                 .run_next(Stage::Parse, version, |doc| async move {
                     match parser {
                         Parser::Blocking(parse) => {
-                            let bytes = self.private_bytes(&doc).await?;
+                            let bytes = self.document_bytes(&doc).await?;
                             tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
                         }
-                        Parser::Pdf => pdf::prepare(self.private_bytes(&doc).await?).await,
+                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?).await,
                         Parser::Image => Ok(IndexResult::NeedsOcr),
                     }
                 })
@@ -317,7 +317,25 @@ impl BotLibrary {
         Ok(())
     }
 
-    pub(super) async fn private_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
+    pub(super) async fn document_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
+        if doc.storage_mode == "workspace_link" {
+            let (id, revision, bot) = (doc.id, doc.document_revision, self.bot);
+            let bytes = self
+                .store
+                .with_verified_library(bot, Some(id), move |db, _, _, bytes| {
+                    super::read::readable_document(db, bot, id, Some(revision))?
+                        .and(bytes)
+                        .context("Workspace Link unavailable")
+                })
+                .await?;
+            let format =
+                Format::for_file(doc.filename.as_deref().context("missing filename")?, None)?;
+            return tokio::task::spawn_blocking(move || {
+                format.verify(&bytes)?;
+                Ok(bytes)
+            })
+            .await?;
+        }
         self.asset(doc.asset_id.context("missing private asset id")?)
             .await?
             .map(|asset| asset.content)

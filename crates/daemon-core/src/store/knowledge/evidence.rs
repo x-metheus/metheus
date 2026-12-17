@@ -253,8 +253,15 @@ impl LibraryEvidence {
         plain.push_str(rest);
         *text = plain;
         if !pending.is_empty() {
+            let workspace = library.workspace.clone();
             library.access(main, bot, |db, _, _| {
+                let mut checked = std::collections::HashSet::new();
                 for citation in pending {
+                    if let Some(workspace) = &workspace
+                        && checked.insert(citation.document_id)
+                    {
+                        workspace.check(db, bot, Some(citation.document_id))?;
+                    }
                     let id = citation.document_id;
                     if readable_document(db, bot, id, Some(citation.document_revision))?.is_none() {
                         continue;

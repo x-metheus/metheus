@@ -67,6 +67,26 @@ async fn library_save_reviews_web_snapshots_without_workspace_access() -> anyhow
             "Workspace",
         ),
         (
+            "link",
+            json!({"mode":"workspace_link","path":"notes.md"}),
+            "Workspace",
+        ),
+        (
+            "link_url",
+            json!({"mode":"workspace_link","url":"https://example.org"}),
+            "path",
+        ),
+        (
+            "link_mixed",
+            json!({"mode":"workspace_link","path":"notes.md","url":"https://example.org"}),
+            "path",
+        ),
+        (
+            "snapshot_mixed",
+            json!({"mode":"snapshot","path":"notes.md","url":"https://example.org"}),
+            "path",
+        ),
+        (
             "local",
             json!({"mode":"web_snapshot","url":daemon.url}),
             "outside the public Web",

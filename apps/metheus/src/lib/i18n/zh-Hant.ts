@@ -122,6 +122,8 @@ export const zhHant = {
   "library.ready": "已就緒",
   "library.needs_ocr": "需要文字辨識",
   "library.unsupported_pending": "尚未支援",
+  "library.disconnect": "中斷連線",
+  "library.disconnectItem": "中斷「{title}」的連線",
   "library.disconnected": "已中斷連線",
   "library.failed": "處理失敗",
   "library.loading": "正在載入資料庫…",

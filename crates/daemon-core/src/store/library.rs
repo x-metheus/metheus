@@ -12,24 +12,37 @@ use rusqlite::Connection;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
-use super::{Database, Store};
+use super::{Database, Store, knowledge::links::Workspace};
 use crate::instance::{LIBRARY_ASSETS, prepare_library_assets};
 
 // Keep the second connection private so other Store operations cannot skip
 // Bot admission by using `Store::run` directly.
 pub(super) struct Library {
     knowledge: Connection,
+    pub(super) workspace: Option<Workspace>,
     home: Option<Dir>,
     jobs: HashMap<Uuid, watch::Sender<()>>,
 }
 
 impl Library {
-    pub(super) fn new(knowledge: Connection) -> Self {
-        Self {
+    pub(super) fn new(
+        knowledge: Connection,
+        events: &broadcast::Sender<LibraryChanged>,
+    ) -> Result<Self> {
+        // Restored links must fail closed if a caller reads before startup binds
+        // the configured Workspace. No file is opened during database recovery.
+        let linked: bool = knowledge.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE storage_mode = 'workspace_link'
+                AND source_status = 'available' AND removed_from_library = 0)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(Self {
             knowledge,
+            workspace: linked.then(|| Workspace::new(None, events.clone())),
             home: None,
             jobs: HashMap::new(),
-        }
+        })
     }
 
     /// Check the caller of a cross-Bot lookup under the same lease as owner access.

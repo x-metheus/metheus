@@ -152,7 +152,7 @@ impl BotLibrary {
     pub async fn pdf_pages(&self, id: Uuid, revision: i64) -> Result<Vec<PdfPage>> {
         let bot = self.bot;
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_verified_library(bot, Some(id), move |db, _, _, _| {
                 let mut query = db.prepare(
                     "SELECT p.page_number, p.extraction_method FROM pdf_pages p
                  JOIN documents d ON d.document_id = p.document_id

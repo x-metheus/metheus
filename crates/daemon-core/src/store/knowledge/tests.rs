@@ -6,6 +6,7 @@ use tokio::time::timeout;
 use super::*;
 
 mod docx;
+mod links;
 mod ocr;
 mod pptx;
 mod spreadsheet;

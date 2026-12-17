@@ -316,7 +316,7 @@ async fn macos_vision_reads_uploaded_receipt_and_scanned_pdf() -> Result<()> {
     Ok(())
 }
 
-struct LocalVectors(&'static str);
+pub(super) struct LocalVectors(pub(super) &'static str);
 
 impl EmbeddingProvider for LocalVectors {
     fn model_id(&self) -> &str {
@@ -336,7 +336,7 @@ impl EmbeddingProvider for LocalVectors {
     }
 }
 
-async fn wait_for_hybrid(owner: &BotLibrary, id: Uuid) -> Result<Document> {
+pub(super) async fn wait_for_hybrid(owner: &BotLibrary, id: Uuid) -> Result<Document> {
     timeout(DEADLINE, async {
         loop {
             let result = owner.search_hits("采购合同", 1).await?;

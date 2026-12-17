@@ -491,6 +491,8 @@ impl Store {
             }
         }));
         let scheduled_pauses = Arc::new(bot_computer::Pauses::load(&connection)?);
+        let library_events = broadcast::Sender::new(256);
+        let library = library::Library::new(knowledge, &library_events)?;
         Ok(Self {
             scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
@@ -501,12 +503,12 @@ impl Store {
             library_provider: None,
             library_ocr: knowledge::ocr::detect(),
             library_changes: Arc::new(tokio::sync::Notify::new()),
-            library_events: broadcast::Sender::new(256),
+            library_events,
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
-                library: library::Library::new(knowledge),
+                library,
                 cleaning: HashSet::new(),
                 settings,
                 active_executions: Arc::default(),

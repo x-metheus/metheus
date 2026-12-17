@@ -1087,6 +1087,31 @@ const libraryFile = {
 };
 const libraryPage = { bot_id: "planner", library_revision: 1, local_now: "2026-04-01T10:00:00Z", next_cursor: null, items: [libraryFile] };
 
+test("disconnecting a Workspace Link revokes access and keeps its row for removal", async () => {
+  let revoked = false;
+  const linked = { ...libraryFile, storage_mode: "workspace_link", origin: "workspace_link", asset_id: null,
+    available_actions: ["preview", "disconnect", "remove"] };
+  await withSettingsResponses({
+    "/bots/planner/library": () => ({ ...libraryPage, items: [revoked
+      ? { ...linked, source_status: "disconnected", available_actions: ["remove"] } : linked] }),
+    "DELETE /bots/planner/library/doc/authorization": () => {
+      revoked = true;
+      return new Response(null, { status: 204 });
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    await start(["en"]);
+    const selector = 'button[aria-label="Disconnect notes.txt"]';
+    const disconnect = await waitForSettingsElement(browser, selector) as BrowserButton;
+    await act(async () => disconnect.click());
+    await waitForText(() => browser.document.body.textContent, "Disconnected");
+    expect(revoked).toBe(true);
+    expect(browser.document.querySelector(selector)).toBeNull();
+    expect(browser.document.body.textContent).toContain("notes.txt");
+    expect(browser.document.querySelector('button[aria-label*="Remove notes.txt"]')).not.toBeNull();
+  }, <BotLibrary scope={scope} botId="planner" />, 19);
+});
+
 test("Library validates files, uploads directly and refreshes indexing without submitting a message", async () => {
   let added = false;
   const sent: unknown[] = [];

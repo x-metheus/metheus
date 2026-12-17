@@ -19,6 +19,7 @@ mod evidence;
 pub use embeddings::EmbeddingProvider;
 pub use evidence::LibraryEvidence;
 mod jobs;
+pub(super) mod links;
 pub(super) mod ocr;
 mod pdf;
 mod provenance;
@@ -291,20 +292,30 @@ impl KnowledgeIndex for BotLibrary {
     ) -> Result<Option<i64>> {
         ensure!(!parser_version.is_empty(), "missing parser version");
         let bot = self.bot;
-        self.store.with_library_write(bot, move |_, db, _, commit| {
-            let tx = db.transaction()?;
-            let changed = tx.execute(
-                "UPDATE documents SET document_revision = document_revision + 1, parser_version = ?3,
-                   content_hash = coalesce(?4, content_hash), chunker_version = NULL, updated_at = ?5,
-                   parse_status = 'pending', ocr_status = 'not_requested', embed_status = 'pending'
-                 WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0
-                   AND source_status = 'available' AND authorization_revoked = 0",
-                params![bot.as_bytes(), id.as_bytes(), parser_version, content_hash, Utc::now().timestamp_millis()],
-            )?;
-            if changed == 0 { return Ok(None) }
-            clear_chunks(&tx, id)?;
-            commit(tx).map(Some)
-        }).await
+        let events = self.store.library_events.clone();
+        self.store
+            .with_verified_library(bot, Some(id), move |db, _, _, linked| {
+                // A Workspace Link derives its hash only from the verified file.
+                // The check has already invalidated a changed source, including
+                // concurrent reports of the same edit. A manual retry has no hash.
+                if linked.is_some() && content_hash.is_some() {
+                    return revision(db, bot).map(Some);
+                }
+                let tx = db.transaction()?;
+                if !reindex_document(
+                    &tx,
+                    bot,
+                    id,
+                    &parser_version,
+                    content_hash.as_deref(),
+                    ParseStatus::Pending,
+                    None,
+                )? {
+                    return Ok(None);
+                }
+                commit(tx, bot, &events).map(Some)
+            })
+            .await
     }
 
     async fn remove(&self, id: Uuid) -> Result<Option<i64>> {
@@ -343,7 +354,7 @@ impl KnowledgeIndex for BotLibrary {
 
     async fn document(&self, id: Uuid) -> Result<Option<(i64, Document)>> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_verified_library(bot, Some(id), move |db, _, _, _| {
             let doc = db.query_row(
                 &format!("{SELECT_DOCUMENT} WHERE d.bot_id = ?1 AND d.document_id = ?2 AND d.removed_from_library = 0"),
                 params![bot.as_bytes(), id.as_bytes()], read_document,
@@ -384,7 +395,7 @@ impl BotLibrary {
             });
         }
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_verified_library(bot, None, move |db, _, _, _| {
                 let library_revision = revision(db, bot)?;
                 let documents = db
                     .prepare_cached(&format!(
@@ -426,7 +437,7 @@ const VISIBLE_DOCUMENTS: &str = "WHERE d.bot_id = ?1 AND d.removed_from_library 
     AND (?2 IS NULL OR coalesce(a.media_type LIKE 'image/%', d.kind = 'image') = ?2)";
 
 fn read_document(row: &Row<'_>) -> rusqlite::Result<Document> {
-    Ok(Document {
+    let mut doc = Document {
         id: Uuid::from_bytes(row.get(0)?),
         title: row.get(1)?,
         kind: row.get(2)?,
@@ -450,7 +461,14 @@ fn read_document(row: &Row<'_>) -> rusqlite::Result<Document> {
         content_hash: row.get(18)?,
         media_type: row.get(19)?,
         byte_size: row.get(20)?,
-    })
+    };
+    if doc.storage_mode == "workspace_link"
+        && let Some(name) = &doc.filename
+        && let Ok(format) = assets::Format::for_file(name, None)
+    {
+        doc.media_type = Some(format.media_type.into());
+    }
+    Ok(doc)
 }
 
 fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
@@ -467,6 +485,29 @@ fn index_metadata(tx: &Transaction<'_>, row_id: i64) -> Result<()> {
         params![row_id, tokens],
     )?;
     Ok(())
+}
+
+fn reindex_document(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    id: Uuid,
+    parser: &str,
+    hash: Option<&[u8]>,
+    status: ParseStatus,
+    revision: Option<i64>,
+) -> Result<bool> {
+    let changed = tx.execute(
+        "UPDATE documents SET document_revision = document_revision + 1, parser_version = ?3,
+           content_hash = coalesce(?4, content_hash), chunker_version = NULL, updated_at = ?5,
+           parse_status = ?6, ocr_status = 'not_requested', embed_status = 'pending'
+         WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0
+           AND source_status = 'available' AND authorization_revoked = 0 AND (?7 IS NULL OR document_revision = ?7)",
+        params![bot.as_bytes(), id.as_bytes(), parser, hash, Utc::now().timestamp_millis(), status.as_str(), revision],
+    )?;
+    if changed > 0 {
+        clear_chunks(tx, id)?;
+    }
+    Ok(changed > 0)
 }
 
 fn clear_chunks(tx: &Transaction<'_>, id: Uuid) -> Result<()> {

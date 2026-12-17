@@ -82,21 +82,25 @@ impl BotLibrary {
         let permit = self.store.library_workers.clone().acquire_owned().await?;
         let Some((doc, bytes, mut deleted)) = self
             .store
-            .with_library(bot, move |db, directory, deleted| {
+            .with_verified_library(bot, Some(id), move |db, directory, deleted, linked| {
                 let Some(doc) = readable_document(db, bot, id, revision)? else {
                     return Ok(None);
                 };
-                let (Some(asset), Some(size), Some(hash)) =
-                    (doc.asset_id, doc.byte_size, doc.content_hash.as_deref())
-                else {
-                    return Ok(None);
-                };
-                if doc.storage_mode != "private_asset"
-                    || doc.parser_version.as_deref() != Some(spreadsheet::VERSION)
-                {
+                if doc.parser_version.as_deref() != Some(spreadsheet::VERSION) {
                     return Ok(None);
                 }
-                let bytes = assets::read_original(directory()?, asset, size.try_into()?, hash)?;
+                let bytes = match (
+                    linked,
+                    doc.asset_id,
+                    doc.byte_size,
+                    doc.content_hash.as_deref(),
+                ) {
+                    (Some(bytes), None, _, _) => bytes,
+                    (None, Some(asset), Some(size), Some(hash)) => {
+                        assets::read_original(directory()?, asset, size.try_into()?, hash)?
+                    }
+                    _ => return Ok(None),
+                };
                 Ok(Some((doc, bytes, deleted)))
             })
             .await?
@@ -117,7 +121,7 @@ impl BotLibrary {
             return Ok(None);
         };
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_verified_library(bot, Some(id), move |db, _, _, _| {
                 Ok(readable_document(db, bot, id, Some(doc.document_revision))?
                     .filter(|current| {
                         current.asset_id == doc.asset_id && current.content_hash == doc.content_hash
@@ -136,7 +140,7 @@ impl BotLibrary {
         target: ReadTarget,
     ) -> Result<Option<ReadPage>> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_verified_library(bot, Some(id), move |db, _, _, _| {
             let Some(document) = readable_document(db, bot, id, revision)? else {
                 return Ok(None);
             };

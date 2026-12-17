@@ -360,7 +360,7 @@ export type Item = {
 } & Content;
 
 /**  Operations supported by the current source, independent of indexing progress. */
-export type LibraryAction = "preview" | "open" | "remove";
+export type LibraryAction = "preview" | "open" | "disconnect" | "remove";
 
 /**  Invalidate the matching Bot's Library after a committed mutation. */
 export type LibraryChanged = {

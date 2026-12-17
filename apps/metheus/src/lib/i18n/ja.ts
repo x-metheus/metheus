@@ -122,6 +122,8 @@ export const ja = {
   "library.ready": "準備完了",
   "library.needs_ocr": "文字認識が必要",
   "library.unsupported_pending": "未対応",
+  "library.disconnect": "接続を解除",
+  "library.disconnectItem": "「{title}」の接続を解除",
   "library.disconnected": "接続切れ",
   "library.failed": "処理失敗",
   "library.loading": "ライブラリを読み込み中…",
