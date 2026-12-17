@@ -122,6 +122,8 @@ export const zhHans = {
   "library.ready": "已就绪",
   "library.needs_ocr": "需要文字识别",
   "library.unsupported_pending": "暂不支持",
+  "library.disconnect": "断开连接",
+  "library.disconnectItem": "断开「{title}」的连接",
   "library.disconnected": "已断开连接",
   "library.failed": "处理失败",
   "library.loading": "正在加载资料库…",

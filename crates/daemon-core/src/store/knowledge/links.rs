@@ -35,8 +35,14 @@ pub(in crate::store) struct Workspace {
 fn identity(path: &Path, root: &Dir) -> Result<String> {
     let metadata = root.dir_metadata()?;
     let path = digest(&SHA256, path.as_os_str().as_encoded_bytes());
+    // Creation time also distinguishes reused inode numbers where supported.
+    let created = metadata
+        .created()
+        .ok()
+        .and_then(|time| time.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_nanos());
     Ok(format!(
-        "{}:{}:{}",
+        "{}:{}:{}:{created}",
         URL_SAFE_NO_PAD.encode(path),
         metadata.dev(),
         metadata.ino()
@@ -144,18 +150,32 @@ fn disconnect(tx: &Transaction<'_>, bot: Uuid, id: Uuid, revoke: bool) -> Result
 
 impl Store {
     /// Bind the configured host Workspace before admitting Library requests.
-    pub async fn recover_workspace_links(&self, root: Option<PathBuf>) -> Result<()> {
-        let wake = Arc::new(Notify::new());
+    pub async fn bind_library_workspace(&self, root: Option<PathBuf>) -> Result<()> {
         let workspace = Workspace {
             root,
             events: self.library_events.clone(),
-            wake: wake.clone(),
+            wake: Arc::new(Notify::new()),
         };
         self.run(move |db| {
             db.library.workspace = Some(workspace);
             Ok(())
         })
-        .await?;
+        .await
+    }
+
+    pub(super) async fn recover_workspace_links(&self) -> Result<()> {
+        let Some(wake) = self
+            .run(|db| {
+                Ok(db
+                    .library
+                    .workspace
+                    .as_ref()
+                    .map(|workspace| workspace.wake.clone()))
+            })
+            .await?
+        else {
+            return Ok(());
+        };
         self.scan_workspace_links().await?;
         let store = self.clone();
         tokio::spawn(async move {
@@ -228,6 +248,20 @@ impl Store {
 }
 
 impl BotLibrary {
+    /// Revoke without opening the source, even if its directory is no longer readable.
+    pub async fn revoke_workspace_link(&self, id: Uuid) -> Result<Option<i64>> {
+        let bot = self.bot;
+        self.store
+            .with_library_write(bot, move |_, db, _, commit| {
+                let tx = db.transaction()?;
+                if !disconnect(&tx, bot, id, true)? {
+                    return Ok(None);
+                }
+                commit(tx).map(Some)
+            })
+            .await
+    }
+
     /// Establish or explicitly renew ongoing access after manual review of this path.
     pub async fn link_workspace(
         &self,
@@ -235,7 +269,7 @@ impl BotLibrary {
         path: String,
         authorization: Authorization,
     ) -> Result<(Uuid, String)> {
-        let Authorization::Once(revision) = authorization else {
+        let Authorization::WorkspaceLink(revision) = authorization else {
             anyhow::bail!("Workspace Links require manual approval");
         };
         workspace_path::validate(&path).map_err(anyhow::Error::msg)?;

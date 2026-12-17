@@ -400,12 +400,15 @@ impl Check {
 pub enum Authorization {
     Automatic(i64),
     Once(i64),
+    WorkspaceLink(i64),
 }
 
 impl Authorization {
     pub fn revision(self) -> i64 {
         match self {
-            Self::Automatic(revision) | Self::Once(revision) => revision,
+            Self::Automatic(revision) | Self::Once(revision) | Self::WorkspaceLink(revision) => {
+                revision
+            }
         }
     }
 }
@@ -581,9 +584,14 @@ pub async fn settle_review(
         outcome_unknown: None,
     };
     if matches!(status, Status::Pending) {
+        let authorization = if matches!(proposal.arguments, ReviewArguments::WorkspaceLink) {
+            Authorization::WorkspaceLink(revision)
+        } else {
+            Authorization::Once(revision)
+        };
         Ok(ask(store, event, Some(revision), check)
             .await?
-            .then_some(Authorization::Once(revision)))
+            .then_some(authorization))
     } else {
         Ok(store
             .record_automatic_approval(event, revision, check)

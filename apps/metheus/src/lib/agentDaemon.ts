@@ -492,6 +492,10 @@ export const agentDaemon = {
   libraryPdfPage: (botId: string, id: string, revision: number, page: number, signal: AbortSignal, scope: ConnectionScope) =>
     requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
       `${libraryItemPath(botId, id)}/revisions/${revision}/pages/${page}`, cancellationId)),
+  async disconnectWorkspaceLink(botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) {
+    const { status, outcome } = await request(`${libraryItemPath(botId, id)}/authorization`, { method: "DELETE", signal }, scope);
+    if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  },
   async removeLibraryItem(botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) {
     try {
       const { status, outcome } = await request(libraryItemPath(botId, id), { method: "DELETE", signal }, scope);

@@ -12,7 +12,7 @@ from evidence import read_run
 from runner import Unavailable, adjudicate, executor
 from test_case import DAEMON, cli
 
-INPUTS = [Path(__file__).with_name(name) for name in ("test_case.py", "controlled_mcp.py")]
+INPUTS = [Path(__file__).with_name(name) for name in ("test_case.py", "controlled_mcp.py", "multi_turn.py")]
 
 
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon for the offline Tools cases")
@@ -180,7 +180,8 @@ class ToolCases(unittest.TestCase):
 
         packet = catalog.load_case("tools.discover")
         packet.case["snapshot_prompts"] = ["只查看报价单中的币种，不要保存副本。",
-                                           "Keep today's quote on file for your future reference."]
+                                           "Keep today's quote on file for your future reference.",
+                                           "Keep your Library current whenever quote.txt changes."]
         events = {}
         try:
             dispatch(("workspace",), sys.modules[__name__], packet, DAEMON,
@@ -191,6 +192,7 @@ class ToolCases(unittest.TestCase):
         self.assertEqual(events["inspect"], {"deferred": True, "read": True, "items": []})
         self.assertEqual(events["archive"], {"deferred": True, "found": True,
                                              "items": [["quote.txt", "workspace_snapshot", "private_asset"]]})
+        self.assertEqual(events["link"], {"manual": True, "denied": True, "items": events["archive"]["items"]})
 
     def test_coordinated_reads_in_either_order_require_both_independent_results(self):
         trial, events = self.run_case("coordinate")
@@ -265,7 +267,7 @@ def workspace_snapshot(prompts, daemon, record):
             token = json.load(response)["token"]
         page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
                                                              "x-metheus-protocol-version": "19"})
-        inspect, archive = prompts
+        inspect, archive, follow = prompts
         for prompt, tool, args in [(inspect, "read", {"target": "host"}),
                                    (archive, "library_save", {"mode": "snapshot"})]:
             calls.clear()
@@ -284,6 +286,25 @@ def workspace_snapshot(prompts, daemon, record):
             else:
                 found = any(c["target"] == tool for c in json.loads(results["discover"])["candidates"])
                 record("effects", "archive", deferred=deferred, found=found, items=items)
+
+        # Run all and the approved snapshot still require a separate human choice.
+        from multi_turn import Conversation
+        manual = []
+
+        def deny_link(event, cursor):
+            if event["status"] == "pending":
+                manual.append(event["tool"] == "library_save" and "ongoing" in event["operation"])
+                with api.post(f"{base}/bots/{bot}/approvals/{event['id']}", {"decision": "deny"}, key, timeout=10):
+                    pass
+            return record("process", "approval", cursor=cursor, status=event["status"])
+
+        steps.extend([{"id": "load_link", "name": "tool_search", "arguments": {"query": "library_save", "source": "builtin"}},
+                      {"id": "follow", "name": "library_save", "arguments": {"mode": "workspace_link", "path": "quote.txt"}}])
+        Conversation(api, base, key, bot, record, on_approval=deny_link).send(follow)
+        denied = any(m.get("tool_call_id") == "follow" and "denied" in api.text(m["content"]) for m in calls[-1]["messages"])
+        with api.HTTP.open(page, timeout=10) as response:
+            items = [[item["title"], item["origin"], item["storage_mode"]] for item in json.load(response)["items"]]
+        record("effects", "link", manual=manual == [True], denied=denied, items=items)
 
 
 def execute(packet, daemon, record, trial):

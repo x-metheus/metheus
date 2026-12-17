@@ -995,6 +995,8 @@ fn library_removal_allows_only_a_single_document_through_the_authenticated_json_
     for request in [
         json!({"method":"DELETE", "path":format!("/bots/abc/library/{id}")}),
         json!({"method":"DELETE", "path":format!("/bots/{bot}/library/search")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library/search/authorization")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library/{id}/authorization?other=true")}),
         json!({"method":"DELETE", "path":format!("/bots/{bot}/library")}),
         json!({"method":"DELETE", "path":format!("{path}/content")}),
         json!({"method":"DELETE", "path":format!("{path}?force=true")}),
@@ -1003,6 +1005,15 @@ fn library_removal_allows_only_a_single_document_through_the_authenticated_json_
         let error = json_request(&window, &fixture.origin, request).unwrap_err();
         assert_eq!(error["code"], "shell_daemon_request_denied");
     }
+    let revoke = fixture.reply("DELETE /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/authorization HTTP/1.1", "204 No Content", "");
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"DELETE", "path":format!("{path}/authorization")}),
+    )
+    .unwrap();
+    assert_eq!(response["status"], 204);
+    revoke.join().unwrap();
     let server = fixture.reply("DELETE /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1", "204 No Content", "");
     let response = json_request(
         &window,

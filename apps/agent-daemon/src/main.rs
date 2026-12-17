@@ -240,7 +240,7 @@ fn serve(
         .map_err(schema::OpenError::OpenFailed)?;
     runtime
         .block_on(
-            store.recover_workspace_links(
+            store.bind_library_workspace(
                 instance
                     .config
                     .host_tools_enabled

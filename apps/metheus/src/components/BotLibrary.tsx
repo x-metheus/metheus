@@ -36,7 +36,7 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
   const [value, setValue] = useState("");
   const [filter, setFilter] = useState<LibraryFilter>("all");
   const [confirm, setConfirm] = useState<LibraryItem>();
-  const [pending, setPending] = useState<{ upload: File } | { remove: string }>();
+  const [pending, setPending] = useState<{ upload: File } | { remove: string } | { disconnect: string }>();
   const uploading = !!pending && "upload" in pending;
   const removing = pending && "remove" in pending ? pending.remove : undefined;
   const [notice, setNotice] = useState<"removed" | "removeFailed">();
@@ -60,6 +60,9 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
         // The new document might not match the previous search or filter.
         setValue("");
         setFilter("all");
+      } else if ("disconnect" in action) {
+        await agentDaemon.disconnectWorkspaceLink(botId, action.disconnect, signal, scope);
+        if (!active()) return;
       } else {
         await agentDaemon.removeLibraryItem(botId, action.remove, signal, scope);
         if (!active()) return;
@@ -96,7 +99,7 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
           event.currentTarget.value = "";
           if (file) void change({ upload: file });
         }} />
-        <Button size="sm" variant="outline" disabled={!!removing} onClick={() => uploading ? transfer.current?.abort() : picker.current?.click()}>
+        <Button size="sm" variant="outline" disabled={!!pending && !uploading} onClick={() => uploading ? transfer.current?.abort() : picker.current?.click()}>
           {uploading ? <Spinner /> : <UploadIcon data-icon="inline-start" />}
           {translate(locale, uploading ? "conversation.cancel" : "library.upload")}
         </Button>
@@ -121,7 +124,7 @@ export function BotLibrary({ scope, botId }: LibraryProps) {
       {day !== "results" && <h2 className="text-xs font-medium text-muted-foreground">{translate(locale, `library.${day}`)}</h2>}
       <ItemGroup>
         {items.map(item => <LibraryRow key={item.document_id} item={item} scope={scope} botId={botId}
-          busy={uploading || !!removing} onRemove={() => setConfirm(item)} />)}
+          busy={!!pending} onRemove={() => setConfirm(item)} onDisconnect={() => void change({ disconnect: item.document_id })} />)}
       </ItemGroup>
     </section>)}
     {library.isPending || library.isFetchingNextPage ? <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -184,7 +187,9 @@ function fileIcon(item: LibraryItem) {
   }
 }
 
-function LibraryRow({ item, scope, botId, busy, onRemove }: LibraryProps & { item: LibraryItem; busy: boolean; onRemove: () => void }) {
+function LibraryRow({ item, scope, botId, busy, onRemove, onDisconnect }: LibraryProps & {
+  item: LibraryItem; busy: boolean; onRemove: () => void; onDisconnect: () => void;
+}) {
   const { locale } = useDisplayLanguage();
   const status = statusOf(item);
   const image = item.kind === "image" || item.media_type?.startsWith("image/");
@@ -213,6 +218,10 @@ function LibraryRow({ item, scope, botId, busy, onRemove }: LibraryProps & { ite
       </div>
     </ItemContent>
     <ItemActions className="relative">
+      {item.available_actions?.includes("disconnect") && <Button size="sm" variant="outline" disabled={busy}
+        aria-label={translate(locale, "library.disconnectItem", { title: item.title })} onClick={onDisconnect}>
+        {translate(locale, "library.disconnect")}
+      </Button>}
       {item.available_actions?.includes("remove") && <Button size="icon-sm" variant="ghost" disabled={busy}
         aria-label={translate(locale, "library.removeItem", { title: item.title })} onClick={onRemove}><Trash2Icon /></Button>}
     </ItemActions>

@@ -120,6 +120,8 @@ export const en = {
   "library.ready": "Ready",
   "library.needs_ocr": "OCR needed",
   "library.unsupported_pending": "Not yet supported",
+  "library.disconnect": "Disconnect",
+  "library.disconnectItem": "Disconnect {title}",
   "library.disconnected": "Disconnected",
   "library.failed": "Failed",
   "library.loading": "Loading Library…",

@@ -58,7 +58,7 @@ impl Store {
                 Ok(())
             }).await?;
         }
-        Ok(())
+        self.recover_workspace_links().await
     }
 }
 

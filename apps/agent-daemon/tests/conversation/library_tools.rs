@@ -273,6 +273,162 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
 }
 
 #[tokio::test]
+async fn workspace_link_requires_human_consent_tracks_edits_and_stays_revoked_after_restart()
+-> anyhow::Result<()> {
+    use host_tools::{approval, pair};
+    use reqwest::StatusCode;
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        host_tools::start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let reviewer = pair(&daemon, &client, "Reviewer").await;
+    let token = pair(&daemon, &client, "Reader").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut events = daemon.events(&client, bot, 0).await;
+    std::fs::create_dir(workspace.join("internal"))?;
+    let file = workspace.join("internal/orders.md");
+    std::fs::write(&file, "Juniper stock 230")?;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(
+                &client,
+                bot,
+                "Keep following changes in internal/orders.md in the Library.",
+            )
+            .await,
+    );
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_save").await;
+    call.tools(&[(
+        "follow",
+        "library_save",
+        json!({"mode":"workspace_link","path":"internal/orders.md"}),
+    )])
+    .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["operation"].as_str().unwrap().contains("ongoing"));
+    client
+        .post(format!(
+            "{url}/approvals/{}",
+            pending["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&reviewer)
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let call = provider.next().await;
+    let saved: Value = serde_json::from_str(&output(&call, "follow"))?;
+    assert_eq!(saved["mode"], "workspace_link");
+    assert!(!saved.to_string().contains("internal"));
+    let id: Uuid = serde_json::from_value(saved["document_id"].clone())?;
+    let item = attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["storage_mode"], "workspace_link");
+    assert!(item["item"]["asset_id"].is_null());
+    assert!(!item.to_string().contains("internal"));
+    let preview = |revision| {
+        client
+            .post(format!("{url}/library/{id}/preview"))
+            .bearer_auth(&token)
+            .json(&json!({"documentRevision": revision}))
+            .send()
+    };
+    assert!(
+        preview(1)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("Juniper")
+    );
+    let call = load_native(&mut provider, call, "library_search").await;
+    call.tools(&[("find", "library_search", json!({"query":"Juniper"}))])
+        .await;
+    let call = provider.next().await;
+    let found: Value = serde_json::from_str(&output(&call, "find"))?;
+    let marker = found["hits"][0]["citation"].as_str().unwrap();
+    let mut changes = daemon.notifications(&client, &token).await;
+    std::fs::write(&file, "Thyme stock 180")?;
+    // No Library requests between the edit and the paired desktop event.
+    assert_eq!(changes.until("library_changed").await["bot_id"], bot);
+    assert_eq!(preview(1).await?.status(), StatusCode::NOT_FOUND);
+    let item = attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["document_revision"], 2);
+    assert!(
+        preview(2)
+            .await?
+            .error_for_status()?
+            .text()
+            .await?
+            .contains("Thyme")
+    );
+    call.tools(&[("stale", "library_search", json!({"query":"Juniper"}))])
+        .await;
+    let call = provider.next().await;
+    assert!(!output(&call, "stale").contains("Juniper stock"));
+    call.text(&format!("Updated.{marker}")).await;
+    assert!(stream.until("committed").await.get("citations").is_none());
+    daemon.stop().await;
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    std::fs::write(&file, "Rosemary stock 700")?;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let item = attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["document_revision"], 3);
+    let mut changes = daemon.notifications(&client, &token).await;
+    let path = format!("{url}/library/{id}");
+    let revoke = client
+        .delete(format!("{path}/authorization"))
+        .bearer_auth(&reviewer)
+        .send()
+        .await?;
+    assert_eq!(revoke.status(), StatusCode::NO_CONTENT);
+    assert_eq!(changes.until("library_changed").await["bot_id"], bot);
+    assert_eq!(
+        client
+            .post(format!("{path}/preview"))
+            .bearer_auth(&token)
+            .json(&json!({"documentRevision":3}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    daemon.stop().await;
+    std::fs::write(&file, "Private replacement")?;
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let path = format!("{}/bots/{bot}/library/{id}", daemon.url);
+    let metadata: Value = client
+        .get(&path)
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(metadata["item"]["source_status"], "disconnected");
+    assert_eq!(metadata["item"]["available_actions"], json!(["remove"]));
+    client
+        .delete(&path)
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    client
+        .delete(format!("{}/bots/{bot}", daemon.url))
+        .send()
+        .await?
+        .error_for_status()?;
+    daemon.stop().await;
+    assert_eq!(std::fs::read_to_string(file)?, "Private replacement");
+    Ok(())
+}
+
+#[tokio::test]
 async fn library_save_refuses_unsafe_files_and_unrecognized_modes() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut provider = Provider::start().await;
