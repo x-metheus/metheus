@@ -283,6 +283,7 @@ async fn library_save_reviews_a_one_time_copy_without_publishing_an_attachment()
     assert_eq!(item["item"]["origin"], "workspace_snapshot");
     assert_eq!(item["item"]["storage_mode"], "private_asset");
     assert_eq!(item["item"]["title"], "Budget.md");
+    assert!(item["item"]["source_uri"].is_null());
     fs::remove_file(&original)?;
     let call = load_native(&mut provider, call, "library_search").await;
     call.tools(&[("find", "library_search", json!({"query":"Coriander"}))])
@@ -317,6 +318,24 @@ async fn library_save_reviews_a_one_time_copy_without_publishing_an_attachment()
     let url = format!("{}/bots/{bot}", daemon.url);
     let item = super::attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
     assert_eq!(item["item"]["document_revision"], 1);
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "What was the saved allocation?")
+            .await,
+    );
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_read").await;
+    call.tools(&[("verify", "library_read", json!({"document_id":id}))])
+        .await;
+    let call = provider.next().await;
+    let saved: Value = serde_json::from_str(latest_result(&call))?;
+    assert!(
+        saved["chunks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Coriander allocation 750 EUR")
+    );
+    chat_reply(call, &mut reply, "Verified the saved copy.").await;
     fs::write(&original, "User's new document")?;
     client.delete(&url).send().await?.error_for_status()?;
     daemon.stop().await;

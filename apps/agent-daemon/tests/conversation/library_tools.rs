@@ -284,7 +284,7 @@ async fn library_save_refuses_unsafe_files_and_unrecognized_modes() -> anyhow::R
             invalid.push((json!({"mode":"snapshot","path":path}), "without symlinks"));
         }
     }
-    invalid.push((json!({"mode":"link","path":"valid.txt"}), "snapshot"));
+    invalid.push((json!({"mode":"move","path":"valid.txt"}), "snapshot"));
     for (index, (args, expected)) in invalid.into_iter().enumerate() {
         let id = format!("reject_{index}");
         call.tools(&[(&id, "library_save", args)]).await;
