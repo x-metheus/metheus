@@ -131,26 +131,9 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let baseline = completed.cursor.unwrap();
 
     let active = daemon.send(&client, id, "Check the first swatch.").await;
+    // Keep the root model request in flight across shutdown. An open wait would
+    // release immediately and dispatch the second message before the restart.
     let (root, child) = delegate(&mut provider, "Inspect swatch A.").await;
-    let args = json!({"agent": root.started_agent()});
-    // The independent task gives the fixture a signal after Rig starts processing
-    // the reply containing the unanswered wait. Keep both checks blocked.
-    root.tools(&[
-        ("wait-for-swatch", "wait", args),
-        (
-            "signal",
-            "task",
-            json!({"description": "Read spare swatch", "prompt": "Inspect spare swatch."}),
-        ),
-    ])
-    .await;
-    let spare = provider.next().await;
-    assert!(
-        spare
-            .last_message()
-            .to_string()
-            .contains("Inspect spare swatch.")
-    );
 
     let queued = daemon.send(&client, id, "Check the second swatch.").await;
     let before = daemon.read(&client, id).await;
@@ -164,7 +147,7 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(queued_id, "queued").await;
     let before_restart = events.cursor.unwrap();
     daemon.stop().await;
-    drop((active, queued, child, spare, events));
+    drop((active, queued, child, root, events));
 
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, before_restart).await;

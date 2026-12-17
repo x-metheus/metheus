@@ -1,7 +1,9 @@
 //! Run one real Rig pass at a time at the races where `App::update` would drain several.
 use super::*;
 use crate::agent::redirect;
-use rig_basics::subagents::{Lifecycle, Subtask};
+use rig_basics::subagents::{
+    Awaiting, Awaits, Lifecycle, Report, Request, SubagentsPlugin, Subtask, WAIT,
+};
 use rig_core::catalog::ModelSpec;
 use rig_core::completion::{CompletionResponse, Usage};
 use rig_core::message::Origin;
@@ -39,6 +41,7 @@ impl Frames {
                 },
             )
             .add_observer(redirect_input);
+        rig_harness::load::<SubagentsPlugin>(&mut app, "rig-basics", "");
         redirect::install(&mut app);
         let (model, _) = model::ScriptedModel::new();
         let connection = Connection {
@@ -94,7 +97,10 @@ impl Frames {
     }
 
     pub fn child(&mut self) -> Entity {
-        let root = self.root;
+        self.child_of(self.root)
+    }
+
+    fn child_of(&mut self, root: Entity) -> Entity {
         let world = self.world();
         let connection = world.get::<Connection>(root).unwrap().clone();
         let child = spawn::spawn(world, SpawnOrigin::ChildOf(root), AgentSpec::default()).unwrap();
@@ -105,6 +111,66 @@ impl Frames {
             AgentTitle("Label writer".into()),
         ));
         child
+    }
+
+    fn chat(&mut self, text: &str) -> Entity {
+        let root = self.root;
+        let bot = self.world().get::<BotAgent>(root).unwrap().0;
+        let input = self.steer(root, text);
+        self.world()
+            .entity_mut(input)
+            .insert(UserMessageOrigin(UserMessageSource { bot, message_id: 2 }));
+        input
+    }
+
+    fn wait_for(&mut self, agent: Entity, targets: &[Entity]) {
+        let calls = targets
+            .iter()
+            .enumerate()
+            .map(|(i, &target)| {
+                let id = self.app.world().get::<AgentId>(target).unwrap();
+                tool(&format!("wait-{i}"), WAIT, json!({"agent": id.0}))
+            })
+            .collect();
+        self.answer(agent, calls);
+    }
+
+    // A single pass accepts the input. The next update drains runnable work
+    // without advancing paused time, so either debounce would fail this check.
+    fn expect_immediate_resume(&mut self, waiter: Entity, input: Entity, calls: &[Entity]) {
+        let accepted = tokio::time::Instant::now();
+        self.pass();
+        assert!(self.world().get::<Started>(input).is_some());
+        for &call in calls {
+            assert!(self.world().get::<Awaits>(call).is_none());
+        }
+        assert!(accepted.elapsed() <= Duration::from_millis(250));
+        let detached = tokio::time::Instant::now();
+        self.app.update();
+        let world = self.world();
+        assert!(
+            world
+                .query_filtered::<&ForAgent, With<ModelBarrier>>()
+                .iter(world)
+                .any(|agent| agent.0 == waiter)
+        );
+        assert!(detached.elapsed() <= Duration::from_millis(250));
+    }
+
+    fn wait_results(&self, agent: Entity) -> Vec<&str> {
+        let history = self.app.world().get::<Conversation>(agent).unwrap();
+        history
+            .messages()
+            .iter()
+            .filter_map(|entry| match &**entry {
+                Message::User { content } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(UserContent::as_tool_result)
+            .filter(|result| result.name.as_str() == WAIT)
+            .map(|result| result.content[0].as_text().unwrap())
+            .collect()
     }
 
     pub fn conflicting_writes(&mut self, child: Entity) -> [Entity; 2] {
@@ -166,6 +232,187 @@ impl Frames {
 
     pub fn pass(&mut self) {
         self.world().run_schedule(AgentPass);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn chat_ends_all_open_waits_and_schedules_the_next_step_immediately() {
+    let mut rig = Frames::new();
+    let root = rig.root;
+    let a = rig.child();
+    let b = rig.child();
+    let nested = rig.child_of(a);
+    rig.world()
+        .entity_mut(a)
+        .insert(Lifecycle::WaitingOn(nested));
+    let request = Request {
+        id: RequestId("check-b".into()),
+        to: rig.world().get::<AgentId>(b).unwrap().clone(),
+    };
+    rig.world()
+        .entity_mut(root)
+        .insert(Awaiting(vec![request.clone()]));
+    rig.start(root, "Check both labels.");
+    rig.wait_for(root, &[a, a, b]);
+    rig.app.update();
+    let world = rig.world();
+    let calls: Vec<_> = world
+        .query_filtered::<Entity, With<Awaits>>()
+        .iter(world)
+        .collect();
+    assert_eq!(calls.len(), 3);
+    let input = rig.chat("Send an update now.");
+    rig.expect_immediate_resume(root, input, &calls);
+    let world = rig.world();
+    assert_eq!(world.get::<Awaiting>(root).unwrap().0, [request]);
+    assert!(
+        matches!(world.get::<Lifecycle>(a), Some(Lifecycle::WaitingOn(target)) if *target == nested)
+    );
+    let results = rig.wait_results(root);
+    assert_eq!(results.len(), 3);
+    for result in results {
+        assert!(result.contains("new user message") && result.contains("background"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parent_correction_but_not_coordination_detaches_a_nested_wait() {
+    let mut rig = Frames::new();
+    let child = rig.child();
+    let reader = rig.child_of(child);
+    rig.start(child, "Check the label.");
+    rig.wait_for(child, &[reader]);
+    rig.app.update();
+    let root = rig.root;
+    let world = rig.world();
+    let wait = world
+        .query_filtered::<Entity, With<Awaits>>()
+        .single(world)
+        .unwrap();
+    let parent = world.get::<AgentId>(root).unwrap().clone();
+    world.spawn((
+        Incoming::new("Keep checking.", DeliveryMode::Steer)
+            .with_author(Author::agent(parent, None)),
+        ForAgent(child),
+    ));
+    rig.app.update();
+    assert!(rig.world().get::<Awaits>(wait).is_some());
+    let correction = rig.correction(child, "Check the other box instead.");
+    rig.expect_immediate_resume(child, correction, &[wait]);
+    let results = rig.wait_results(child);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].contains("parent correction") && results[0].contains("background"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_input_detaches_a_wait_inserted_after_acceptance_only_once() {
+    for nested in [false, true] {
+        let mut rig = Frames::new();
+        let waiter = if nested { rig.child() } else { rig.root };
+        let reader = rig.child_of(waiter);
+        rig.start(waiter, "Check the label.");
+        rig.wait_for(waiter, &[reader]);
+        rig.app.update();
+        let world = rig.world();
+        let call = world
+            .query_filtered::<Entity, With<Awaits>>()
+            .single(world)
+            .unwrap();
+        // Hold back the relationship that Rig's on_wait queues on a started call.
+        let pending = world.entity_mut(call).take::<Awaits>().unwrap();
+        let input = if nested {
+            rig.correction(waiter, "Change the label.")
+        } else {
+            rig.chat("Any progress?")
+        };
+        rig.pass();
+        let world = rig.world();
+        assert!(world.get::<Started>(input).is_some());
+        assert!(!world.get::<Decision>(call).unwrap().is_decided());
+        world.entity_mut(call).insert(pending);
+        world.flush();
+        assert!(world.get::<Awaits>(call).is_none());
+        rig.app.update();
+        assert_eq!(rig.wait_results(waiter).len(), 1);
+        rig.wait_for(waiter, &[reader]);
+        rig.app.update();
+        let world = rig.world();
+        assert_eq!(world.query::<&Awaits>().single(world).unwrap().0, reader);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_pass_steer_and_report_settle_once_in_acceptance_order() {
+    for nested in [false, true] {
+        for report_first in [true, false] {
+            let mut rig = Frames::new();
+            let waiter = if nested { rig.child() } else { rig.root };
+            let reader = rig.child_of(waiter);
+            let request = Request {
+                id: RequestId("label".into()),
+                to: rig.world().get::<AgentId>(reader).unwrap().clone(),
+            };
+            rig.world()
+                .entity_mut(waiter)
+                .insert(Awaiting(vec![request.clone()]));
+            rig.start(waiter, "Read the label.");
+            rig.wait_for(waiter, &[reader]);
+            rig.app.update();
+            let report = |rig: &mut Frames| {
+                let author = Author::agent(request.to, Some(request.id));
+                rig.world()
+                    .spawn((
+                        Incoming::new("Label 317", DeliveryMode::Steer).with_author(author),
+                        ForAgent(waiter),
+                        Report,
+                    ))
+                    .id()
+            };
+            let steer = |rig: &mut Frames| {
+                if nested {
+                    rig.correction(waiter, "Check the other box.")
+                } else {
+                    rig.chat("Any news?")
+                }
+            };
+            let (report, input) = if report_first {
+                let report = report(&mut rig);
+                // The redirect tool needs its own pass before acceptance.
+                let hold = rig.world().spawn(HoldOf(report)).id();
+                let input = steer(&mut rig);
+                rig.world().despawn(hold);
+                (report, input)
+            } else {
+                let input = steer(&mut rig);
+                (report(&mut rig), input)
+            };
+            rig.pass();
+            for input in [report, input] {
+                assert!(rig.world().get::<Started>(input).is_some());
+            }
+            rig.app.update();
+            let results = rig.wait_results(waiter);
+            assert_eq!(results.len(), 1);
+            let expected = if report_first {
+                "sent you a message"
+            } else if nested {
+                "parent correction"
+            } else {
+                "new user message"
+            };
+            assert!(results[0].contains(expected), "{results:?}");
+            let world = rig.world();
+            assert!(world.get::<Awaiting>(waiter).unwrap().0.is_empty());
+            let history = world.get::<Conversation>(waiter).unwrap();
+            assert_eq!(
+                history
+                    .entries()
+                    .filter_map(|entry| entry.author?.request.as_ref())
+                    .filter(|id| id.0 == "label")
+                    .count(),
+                1
+            );
+        }
     }
 }
 

@@ -365,13 +365,28 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
         json!({"agent": alder_id, "text": CORRECTION, "evidence": CORRECTION}),
     )])
     .await;
-    let root = provider.next().await;
+    // The correction releases Alder immediately, while its old lookup is still running.
+    let first = provider.next().await;
+    let second = provider.next().await;
+    let (root, resumed) = if first.last_message()["role"] == "tool" {
+        (first, second)
+    } else {
+        (second, first)
+    };
     assert!(
         root.last_message()
             .to_string()
             .contains("for its next step")
     );
+    assert!(resumed.last_message().to_string().contains(CORRECTION));
+    super::bot_cards::expect_tool_result(&resumed, "hold", "parent correction");
     chat_reply(root, &mut correction, "Alder now uses the south depot.").await;
+    // A deliberate new wait after reading the correction must still receive
+    // the late report, with the stale result masked by redirect_work.
+    let old = task_id(&resumed, "Read parcel label").to_owned();
+    resumed
+        .tools(&[("late", "wait", json!({"agent": old}))])
+        .await;
 
     reply(birch, BIRCH).await;
     let root = provider.next().await;
@@ -412,8 +427,8 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
         alder
             .chat_messages()
             .iter()
-            .any(|message| { message["role"] == "tool" && message["tool_call_id"] == "hold" }),
-        "the old wait still has a paired result"
+            .any(|message| { message["role"] == "tool" && message["tool_call_id"] == "late" }),
+        "the new wait has a paired result"
     );
     let new_lookup = lookup(&mut provider, alder, "Read Alder in the south depot.").await;
     reply(new_lookup, CURRENT).await;
