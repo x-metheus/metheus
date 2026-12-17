@@ -234,6 +234,102 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
 }
 
 #[tokio::test]
+async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_either_cleanup() {
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let provider = Provider::start().await;
+    let daemon = Daemon::start(&db, &provider).await;
+    let writer = unauthenticated_client();
+    let reader = unauthenticated_client();
+    let first = pair(&daemon, &writer, "Writer").await;
+    let second = pair(&daemon, &reader, "Reader").await;
+    let existing = daemon.create(&writer).await;
+    let bot = bot_id(&existing);
+    let url = format!("{}/bot-deletions", daemon.url);
+    let retry = format!("{url}/{bot}/retry");
+    let pending = async || {
+        reader
+            .get(&url)
+            .bearer_auth(&second)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    let delete = async || {
+        writer
+            .delete(format!("{}/bots/{bot}", daemon.url))
+            .bearer_auth(&first)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let main = rusqlite::Connection::open(&db).unwrap();
+    main.execute_batch(
+        "CREATE TRIGGER reject_marker BEFORE INSERT ON pending_library_deletions
+                        BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    assert!(delete().await.is_server_error());
+    assert_eq!(pending().await, json!([]));
+    main.execute_batch("DROP TRIGGER reject_marker").unwrap();
+    drop(main);
+
+    let profile = daemon_home(&db).join("chromium").join(bot);
+    fs::create_dir_all(profile.parent().unwrap()).unwrap();
+    fs::write(&profile, b"not a directory").unwrap();
+    let assets = daemon_home(&db).join(LIBRARY_ASSETS).join(bot);
+    fs::create_dir_all(assets.parent().unwrap()).unwrap();
+    fs::write(&assets, b"not a directory").unwrap();
+    assert_eq!(delete().await, StatusCode::NO_CONTENT);
+    // Only the Library fault is transient. The automatic worker must finish
+    // that half even though the profile fault persists until manual retry.
+    fs::remove_file(&assets).unwrap();
+    fs::create_dir(&assets).unwrap();
+    assert_eq!(pending().await, json!([{"bot": bot, "state": "cleaning"}]));
+    timeout(DEADLINE, async {
+        while pending().await != json!([{"bot": bot, "state": "failed"}]) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!assets.exists());
+    fs::create_dir(&assets).unwrap();
+    fs::remove_file(&profile).unwrap();
+    fs::create_dir(&profile).unwrap();
+    let request = |token: &str| reader.post(&retry).bearer_auth(token).send();
+    let (a, b) = tokio::join!(request(&first), request(&second));
+    for response in [a, b] {
+        assert_eq!(response.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    timeout(DEADLINE, async {
+        while pending().await != json!([]) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!profile.exists());
+    fs::create_dir(&profile).unwrap();
+    assert_eq!(
+        request(&second).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(pending().await, json!([]));
+    assert!(profile.exists());
+    assert!(assets.exists());
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
@@ -303,6 +399,17 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let response = client.delete(&url).send().await.unwrap();
     assert!(!profile.exists());
     assert!(assets.join("upload").exists());
+    let pending = client
+        .get(format!("{}/bot-deletions", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(pending, json!([{"bot": bot, "state": "cleaning"}]));
+    // Startup may retry only the Library half, never this replacement profile.
+    fs::create_dir(&profile).unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
     timeout(DEADLINE, async {
@@ -329,6 +436,18 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     drop(library);
     let daemon = Daemon::start(&db, &provider).await;
     assert!(!assets.exists());
+    assert!(profile.exists());
+    assert_eq!(
+        client
+            .get(format!("{}/bot-deletions", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap(),
+        json!([])
+    );
     let library = rusqlite::Connection::open(&knowledge).unwrap();
     assert_eq!(
         library
