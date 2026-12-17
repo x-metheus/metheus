@@ -37,7 +37,7 @@ import {
   type ConversationTransport,
 } from "../src/lib/conversationSession.ts";
 import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
-import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { clearProtocolMismatch, protocolMismatch, recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
@@ -809,6 +809,7 @@ test("messages from another device and duties update from the per-Bot snapshot c
 
 type SessionOptions = Partial<Pick<ConversationTransport, "timelinePage" | "send" | "follow" | "retry">> & {
   waitForSnapshot?: () => Promise<void>;
+  providerMissing?: boolean;
   feed?: ConversationFeed;
   scope?: typeof daemonScope;
   cache?: CachedConversationTimeline;
@@ -837,8 +838,9 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
   const gestures: string[] = [];
   const unexpected = () => { throw new Error("Unexpected Conversation request"); };
 
-  function Conversation({ botId, scope, feed, transport, cache, target, onBotChanged }: {
+  function Conversation({ botId, scope, feed, transport, cache, target, onBotChanged, providerMissing }: {
     botId: string;
+    providerMissing: boolean;
     scope: typeof daemonScope;
     feed: ConversationFeed;
     transport: ConversationTransport;
@@ -846,7 +848,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
     target: SessionOptions["target"];
     onBotChanged: SessionOptions["onBotChanged"];
   }) {
-    current = useConversationSession(botId, feed, { scope, transport, cache, onMissing: unexpected, target, onBotChanged });
+    current = useConversationSession(botId, feed, { scope, transport, cache, onMissing: unexpected, target, onBotChanged, providerMissing });
     const { avatar } = current;
     useLayoutEffect(() => { if (avatar.cue) gestures.push(avatar.cue.kind); }, [avatar]);
     return render?.(current) ?? null;
@@ -854,7 +856,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
 
   try {
     await run(async (snapshot, { feed = createConversationFeed(), scope = daemonScope, cache, target, onBotChanged, waitForSnapshot,
-      timelinePage = unexpected, send = unexpected, retry = unexpected, follow } = {}) => {
+      timelinePage = unexpected, send = unexpected, retry = unexpected, follow, providerMissing = false } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => {
@@ -874,7 +876,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
         },
       };
       await act(async () => root.render(createElement(Conversation, {
-        botId: snapshot.bot.id, scope, feed, transport, cache, target, onBotChanged,
+        botId: snapshot.bot.id, scope, feed, transport, cache, target, onBotChanged, providerMissing,
       })));
       if (!waitForSnapshot) expect(current.connection).toBe("connected");
       return {
@@ -1525,6 +1527,196 @@ test("legacy fragments are ignored during replay and live delivery, and the comm
     }, daemonScope);
     expect(delivered).toEqual([
       ["caught_up", "21", 0], ["committed", "22", 0], ["item", "23", 1], ["settled", "24", 1],
+    ]);
+  } finally {
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+const chatWait = {
+  oldestMessageId: user.id, latestMessageId: user.id, messageCount: 1, pendingSinceMs: 1000,
+  rootTurnId: null, rootBlockers: [],
+};
+
+const waitScope = { ...daemonScope, connectionGeneration: "603" };
+
+test("lagged stream closure, resubscription and Bot or generation changes invalidate ChatWait callbacks", async () => {
+  recordDaemonHealthProtocol(waitScope, 19);
+  const newScope = { ...waitScope, connectionGeneration: "604" };
+  recordDaemonHealthProtocol(newScope, 19);
+  await withConversationSession(async open => {
+    const lagged = Promise.withResolvers<void>();
+    const streams: ((frame: ConversationFrame) => void)[] = [];
+    const feed = createConversationFeed();
+    const wait = { event: "chat_wait", data: chatWait } as const;
+    const first = await open(messageSnapshot([user]), {
+      scope: waitScope, feed,
+      follow: async (_bot, _cursor, signal, connected, receive) => {
+        streams.push(receive);
+        connected();
+        receive({ event: "caught_up", data: null });
+        if (streams.length === 1) return lagged.promise;
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    await first.receive(wait);
+    expect(first.session().chatWait).toEqual(chatWait);
+    // A lagged daemon ends the SSE response without an error frame.
+    await act(async () => lagged.resolve());
+    expect(first.session().connection).toBe("offline");
+    expect(first.session().chatWait).toBeNull();
+    await act(async () => first.session().reloadConversation());
+    expect(first.session().connection).toBe("connected");
+    await act(async () => streams[0]!(wait));
+    expect(first.session().chatWait).toBeNull();
+    await first.receive(wait);
+    expect(first.session().chatWait).toEqual(chatWait);
+    await act(async () => first.session().reloadConversation());
+    await act(async () => streams[1]!(wait));
+    expect(first.session().chatWait).toBeNull();
+    await first.receive(wait);
+    const next = await open(messageSnapshot([user]), { scope: newScope, feed });
+    await first.receive(wait);
+    expect(next.session().chatWait).toBeNull();
+    await next.receive(wait);
+    expect(next.session().chatWait).toEqual(chatWait);
+    const other = await open({ ...messageSnapshot([user]), bot: { ...bot, id: "other" } }, { scope: newScope });
+    await next.receive(wait);
+    expect(other.session().chatWait).toBeNull();
+  });
+});
+
+test("ChatWait updates under Reduced Motion leave reading position and focus alone", async () => {
+  recordDaemonHealthProtocol(waitScope, 19);
+  await withConversationRows(async (open, effects, viewport) => {
+    await act(async () => setMotion("reduced"));
+    const { receive } = await open(messageSnapshot([user, plain]), { scope: waitScope });
+    const view = viewport();
+    const scrollTo = scrollGeometry(view, { clientHeight: 200, scrollHeight: 800 });
+    await act(async () => view.dispatchEvent(new window.WheelEvent("wheel", { bubbles: true, deltaY: -300 })));
+    await scrollTo(300);
+    const focus = spyOn(window.HTMLElement.prototype, "focus");
+    try {
+      await receive({ event: "chat_wait", data: chatWait });
+      expect(view.textContent).toContain("hasn't started handling");
+      await receive({ event: "chat_wait", data: { ...chatWait, messageCount: 2, latestMessageId: plain.id } });
+      await receive({ event: "chat_wait", data: null });
+      expect(view.scrollTop).toBe(300);
+      expect(focus).not.toHaveBeenCalled();
+      expect(effects).toHaveLength(0);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+});
+
+test("ChatWait follows A/B/C across pending and paged rows without changing the bubbles or controls", async () => {
+  recordDaemonHealthProtocol(waitScope, 19);
+  await withConversationRows(async (open, effects, viewport) => {
+    const third = { ...user, id: 14, text: "Also check the title." };
+    const { receive } = await open({ ...messageSnapshot([]), hasEarlier: true,
+      items: [{ kind: "message", position: "10", settled: true, message: reply }],
+      unsettled: [user, plain].map((message, index) => ({ kind: "message", position: String(index + 1), settled: false,
+        message, work: { messageId: message.id, status: "queued" } })),
+    }, { scope: waitScope });
+    const hints = () => viewport().querySelectorAll('[data-slot="message-footer"]');
+    const bubbles = () => [...viewport().querySelectorAll('[aria-label="User message"] [data-slot="bubble"]')].map(node => node.outerHTML);
+    const before = bubbles();
+    expect(before).toHaveLength(2);
+    expect(hints()).toHaveLength(0);
+    const pair = { ...chatWait, messageCount: 2, latestMessageId: plain.id };
+    await receive({ event: "chat_wait", data: pair });
+    expect(hints()).toHaveLength(1);
+    expect(hints()[0]?.closest('[role="group"]')?.textContent).toBe(`${plain.text}Proofreader hasn't started handling these messages yet`);
+    expect(hints()[0]?.getAttribute("aria-live")).toBe("off");
+    expect(bubbles()).toEqual(before);
+    expect(viewport().querySelector("button, [role=switch]")).toBeNull();
+    expect(effects).toHaveLength(0);
+    await receive(messageFrame("22", "11", third, { messageId: third.id, status: "queued" }),
+      { event: "chat_wait", data: { ...pair, latestMessageId: third.id, messageCount: 3 } });
+    expect(hints()).toHaveLength(1);
+    expect(hints()[0]?.closest('[role="group"]')?.textContent).toContain(third.text);
+    await receive({ event: "chat_wait", data: null });
+    expect(hints()).toHaveLength(0);
+    await receive({ event: "chat_wait", data: { ...chatWait, oldestMessageId: third.id, latestMessageId: third.id } });
+    expect(hints()[0]?.textContent).toBe("Proofreader hasn't started handling this message yet");
+    await receive({ event: "chat_wait", data: null });
+    expect(hints()).toHaveLength(0);
+  });
+});
+
+test("only configured protocol 19 sessions show ChatWait, and a downgrade discards it", async () => {
+  const snapshot = { ...messageSnapshot([user]), chatWait, nativeDesktopConsentPending: true,
+    work: [{ messageId: user.id, status: "queued" as const }] };
+  await withConversationSession(async open => {
+    for (const version of [15, 16, 17, 18]) {
+      const scope = { ...waitScope, connectionGeneration: String(version) };
+      recordDaemonHealthProtocol(scope, version);
+      const { session, receive } = await open(snapshot, { scope });
+      expect(session().waitingForUser).toBe(true);
+      expect(session().chatWait).toBeNull();
+      await receive({ event: "chat_wait", data: chatWait });
+      expect(session().chatWait).toBeNull();
+    }
+    recordDaemonHealthProtocol(waitScope, 19);
+    const blocked = await open({ ...snapshot, work: [{ messageId: user.id, status: "queued", reason: "provider_unconfigured" }] }, { scope: waitScope });
+    expect(blocked.session().chatWait).toBeNull();
+    const missing = await open(snapshot, { scope: waitScope, providerMissing: true });
+    expect(missing.session().chatWait).toBeNull();
+    const { session } = await open(snapshot, { scope: waitScope });
+    expect(session().chatWait).toEqual(chatWait);
+    await act(async () => recordDaemonHealthProtocol(waitScope, 18));
+    expect(session().chatWait).toBeNull();
+    await act(async () => recordDaemonHealthProtocol(waitScope, 19));
+    expect(session().chatWait).toBeNull();
+  });
+});
+
+test("ChatWait and message entrances share the stream's unnumbered catch-up boundary", async () => {
+  recordDaemonHealthProtocol(waitScope, 19);
+  await withConversationSession(async open => {
+    const cleared = await open({ ...messageSnapshot([user]), chatWait }, {
+      scope: waitScope,
+      follow: async (_bot, _cursor, signal, connected, receive) => {
+        connected();
+        receive({ event: "chat_wait", data: null });
+        receive({ event: "caught_up", data: null });
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    expect(cleared.session().chatWait).toBeNull();
+    const { receive, session } = await open({ ...messageSnapshot([user]), chatWait }, {
+      scope: waitScope,
+      follow: async (_bot, _cursor, signal, connected) => {
+        connected();
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    expect(session().chatWait).toBeNull();
+    const replayed = { ...chatWait, messageCount: 2, latestMessageId: plain.id };
+    await receive(messageFrame("22", "2", plain), { event: "chat_wait", data: replayed });
+    expect(session().chatWait).toBeNull();
+    expect(session().timeline.at(-1)?.liveArrival).toBeUndefined();
+    await receive({ event: "caught_up", data: null }, messageFrame("23", "3", reply));
+    expect(session().chatWait).toEqual(replayed);
+    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
+    await receive({ event: "chat_wait", data: null });
+    expect(session().chatWait).toBeNull();
+  });
+});
+
+test("the Conversation stream delivers unnumbered ChatWait and explicit clears around catch-up", async () => {
+  const restoreNative = installNativeFixture({ protocol: { version: 19, minDaemonVersion: 15 }, baseUrl: daemonScope.expectedOrigin });
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
+    `event: chat_wait\ndata: ${JSON.stringify(chatWait)}\n\nevent: caught_up\ndata: null\n\nevent: chat_wait\ndata: null\n\n`,
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  try {
+    const received: ConversationFrame[] = [];
+    await followConversation(bot.id, "21", AbortSignal.timeout(1000), () => {}, frame => received.push(frame), daemonScope);
+    expect(received).toEqual([
+      { event: "chat_wait", data: chatWait }, { event: "caught_up", data: null }, { event: "chat_wait", data: null },
     ]);
   } finally {
     fetcher.mockRestore();

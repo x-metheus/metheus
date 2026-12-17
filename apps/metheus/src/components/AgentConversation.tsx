@@ -11,11 +11,11 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
-import { Message, MessageContent } from "@/components/ui/message";
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller, useMessageScrollerScrollable } from "@/components/ui/message-scroller";
 import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
-import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval } from "../lib/agentDaemon.ts";
+import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval, type ChatWait } from "../lib/agentDaemon.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -206,7 +206,7 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
   providerMissing?: boolean;
 }) {
   const { locale } = useDisplayLanguage();
-  const { timeline, pending, connection, waitingForUser } = session;
+  const { timeline, pending, connection, waitingForUser, chatWait } = session;
   const { end: scrolledAway } = useMessageScrollerScrollable();
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && !providerMissing && !workNeedsProvider(work)));
@@ -275,6 +275,8 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
               </Fragment>;
             })}
             {work && <WorkNotice work={work} disabled={connection !== "connected"} retry={() => void session.retry(message.id)} />}
+            {message.role === "user" && chatWait?.latestMessageId === message.id &&
+              <ConversationChatWait wait={chatWait} bot={bot} timeline={timeline} pending={pending} />}
           </ConversationMessage>
           {activity.replyId === message.id && <ActivityFade onFinish={finishFade} previous={<Marker render={<span />}>
             <MarkerIcon><BotAvatar botId={bot.id} avatar={bot.avatar} size={16} /></MarkerIcon>
@@ -299,6 +301,37 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
     </MessageScrollerItem>}
     {pending.map(renderPart)}
   </>;
+}
+
+function chatWaitLabel(wait: ChatWait, bot: AgentBot, rows: ReturnType<typeof useConversationSession>["timeline"]) {
+  const isBlocker = (kind: ChatWait["rootBlockers"][number]["kind"], id: string) =>
+    wait.rootBlockers.some(blocker => blocker.kind === kind && blocker.requestId === id);
+  // Older unsettled requests appear after the page, even when they predate the message.
+  let below = false;
+  for (const row of rows) {
+    if (row.kind === "message") {
+      if (row.message.id === wait.latestMessageId) below = true;
+      continue;
+    }
+    if (row.kind === "computer_help") {
+      if (row.help.status === "waiting_for_handback" && isBlocker(row.kind, row.help.id)) return "conversation.chatWait.handback";
+      continue;
+    }
+    const request = row.kind === "approval" ? row.approval : row.request;
+    if (request.bot === bot.id && request.status === "pending" && isBlocker(row.kind, request.id)) {
+      return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";
+    }
+  }
+  return wait.messageCount > 1 ? "conversation.chatWait.many" : "conversation.chatWait.one";
+}
+
+export function ConversationChatWait({ wait, bot, timeline, pending }: {
+  wait: ChatWait;
+  bot: AgentBot;
+} & Pick<ReturnType<typeof useConversationSession>, "timeline" | "pending">) {
+  const { locale } = useDisplayLanguage();
+  const key = chatWaitLabel(wait, bot, [...timeline, ...pending]);
+  return <MessageFooter aria-live="off">{translate(locale, key, { bot: bot.name })}</MessageFooter>;
 }
 
 function ConversationTarget({ target, anchorId, onReached }: {
