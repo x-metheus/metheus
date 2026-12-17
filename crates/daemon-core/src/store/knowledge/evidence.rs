@@ -204,23 +204,14 @@ impl LibraryEvidence {
         doc: &Document,
         locator: LibraryLocator,
     ) -> Option<String> {
-        let mut registry = self.retrieved.lock().ok()?;
-        if registry.len() >= MAX_EVIDENCE {
-            return None;
-        }
-        let key = Uuid::new_v4();
-        registry.insert(
-            key,
-            ReplyReference::Citation(LibraryCitation {
-                after_utf16: 0,
-                bot_id,
-                document_id: doc.id,
-                document_revision: doc.document_revision,
-                title: title(doc),
-                locator,
-            }),
-        );
-        Some(format!("{MARKER}{key}]]"))
+        self.register(ReplyReference::Citation(LibraryCitation {
+            after_utf16: 0,
+            bot_id,
+            document_id: doc.id,
+            document_revision: doc.document_revision,
+            title: title(doc),
+            locator,
+        }))
     }
 
     pub(super) fn issue_source(
@@ -230,21 +221,25 @@ impl LibraryEvidence {
         revision: i64,
         link: SourceLink,
     ) -> Option<String> {
+        self.register(ReplyReference::Source {
+            link,
+            reader,
+            document,
+            revision,
+        })
+    }
+
+    fn register(&self, reference: ReplyReference) -> Option<String> {
+        let (marker, key) = match &reference {
+            ReplyReference::Citation(_) => (MARKER, Uuid::new_v4()),
+            ReplyReference::Source { link, .. } => (SOURCE, link.id),
+        };
         let mut registry = self.retrieved.lock().ok()?;
         if registry.len() >= MAX_EVIDENCE {
             return None;
         }
-        let key = link.id;
-        registry.insert(
-            key,
-            ReplyReference::Source {
-                link,
-                reader,
-                document,
-                revision,
-            },
-        );
-        Some(format!("{SOURCE}{key}]]"))
+        registry.insert(key, reference);
+        Some(format!("{marker}{key}]]"))
     }
 
     /// Resolve only complete markers, under the same Store lease as message publication.
