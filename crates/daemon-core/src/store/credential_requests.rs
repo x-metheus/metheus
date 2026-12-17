@@ -18,7 +18,85 @@ use crate::credential_requests::{
 };
 use crate::ephemeral_credentials::{CredentialScope, OneTimeCapture};
 
+#[tokio::test]
+async fn only_the_direct_root_capture_blocks_until_cancellation() {
+    use super::events::{RootBlockerKind, RootBlockingRequest, RootWaitOwner};
+    use super::vault::CredentialKind;
+    use crate::credential_requests::RequestedField;
+
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let bot = store.create_bot("Release Bot".into()).await.unwrap().id;
+    let owner = RootWaitOwner {
+        bot_id: bot,
+        turn_id: Uuid::new_v4(),
+        call_id: Uuid::new_v4(),
+    };
+    let mut changes = store.watch_root_waits(bot).unwrap();
+    let capture = |id, response| {
+        store.record_credential_request(
+            RequestDraft {
+                id,
+                bot,
+                kind: CredentialKind::ApiToken,
+                persistence: Persistence::Ephemeral,
+                label: "Release API".into(),
+                reason: "Read release notes".into(),
+                url: None,
+                suggested_name: None,
+                allowed_hosts: Vec::new(),
+                fields: vec![RequestedField {
+                    name: "custom".into(),
+                    label: "Custom".into(),
+                    placeholder: None,
+                    requested_public: true,
+                }],
+            },
+            Arc::new(Mutex::new(false)),
+            None,
+            None,
+            response,
+        )
+    };
+    let background = Uuid::new_v4();
+    let (send, _answer) = oneshot::channel();
+    assert!(matches!(
+        capture(background, send).await.unwrap(),
+        Admission::Started
+    ));
+    let call = store.root_tool_call(owner);
+    call.scope(async {
+        let (send, _answer) = oneshot::channel();
+        assert!(matches!(
+            capture(Uuid::new_v4(), send).await.unwrap(),
+            Admission::Busy
+        ));
+        store.cancel_credential_request(background).await.unwrap();
+        assert!(!changes.has_changed().unwrap());
+        let (send, _answer) = oneshot::channel();
+        let id = Uuid::new_v4();
+        assert!(matches!(
+            capture(id, send).await.unwrap(),
+            Admission::Started
+        ));
+        assert_eq!(
+            store.root_waits(bot)[&owner],
+            RootBlockingRequest {
+                kind: RootBlockerKind::CredentialRequest,
+                request_id: id
+            }
+        );
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        store.cancel_credential_request(id).await.unwrap();
+        assert!(store.root_waits(bot).is_empty());
+        assert!(changes.has_changed().unwrap());
+    })
+    .await;
+}
+
 pub(super) struct Pending {
+    root_wait: Option<events::RootWait>,
     cancelled: Arc<Mutex<bool>>,
     declined: Option<Arc<AtomicBool>>,
     scope: Option<CredentialScope>,
@@ -122,8 +200,14 @@ impl Store {
             Err(error) => return Ok(Admission::Invalid(error)),
         };
         let store = self.clone();
+        let root_wait = self.root_wait(
+            event.bot,
+            events::RootBlockerKind::CredentialRequest,
+            event.id,
+        );
         self.run(move |db| {
             let live = Pending {
+                root_wait,
                 cancelled,
                 declined,
                 scope,
@@ -182,6 +266,11 @@ impl Store {
             }
             if let Some(id) = previous {
                 db.pending_credential_requests.remove(&id);
+            }
+            if let Some(wait) = &live.root_wait
+                && live.is_live()
+            {
+                wait.activate();
             }
             db.pending_credential_requests.insert(event.id, live);
             store.events_changed();
@@ -303,6 +392,7 @@ impl Store {
             {
                 declined.store(true, Ordering::Release);
             }
+            drop(live.root_wait);
             store.events_changed();
             let _ = live.response.send(answer);
             Ok(true)

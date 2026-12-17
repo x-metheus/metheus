@@ -193,7 +193,12 @@ fn request_called(
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
     delegations: Query<&Delegations>,
-    (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
+    (scopes, credential_scopes, owners, roots): (
+        ExecutionScopes,
+        CredentialScopes,
+        EffectOwners,
+        super::approvals::RootCalls,
+    ),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -242,7 +247,7 @@ fn request_called(
     commands.entity(called.call).insert(answer(
         &runtime,
         &wake,
-        async move {
+        roots.scope(called.call, async move {
             let card_response = !args.credentials.is_empty()
                 && scope.is_none()
                 && store
@@ -262,7 +267,7 @@ fn request_called(
             )
             .await
             .map(|output| output.to_string())
-        },
+        }),
         scope.is_some(),
     ));
 }

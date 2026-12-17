@@ -211,19 +211,22 @@ impl HostCall<'_> {
         let approval = CredentialApproval::shell(self.call.host, operation, outcome_unknown);
         let expected = Arc::clone(&revisions);
         let place = self.place.clone();
-        if !approval
-            .ask(
-                &self.call.store,
-                self.call.bot,
-                credential_labels,
-                field_names,
-                approvals::Check::database(move |db| {
-                    VaultStore::saved_revisions_current(db, &expected)
-                })
-                .with_filesystem(move || {
-                    resolve(&place, &path).is_ok_and(|current| current == canonical)
-                }),
-            )
+        let ask = approval.ask(
+            &self.call.store,
+            self.call.bot,
+            credential_labels,
+            field_names,
+            approvals::Check::database(move |db| {
+                VaultStore::saved_revisions_current(db, &expected)
+            })
+            .with_filesystem(move || {
+                resolve(&place, &path).is_ok_and(|current| current == canonical)
+            }),
+        );
+        if !self
+            .call
+            .store
+            .with_approval_input(self.call.source, ask)
             .await
             .map_err(|_| approval_unavailable())?
         {

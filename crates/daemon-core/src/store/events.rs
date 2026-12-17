@@ -14,8 +14,13 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
+mod root_wait_owners;
 use super::Store;
 use crate::stream_event::StreamEvent;
+pub(crate) use root_wait_owners::RootWait;
+pub use root_wait_owners::{
+    RootApprovalInput, RootBlockerKind, RootBlockingRequest, RootToolCall, RootWaitOwner,
+};
 
 pub struct ConversationEvent {
     pub id: i64,
@@ -93,6 +98,7 @@ pub(super) struct LiveReplies {
 
 #[derive(Default)]
 struct BotReplies {
+    root_waits: root_wait_owners::RootWaits,
     activity: Option<ActivityTurn>,
     pending_desktop_consents: usize,
     replies: Option<broadcast::Sender<LiveReply>>,
@@ -200,6 +206,7 @@ impl LiveReplies {
             .expect("live replies lock poisoned")
             .get_mut(&bot)
         {
+            replies.root_waits.settle(turn_id);
             if let Some(turn) = &mut replies.activity
                 && turn.id == turn_id
             {
@@ -435,6 +442,102 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn parallel_root_approvals_release_only_their_own_call() {
+        use crate::approvals::{
+            Check, Decision, Mode, Proposal, ReviewArguments, Settings, Target, authorize_repeat,
+        };
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(database.path()).unwrap();
+        let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
+        let mut changes = store.watch_root_waits(bot).unwrap();
+        let owner = |turn_id| RootWaitOwner {
+            bot_id: bot,
+            turn_id,
+            call_id: Uuid::new_v4(),
+        };
+        let first = owner(Uuid::new_v4());
+        let second = owner(first.turn_id);
+        let newer = owner(Uuid::new_v4());
+        let ask = |owner| {
+            let store = store.clone();
+            let call = store.root_tool_call(owner);
+            tokio::spawn(call.scope(async move {
+                let proposal = Proposal {
+                    bot,
+                    source: None,
+                    target: Target::daemon_host(Uuid::new_v4()),
+                    tool: "read".into(),
+                    operation: "notes.txt".into(),
+                    display: None,
+                    arguments: ReviewArguments::WorkspaceRead(
+                        metheus_protocol::operation::ReadArgs {
+                            path: "notes.txt".into(),
+                            offset: None,
+                            limit: None,
+                        },
+                    ),
+                };
+                authorize_repeat(&store, proposal, Check::bot_exists(bot))
+                    .await
+                    .unwrap()
+                    .is_some()
+            }))
+        };
+        async fn changed(changes: &mut watch::Receiver<()>) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let a = ask(first);
+        changed(&mut changes).await;
+        let request = store.root_waits(bot)[&first];
+        assert_eq!(request.kind, RootBlockerKind::Approval);
+        let b = ask(second);
+        changed(&mut changes).await;
+        assert_eq!(store.root_waits(bot).len(), 2);
+        assert!(
+            store
+                .resolve_approval(bot, request.request_id, Decision::Deny, None)
+                .await
+                .unwrap()
+        );
+        assert!(!a.await.unwrap());
+        changed(&mut changes).await;
+        assert_eq!(store.root_waits(bot).keys().collect::<Vec<_>>(), [&second]);
+        let c = ask(newer);
+        changed(&mut changes).await;
+        store.live.settle(bot, first.turn_id, &Ok(((), vec![])));
+        changed(&mut changes).await;
+        b.abort();
+        assert!(b.await.unwrap_err().is_cancelled());
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(store.root_waits(bot).keys().collect::<Vec<_>>(), [&newer]);
+        c.abort();
+        assert!(c.await.unwrap_err().is_cancelled());
+        changed(&mut changes).await;
+        assert!(store.root_waits(bot).is_empty());
+
+        let expired = ask(owner(newer.turn_id));
+        changed(&mut changes).await;
+        store
+            .save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec![]))
+            .await
+            .unwrap();
+        assert!(!expired.await.unwrap());
+        changed(&mut changes).await;
+        assert!(store.root_waits(bot).is_empty());
+
+        let deleted = ask(owner(newer.turn_id));
+        changed(&mut changes).await;
+        assert!(store.delete_bot(bot).await.unwrap());
+        assert!(store.root_waits(bot).is_empty());
+        assert!(changes.changed().await.is_err());
+        deleted.abort();
+        let _ = deleted.await;
+    }
+
+    #[tokio::test]
     async fn interactive_status_survives_waiting_and_only_the_owner_can_update_or_clear_it() {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path()).unwrap();
@@ -639,6 +742,7 @@ mod tests {
         store.begin_activity(bot, turn, vec![1], ActivityStart::Message);
         assert!(store.publish_activity_status(bot, turn, reading("Reviewing")));
         let mut subscription = store.subscribe_replies(bot).unwrap();
+        let waits = store.watch_root_waits(bot).unwrap();
         let first = store.begin_desktop_consent(bot).unwrap();
         assert!(matches!(
             subscription.replies.try_recv(),
@@ -657,6 +761,8 @@ mod tests {
             Err(broadcast::error::TryRecvError::Empty)
         ));
         drop(second);
+        assert!(!waits.has_changed().unwrap());
+        assert!(store.root_waits(bot).is_empty());
         assert!(matches!(
             subscription.replies.try_recv(),
             Ok(LiveReply::NativeDesktopConsent(false))

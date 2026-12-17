@@ -29,6 +29,93 @@ pub(super) use metheus_daemon_core::credential_requests::TOOL as NAME;
 
 type DeclinedTurns = HashMap<Entity, Arc<AtomicBool>>;
 
+#[tokio::test]
+async fn a_subagent_capture_does_not_block_the_root_conversation() {
+    use crate::agent::conversation::tests::steer::RecoveryHome;
+    use metheus_daemon_core::{conversation_writer, store::events::RootBlockerKind};
+    use rig_core::effect::EffectId;
+    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use std::time::Duration;
+
+    let home = RecoveryHome::new();
+    let store = home.open();
+    let bot = store.create_bot("Release Bot".into()).await.unwrap().id;
+    let mut app = crate::agent::headless_app(
+        tokio::sync::mpsc::unbounded_channel().1,
+        conversation_writer::channel().0,
+        Handle::current(),
+        home.db.parent().unwrap(),
+        &store,
+    );
+    let world = app.world_mut();
+    let tool = world
+        .query::<(Entity, &ToolDef)>()
+        .iter(world)
+        .find(|(_, def)| def.0.name.as_str() == NAME)
+        .unwrap()
+        .0;
+    let root = rig_ecs::spawn::spawn_root(world, BotAgent(bot)).id();
+    let child = rig_ecs::spawn::spawn(
+        world,
+        rig_ecs::spawn::Origin::ChildOf(root),
+        AgentSpec::default(),
+    )
+    .unwrap();
+    let mut changes = store.watch_events();
+    for agent in [child, root] {
+        let turn = world.spawn(TurnOf(agent)).id();
+        let call = world.spawn((CallOf(turn), ForAgent(agent))).id();
+        let args = json!({"kind":"api_token", "persistence":"ephemeral", "label":"Release API", "reason":"Read releases", "fields":[{"name":"token","label":"API token"}]});
+        world.trigger(ToolCalled {
+            entity: tool,
+            call,
+            agent,
+            agent_id: AgentId(bot.to_string()),
+            effect: EffectId::from_raw(1),
+            parent: None,
+            args: serde_json::from_value::<RequestArgs>(args.clone()).unwrap(),
+            tool_call: ToolCall::new(
+                CallId::from_wire("capture"),
+                ToolFunction::new(ToolName::new(NAME).unwrap(), args),
+            ),
+        });
+        let id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                changes.changed().await.unwrap();
+                if let Some(request) = store
+                    .pending_credential_requests(bot)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .first()
+                {
+                    break request.id;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let waits = store.root_waits(bot);
+        if agent == root {
+            assert_eq!(waits.len(), 1);
+            let (owner, request) = waits.iter().next().unwrap();
+            assert_eq!(
+                owner.turn_id,
+                world
+                    .get::<super::conversation::ReplyTurn>(turn)
+                    .unwrap()
+                    .id
+            );
+            assert_eq!(request.kind, RootBlockerKind::CredentialRequest);
+            assert_eq!(request.request_id, id);
+        } else {
+            assert!(waits.is_empty());
+        }
+        store.cancel_credential_request(id).await.unwrap();
+        assert!(store.root_waits(bot).is_empty());
+    }
+}
+
 pub(super) fn register(app: &mut App) {
     Native::shared(
         Loading::Deferred,
@@ -106,7 +193,7 @@ impl RequestArgs {
 fn called(
     called: On<ToolCalled<RequestArgs>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    context: Query<&CallOf>,
+    (context, roots): (Query<&CallOf>, super::approvals::RootCalls),
     (entities, scopes, credential_scopes, mut declined_turns): (
         Query<()>,
         ExecutionScopes,
@@ -138,13 +225,8 @@ fn called(
     let store = journal.store.clone();
     let id = draft.id;
     let cancelled = Arc::new(Mutex::new(false));
-    let work = runtime.0.spawn(wait_for_answer(
-        store.clone(),
-        draft,
-        cancelled.clone(),
-        declined,
-        scope,
-    ));
+    let answer = wait_for_answer(store.clone(), draft, cancelled.clone(), declined, scope);
+    let work = runtime.0.spawn(roots.scope(called.call, answer));
     let mut guard = Capture {
         store,
         runtime: runtime.0.clone(),

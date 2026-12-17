@@ -13,6 +13,74 @@ use crate::store::Store;
 
 pub const HTTP_REQUEST: &str = "http_request";
 
+#[tokio::test]
+async fn shell_and_http_credentials_block_only_the_direct_caller() {
+    use super::Decision;
+    use crate::store::events::{RootBlockerKind, RootWaitOwner};
+    let database = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(database.path()).unwrap();
+    let bot = store.create_bot("Release Bot".into()).await.unwrap().id;
+    let owner = RootWaitOwner {
+        bot_id: bot,
+        turn_id: Uuid::new_v4(),
+        call_id: Uuid::new_v4(),
+    };
+    let mut changes = store.watch_root_waits(bot).unwrap();
+    let shell = || CredentialApproval::shell(Uuid::new_v4(), "read releases".into(), false);
+    let http = HttpUse {
+        card_response: false,
+        unattended: false,
+        credential_requires_approval: true,
+        outcome_unknown: false,
+    }
+    .approval(&Method::GET, &Url::parse("https://example.com").unwrap())
+    .unwrap()
+    .unwrap();
+    let ask = |approval: CredentialApproval| {
+        approval.ask(
+            &store,
+            bot,
+            vec!["Release API".into()],
+            vec!["token".into()],
+            Check::bot_exists(bot),
+        )
+    };
+    let mut events = store.watch_events();
+    let background = ask(shell());
+    tokio::pin!(background);
+    tokio::select! {
+        _ = &mut background => panic!("approval ended before a decision"),
+        result = events.changed() => result.unwrap(),
+    }
+    assert!(!changes.has_changed().unwrap());
+    for approval in [shell(), http] {
+        let call = store.root_tool_call(RootWaitOwner {
+            call_id: Uuid::new_v4(),
+            ..owner
+        });
+        let wait = call.scope(ask(approval));
+        tokio::pin!(wait);
+        tokio::select! {
+            _ = &mut wait => panic!("approval ended before a decision"),
+            result = changes.changed() => result.unwrap(),
+        }
+        let waits = store.root_waits(bot);
+        assert_eq!(waits.len(), 1);
+        let request = waits.values().next().unwrap();
+        assert_eq!(request.kind, RootBlockerKind::Approval);
+        assert!(
+            store
+                .resolve_approval(bot, request.request_id, Decision::Deny, None)
+                .await
+                .unwrap()
+        );
+        assert!(!wait.await.unwrap());
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        assert!(store.root_waits(bot).is_empty());
+    }
+}
+
 /// Facts about the operation before any credential substitution.
 pub struct HttpUse {
     pub card_response: bool,
