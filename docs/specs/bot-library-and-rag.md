@@ -2,152 +2,227 @@
 
 [Metheus glossary](../../GLOSSARY.md#language) · [ADR 0042](../agents/adr/0042-keep-derived-memory-as-long-as-its-source.md) · [ADR 0043](../agents/adr/0043-share-local-embedding-and-isolate-knowledge-rag.md) · [Research: Bot Library & RAG Ingestion](../agents/research/bot-library-and-rag-ingestion.md) · [Recall hybrid retrieval](recall-hybrid-search-and-knowledge-rag.md)
 
-Baseline: `5bddac0d` on `t3/metheus-vectorization-rag-relation` (Phase 1: shared local `Embedder`, SQLite FTS5 hybrid **Recall**, and bilingual evaluation).
+Baseline: `5bddac0d` on `t3/metheus-vectorization-rag-relation` (Phase 1: shared local `Embedder`, SQLite FTS5 hybrid **Recall**, and bilingual evaluation). Revised after independent architecture review by `pi/magpie/codex/gpt-6.3-astra` and owner decisions on clean-break format/protocol evolution and cross-**Bot** provenance.
 
 ## Problem Statement
 
-When I work with a **Bot** over weeks or months, I send it Word documents (`.docx`), spreadsheets (`.xlsx`), multi-page PDFs, and screenshots of receipts or bank statements, ask it to save important web pages, and have it produce finished reports and filings. Today, **Conversation** attachments only accept small plain-text files and images under 1 MiB, explicitly rejecting PDFs and Office documents. Once older messages scroll out of view and **Observational Memory** summarizes them, neither I nor the **Bot** can browse or reliably search the files, images, and deliverables that belong to that **Bot**. Meanwhile, the **Agent Workspace** is shared across all **Bots** and holds temporary scripts and raw working drafts, so dumping everything on disk into a global search index would mix unrelated work, go stale during edits, and violate my expectation that deleting a **Bot** cleans up its documents too.
+When I work with a **Bot** over weeks or months, I send it Word documents (`.docx`), spreadsheets (`.xlsx`), multi-page PDFs, and screenshots of receipts or bank statements, ask it to save important web pages, and have it produce finished reports and filings. Today, **Conversation** attachments only accept small UTF-8 plain-text files (`<= 64 KiB`) and images (`<= 1 MiB`), explicitly rejecting PDFs and Office documents. Once older messages scroll out of view and **Observational Memory** summarizes them, neither I nor the **Bot** can browse or reliably search the files, images, and deliverables belonging to that **Bot**. And when I accidentally ask **Bot** A whether I sent it a file that I actually sent to **Bot** B weeks ago, **Bot** A cannot tell me that **Bot** B received it on a specific date or what we did with it. Meanwhile, the **Agent Workspace** is shared across all **Bots** and holds temporary scripts and raw working drafts, so crawling the entire workspace would mix unrelated work, go stale during edits, and violate my expectation that **Permanent Deletion** of a **Bot** cleans up its documents too.
 
 ## Solution
 
 Give every **Bot** its own **Bot Library** — a browsable, searchable document and media collection backed by local-first hybrid retrieval (BM25 + embeddings) and exposed directly in the **Bot**'s drawer:
 
-- **One Library per Bot in the Bot drawer.** Next to Overview and Settings, each **Bot** gains a **Library** tab with a search bar, `All | Media | Files` filter pills, time-grouped entries, thumbnails or file-type icons, preview/open, manual upload, and manual removal.
-- **Clear ingestion boundaries without Workspace noise.** User-sent files and images, plus **Bot** reply deliverables, enter that **Bot**'s Library automatically. Fetched web pages and **Agent Workspace** files enter only when explicitly saved or attached as deliverables, while live code and scratch edits stay served by direct filesystem tools.
-- **Real document & media support.** Parse UTF-8/GBK text, Markdown, code, structured HTML web snapshots, `.docx`, `.pptx`, and `.xlsx` (sheet summaries for discovery, exact calculation via tools) in pure Rust first; follow with PDF text extraction, scanned-PDF detection, page thumbnails, local OS OCR, and cached on-demand multimodal transcription for stamped or complex scans.
-- **Local-first, model-extensible hybrid RAG.** Reuse the **Agent Daemon**'s shared local embedding engine and SQLite FTS5 + RRF retrieval kernel inside a dedicated `knowledge.db` (separate from the main chat database so document churn never bloats chat upgrade backups), tagging every stored vector by embedding model so alternate local models or remote embedding providers can be added later without disrupting search.
-- **Complete cleanup on Permanent Deletion.** Deleting a **Bot** permanently removes that **Bot**'s Library rows, derived chunks, FTS5 terms, embeddings (under SQLite `secure_delete`), and private stored files/thumbnails, while preserving user-owned original files that live in the shared **Agent Workspace**.
+- **One Library per Bot in the Bot drawer.** Next to Overview and Settings, each **Bot** gains a **Library** tab with a search box, `All | Media | Files` filter pills, time-grouped entries, thumbnails or file-type icons, preview/open, manual upload, and manual removal.
+- **Clear ingestion boundaries without Workspace noise.** User-sent files and images, plus **Bot** reply deliverables, enter that **Bot**'s **Library** automatically. Ordinary **Bot** reply deliverables are captured as immutable **Snapshots**; continuous re-indexing on disk changes applies only to explicitly authorized **Workspace Links**. Live code and scratch edits stay served by direct filesystem tools, and ordinary `web_fetch` browsing stays out of the **Library** unless explicitly saved.
+- **Cross-Bot provenance without breaking data isolation.** Each **Bot** reads only its own **Library** contents (`library_read` is strictly `current_bot`). When I ask **Bot** A about a file or past action that actually happened with **Bot** B, **Bot** A can use `source_bot` provenance search (joining **Library** metadata with **Recall**) to tell me *"You did not send `xyz.doc` to me — you sent it to **Bot** B on Month/Day, where you used it to..."* without reading **Bot** B's private file body. (Acting on **Bot** B's file directly from **Bot** A belongs to future **Bot**-to-**Bot** delegation, where **Bot** A asks **Bot** B to summarize its own file.)
+- **Clean-break format and protocol upgrade.** No legacy data conversion or cross-version Desktop/Daemon compatibility shims: upgrade the binary attachment transport, database schemas, and minimum protocol version together cleanly, while still refusing unrecognized databases without deleting user data.
+- **Real document, spreadsheet, PDF, and scan support.** Phase 2A ships pure-Rust parsing (UTF-8/GBK text, Markdown, code, structured HTML-to-Markdown snapshots, `.docx`, `.pptx`, and `.xlsx`/`.xls`/`.ods` sheet summaries plus bounded sheet/range reading). Phase 2B adds CJK PDF extraction, scanned-PDF detection, page thumbnails, local OS OCR, and opt-in cached multimodal transcription.
+- **Local-first, model-extensible hybrid RAG.** Reuse the **Agent Daemon**'s shared local embedding engine and SQLite FTS5 + RRF retrieval kernel inside a dedicated `knowledge.db`, tagging stored vectors by embedding model identity so alternate local or remote embedding models can be added later without interrupting lexical search.
+- **Crash-safe Permanent Deletion with zero on-disk residue.** Deleting a **Bot** records durable deletion intent in the main database transaction, purges `knowledge.db` rows and FTS5 shadow tables under `secure_delete = ON` with rollback-journal semantics (no lingering WAL frames), deletes the **Bot**'s private Library asset directory, and leaves user-owned originals in the shared **Agent Workspace** untouched.
 
 ## User Stories
 
 ### Bot Drawer Library UI
 
 1. As a **Bot** user, I want a **Library** tab inside a **Bot**'s drawer alongside Overview and Settings, so that I can browse all documents and media belonging to that **Bot** without scrolling through months of **Conversation** history.
-2. As a **Bot** user, I want to switch between `All`, `Media`, and `Files` filter pills in the **Library** tab, so that I can quickly narrow down screenshots/images versus documents and saved pages.
-3. As a **Bot** user, I want a search box at the top of the **Library** tab that matches both titles and indexed content in Chinese, English, and mixed text, so that I can find a specific filing, bank statement, or report in seconds.
-4. As a **Bot** user, I want **Library** items grouped by time (such as Today, Previous 7 Days, Older) with newest first by default, so that recent deliverables sit at the top while historical evidence stays organized below.
+2. As a **Bot** user, I want to switch between `All`, `Media`, and `Files` filter pills in the **Library** tab, so that I can quickly narrow down screenshots/images versus documents and saved web snapshots.
+3. As a **Bot** user, I want a search box at the top of the **Library** tab that matches titles, filenames, captions, and indexed content in Chinese, English, and mixed text, so that I can find a specific filing, bank statement, or report in seconds — even before OCR finishes.
+4. As a **Bot** user, I want **Library** items grouped by time (Today, Previous 7 Days, Older, rendered in the saved or host time zone) sorted newest-first by default, and ordered by relevance when an active search query is entered, so that browsing and searching both feel natural.
 5. As a **Bot** user, I want each **Library** item to show a thumbnail (for images and rendered documents) or a clear file-type icon (for `.docx`, `.xlsx`, `.pdf`, Markdown, and web snapshots) alongside its readable title, so that I can recognize items at a glance.
-6. As a **Bot** user, I want to click a **Library** item to preview or open it, so that I can inspect the exact original file or snapshot without hunting through folders.
+6. As a **Bot** user, I want to click a **Library** item to preview or open it through the paired daemon connection (including when connected to a remote **Agent Daemon**), so that I can inspect the exact original file or snapshot safely.
 7. As a **Bot** user, I want to upload or add a local file directly from the **Library** tab without sending a chat message, so that I can preload reference material for that **Bot**.
-8. As a **Bot** user, I want to remove an individual item from the **Library** tab with immediate feedback, so that outdated or mistakenly added documents stop showing up in the **Bot**'s search results.
-9. As a **Bot** user, I want to see a subtle indexing or extraction status badge on newly added items (such as indexing, ready, scanned/OCR pending, or unsupported/failed), so that I know when a large document is searchable or needs attention.
-10. As a **Bot** user, I want every label, empty state, filter pill, time group heading, and error notice in the **Library** tab localized across all four **Display Languages**, so that the drawer matches the rest of the desktop app.
-11. As a **Bot** user switching between **Bots** or switching paired **Agent Daemons**, I want the **Library** tab to clear stale results immediately and never show items from another **Bot** or another daemon connection.
+8. As a **Bot** user, I want to remove an individual item from the **Library** tab with clear feedback (and clean UI recovery if deletion fails), so that outdated or mistakenly added items stop appearing in the **Library** and in the **Bot**'s search results.
+9. As a **Bot** user, I want to see an indexing/extraction status badge on items (such as indexing, ready, scanned/OCR needed, workspace link disconnected, or unsupported/failed), so that I know when a document is searchable or needs attention.
+10. As a **Bot** user, I want every label, empty state, filter pill, time-group heading, status badge, and error message in the **Library** tab localized across all four **Display Languages**, so that the drawer matches the rest of the desktop app.
+11. As a **Bot** user switching between **Bots** or switching paired **Agent Daemons**, I want the **Library** tab to cancel in-flight reads/downloads from the previous connection generation and never display items from another **Bot** or daemon.
 
-### Ingestion Boundaries & Sources
+### Ingestion Boundaries, Snapshots & Workspace Links
 
-12. As a **Bot** user, I want files and images I send in a **Conversation** (including `.docx`, `.xlsx`, `.pdf`, `.txt`, `.md`, and screenshots) to appear automatically in that **Bot**'s **Library** and be indexed in the background, so that I never have to upload the same material twice.
-13. As a **Bot** user, I want reports, filings, or charts that a **Bot** generates in the **Agent Workspace** and attaches to a reply (or explicitly saves to its **Library**) to appear in that **Bot**'s **Library** and become searchable, even when plain text already exists on disk.
-14. As a **Bot** user, I want temporary scripts, build artifacts, and live source code that a **Bot** edits in the **Agent Workspace** to stay out of the **Library** unless explicitly saved or attached, so that my **Library** is never cluttered with scratch files and live code reads stay exact on disk.
-15. As a **Bot** user, I want a Workspace-linked **Library** document to automatically re-index when its underlying file changes on disk (detected via content hash), so that the **Bot** never retrieves stale sections from an earlier draft.
-16. As a **Bot** user, I want ordinary background web searches and exploratory page fetches to stay out of the **Library** by default, while web pages I explicitly ask the **Bot** to save or bookmark are archived as structured snapshots in the **Library**.
-17. As a **Bot** user, I want a saved web snapshot to keep its source URL, capture timestamp, and section headings, so that the **Bot** can cite where and when a fact came from even if the live page later changes.
+12. As a **Bot** user, I want files and images I send in a **Conversation** (including `.docx`, `.xlsx`, `.xls`, `.ods`, `.pptx`, `.pdf`, `.txt`, `.md`, code, and screenshots) uploaded through a unified binary transport and added automatically to that **Bot**'s **Library**, so that I never have to upload the same material twice.
+13. As a **Bot** user, I want reports, filings, or charts that a **Bot** generates in the **Agent Workspace** and attaches to a reply to be captured as **Snapshots** in that **Bot**'s **Library** and indexed, even when plain text already exists on disk.
+14. As a **Bot** user, I want temporary scripts, build artifacts, and live source code that a **Bot** edits in the **Agent Workspace** to stay out of the **Library** unless explicitly attached or saved, so that my **Library** stays clean and live code reads stay exact on disk.
+15. As a **Bot** user, I want continuous auto-reindexing of a Workspace file to happen only when I explicitly authorize a **Workspace Link** (distinct from a one-time reply **Snapshot**), so that approving one attachment never silently grants permanent future reads of whatever later occupies that path.
+16. As a **Bot** user, when a **Workspace Link**'s underlying file changes on disk (detected via `content_hash`), I want it to re-index atomically without stale chunks; and if the file is deleted, moved, turned into an unsafe symlink, its Workspace root changes, or I revoke access, I want re-indexing to stop immediately and mark the item disconnected.
+17. As a **Bot** user, I want ordinary exploratory web browsing (`web_fetch`) to stay out of the **Library** by default, while web pages I ask the **Bot** to save are archived as structured Markdown snapshots preserving source URL, capture timestamp, and headings.
+
+### Cross-Bot Provenance & Collaboration Boundary
+
+18. As a **Bot** user, if I sent `xyz.doc` (or a PDF/screenshot) to **Bot** B weeks ago and later ask **Bot** A *"Did I send you `xyz.doc`?"*, I want **Bot** A to tell me it was not sent to **Bot** A, and instead identify that I sent it to **Bot** B on the exact date and summarize what **Bot** B and I did with it based on the associated conversation messages.
+19. As a **Bot** user, even if I forget the filename and ask **Bot** A *"Which Bot helped me organize the shareholder resolution last month?"*, I want **Bot** A's cross-**Bot** **Recall** lookup to surface both the matching conversation context and the attached **Library** document titles, dates, and owning **Bot**.
+20. As a **Bot** user, I want **Bot** A never to silently read **Bot** B's private **Library** document bodies directly; every **Bot**'s document reading stays strictly isolated to its own **Library** so the data boundary cleanly supports future **Bot**-to-**Bot** delegation (where **Bot** A asks **Bot** B to summarize **Bot** B's own file).
 
 ### Document Parsing, Spreadsheets, PDFs & Scans
 
-18. As a **Bot** user, I want `.docx` documents to preserve heading hierarchy, paragraphs, lists, tables, and footnotes when normalized for search, so that legal filings and structured reports retrieve cleanly by clause or table content.
-19. As a **Bot** user, I want `.xlsx`, `.xls`, and `.ods` spreadsheets to be indexed with sheet-level structural summaries (sheet names, headers, row counts, and sample entries) rather than broken into arbitrary vector slices, so that the **Bot** discovers the right workbook and then uses exact tools for calculations.
-20. As a **Bot** user, I want non-UTF-8 plain-text files (such as GBK/GB18030 Chinese logs or CSVs) decoded cleanly instead of rejected or garbled.
-21. As a **Bot** user, I want text-layer PDFs (including Chinese, Japanese, and English documents) extracted with accurate reading order and page numbers, so that retrieved snippets cite exact page references.
-22. As a **Bot** user, I want scanned or image-only PDFs automatically detected rather than silently indexed as empty, so that the app can route them to OCR or visual transcription.
-23. As a **Bot** user, I want uploaded screenshots and scanned receipts/statements indexed immediately via fast local extraction (filename, chat caption, and local OS OCR where available) with zero extra token cost.
-24. As a **Bot** user, I want an optional or on-demand multimodal transcription path for stamped, low-contrast, or dense multi-column scans (such as bank statements with red seals), caching the extracted Markdown and descriptive title so future searches cost zero repeat tokens.
-25. As a **Bot** user, I want multimodal-transcribed content clearly marked by extraction method, so that the **Bot** knows to visually verify critical numbers when precision matters.
+21. As a **Bot** user, I want `.docx` and `.pptx` documents normalized to Markdown preserving headings, paragraphs, lists, tables, footnotes, and slide notes while rejecting zip bombs and oversized archives.
+22. As a **Bot** user, I want `.xlsx`, `.xls`, and `.ods` workbooks indexed with sheet-level structural summaries (sheet names, column headers, row counts, sample rows) for discovery, AND readable by the **Bot** through a bounded structured sheet/range read interface so the **Bot** can inspect exact cells and rows even for uploaded workbooks stored outside the **Agent Workspace**.
+23. As a **Bot** user, I want non-UTF-8 plain-text files (such as GBK/GB18030 Chinese exports or logs) decoded cleanly instead of rejected or garbled.
+24. As a **Bot** user, I want text-layer PDFs (including Chinese, Japanese, and English documents) extracted with accurate reading order and page numbers so retrieved snippets cite exact pages.
+25. As a **Bot** user, I want scanned or image-only PDFs automatically detected rather than silently indexed as empty, and mixed PDFs tracked with per-page extraction methods.
+26. As a **Bot** user, I want uploaded screenshots and scanned receipts indexed immediately via metadata (filename and chat caption) plus fast, free local OS OCR where the daemon host supports it, with zero extra token cost.
+27. As a **Bot** user, I want an explicit opt-in / on-demand multimodal transcription action for stamped, skewed, or complex scans (such as sealed bank statements), respecting explicit confirmation and page/cost caps, and caching the structured Markdown and descriptive title so future searches cost zero repeat tokens.
+28. As a **Bot** user, I want every multimodal-transcribed snippet clearly tagged with its extraction method so the **Bot** knows to double-check critical figures visually when accuracy matters.
 
 ### Agentic RAG Retrieval & Model Extensibility
 
-26. As a **Bot**, I want an on-demand **Library** search tool that combines lexical BM25 and dense vector similarity via RRF within my own **Bot** scope, so that I only pull relevant document chunks when needed instead of wasting context window on every turn.
-27. As a **Bot**, I want **Library** search to degrade gracefully to lexical-only FTS5 search whenever the local embedding model is loading, unavailable, or rebuilding for a new model, so that I can always search documents by exact names, codes, and Chinese keywords.
-28. As a **Bot**, I want a **Library** read tool that expands a search hit by document ID and chunk/section range, so that I can inspect full surrounding clauses or tables before answering.
-29. As a **Bot**, I want a **Library** save tool so that I can explicitly archive a finished **Agent Workspace** deliverable or fetched web page into my **Library** with a clear title.
-30. As a **Bot** user, I want the **Library** to run locally out of the box using the existing bundled embedding engine, while allowing future support for alternate local embedding models or configured remote embedding APIs without losing my documents or breaking lexical search during re-embedding.
+29. As a **Bot**, I want an on-demand **Library** search tool combining lexical BM25 and dense vector similarity via RRF (defaulting to `current_bot`, with `source_bot` returning provenance metadata only), so that I retrieve relevant context only when needed.
+30. As a **Bot**, I want **Library** search to degrade gracefully to lexical-only FTS5 search whenever the local embedding model is loading, unavailable, or backfilling a new embedding model.
+31. As a **Bot**, I want a **Library** read tool (`current_bot` only) that expands a search hit by document ID and chunk/section range — or reads a bounded sheet/row range for spreadsheets — before answering.
+32. As a **Bot**, I want a **Library** save tool to archive an approved **Agent Workspace** file (as a **Snapshot**, or as a **Workspace Link** when explicitly authorized) or a structured web page snapshot into my **Library**.
+33. As a **Bot** user, I want the **Library** to run locally out of the box using the existing bundled embedding engine while keeping storage model-tagged so alternate local embedding models or remote embedding providers can be added later without losing documents or mixing incompatible vector spaces.
 
-### Isolation, Sync & Permanent Deletion
+### Lifecycle, Multi-Desktop Sync & Permanent Deletion
 
-31. As a **Bot** user, I want each **Bot**'s **Library** isolated to that **Bot** by default, so that sensitive legal or personal files uploaded to one **Bot** do not bleed into another **Bot**'s answers.
-32. As a **Bot** user paired to the same **Agent Daemon** from multiple desktops, I want the **Library** to live on the **Agent Daemon** so every paired desktop sees the same documents and updates.
-33. As a **Bot** user, when I trigger **Permanent Deletion** on a **Bot**, I want that **Bot**'s **Library** records, derived text chunks, FTS5 terms, embeddings, and private uploaded files/thumbnails permanently wiped from disk, while leaving user-owned original files in the shared **Agent Workspace** untouched.
-34. As a **Bot** user, I want large binary uploads and document re-indexing stored outside the main chat SQLite database, so that chat upgrades and temporary upgrade backups stay fast and compact.
+34. As a **Bot** user paired to the same **Agent Daemon** from multiple desktops, I want **Library** additions, indexing completions, and deletions to converge reliably across all desktops — including after one desktop was offline and reconnects.
+35. As a **Bot** user, removing a single item from the **Library** tab must remove its search index and hide it from the **Library** permanently (never resurrected on restart), while keeping raw attachments still referenced by historical chat messages readable in the **Conversation Timeline**.
+36. As a **Bot** user, when I trigger **Permanent Deletion** on a **Bot**, I want that **Bot**'s **Library** rows, chunks, FTS5 shadow terms, embeddings, and private uploaded files/thumbnails permanently wiped from disk — even if the daemon crashes midway and restarts — while leaving user-owned original files in the shared **Agent Workspace** untouched.
 
 ## Implementation Decisions
 
-### Storage, Persistence & Compatibility
+### Clean-Break Compatibility & Protocol Policy
 
-- **Dedicated Knowledge Store (`knowledge.db`).** Store **Bot Library** metadata, extracted text chunks, FTS5 index, and embeddings in a separate SQLite database inside **Daemon Home**, with `secure_delete = ON`, WAL/busy-timeout discipline, its own `application_id` marker, and its own transactional migration runner matching the main daemon database conventions. Existing `metheus.sqlite3` v2 databases require no schema change or migration for Phase 2.
-- **Bot-private asset storage.** Store private uploaded binary files, web snapshots, and generated thumbnails in a per-**Bot** subdirectory inside **Daemon Home** with owner-only filesystem permissions, rather than storing large PDFs/Office binaries as SQLite BLOBs. Workspace-linked deliverables store a normalized reference path plus `content_hash` rather than duplicating large user files.
-- **Data model & transactional sync.**
-  - `documents`: owned by `bot_id`, recording `kind` (`media` | `file`), `source_type` (`user_attachment` | `bot_deliverable` | `workspace_link` | `web_snapshot`), `source_uri`, `title`, `media_type`, `byte_size`, `extraction_status` (`pending` | `ready` | `needs_ocr` | `failed`), `extraction_method` (`native` | `parser` | `os_ocr` | `vlm`), `content_hash`, `parser_version`, `source_message_id` (optional), `created_at`, and `updated_at`.
-  - `document_chunks`: foreign-keyed to `documents(id) ON DELETE CASCADE`, storing `chunk_index`, `section_path` (heading breadcrumb, page number, slide number, or sheet name), `text`, `start_offset`, and `end_offset`.
-  - `chunk_embeddings`: foreign-keyed to `document_chunks(id) ON DELETE CASCADE`, keyed by `(chunk_id, model_id)` with `dimensions` and `embedding` BLOB. This isolates embedding model transitions from document chunks and lets the system start with the shared local `Embedder` while later supporting alternate local models or remote embedding providers with asynchronous background backfill.
-  - `document_chunks_fts`: FTS5 virtual table reusing the shared CJK bigram + ASCII structured-code lexical tokenizer from Phase 1.
-  - On any update to a linked Workspace file or saved web snapshot, compare `content_hash`: skip when unchanged, or replace all chunks, FTS rows, and embeddings for that document in a single SQLite transaction when changed.
-- **Permanent Deletion guarantee.** Deleting a **Bot** runs deletion of that **Bot**'s `documents`, `document_chunks`, `chunk_embeddings`, and `document_chunks_fts` rows followed by FTS5 `rebuild` inside a single transaction under `secure_delete = ON`, and removes that **Bot**'s private Library asset directory on disk (marking pending cleanup if interrupted, matching browser-profile deletion resilience). Original files owned by the user in the shared **Agent Workspace** are never deleted.
+- **No legacy data or cross-version compatibility shims.** Per explicit owner decision, Phase 2 does not carry legacy migration bridges from earlier development schemas or dual-protocol fallback paths for older desktop clients.
+- **Database version enforcement.** Both `metheus.sqlite3` and `knowledge.db` carry explicit `application_id` markers and `user_version` headers. Unrecognized or older incompatible development databases are refused cleanly at startup without modifying or deleting user files (matching the project's existing refusal guarantee).
+- **Protocol version bump.** Bump the daemon/desktop minimum protocol version (per ADR 0029) when the binary upload transport and **Bot Library** APIs land so paired clients and daemons speak one uniform contract without legacy attachment-type downgrade branches.
+- **Tauri IPC proxy discipline.** All **Library** HTTP calls, streaming binary uploads, previews, and thumbnail/file downloads route through the native Tauri IPC proxy (per ADR 0027), keeping the WebView off direct daemon networking. Files hosted on a remote **Agent Daemon** are always fetched through proxied daemon endpoints and never opened as local desktop paths.
 
-### Shared Retrieval Kernel & Embedding Provider Boundary
+### Dual-Database Persistence, Backup & Crash-Safe Permanent Deletion
 
-- **Reuse Phase 1 foundations.** Both **Recall** and **Bot Library** share the daemon's single `Embedder` instance (preventing duplicate model memory) and the shared multilingual lexical tokenizer and RRF fusion primitives.
-- **Internal `KnowledgeIndex` & `EmbeddingProvider` seams.** Keep the **Bot Library** behind an internal `KnowledgeIndex` trait and keep embedding generation behind a model-tagged `EmbeddingProvider` seam (`model_id`, `dimensions`, `embed_passage`, `embed_query`), so `sqlite-vec` or an external vector engine, or remote/alternate local embedding models, can be swapped in later without changing ingestion, HTTP APIs, UI, or **Agent** tools.
-- **Graceful lexical fallback.** If the active embedding provider is loading, unavailable, or still backfilling a newly selected `model_id`, **Library** search returns FTS5 BM25 results with `mode: "lexical_only"` and an advisory note rather than failing.
+- **Dedicated `knowledge.db` with rollback journal mode.** Store **Bot Library** metadata, document-message links, extracted chunks, metadata/chunk FTS5 tables, and model-tagged embeddings in a dedicated SQLite database inside **Daemon Home**, configured with `secure_delete = ON`, `foreign_keys = ON`, `synchronous = FULL`, busy timeout, and **rollback journal mode (`DELETE`, not WAL)**. Using rollback journal mode ensures that once a deletion transaction commits, no residual WAL frames retain deleted terms on disk.
+- **Independent upgrade & backup lifecycle.** `knowledge.db` uses its own schema migration runner and its own fixed pre-upgrade backup path separate from `metheus.sqlite3`'s pre-upgrade backup, with owner-only file permissions, rollback on failed migration, and automatic discard once the daemon serves its local API. Startup refuses to serve if either database fails migration or is too new, preserving both pre-upgrade backups intact until a clean start succeeds.
+- **Per-Bot private asset directory.** Store private uploaded binaries, web snapshots, and generated thumbnails in an owner-only per-**Bot** subdirectory under **Daemon Home** (never storing multi-megabyte PDFs/Office binaries as SQLite BLOBs).
+- **Cross-database Permanent Deletion protocol (owned solely by Ticket 2A-1a).**
+  - Add a `pending_library_deletions` table to the main daemon database schema.
+  - Deleting a **Bot** records `pending_library_deletions(bot_id)` inside the **exact same transaction** that deletes the **Bot** and its messages (mirroring `pending_profile_deletions`).
+  - While a `bot_id` is in `pending_library_deletions`, all **Library** reads, uploads, searches, and background indexing/OCR/VLM commits for that **Bot** are rejected, and in-flight jobs for that **Bot** are cancelled.
+  - The deletion worker then executes a single `knowledge.db` transaction deleting all `documents` (cascading chunks, embeddings, message links, and tombstones) and FTS5 entries for that **Bot** followed by FTS5 `rebuild` on both metadata and chunk FTS tables, deletes the **Bot**'s private Library asset directory on disk, and only after both succeed removes the `pending_library_deletions` marker.
+  - On daemon startup, any surviving rows in `pending_library_deletions` are replayed idempotently to completion. Startup **never** deletes Library rows or asset directories solely because a **Bot** is absent from a fresh main database.
+  - Scope of the zero-residue guarantee: covers all app-managed database files, sidecars, temporary upgrade backups (once discarded at clean start), and private asset directories; explicitly excludes OS/SSD physical wear-leveling and user-created external backups.
 
-### Ingestion Pipeline & Tiered Format Parsers
+### Attachment & Library Ownership Model
 
-- **Unified Markdown intermediate representation.** Every supported text/document parser normalizes into structured Markdown with section/page metadata before running a single structure-aware chunker that respects headings, paragraphs, tables, and code fences within the active embedding model's token ceiling (target ~300–400 tokens with ~50-token overlap for 512-token local models).
-- **Attachment limit expansion.** Expand **Conversation** file ingestion beyond the current 64 KiB plain-text / 1 MiB image cap by routing document uploads (`.docx`, `.xlsx`, `.pptx`, `.pdf`, larger text/Markdown/code files) into the **Bot Library** asset store with bounded per-file size limits and magic-byte / archive-bomb validation, while keeping inline model prompt budgets bounded so raw binaries are never dumped directly into chat context.
-- **Phase 2A parsers (pure Rust, zero native binaries):**
-  - UTF-8 and legacy-encoded text/Markdown/JSON/code (using existing encoding detection and Markdown parser).
-  - Structured HTML-to-Markdown snapshot extraction for saved web pages (preserving headings, lists, code blocks, and tables instead of flattening to spaces).
-  - `.docx` and `.pptx` via streaming ZIP + XML extraction into Markdown headings, paragraphs, lists, tables, and footnotes/slide notes (with strict uncompressed-size and entry-count limits against zip bombs).
-  - `.xlsx` / `.xls` / `.ods` via pure-Rust spreadsheet parsing emitting sheet-level structural summaries (sheet names, headers, dimensions, sample rows) rather than raw row-by-row vector chunks.
-- **Phase 2B parsers (PDF & visual/scanned media):**
-  - Text-layer PDF extraction with CJK font/CMap support (evaluate pure-Rust `pdf_oxide` against real CJK fixtures first; fall back to `pdfium-render` only if CJK accuracy or cross-platform thumbnail/rasterization requirements demand it).
-  - Automatic scanned-PDF detection (low printable text density alongside embedded images) marking items `needs_ocr` instead of silently storing empty chunks.
-  - Two-stage image/scan indexing: immediate metadata + local OS OCR where available (explicit CJK + English language profiles on macOS/Windows), plus an opt-in / on-demand multimodal transcription action reusing the user's configured vision provider and caching structured Markdown + generated title into `knowledge.db` tagged `extraction_method = "vlm"`.
+- **Orthogonal modeling of origin vs. storage mode.** Separate why an item exists (`origin`: `chat_upload` | `library_upload` | `bot_reply` | `workspace_link` | `web_snapshot`) from how its bytes are stored (`storage_mode`: `private_asset` | `workspace_link`).
+- **Many-to-many message linkage.** Replace the single nullable `source_message_id` concept with a `document_messages(document_id, message_id, attached_at)` join table so one uploaded asset referenced by multiple messages keeps every message association, while direct `library_upload` items need no synthetic message row.
+- **Ownership & deletion matrix:**
 
-### Agent Tools, HTTP/IPC Protocol & Desktop UI
+| Action | Behavior |
+| --- | --- |
+| User sends file/image in **Conversation** | Stored as Bot-private asset via unified binary upload; linked in `document_messages`; appears in that **Bot**'s **Library** and queues async indexing. |
+| Multiple messages in same **Bot** reference same attachment | Reuses the existing asset identity and adds a row to `document_messages`. |
+| Different **Bots** upload identical file bytes | Stored as independent per-**Bot** private assets so authorization and deletion stay strictly independent. |
+| User uploads directly in **Library** tab | Stored as Bot-private asset (`origin = library_upload`), no chat message created. |
+| **Bot** attaches a Workspace file in a reply | Captured as an immutable **Snapshot** (`storage_mode = private_asset`, `origin = bot_reply`) using the approved bytes at reply time. |
+| User removes a single item from **Library** tab | Sets `removed_from_library = 1` (persistent tombstone preventing resurrection on restart or re-index) and immediately deletes its chunks, FTS rows, and embeddings. If still referenced by `document_messages`, raw bytes remain readable in the **Conversation Timeline**; otherwise the private asset and thumbnail are deleted immediately. |
+| Message submission fails after upload | Unreferenced staged upload assets expire and are swept by temp-asset cleanup on failure and startup. |
+| **Permanent Deletion** of a **Bot** | Destroys all `documents`, tombstones, `document_messages`, chunks, FTS rows, embeddings, and private files/thumbnails for that **Bot**; never deletes user-owned originals in the shared **Agent Workspace**. |
 
-- **Deferred Agent tools.** Register three root-**Bot** deferred native tools via existing **Tool Discovery** (with Chinese/English aliases):
-  - `library_search`: hybrid BM25 + vector RRF search scoped strictly to the calling **Bot**, returning bounded snippets, `document_id`, `chunk_index`, `title`, `kind`, `section_path`, `source_uri`, `extraction_method`, `updated_at`, and `mode` (`hybrid` | `lexical_only`).
-  - `library_read`: reads the full text of a target chunk and optional surrounding chunks (or full short document) by `document_id` and `chunk_index` within the calling **Bot**'s scope.
-  - `library_save`: explicitly archives a finished **Agent Workspace** file (by workspace path) or a fetched web page snapshot into the calling **Bot**'s **Library** with a readable title.
-- **Additive HTTP & Tauri IPC contracts.** Add paired-device daemon endpoints under the existing **Bot** route namespace for listing/filtering/searching a **Bot**'s Library items, uploading a file to the Library, fetching an item's content or thumbnail, triggering optional VLM transcription (Phase 2B), and deleting a Library item. Emit live Library-changed events over existing **Conversation Sync** so paired desktops refresh automatically. No existing desktop protocol endpoint is removed or broken; update generated TypeScript API/IPC bindings once endpoints stabilize.
-- **Desktop Bot Drawer UI.** Add a **Library** tab to the **Bot** drawer alongside Overview and Settings. Structure the view with a search bar, `All | Media | Files` filter pills, sort/refresh control, time-bucketed item list (`Today`, `Previous 7 Days`, `Older`), thumbnail or file-type icon, title, extraction status badge, preview/open action, manual file upload button, and delete action. Scope all client queries and optimistic UI updates strictly to the active `ConnectionScope` and `botId`.
+- **Unified availability resolution.** Chat attachment download/availability checks resolve both inline small-attachment storage (if retained) and Daemon-managed private assets by stable asset ID so disk-backed files never spuriously return HTTP 410.
 
-### Delivery & Ticket Ownership
+### Workspace Link Authorization Boundary
+
+- **Snapshot by default; explicit opt-in for Workspace Links.** Ordinary **Bot** reply deliverables never create auto-reindexing links. A **Workspace Link** is created only when explicitly authorized as a linked document, persisting workspace root identity, canonicalized relative path, authorization timestamp, and revocation flag.
+- **Safe file access on every re-index and read.** Every re-index check, preview, and read of a **Workspace Link** opens the file through the existing safe workspace path boundary (rejecting path traversal and symlinks along any ancestor). If the file disappears, moves, becomes an unsafe symlink, the workspace root changes, or authorization is revoked, the daemon stops re-indexing immediately, marks `source_status = disconnected`, and retains only clear status metadata until the user reconnects or removes the item.
+
+### Unified Binary Upload & Model Prompt Budgeting
+
+- **Single end-to-end binary upload contract.** Replace the fragmented 64 KiB / 1 MiB / 2 MiB JSON-base64 limits with a unified streaming/multipart binary upload endpoint shared by **Conversation** composer uploads and **Library** tab uploads, enforced consistently across Desktop UI, Tauri native IPC proxy, and Agent Daemon.
+- **Bounded limits & safety.** Enforce explicit per-file size caps (e.g., 25 MiB per document/PDF, 10 MiB per image, 512 MiB default per-**Bot** Library quota, configurable), strict magic-byte sniffing, archive entry-count / uncompressed-size limits against zip bombs, request cancellation, and idempotent retry keys.
+- **Inline vs. indexed prompt handling.** Small plain-text files and images keep inline model visibility in the originating turn as today; large or binary documents (`.docx`, `.xlsx`, `.pdf`, large text) pass compact metadata + indexing status + bounded excerpt into the turn and rely on `library_search` / `library_read` for deep inspection.
+
+### Versioned Indexing State Machine, Metadata Search & Model Extensibility
+
+- **Monotonic document revisions & conditional commits.** Every document row carries a monotonic `document_revision` incremented on content updates or manual re-extract requests, plus orthogonal status columns (`source_status`, `parse_status`, `ocr_status`, `embed_status`). Every background parser, OCR, VLM, and embedding worker binds its job to `(bot_id, document_id, document_revision, parser_version)` and commits conditionally only if the **Bot** is not pending deletion, the document is not removed from the Library, and `document_revision` still matches.
+- **Immediate metadata searchability.** Maintain a `documents_fts` metadata index covering `title`, filename, user caption, and `source_uri` (using the shared CJK bigram + ASCII code tokenizer) alongside `document_chunks_fts`. Items in `pending`, `needs_ocr`, or `failed` states remain immediately searchable by name, caption, and date before text extraction completes.
+- **Model-tagged embeddings & clean model switching.**
+  - `chunk_embeddings` is keyed by `(chunk_id, model_id)` where `model_id` uniquely identifies model + preprocessing + dimensions (e.g., `multilingual-e5-small-xenova-int8-v1:384`).
+  - Keep embedding generation behind a model-tagged `EmbeddingProvider` seam (`model_id`, `dimensions`, `max_tokens`, `embed_passage`, `embed_query`), backed first by the shared local `Embedder` instance (reusing Phase 1 without loading a second ONNX copy).
+  - Never mix vectors from different `model_id` spaces in one ranking. If a future model has a smaller token ceiling or `chunker_version` changes, re-chunking increments `document_revision` cleanly; during backfill or model unavailability, search degrades cleanly to `mode: "lexical_only"`.
+  - Background document embedding yields the shared inference lock between small batches so interactive **Recall** and `library_search` queries stay responsive.
+
+### Tiered Format Support Matrix & Extraction Pipelines
+
+| Format Group | Phase | Upload & Open Original | Text / Metadata Extraction | Indexing Strategy |
+| --- | :---: | :---: | --- | --- |
+| Plain text, Markdown, JSON, YAML, CSV, source code (UTF-8 & GBK/GB18030) | 2A | Yes | Encoding-detected text → Markdown IR | Structure-aware chunks (~300–400 tokens, ~50 overlap) |
+| Saved web snapshots (HTML / XHTML) | 2A | Yes | Capture structured HTML→Markdown during `web_fetch` (before flattening/truncation) or via approved re-fetch | Heading/paragraph/table Markdown chunks + URL & capture timestamp |
+| Word (`.docx`) & PowerPoint (`.pptx`) | 2A | Yes | Pure-Rust streaming ZIP + XML (headings, lists, tables, footnotes, slide notes; zip-bomb guarded) | Section/slide-aware Markdown chunks |
+| Spreadsheets (`.xlsx`, `.xls`, `.ods`) | 2A | Yes | Pure-Rust spreadsheet reader | Sheet-level structural summaries for discovery + bounded structured sheet/range read in `library_read` |
+| Images (`.png`, `.jpg`, `.webp`, `.gif`) | 2A (metadata) / 2B (OCR+VLM) | Yes + thumbnail | 2A: filename + caption; 2B: local OS OCR on macOS/Windows + opt-in cached VLM transcription | `documents_fts` immediately; OCR/VLM Markdown chunks in 2B |
+| PDF (`.pdf`) — text layer & scanned | 2A (upload/metadata optional or 2B) / 2B (full parsing) | 2B full (or 2A upload + `unsupported_pending` if enabled early) | 2B: benchmark pure-Rust CJK PDF parser (`pdf_oxide`) against CJK accuracy/reading-order/speed criteria; fall back to `pdfium-render` if CJK accuracy or page thumbnail rendering requires it; auto-detect scanned pages (`< 30` printable chars + embedded image) | Per-page chunks with exact page numbers and per-page `extraction_method` (`parser` \| `os_ocr` \| `vlm`) |
+
+- **VLM transcription guardrails (Phase 2B).** Never silently send private documents to a remote vision model during background ingest. Trigger VLM transcription only on explicit user action in the UI or explicit user request in chat (with per-document page caps, cancel support, and clear indication that content will be sent to the active multimodal provider). Cache the generated Markdown and descriptive title keyed by `(content_hash, vlm_model_id, prompt_version)` and tag each resulting page/chunk with `extraction_method = "vlm"`.
+- **Platform-aware OS OCR.** Detect OS OCR capability on the **Agent Daemon** host (macOS Apple Vision with explicit `zh-Hans`/`zh-Hant`/`en-US` profiles; Windows native OCR; headless Linux reports OS OCR unavailable and keeps metadata search + opt-in VLM available).
+
+### Agent Tools & Cross-Bot Provenance Contract
+
+- **Deferred native tools (root Bot Agents only, registered in Tool Discovery with Chinese/English aliases):**
+  - `library_search`: accepts `query`, optional `kind` (`all` | `media` | `files`), and `scope` (`current_bot` default | `source_bot`).
+    - Under `current_bot`: returns hybrid BM25 + vector RRF hits (`document_id`, `chunk_index`, `title`, `kind`, `section_path`, `source_uri`, `created_at`, `updated_at`, `extraction_method`, bounded snippet, `mode`, optional `note`).
+    - Under `source_bot`: **provenance metadata only** — returns `bot_id`, `bot_name`, `document_id`, `title`, `kind`, `created_at`, `source_message_ids`, and a short provenance locator (matched title or section heading, **never full document body chunks**), strictly for answering which **Bot** received/holds a document and when.
+  - `library_read`: strictly **`current_bot` only** (rejects cross-**Bot** document IDs). Reads full chunk + surrounding chunks by `document_id` + `chunk_index` (or full short document), and supports optional `sheet` + `row_start`/`row_limit` for spreadsheets stored as Bot-private assets.
+  - `library_save`: explicitly saves an approved **Agent Workspace** file (as a **Snapshot**, or as a **Workspace Link** only when explicitly authorized) or a structured web snapshot into the calling **Bot**'s **Library**.
+- **Bidirectional linkage with Recall.**
+  - Extend **Recall** `Hit` and `ContextMessage` payloads with optional lightweight attachment metadata (`attachments: [{id, title, kind}]`) for messages linked to attachments/Library items.
+  - Together, `library_search(scope: "source_bot")` → `source_message_ids` → `recall(message_id, scope: "source_bot", context_window: 2)` and `recall(query, scope: "source_bot")` → `attachments` let **Bot** A accurately answer both *"Did I send you `xyz.doc`?"* and *"Which Bot handled that filing last month?"* while preserving strict read isolation of **Bot** B's files.
+  - Tool guidance instructs **Bot** A never to claim ownership of a `source_bot` file or attempt to summarize its unread contents; until **Bot**-to-**Bot** delegation ships, **Bot** A names the owning **Bot**, date, and past conversation context and directs the user to that **Bot**.
+
+### Multi-Desktop Sync & Bot Drawer Library UI
+
+- **Monotonic Library revision & invalidation events.** Maintain a per-**Bot** monotonic `library_revision` in `knowledge.db`. Every committed Library mutation (add, index ready, rename/title update, single-item remove, Bot deletion) notifies the daemon's live event stream with `{bot_id, library_revision}`.
+- **Authoritative refetch on reconnect/gaps.** Because the live event stream starts at subscription time without replaying offline history, the desktop client fetches the authoritative Library list when opening the **Library** tab, on SSE `caught_up` reconnect, and whenever an observed `library_revision` skips a version. All queries, pagination cursors, thumbnail loads, uploads, and delete mutations bind strictly to `(ConnectionScope, botId)` and drop stale-generation responses.
+- **Bot Drawer UI behavior.** Extend the drawer tab state to `overview | library | settings`. In the **Library** tab:
+  - Search input (debounced; when empty, show time-grouped list `Today`, `Previous 7 Days`, `Older` sorted newest-first by `created_at`; when nonempty, show relevance-ordered results with document-level deduplication).
+  - Filter pills: `All`, `Media`, `Files`.
+  - Item row: thumbnail or file-type icon, readable title, timestamp/status badge, click-to-preview/open, remove action with error recovery, and an Upload/Add button.
+  - Complete localization across all four **Display Languages** (English, Simplified Chinese, Traditional Chinese, Japanese).
+
+### Delivery & Acyclic Ticket Ownership
 
 | Ticket | Sole owner of | Depends on |
 | --- | --- | --- |
-| **2A-1: Knowledge Store & Deletion** | `knowledge.db` schema/migrations, per-Bot asset directory, `KnowledgeIndex` trait, `EmbeddingProvider` seam, `content_hash` sync, hybrid FTS5+vector RRF search, and `delete_bot` cleanup + `secure_delete` tests | Phase 1 (PR #582) |
-| **2A-2: Tier 1 Parsers & Chunker** | Unified Markdown normalizer, structure-aware chunker, text/encoding, HTML→Markdown snapshot, `.docx`/`.pptx`, `.xlsx` summary parsers, zip-bomb guards, and parser fixture suite | 2A-1 |
-| **2A-3: Agent Tools & Attachment Routing** | `library_search`, `library_read`, `library_save` deferred tools, expanded **Conversation** attachment & reply-deliverable routing into **Bot Library**, and daemon integration suite | 2A-1, 2A-2 |
-| **2A-4: Daemon HTTP API & Bot Drawer Library UI** | Paired HTTP/IPC Library endpoints, sync events, generated TypeScript contracts, Bot Drawer **Library** tab UI (`Search`, `All \| Media \| Files`, upload/preview/delete), 4-language i18n, and Bun UI tests | 2A-1, 2A-3 |
-| **2B-1: PDF & Scanned Document Support** | CJK PDF parser benchmark & integration, scanned-PDF detection, page thumbnails, and PDF fixture suite | 2A-2 |
-| **2B-2: Two-Stage OCR & Cached VLM Transcription** | Local OS OCR extractor seam, opt-in/on-demand VLM transcription + title generation cached with `extraction_method = "vlm"`, and end-to-end scan retrieval tests | 2B-1, 2A-4 |
+| **2A-1a: Dual-DB Lifecycle & Deletion Protocol** | `knowledge.db` schema/migrations, rollback-journal + `secure_delete` config, independent pre-upgrade backup/recovery, per-**Bot** private asset dir, main-DB `pending_library_deletions` + crash-safe `delete_bot` coordinator, and disk-level zero-residue deletion tests | Phase 1 (PR #582) |
+| **2A-1b: Knowledge Index, Metadata Search & Versioned Jobs** | `KnowledgeIndex` trait, `EmbeddingProvider` seam (model-tagged `chunk_embeddings`), `documents_fts` + `document_chunks_fts` hybrid RRF & lexical-only fallback, `document_revision` state machine with conditional commits, and deterministic fake-embedder + concurrency race tests | 2A-1a |
+| **2A-2: Tier 1 Parsers, Markdown IR & Chunker** | Unified Markdown normalizer, structure-aware chunker, UTF-8/GBK text, structured HTML→Markdown snapshot extractor, `.docx`/`.pptx` streaming OOXML parser (zip-bomb guards), `.xlsx`/`.xls`/`.ods` summary + bounded sheet reader, and static parser fixture suite | 2A-1a |
+| **2A-3a: Unified Binary Upload, Protocol Bump & Tauri IPC** | Clean-break minimum protocol version bump, unified streaming/multipart binary upload & download endpoints, stable attachment-to-Library ID mapping, temp-asset cleanup on failed sends, Tauri IPC proxy binary allowlist & `ConnectionScope` cancellation, and generated TypeScript bindings | 2A-1a |
+| **2A-3b: Agent Tools, Recall Linkage & Workspace Link Auth** | Deferred `library_search` (`current_bot` + `source_bot` provenance-only), `library_read` (`current_bot`-only + spreadsheet range), `library_save`, **Recall** attachment metadata linkage, **Conversation** upload/reply-Snapshot routing, explicit **Workspace Link** authorization & safe-path re-index, and daemon integration + product-eval contrast tests | 2A-1b, 2A-2, 2A-3a |
+| **2A-4: Library Browse/Manage API, Sync & Bot Drawer UI** | Paired HTTP list/filter/search/upload/preview/delete endpoints, per-**Bot** `library_revision` invalidation events + reconnect refetch, Bot Drawer `Library` tab UI (`Search`, `All \| Media \| Files`, time groups, status badges, preview/upload/remove), 4-language i18n, and Bun UI + multi-desktop sync tests | 2A-1b, 2A-3a, 2A-3b |
+| **2B-1: PDF Parsing, Scan Detection & Thumbnails** | CJK PDF parser benchmark & selection (`pdf_oxide` vs `pdfium-render` against quantitative accuracy/reading-order/latency criteria), per-page extraction metadata, scanned-PDF detection, page thumbnail generation, and PDF fixture suite | 2A-2, 2A-3a |
+| **2B-2: Two-Stage OS OCR & Cached VLM Transcription** | Platform-aware OS OCR extractor seam (macOS/Windows, graceful skip on Linux), opt-in/on-demand VLM transcription & title generation with cost/page caps, `(content_hash, vlm_model_id)` caching tagged `extraction_method = "vlm"`, UI trigger, and end-to-end scan retrieval tests | 2B-1, 2A-4 |
 
 ## Testing Decisions
 
-Good tests verify only external, user- or model-observable behavior (HTTP responses, **Agent** tool outputs, rendered drawer states, and on-disk deletion guarantees) rather than private internal helper methods. Prefer the smallest set of existing high-level seams:
+Good tests assert only external, observable behavior (HTTP responses, **Agent** tool outputs, rendered desktop states, and on-disk deletion invariants) rather than private helper internals. Extend the existing three highest-level seams rather than inventing parallel harnesses:
 
 1. **Agent Daemon integration seam (primary backend seam).**
-   - Extend the existing real-daemon + real-SQLite + scripted-provider integration harness (prior art: existing conversation, attachment, and **Recall** integration suites).
-   - Cover end-to-end flows: user file uploads and **Bot** reply deliverables auto-entering the **Bot Library**; Workspace scratch edits staying out of the **Library**; `library_save` archiving a Workspace report or web page; `content_hash` re-indexing after a linked Workspace file changes; `library_search` hybrid RRF, lexical-only fallback without a model, and `library_read` section expansion; strict cross-**Bot** isolation; daemon restart persistence; and HTTP Library API pagination, `all` / `media` / `files` filtering, search, upload, thumbnail/content retrieval, and deletion.
-   - Include `#[ignore]` real-ONNX bilingual retrieval checks guarded by `METHEUS_AGENT_RECALL_TEST_MODEL_DIR`, matching existing **Recall** tests.
-2. **Persistence deletion & deterministic parser fixture seam.**
-   - Extend existing disk-level deletion verification (prior art: store permanent-deletion byte-scan tests) to confirm that deleting a **Bot** leaves zero bytes of private document text, FTS5 shadow terms, or private files/thumbnails in `knowledge.db` (and sidecars) or the Bot's Library asset directory, while leaving user-owned shared **Agent Workspace** files intact.
-   - Add compact, deterministic static fixtures covering UTF-8/GBK text, Markdown, HTML snapshots, `.docx` headings/tables, multi-sheet `.xlsx` summaries, malformed/zip-bomb rejection, and (in Phase 2B) CJK text-layer vs. scanned PDF detection. Test OCR and VLM extraction through an injected extractor boundary without live network calls.
-3. **Desktop UI & generated contract seam.**
-   - Extend existing Bun desktop UI rendering and localization suites (prior art: conversation sync and multi-language settings/tasks tests) against the proxied Daemon API boundary to verify the **Bot** drawer **Library** tab: tab switching, `Search`, `All | Media | Files` filters, time grouping, status badges, upload/delete flows, `ConnectionScope` + `botId` isolation, and complete translations across all four **Display Languages**.
-   - Keep HTTP/IPC contract snapshots verified by the existing generated TypeScript binding checks.
+   - Extend the existing real-daemon + real-SQLite + scripted-provider integration suites (prior art: conversation, attachment, host-tool, and **Recall** integration tests).
+   - Provide a deterministic fake `EmbeddingProvider` so default offline CI verifies hybrid RRF ranking, lexical-only fallback, embedding dimension/model switches, and async backfill; keep `#[ignore]` real-ONNX bilingual tests guarded by `METHEUS_AGENT_RECALL_TEST_MODEL_DIR`.
+   - Cover:
+     - **Ingestion & ownership:** chat upload, direct Library upload, multi-message attachment reuse, cross-**Bot** independent copies, single-item Library removal (tombstone stays removed after restart while chat attachment stays readable), upload retry / failed-message temp cleanup, and Workspace scratch files staying unindexed.
+     - **Cross-Bot provenance:** **Bot** A answering *"Did I send you `xyz.doc`?"* via `library_search(scope: "source_bot")` + `recall(message_id, scope: "source_bot")` and answering topic queries via `recall` attachment metadata; verify `library_read` strictly rejects cross-**Bot** document IDs.
+     - **Workspace Link security:** Snapshot vs. authorized Workspace Link, `content_hash` re-indexing on edit, symlink replacement / root change / revocation stopping re-index immediately.
+     - **Background races:** late OCR/embedding from an older `document_revision` cannot overwrite a newer revision or resurrect a deleted item/Bot; interactive queries complete while background indexing is active.
+     - **Product behavior evaluations:** add offline product-eval contrast cases verifying tool selection, source-Bot attribution, and `extraction_method = "vlm"` verification behavior, explicitly reporting live-model judgment as unmeasured.
+2. **Persistence, crash-recovery, upgrade & deterministic parser seam.**
+   - Extend existing disk-level permanent-deletion byte scans (prior art: store deletion tests) to verify **while the database connection remains open** that after `delete_bot`, zero bytes of private document text, FTS5 tokens, embedding BLOB markers, thumbnails, or private files survive anywhere in `knowledge.db`, its sidecars, or the **Bot**'s Library directory — while user-owned shared **Agent Workspace** originals and other **Bots**' data remain intact.
+   - Test crash-recovery checkpoints: crash after main-DB commit before `knowledge.db` cleanup, crash after `knowledge.db` cleanup before asset directory removal, repeated startup recovery, and preservation of unknown directories on a fresh database.
+   - Test independent `knowledge.db` schema upgrade, failed migration rollback, backup non-overwrite, and refusal of too-new/unrecognized markers.
+   - Test Tier 1 & Tier 2 parsers with compact static fixtures (UTF-8/GBK, Markdown, HTML→Markdown, `.docx` headings/tables, `.xlsx` summaries + sheet ranges, zip-bomb rejection, CJK text-layer vs. scanned PDFs) and injected OCR/VLM extractor doubles.
+3. **Desktop UI, Tauri IPC proxy & multi-desktop sync seam.**
+   - Extend existing Tauri daemon-proxy tests for binary upload/download caps, cancellation, remote-daemon proxying, and protocol-version gating.
+   - Extend existing Bun desktop UI and localization suites (prior art: conversation sync, daemon IPC, message-send retry, and multi-language tests) for the **Bot** drawer **Library** tab: tab switching, `Search`, `All | Media | Files`, time grouping, status badges, preview/upload/remove failure recovery, multi-desktop offline deletion + `caught_up` reconnect refetch, `ConnectionScope + botId` stale-response dropping, and all four **Display Languages**.
+   - Lock all HTTP/IPC contract shapes with the existing generated TypeScript snapshot tests.
 
 ## Out of Scope
 
-- Cross-**Bot** shared/team knowledge bases or **Space**-level shared Libraries (each **Library** is scoped to one **Bot** in this spec; shared cross-**Bot** libraries can build on the same `knowledge.db` schema later).
+- **Bot-to-Bot delegation** (e.g., **Bot** A asking **Bot** B to summarize a document in **Bot** B's Library on the user's behalf). This Spec establishes the strict per-**Bot** read isolation and `source_bot` provenance discovery that future **Bot**-to-**Bot** delegation will build upon cleanly.
+- Cross-**Bot** or **Space**-level shared Libraries (each **Library** is owned by one **Bot** in this Spec).
+- Backward compatibility with older desktop/daemon protocol versions or legacy pre-Phase-2 development databases.
 - Automatic full-**Agent Workspace** filesystem crawling or code-repository vector indexing.
 - In-app document editing or collaborative annotation inside the **Library** preview.
-- Remote embedding provider settings UI and provider-key management (the `chunk_embeddings` schema and `EmbeddingProvider` boundary are built now; exposing remote embedding configuration in **Desktop Settings** is a follow-up spec).
+- Remote embedding provider settings UI and API-key management (the `EmbeddingProvider` seam and model-tagged `chunk_embeddings` schema are built now; exposing provider controls in **Desktop Settings** is a follow-up spec).
 - Replacing SQLite with LanceDB or another external vector database before single-**Bot** scale warrants it.
 - Audio/video transcription or multi-frame video indexing.
 
 ## Further Notes
 
-- Phase 1 (shared `Embedder`, SQLite FTS5 hybrid **Recall**, CJK identifier fix, lexical fallback, context expansion, and bilingual evaluation) is already implemented on `t3/metheus-vectorization-rag-relation` (PR #582) and serves as the foundation for every ticket above.
-- Keep `GLOSSARY.md` updated once the **Bot Library** term is finalized during Ticket 2A-1 implementation, ensuring all user-facing text and docs use consistent domain language across all four **Display Languages**.
+- Phase 1 (shared `Embedder`, SQLite FTS5 hybrid **Recall**, CJK identifier fix, lexical fallback, context expansion, and bilingual evaluation) is implemented in PR #582 (`t3/metheus-vectorization-rag-relation`) and provides the foundation for all tickets above.
+- Update `GLOSSARY.md` alongside Ticket 2A-1a to formalize **Bot Library**, **Library Snapshot**, and **Workspace Link** so all code, UI labels across all four **Display Languages**, and follow-up specs share one exact vocabulary.
