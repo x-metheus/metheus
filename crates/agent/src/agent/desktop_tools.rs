@@ -135,10 +135,29 @@ fn strip_deictic_phrases(context: &str) -> String {
     cleaned
 }
 
-fn is_leading_target_phrase(segment: &str) -> bool {
+fn is_leading_target_phrase(segment: &str, devices: &[(Uuid, &str, bool)]) -> bool {
     let trimmed = segment.trim();
-    let mut words = trimmed.split_whitespace();
-    matches!(words.next(), Some("on" | "from" | "at" | "for" | "in")) && words.count() <= 4
+    if trimmed.contains(',') {
+        return false;
+    }
+    let Some(rest) = ["on ", "from ", "at ", "for ", "in "]
+        .iter()
+        .find_map(|prep| trimmed.strip_prefix(prep))
+    else {
+        return false;
+    };
+    let rest = rest.trim();
+    let candidate = rest
+        .strip_prefix("my ")
+        .or_else(|| rest.strip_prefix("the "))
+        .unwrap_or(rest)
+        .trim();
+    if candidate.is_empty() || DEICTIC_DEVICE_PHRASES.contains(&candidate) {
+        return false;
+    }
+    devices
+        .iter()
+        .any(|&(_, name, paired)| paired && name.trim().to_lowercase() == candidate)
 }
 
 fn match_device_origin(
@@ -172,10 +191,14 @@ fn match_device_origin(
                     suffix = first;
                 }
             }
-            if let Some((lead, rest)) = prefix.rsplit_once(", ")
-                && !is_leading_target_phrase(lead)
-            {
-                prefix = rest;
+            if let Some((lead, rest)) = prefix.rsplit_once(", ") {
+                let immediate_lead = lead.rsplit_once(", ").map_or(lead, |(_, tail)| tail);
+                if is_leading_target_phrase(immediate_lead, devices) {
+                    let lead_start = lead.len() - immediate_lead.len();
+                    prefix = &prefix[lead_start..];
+                } else {
+                    prefix = rest;
+                }
             }
             if let Some((first, _)) = suffix.split_once(", ") {
                 suffix = first;
@@ -890,6 +913,58 @@ mod tests {
                 computer.0,
                 "Documents/label.txt",
                 &with_computer
+            ),
+            Some(laptop)
+        );
+
+        // Leading target phrase only applies to its immediately following
+        // clause, never across a subsequent comma-separated operation.
+        let comma_ops = [
+            (
+                laptop,
+                "On Phone, read Documents/a.txt, on this computer read Documents/b.txt.",
+            ),
+            (phone, "Ready."),
+        ];
+        assert_eq!(
+            match_device_origin(&comma_ops, phone.0, "Documents/a.txt", &devices),
+            Some(laptop)
+        );
+        assert_eq!(
+            match_device_origin(&comma_ops, phone.0, "Documents/b.txt", &devices),
+            None
+        );
+        assert_eq!(
+            match_device_origin(&comma_ops, laptop.0, "Documents/b.txt", &devices),
+            Some(laptop)
+        );
+
+        let trailing_deictic_ops = [
+            (
+                laptop,
+                "On Phone, read Documents/a.txt, read Documents/label.txt on this computer.",
+            ),
+            (phone, "Ready."),
+        ];
+        assert_eq!(
+            match_device_origin(&trailing_deictic_ops, phone.0, "Documents/a.txt", &devices),
+            Some(laptop)
+        );
+        assert_eq!(
+            match_device_origin(
+                &trailing_deictic_ops,
+                phone.0,
+                "Documents/label.txt",
+                &devices
+            ),
+            None
+        );
+        assert_eq!(
+            match_device_origin(
+                &trailing_deictic_ops,
+                laptop.0,
+                "Documents/label.txt",
+                &devices
             ),
             Some(laptop)
         );

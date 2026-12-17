@@ -156,15 +156,16 @@ impl ModelUserInput {
         // of a revocation message cannot authorize the action it revokes.
         let text = message.text()?;
         let own_clauses: Vec<String> = split_clauses(text).map(instruction_words).collect();
-        let mut prior_and_own_clauses: Vec<String> = earlier
+        let earlier_clauses: Vec<String> = earlier
             .iter()
             .filter_map(AuthoredMessage::text)
             .flat_map(split_clauses)
             .map(instruction_words)
             .collect();
-        prior_and_own_clauses.extend(own_clauses.iter().cloned());
         if negated_quote(text, evidence)
-            || withdraws_instruction(text, &prior_and_own_clauses, false)
+            || withdraws_instruction(text, &own_clauses, false)
+            || (!earlier_clauses.is_empty()
+                && withdraws_instruction(evidence, &earlier_clauses, false))
             || later
                 .iter()
                 .filter_map(AuthoredMessage::text)

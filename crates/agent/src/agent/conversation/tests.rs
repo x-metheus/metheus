@@ -506,6 +506,21 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .authored_evidence("use blue instead", None)
             .is_none()
     );
+    // Revoking an earlier unrelated instruction ("Email me") in sentence 1 must
+    // NOT reject an independent stop instruction in sentence 2.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 88, "Email me the report.");
+    deliver(&mut world, 89, "Don't email anyone. Stop the Alder lookup.");
+    assert_eq!(
+        freeze(&world, 28)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        89
+    );
 }
 
 #[test]
