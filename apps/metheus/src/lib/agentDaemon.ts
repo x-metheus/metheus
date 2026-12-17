@@ -12,7 +12,7 @@ import { commands, type ScreenGrant, type AttachmentResponse, type CancellationH
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
-  DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
+  DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
@@ -406,6 +406,11 @@ export const agentDaemon = {
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<CardReceipt>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
+  async library(id: string, signal: AbortSignal, scope: ConnectionScope) {
+    const page = await json<LibraryPage>(`${botPath(id)}/library`, { signal }, scope);
+    if (page.bot_id !== id) throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+    return page;
+  },
   scheduledTasks: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<ScheduledTasksList>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
   async dismissScheduledRunFailure(botId: string, runId: string, scope: ConnectionScope) {
@@ -520,6 +525,7 @@ export type ConversationSyncFrame =
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" }
   | { event: "bot_list_changed" }
+  | { event: "library_changed"; data: LibraryChanged }
   | { event: "bot_profile_changed"; data: string };
 
 export async function followConversation(
@@ -575,6 +581,7 @@ export async function followConversationSync(
     if (event === "caught_up" || event === "bot_list_changed") received({ event });
     else if (event === "conversation_previews") received({ event, data: readEventData<ConversationPreview[]>(data) });
     else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
+    else if (event === "library_changed") received({ event, data: readEventData<LibraryChanged>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
     else if (event === "error") readStreamError(data, scope);

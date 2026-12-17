@@ -12,7 +12,7 @@ use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::{AssetOrigin, BotLibrary, Document, JobProgress, Stage, commit, insert_document, pdf};
+use super::{AssetOrigin, BotLibrary, Document, JobProgress, Stage, insert_document, pdf};
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
 mod archive;
@@ -85,7 +85,7 @@ impl BotLibrary {
         // Store operations run on a blocking worker. If the HTTP task disappears
         // while queued or syncing the file, abort before the SQLite commit.
         let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
-        self.store.with_library(bot, move |db, directory, _| {
+        self.store.with_library_write(bot, move |db, directory, commit| {
             ensure!(!request.is_closed(), "upload cancelled");
             let _permit = permit;
             let tx = db.transaction()?;
@@ -115,7 +115,7 @@ impl BotLibrary {
             publish(directory()?, id, &bytes, || {
                 ensure!(!request.is_closed(), "upload cancelled");
                 if receipt.document_id.is_some() {
-                    commit(tx, bot)?;
+                    commit(tx)?;
                 } else {
                     tx.commit()?;
                 }

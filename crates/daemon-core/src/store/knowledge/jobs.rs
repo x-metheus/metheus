@@ -6,7 +6,7 @@ use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{BotLibrary, Document, SELECT_DOCUMENT, Store, commit, read_document};
+use super::{BotLibrary, Document, SELECT_DOCUMENT, Store, read_document};
 
 impl Store {
     pub(super) async fn library_bots(&self) -> Result<Vec<Uuid>> {
@@ -24,7 +24,7 @@ impl Store {
     /// permanent deletions and before admitting workers or serving requests.
     pub async fn recover_library_jobs(&self) -> Result<()> {
         for bot in self.library_bots().await? {
-            self.with_library(bot, move |db, _, _| {
+            self.with_library_write(bot, move |db, _, commit| {
                 let tx = db.transaction()?;
                 let recovered = tx.execute(
                     "UPDATE documents SET
@@ -48,7 +48,7 @@ impl Store {
                            AND a.asset_id = documents.asset_id AND a.media_type = 'application/pdf')",
                     params![bot.as_bytes(), super::pdf::VERSION, Utc::now().timestamp_millis()],
                 )?;
-                if recovered > 0 || upgraded > 0 { commit(tx, bot)?; }
+                if recovered > 0 || upgraded > 0 { commit(tx)?; }
                 Ok(())
             }).await?;
         }
@@ -180,7 +180,7 @@ impl BotLibrary {
     ) -> Result<Option<Document>> {
         let bot = self.bot;
         let target = self.job_document;
-        self.store.with_library(bot, move |db, _, _| {
+        self.store.with_library_write(bot, move |db, _, commit| {
             let tx = db.transaction()?;
             let row_id: Option<i64> = tx.query_row(
                 &format!("UPDATE documents SET {} = 'running', updated_at = ?3
@@ -193,7 +193,7 @@ impl BotLibrary {
             ).optional()?;
             let Some(row_id) = row_id else { return Ok(None) };
             let document = tx.query_row(&format!("{SELECT_DOCUMENT} WHERE d.id = ?1"), [row_id], read_document)?;
-            commit(tx, bot)?;
+            commit(tx)?;
             Ok(Some(document))
         }).await
     }
@@ -201,7 +201,7 @@ impl BotLibrary {
     async fn finish(&self, claim: Claim, output: IndexResult) -> Result<JobProgress> {
         let bot = self.bot;
         let wake = claim.stage != Stage::Embed && matches!(output, IndexResult::Prepared(_));
-        let progress = self.store.with_library(bot, move |db, _, _| {
+        let progress = self.store.with_library_write(bot, move |db, _, commit| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {
@@ -224,7 +224,7 @@ impl BotLibrary {
             if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) = output {
                 publish(&tx, claim.id)?;
             }
-            commit(tx, bot).map(JobProgress::Published)
+            commit(tx).map(JobProgress::Published)
         }).await?;
         if wake && matches!(progress, JobProgress::Published(_)) {
             self.store.library_changes.notify_one();
