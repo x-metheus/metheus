@@ -56,6 +56,17 @@ struct Original {
 }
 
 impl Workspace {
+    pub(in crate::store) fn new(
+        root: Option<PathBuf>,
+        events: broadcast::Sender<LibraryChanged>,
+    ) -> Self {
+        Self {
+            root,
+            events,
+            wake: Arc::new(Notify::new()),
+        }
+    }
+
     fn path(&self) -> Result<&Path> {
         self.root.as_deref().context("Workspace access disabled")
     }
@@ -86,9 +97,7 @@ impl Workspace {
             hash,
         })
     }
-}
 
-impl Workspace {
     pub(in crate::store) fn check(
         &self,
         db: &mut Connection,
@@ -151,11 +160,7 @@ fn disconnect(tx: &Transaction<'_>, bot: Uuid, id: Uuid, revoke: bool) -> Result
 impl Store {
     /// Bind the configured host Workspace before admitting Library requests.
     pub async fn bind_library_workspace(&self, root: Option<PathBuf>) -> Result<()> {
-        let workspace = Workspace {
-            root,
-            events: self.library_events.clone(),
-            wake: Arc::new(Notify::new()),
-        };
+        let workspace = Workspace::new(root, self.library_events.clone());
         self.run(move |db| {
             db.library.workspace = Some(workspace);
             Ok(())

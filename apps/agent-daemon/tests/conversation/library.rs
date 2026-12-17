@@ -102,5 +102,18 @@ async fn restart_requeues_interrupted_library_work_once_and_preserves_pending_it
             .all(|hit| hit.section_path.as_deref() == Some("Dispatch"))
     );
     assert!(root.join("notes/Removed.md").is_file());
+    drop(index);
+    // Recovery must fail closed even before a host Workspace has been bound.
+    let unbound = Store::recover_on_startup(
+        schema::open(&db)?,
+        schema::open_knowledge(&daemon_home(&db).join("knowledge.db"))?,
+        KeySource::Fixture,
+    )?
+    .knowledge_index(bot);
+    assert!(unbound.search_chunks("manifest", 10).await?.is_empty());
+    assert_eq!(
+        unbound.document(live[0]).await?.unwrap().1.source_status,
+        "disconnected"
+    );
     Ok(())
 }

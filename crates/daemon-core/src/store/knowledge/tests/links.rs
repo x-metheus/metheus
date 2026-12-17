@@ -89,6 +89,39 @@ async fn workspace_link_edits_replace_the_index_once_and_disconnect_on_move() ->
     Ok(())
 }
 
+#[tokio::test]
+async fn workspace_link_does_not_follow_the_root_to_a_new_configured_path() -> Result<()> {
+    let (dir, _home, owner) = private_library().await?;
+    let root = dir.path().canonicalize()?.join("original");
+    fs::create_dir(&root)?;
+    fs::write(root.join("draft.txt"), "Original")?;
+    owner
+        .store
+        .bind_library_workspace(Some(root.clone()))
+        .await?;
+    let (id, _) = owner
+        .link_workspace(
+            open_absolute_dir(&root)?,
+            "draft.txt".into(),
+            Authorization::WorkspaceLink(0),
+        )
+        .await?;
+    let renamed = root.with_file_name("changed");
+    fs::rename(root, &renamed)?;
+    owner.store.bind_library_workspace(Some(renamed)).await?;
+    assert!(
+        owner
+            .reindex(id, TEXT_PARSER_VERSION.into(), None)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        owner.document(id).await?.unwrap().1.source_status,
+        "disconnected"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn workspace_links_reject_file_parent_and_root_replacement_before_preview() -> Result<()> {

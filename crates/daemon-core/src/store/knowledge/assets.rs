@@ -167,7 +167,7 @@ impl BotLibrary {
                 let result = tokio::select! {
                     biased;
                     _ = index.store.shutdown().wait_for_request() => break,
-                    result = index.parse_private(id) => result,
+                    result = index.parse_document(id) => result,
                 };
                 if let Err(error) = result {
                     if error.is::<super::LibraryBotUnavailable>() {
@@ -183,7 +183,7 @@ impl BotLibrary {
         });
     }
 
-    async fn parse_private(&self, id: Uuid) -> Result<()> {
+    async fn parse_document(&self, id: Uuid) -> Result<()> {
         enum Parser {
             Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
             Pdf,
@@ -225,10 +225,10 @@ impl BotLibrary {
                 .run_next(Stage::Parse, version, |doc| async move {
                     match parser {
                         Parser::Blocking(parse) => {
-                            let bytes = self.private_bytes(&doc).await?;
+                            let bytes = self.document_bytes(&doc).await?;
                             tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
                         }
-                        Parser::Pdf => pdf::prepare(self.private_bytes(&doc).await?).await,
+                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?).await,
                         Parser::Image => Ok(IndexResult::NeedsOcr),
                     }
                 })
@@ -244,7 +244,7 @@ impl BotLibrary {
         Ok(())
     }
 
-    pub(super) async fn private_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
+    pub(super) async fn document_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
         if doc.storage_mode == "workspace_link" {
             let (id, revision, bot) = (doc.id, doc.document_revision, self.bot);
             let bytes = self

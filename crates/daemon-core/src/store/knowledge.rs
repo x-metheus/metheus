@@ -268,8 +268,15 @@ impl KnowledgeIndex for BotLibrary {
     ) -> Result<Option<i64>> {
         ensure!(!parser_version.is_empty(), "missing parser version");
         let bot = self.bot;
+        let events = self.store.library_events.clone();
         self.store
-            .with_library_write(bot, move |_, db, _, commit| {
+            .with_verified_library(bot, Some(id), move |db, _, _, linked| {
+                // A Workspace Link derives its hash only from the verified file.
+                // The check has already invalidated a changed source, including
+                // concurrent reports of the same edit. A manual retry has no hash.
+                if linked.is_some() && content_hash.is_some() {
+                    return revision(db, bot).map(Some);
+                }
                 let tx = db.transaction()?;
                 if !reindex_document(
                     &tx,
@@ -282,7 +289,7 @@ impl KnowledgeIndex for BotLibrary {
                 )? {
                     return Ok(None);
                 }
-                commit(tx).map(Some)
+                commit(tx, bot, &events).map(Some)
             })
             .await
     }
