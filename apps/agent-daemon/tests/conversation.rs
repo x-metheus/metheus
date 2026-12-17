@@ -76,6 +76,8 @@ mod scheduled_tasks;
 mod screen_executor;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
+#[path = "../../../crates/agent/src/agent/conversation/tests/steer.rs"]
+mod steer;
 #[path = "conversation/subagent_reports.rs"]
 mod subagent_reports;
 #[path = "conversation/tool_discovery_search.rs"]
@@ -282,9 +284,13 @@ impl Daemon {
     }
 
     async fn send(&self, client: &Client, bot: &str, text: &str) -> Response {
+        self.send_as(client, bot, text, SETTINGS_TOKEN).await
+    }
+
+    async fn send_as(&self, client: &Client, bot: &str, text: &str, token: &str) -> Response {
         client
             .post(format!("{}/bots/{bot}/messages", self.url))
-            .bearer_auth(SETTINGS_TOKEN)
+            .bearer_auth(token)
             .json(&json!({ "text": text }))
             .send()
             .await
@@ -403,11 +409,32 @@ impl ProviderCall {
         assert_eq!(messages, expected);
     }
 
+    async fn cancelled(&self) {
+        timeout(DEADLINE, self.response.closed())
+            .await
+            .expect("client dropped the held provider request");
+    }
+
     async fn respond(self, response: FixtureResponse) {
         self.response
             .send(response)
             .await
             .expect("Rig is waiting for the response");
+    }
+
+    /// Send raw SSE frames individually. Drop the sender for EOF, or await `closed()`
+    /// to observe a cancellation after the response headers have been sent.
+    async fn sse(self) -> mpsc::Sender<io::Result<String>> {
+        let (tx, rx) = mpsc::channel(1);
+        let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+        self.respond(
+            FixtureResponse::builder()
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(stream))
+                .unwrap(),
+        )
+        .await;
+        tx
     }
 
     async fn interrupt(self, prefix: String) {
@@ -566,6 +593,26 @@ impl Provider {
     }
 
     async fn next(&mut self) -> ProviderCall {
+        let call = self.next_request().await;
+        assert_ne!(
+            call.body["stream"], true,
+            "unexpected streaming request to {}",
+            call.uri
+        );
+        call
+    }
+
+    async fn next_stream(&mut self) -> ProviderCall {
+        let call = self.next_request().await;
+        assert_eq!(
+            call.body["stream"], true,
+            "expected streaming request to {}",
+            call.uri
+        );
+        call
+    }
+
+    async fn next_request(&mut self) -> ProviderCall {
         timeout(DEADLINE, self.calls.recv())
             .await
             .expect("daemon reached the scripted provider")
@@ -633,7 +680,9 @@ async fn capture_request(
     }
     let wire: WireTools<'_> = serde_json::from_slice(&bytes).unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_ne!(body["stream"], true, "streaming provider request to {uri}");
+    if matches!(observers, ObserverReplies::Automatic) {
+        assert_ne!(body["stream"], true, "streaming provider request to {uri}");
+    }
     let bearer = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())

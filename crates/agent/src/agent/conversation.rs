@@ -37,7 +37,7 @@ use metheus_daemon_core::store::{
 use metheus_protocol::conversation::ReplySegment;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the user asks to \
     delegate. The Subagent has a separate Conversation. Give it a self-contained brief and avoid \

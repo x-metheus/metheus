@@ -8,6 +8,124 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::timeout;
 
+/// A paired executor that hands each dispatched operation to a test-controlled future.
+pub(super) struct ToolExecutor<'a> {
+    client: &'a reqwest::Client,
+    token: &'a str,
+    session: String,
+    events: ReplyStream,
+}
+
+impl<'a> ToolExecutor<'a> {
+    pub(super) async fn connect(
+        daemon: &Daemon,
+        client: &'a reqwest::Client,
+        token: &'a str,
+    ) -> Self {
+        let url = format!("{}/api/desktop-tools", daemon.url);
+        let mut events =
+            ReplyStream::new(client.get(&url).bearer_auth(token).send().await.unwrap());
+        let ready = events.expect("ready").await;
+        let session = format!("{url}/{}", ready["session"].as_str().unwrap());
+        Self {
+            client,
+            token,
+            session,
+            events,
+        }
+    }
+
+    pub(super) async fn execute_next(
+        &mut self,
+        tool: impl Future<Output = metheus_protocol::target_device::Execution>,
+    ) -> Value {
+        let request = self.events.expect("request").await;
+        let id = request["id"].as_str().unwrap();
+        let execution = tool.await;
+        self.client
+            .post(format!("{}/{id}", self.session))
+            .bearer_auth(self.token)
+            .json(&execution)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        request
+    }
+}
+
+#[tokio::test]
+async fn a_paired_tool_stays_in_flight_until_released() {
+    use super::{
+        desktop_tools, host_tools, steer::tool_barrier, tool_discovery_search::load_native,
+    };
+    use metheus_protocol::target_device::Execution;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start(directory.path(), &provider).await;
+    let client = http_client();
+    let token = desktop_tools::pair(&daemon, &client, "Laptop").await;
+    let mut desktop = ToolExecutor::connect(&daemon, &client, &token).await;
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send_as(
+                &client,
+                bot_id(&bot),
+                "Read Documents/build.txt on Laptop.",
+                &token,
+            )
+            .await,
+    );
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "read").await;
+    host_tools::tool(
+        call,
+        1,
+        "read",
+        json!({"target": "Laptop", "path": "Documents/build.txt"}),
+    )
+    .await;
+    let (tool, entered) = tool_barrier();
+    let executor = desktop.execute_next(tool);
+    let controller = async {
+        let release = entered.await;
+        assert!(provider.calls.try_recv().is_err());
+        release.send(Execution::Denied {}).unwrap();
+    };
+    let (request, ()) = tokio::join!(executor, controller);
+    assert_eq!(request["name"], "read");
+    let next = provider.next().await;
+    assert!(host_tools::latest_result(&next).contains("denied"));
+    chat_reply(next, &mut reply, "The read was denied.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_streaming_call_can_pause_after_a_frame_and_observe_disconnect() {
+    let mut provider = Provider::start_with_observers(super::ObserverReplies::Scripted).await;
+    let request = http_client()
+        .post(format!("{}{}", provider.url, super::CHAT_PATH))
+        .json(&json!({"model": super::MODEL, "stream": true, "messages": []}));
+    let client = tokio::spawn(request.send());
+    let call = provider.next_stream().await;
+    let frames = call.sse().await;
+    let prefix = "data: {\"choices\":[{\"delta\":{\"content\":\"blue\"}}]}\n\n";
+    frames.send(Ok(prefix.to_owned())).await.unwrap();
+    let mut response = client.await.unwrap().unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut received = Vec::new();
+    while received.len() < prefix.len() {
+        received.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    assert_eq!(received, prefix.as_bytes());
+    assert!(!frames.is_closed());
+    drop(response);
+    timeout(super::DEADLINE, frames.closed()).await.unwrap();
+}
+
 const PRIMARY: &str = "Look up parcel Alder in the north depot.";
 const INDEPENDENT: &str = "Check the count for parcel Birch.";
 

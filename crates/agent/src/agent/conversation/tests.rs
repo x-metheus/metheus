@@ -1,3 +1,7 @@
+pub(crate) mod frames;
+pub(crate) mod model;
+pub(crate) mod steer;
+
 use std::time::Duration;
 
 use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
@@ -11,6 +15,102 @@ use metheus_daemon_core::file_changes::test_support::pause_validation;
 use metheus_daemon_core::recall::Recall;
 use metheus_daemon_core::runtime_port::test_support::NoPlanning;
 use metheus_daemon_core::store::{MessageInput, Store, scheduled_tasks::Arguments};
+
+impl steer::DeviceSender {
+    pub async fn send(
+        &self,
+        writer: &conversation_writer::ConversationWriter,
+        bot: Uuid,
+        text: &str,
+    ) {
+        let input = MessageInput::Text {
+            request_id: None,
+            text: text.into(),
+            submissions: vec![],
+        };
+        assert!(matches!(
+            writer.admit_message(bot, input, Some(self.id), None).await,
+            Ok(MessageOutcome::Accepted(_))
+        ));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_device_can_send_while_the_admitted_model_is_held() {
+    use rig_core::completion::CompletionRequest;
+    use rig_core::effect::EffectKind;
+    use rig_core::serve::Dispatch;
+    use steer::{DeviceSender, RecoveryHome};
+
+    let home = RecoveryHome::new();
+    let store = home.open();
+    let bot = store.create_bot("Labels".into()).await.unwrap().id;
+    let laptop = DeviceSender::pair(&store, "Laptop").await;
+    let phone = DeviceSender::pair(&store, "Phone").await;
+    assert_ne!(laptop.id, phone.id);
+    let (model, mut calls) = model::ScriptedModel::new();
+    let _model = providers::override_model(&store, bot, model).await.unwrap();
+    let (tx, mut turns) = mpsc::unbounded_channel();
+    let (writer, commands) = conversation_writer::channel();
+    let worker = tokio::spawn(conversation_writer::run(
+        store.clone(),
+        Arc::new(tx),
+        NoPlanning,
+        commands,
+        Recall::start(&Handle::current(), None, store.clone()),
+        Default::default(),
+    ));
+    laptop.send(&writer, bot, "Read the label.").await;
+    let Some(RuntimeCommand::Message(first)) = turns.recv().await else {
+        panic!("expected first message")
+    };
+    assert_eq!(first.desktop, Some(laptop.id));
+    let connection = providers::resolve(&first.model_snapshot).unwrap();
+    let request = CompletionRequest::new(first.text.clone());
+    let run = tokio::spawn(async move {
+        connection
+            .handler
+            .0
+            .handle(
+                EffectKind::Completion {
+                    request: request.into(),
+                    stream: true,
+                },
+                Dispatch::new(EffectId::from_raw(1), true),
+            )
+            .await
+    });
+    let mut held = calls.recv().await.unwrap();
+    assert!(!held.streaming);
+    assert!(
+        matches!(&**held.request.chat_history.last().unwrap(), Message::User {content} if content[0].as_text() == Some("Read the label."))
+    );
+    phone.send(&writer, bot, "The blue one.").await;
+    let Some(RuntimeCommand::Message(second)) = turns.recv().await else {
+        panic!("expected mid-flight message")
+    };
+    assert_eq!(second.desktop, Some(phone.id));
+    assert!(second.message_id > first.message_id);
+    assert!(!held.response.is_closed());
+    run.abort();
+    held.response.closed().await;
+    drop((first, second));
+    writer.drain();
+    worker.await.unwrap();
+    drop(store);
+    let recovered = home.open();
+    use ring::digest::{SHA256, digest};
+    assert_eq!(
+        recovered
+            .authenticate_device(digest(&SHA256, phone.token.as_bytes()))
+            .await
+            .unwrap(),
+        Some(phone.id)
+    );
+    let history =
+        serde_json::to_value(recovered.conversation(bot).await.unwrap().unwrap()).unwrap();
+    assert_eq!(history["messages"][1]["text"], "The blue one.");
+}
 
 #[tokio::test]
 async fn an_answerless_detached_turn_settles_without_a_failure_notification() {

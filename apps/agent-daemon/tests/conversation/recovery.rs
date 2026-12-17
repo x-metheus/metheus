@@ -7,6 +7,33 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::timeout;
 
+impl Daemon {
+    pub(super) async fn restart(
+        self,
+        home: &super::steer::RecoveryHome,
+        provider: &Provider,
+    ) -> Self {
+        self.stop().await;
+        Self::start(&home.db, provider).await
+    }
+}
+
+impl super::steer::DeviceSender {
+    pub(super) async fn send_http(
+        &self,
+        daemon: &Daemon,
+        client: &reqwest::Client,
+        bot: &str,
+        text: &str,
+    ) -> reqwest::Response {
+        daemon
+            .send_as(client, bot, text, &self.token)
+            .await
+            .error_for_status()
+            .unwrap()
+    }
+}
+
 impl ReplyStream {
     pub(super) async fn expect_reply(&mut self, name: &str) -> Value {
         loop {
@@ -55,6 +82,37 @@ impl Provider {
         assert!(child.last_message().to_string().contains(prompt));
         (root, child)
     }
+}
+
+#[tokio::test]
+async fn paired_senders_can_interrupt_an_open_call_and_reconnect_after_restart() {
+    let mut provider = Provider::start().await;
+    let home = super::steer::RecoveryHome::new();
+    let store = home.open();
+    let laptop = super::steer::DeviceSender::pair(&store, "Laptop").await;
+    let phone = super::steer::DeviceSender::pair(&store, "Phone").await;
+    assert_ne!(laptop.id, phone.id);
+    drop(store);
+    let client = http_client();
+    let daemon = Daemon::start(&home.db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let first = laptop
+        .send_http(&daemon, &client, id, "Read the label.")
+        .await;
+    let held = provider.next().await;
+    let second = phone.send_http(&daemon, &client, id, "The blue one.").await;
+    let history = daemon.read(&client, id).await;
+    assert_eq!(
+        transcript(&history),
+        [("user", "Read the label."), ("user", "The blue one.")]
+    );
+    assert!(!held.response.is_closed());
+    drop((first, second));
+    let daemon = daemon.restart(&home, &provider).await;
+    held.cancelled().await;
+    assert_eq!(daemon.read(&client, id).await, history);
+    let _follow_up = phone.send_http(&daemon, &client, id, "Thanks.").await;
 }
 
 #[tokio::test]
