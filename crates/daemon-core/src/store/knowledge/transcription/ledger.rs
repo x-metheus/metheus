@@ -2,7 +2,7 @@ use super::*;
 use crate::store::knowledge::{
     self, ParseStatus, PreparedIndex,
     chunks::prepare_append,
-    markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection},
+    markdown::{ExtractionMethod, Locator, MarkdownSection},
     read::readable_document,
 };
 use chrono::Utc;
@@ -269,6 +269,7 @@ impl Proposal {
                 && markdown.len() <= knowledge::pdf::MAX_PAGE_TEXT,
             "invalid transcription"
         );
+        let budget = library.chunk_budget();
         let (PreparedIndex(append), markdown) = tokio::task::spawn_blocking(move || {
             let section = MarkdownSection {
                 markdown: markdown.clone(),
@@ -276,7 +277,7 @@ impl Proposal {
                 locator: Locator::Page(page),
                 extraction_method: ExtractionMethod::Vlm,
             };
-            anyhow::Ok((prepare_append([section], ChunkBudget::default())?, markdown))
+            anyhow::Ok((prepare_append([section], budget)?, markdown))
         })
         .await??;
         let index = library.clone();

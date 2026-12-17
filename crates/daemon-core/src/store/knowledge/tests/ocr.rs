@@ -350,6 +350,94 @@ pub(super) async fn wait_for_hybrid(owner: &BotLibrary, id: Uuid) -> Result<Docu
     .await?
 }
 
+pub(super) struct SmallModel;
+impl EmbeddingProvider for SmallModel {
+    fn model_id(&self) -> &str {
+        "small:1"
+    }
+    fn dimensions(&self) -> usize {
+        1
+    }
+    fn max_tokens(&self) -> usize {
+        24
+    }
+    fn embed_passage(&self, text: String) -> BoxFuture<'_, Result<Vec<f32>>> {
+        Box::pin(async move {
+            if !text.is_ascii() {
+                anyhow::ensure!(text.chars().count() <= 24, "oversized CJK passage");
+            }
+            Ok(vec![1.])
+        })
+    }
+    fn embed_query(&self, text: String) -> BoxFuture<'_, Result<Vec<f32>>> {
+        self.embed_passage(text)
+    }
+}
+
+#[tokio::test]
+async fn smaller_model_activation_rechunks_without_losing_ocr_or_repeating_it() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    let mut requests = controlled_ocr(&mut owner);
+    let id = upload_image(&owner, screenshot()?).await?;
+    timeout(DEADLINE, requests.recv())
+        .await?
+        .unwrap()
+        .send("采购合同".repeat(66))?;
+    let original = wait_for_ocr(&owner, id, "ready").await?;
+    owner.store = owner.store.with_library_embeddings(SmallModel);
+    assert_eq!(
+        owner.search_hits("采购合同", 1).await?.mode,
+        SearchMode::LexicalOnly
+    );
+    let ready = tokio::select! {
+        result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = async {
+            loop {
+                let doc = owner.document(id).await?.unwrap().1;
+                if matches!(doc.embed_status.as_str(), "ready" | "failed") { break Ok::<_, anyhow::Error>(doc); }
+                assert!(!owner.search_chunks("采购合同", 2).await?.is_empty());
+                tokio::task::yield_now().await;
+            }
+        } => result?,
+    };
+    assert_eq!(ready.document_revision, original.document_revision + 1);
+    assert_eq!(ready.embed_status, "ready");
+    assert_eq!(ready.ocr_status, "ready");
+    assert_eq!(
+        owner.search_hits("采购合同", 1).await?.model_id.as_deref(),
+        Some("small:1")
+    );
+    let hits = owner.search_chunks("采购合同", 5).await?;
+    assert!(
+        hits.len() > 1
+            && hits
+                .iter()
+                .all(|h| h.extraction_method == markdown::ExtractionMethod::OsOcr)
+    );
+    // A prior chunker can have complete vectors in the very same model space.
+    owner
+        .store
+        .with_library(owner.bot, move |db, _, _| {
+            db.execute(
+                "UPDATE documents SET chunker_version = 'previous' WHERE document_id = ?1",
+                [id.as_bytes()],
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(
+        owner.search_hits("采购合同", 1).await?.mode,
+        SearchMode::LexicalOnly
+    );
+    let rebuilt = tokio::select! {
+        result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = wait_for_hybrid(&owner, id) => result?,
+    };
+    assert_eq!(rebuilt.document_revision, ready.document_revision + 1);
+    assert!(requests.try_recv().is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn mixed_pdf_wakes_embeddings_and_backfills_new_models_without_ocr() -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;

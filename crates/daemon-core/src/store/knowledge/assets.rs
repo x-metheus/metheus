@@ -256,7 +256,7 @@ impl BotLibrary {
 
     async fn parse_document(&self, id: Uuid) -> Result<()> {
         enum Parser {
-            Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
+            Blocking(fn(&Document, &[u8], ChunkBudget) -> Result<IndexResult>),
             Pdf,
             Image,
         }
@@ -268,7 +268,7 @@ impl BotLibrary {
         };
         let version = document.parser_version.as_deref().unwrap_or_default();
         let parser = match version {
-            TEXT_PARSER_VERSION => Parser::Blocking(|doc, bytes| {
+            TEXT_PARSER_VERSION => Parser::Blocking(|doc, bytes, budget| {
                 let name = doc.filename.as_deref().context("missing source filename")?;
                 // Keep the exact source URL in the private original and metadata
                 // index. Never copy its path or query into model-visible chunks.
@@ -280,25 +280,23 @@ impl BotLibrary {
                 } else {
                     bytes
                 };
-                super::chunks::prepare_text(name, bytes)
+                super::chunks::prepare_text(name, bytes, budget)
             }),
-            DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
-                prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
-            }),
-            PPTX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
-                prepare_markdown(parse_pptx(bytes)?, ChunkBudget::default())
-            }),
-            spreadsheet::VERSION => Parser::Blocking(|doc, bytes| {
+            DOCX_PARSER_VERSION => {
+                Parser::Blocking(|_, bytes, budget| prepare_markdown(parse_docx(bytes)?, budget))
+            }
+            PPTX_PARSER_VERSION => {
+                Parser::Blocking(|_, bytes, budget| prepare_markdown(parse_pptx(bytes)?, budget))
+            }
+            spreadsheet::VERSION => Parser::Blocking(|doc, bytes, budget| {
                 let sheets = spreadsheet::parse(doc.media_type.as_deref(), bytes)?;
-                prepare_markdown(
-                    sheets.iter().map(spreadsheet::Sheet::summary),
-                    ChunkBudget::default(),
-                )
+                prepare_markdown(sheets.iter().map(spreadsheet::Sheet::summary), budget)
             }),
             pdf::VERSION => Parser::Pdf,
             IMAGE_VERSION => Parser::Image,
             _ => return Ok(()),
         };
+        let budget = self.chunk_budget();
         let mut worker = self.clone();
         worker.job_document = Some(id);
         if document.parse_status == super::ParseStatus::Pending {
@@ -307,9 +305,9 @@ impl BotLibrary {
                     match parser {
                         Parser::Blocking(parse) => {
                             let bytes = self.document_bytes(&doc).await?;
-                            tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+                            tokio::task::spawn_blocking(move || parse(&doc, &bytes, budget)).await?
                         }
-                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?).await,
+                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?, budget).await,
                         Parser::Image => Ok(IndexResult::NeedsOcr),
                     }
                 })

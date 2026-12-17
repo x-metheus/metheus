@@ -505,6 +505,24 @@ async fn manual_transcription_requires_consent_and_publishes_cached_visual_evide
         .transcription_plan(doc.id, request(&doc), &provider)
         .await?;
     assert_eq!(plan.max_tokens, 0);
+    let mut next = owner.clone();
+    next.store = next.store.with_library_embeddings(ocr::SmallModel);
+    tokio::select! {
+        result = next.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = timeout(DEADLINE, async {
+            loop {
+                let current = next.document(doc.id).await?.unwrap().1;
+                if current.embed_status == "ready" {
+                    assert_eq!(current.document_revision, doc.document_revision + 1);
+                    assert_eq!(next.pdf_pages(doc.id, current.document_revision).await?[0].extraction_method, Some(markdown::ExtractionMethod::Vlm));
+                    assert_eq!(next.transcription_status(doc.id).await?.completed_pages, vec![1]);
+                    assert_eq!(next.transcription_plan(doc.id, request(&current), &provider).await?.max_tokens, 0);
+                    break Ok::<_, anyhow::Error>(());
+                }
+                tokio::task::yield_now().await;
+            }
+        }) => result??,
+    }
     assert_eq!(*provider.0.lock().unwrap(), vec![1]);
     Ok(())
 }

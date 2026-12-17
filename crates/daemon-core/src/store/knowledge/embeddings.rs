@@ -69,6 +69,7 @@ impl Store {
         ensure!(
             provider.availability() == Availability::Ready
                 && provider.dimensions() > 0
+                && provider.max_tokens() > 0
                 && !provider.model_id().is_empty(),
             "invalid embedding provider"
         );
@@ -116,15 +117,16 @@ impl Store {
 impl BotLibrary {
     async fn requeue_embeddings(&self, provider: Arc<dyn EmbeddingProvider>) -> Result<()> {
         let bot = self.bot;
+        let version = self.chunk_budget().version();
         self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let changed = tx.execute(&format!(
                 "UPDATE documents SET embed_status = 'pending'
                  WHERE bot_id = ?1 AND removed_from_library = 0 AND source_status = 'available'
                    AND authorization_revoked = 0 AND parse_status IN ('ready', 'needs_ocr')
-                   AND embed_status IN ('ready', 'failed') AND EXISTS (
-                       SELECT 1 FROM document_chunks c WHERE c.document_id = documents.document_id AND {MISSING})"
-            ), params![bot.as_bytes(), provider.model_id(), provider.dimensions() * 4])?;
+                   AND EXISTS (SELECT 1 FROM document_chunks c WHERE c.document_id = documents.document_id
+                       AND (chunker_version IS NOT ?4 OR (embed_status IN ('ready', 'failed') AND {MISSING})))"
+            ), params![bot.as_bytes(), provider.model_id(), provider.dimensions() * 4, version])?;
             if changed > 0 { commit(tx)?; }
             Ok(())
         }).await
@@ -136,6 +138,21 @@ impl BotLibrary {
         provider: Arc<dyn EmbeddingProvider>,
     ) -> Result<IndexResult> {
         let bot = self.bot;
+        let budget = self.chunk_budget();
+        if doc.chunker_version.as_deref() != Some(&budget.version()) {
+            let id = doc.id;
+            let rows = self.store.with_verified_library(bot, Some(id), move |db, _, _, _| {
+                let mut stmt = db.prepare(&format!("SELECT {} FROM document_chunks WHERE document_id = ?1 ORDER BY chunk_index", super::read::CHUNK_COLUMNS))?;
+                Ok(stmt.query_map([id.as_bytes()], |row| super::read::read_chunk(row, id, 0.0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            }).await?;
+            if !rows.is_empty() {
+                return tokio::task::spawn_blocking(move || {
+                    super::chunks::repartition(rows, budget)
+                })
+                .await?;
+            }
+        }
         let model = provider.model_id().to_owned();
         let width = provider.dimensions();
         let mut rows = self.store.with_verified_library(bot, Some(doc.id), move |db, _, _, _| {

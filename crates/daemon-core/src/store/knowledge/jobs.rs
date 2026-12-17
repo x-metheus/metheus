@@ -103,6 +103,8 @@ pub enum IndexResult {
     Prepared(PreparedIndex),
     /// Publish this embedding batch and leave the remaining chunks queued.
     MoreEmbeddings(PreparedIndex),
+    /// Atomically replace chunk locators before embedding under a new budget.
+    Rechunked(PreparedIndex),
     Ready,
     NeedsOcr,
     OcrUnavailable,
@@ -225,19 +227,24 @@ impl BotLibrary {
                 output,
                 IndexResult::Prepared(_) | IndexResult::PreparedNeedsOcr(_)
             );
+        let rechunk = matches!(output, IndexResult::Rechunked(_));
         let events = self.store.library_events.clone();
         let progress = self.store.with_verified_library(bot, Some(claim.id), move |db, _, _, _| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {
                 (_, IndexResult::Ready | IndexResult::Prepared(_)) => "ready",
-                (Stage::Embed, IndexResult::MoreEmbeddings(_)) => "pending",
+                (Stage::Embed, IndexResult::MoreEmbeddings(_) | IndexResult::Rechunked(_)) => "pending",
                 (Stage::Parse, IndexResult::NeedsOcr | IndexResult::PreparedNeedsOcr(_)) => "needs_ocr",
                 (Stage::Parse, IndexResult::UnsupportedPending) => "unsupported_pending",
                 (Stage::Ocr, IndexResult::OcrUnavailable) => "unavailable",
                 _ => "failed",
             };
-            let promote = if claim.stage == Stage::Ocr && status == "ready" { ", parse_status = 'ready', embed_status = 'pending'" } else { "" };
+            let promote = if claim.stage == Stage::Ocr && status == "ready" {
+                ", parse_status = 'ready', embed_status = 'pending'"
+            } else if rechunk {
+                ", document_revision = document_revision + 1, ocr_status = CASE WHEN ocr_status = 'running' THEN 'pending' ELSE ocr_status END"
+            } else { "" };
             let changed = tx.execute(
                 &format!("UPDATE documents SET {column} = ?5, updated_at = ?6 {promote}
                     WHERE bot_id = ?1 AND document_id = ?2 AND document_revision = ?3 AND parser_version = ?4
@@ -247,11 +254,14 @@ impl BotLibrary {
                     status, Utc::now().timestamp_millis(), claim.embedded_parse_status],
             )?;
             if changed == 0 { return Ok(JobProgress::Discarded) }
-            if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) = output {
+            if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) | IndexResult::Rechunked(PreparedIndex(publish)) = output {
                 publish(&tx, claim.id)?;
             }
             super::commit(tx, bot, &events).map(JobProgress::Published)
         }).await?;
+        if rechunk && matches!(progress, JobProgress::Published(_)) {
+            self.dispatch_private([claim.id]);
+        }
         if wake && matches!(progress, JobProgress::Published(_)) {
             self.store.library_changes.notify_one();
         }

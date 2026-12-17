@@ -160,14 +160,18 @@ impl BotLibrary {
     }
 }
 
-pub(super) async fn prepare(bytes: Vec<u8>) -> Result<IndexResult> {
-    process(bytes, prepare_pages).await
+pub(super) async fn prepare(bytes: Vec<u8>, budget: ChunkBudget) -> Result<IndexResult> {
+    process(bytes, move |pdf, count, cancel| {
+        prepare_pages(pdf, count, cancel, budget)
+    })
+    .await
 }
 
 fn prepare_pages(
     pdf: &PdfDocument,
     count: usize,
     cancel: oneshot::Sender<()>,
+    budget: ChunkBudget,
 ) -> Result<IndexResult> {
     let mut content_remaining = MAX_CONTENT;
     let mut pages = Vec::with_capacity(count);
@@ -209,7 +213,7 @@ fn prepare_pages(
     let PreparedIndex(publish) = if sections.is_empty() {
         PreparedIndex(Box::new(clear_chunks))
     } else {
-        prepare_chunks(sections, ChunkBudget::default())?
+        prepare_chunks(sections, budget)?
     };
     let prepared = PreparedIndex(Box::new(move |tx, id| {
         publish(tx, id)?;
