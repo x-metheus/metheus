@@ -50,8 +50,10 @@ fn page_count(db: &Connection, doc: &Document) -> Result<u32> {
 }
 
 impl BotLibrary {
-    pub(super) async fn published_pages(&self, document: Uuid) -> Result<TranscriptionStatus> {
+    /// Read published coverage and active requests under the same Bot lease.
+    pub async fn transcription_status(&self, document: Uuid) -> Result<TranscriptionStatus> {
         let bot = self.bot;
+        let requests = self.store.library_vision.clone();
         self.store
             .with_library(bot, move |db, _, _| {
                 let doc =
@@ -67,7 +69,12 @@ impl BotLibrary {
                     document_revision: doc.document_revision,
                     total_pages: page_count(db, &doc)?,
                     completed_pages,
-                    active_requests: vec![],
+                    active_requests: requests
+                        .active()
+                        .iter()
+                        .filter(|(_, a)| a.bot == bot && a.document == document)
+                        .map(|(&id, _)| id)
+                        .collect(),
                 })
             })
             .await
@@ -110,7 +117,7 @@ impl BotLibrary {
                         let attempt = Uuid::from_bytes(row.get(1)?);
                         // A concurrent attempt may satisfy the request, but cannot be
                         // retried under an approval obtained while it was in flight.
-                        if !requests.active.lock().unwrap().contains_key(&attempt) {
+                        if !requests.active().contains_key(&attempt) {
                             attempts.insert(page, attempt);
                             quote.retry_pages.push(page);
                         }
@@ -171,11 +178,13 @@ impl Proposal {
                     let tx = db.transaction()?;
                     let doc = source(&tx, bot, document, version)?;
                     let (result, publish) = action(&tx, &doc, &requests)?;
-                    let active = requests.active.lock().unwrap();
-                    ensure!(
-                        active.get(&id).is_some_and(|a| !*a.cancel.borrow()),
-                        "request cancelled"
-                    );
+                    // The Store lease orders this final check against cancellation
+                    // and deletion. Release the registry before SQLite does I/O.
+                    let current = requests
+                        .active()
+                        .get(&id)
+                        .is_some_and(|a| !*a.cancel.borrow());
+                    ensure!(current, "request cancelled");
                     if publish {
                         knowledge::commit(tx, bot, &events)?;
                     } else {

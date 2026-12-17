@@ -66,6 +66,10 @@ pub(in crate::store) struct Requests {
 }
 
 impl Requests {
+    fn active(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Active>> {
+        self.active.lock().expect("transcription registry poisoned")
+    }
+
     pub(in crate::store) fn from_env() -> Result<Self> {
         fn limit(key: &str, default: u32) -> Result<u32> {
             match std::env::var(key) {
@@ -94,7 +98,8 @@ impl Requests {
 struct Registration<'a>(&'a Requests, Uuid);
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        if let Some(active) = self.0.active.lock().unwrap().remove(&self.1) {
+        let removed = self.0.active().remove(&self.1);
+        if let Some(active) = removed {
             active.cancel.send_replace(true);
         }
     }
@@ -179,32 +184,23 @@ impl Proposal {
 }
 
 impl BotLibrary {
-    pub async fn transcription_status(&self, document: Uuid) -> Result<TranscriptionStatus> {
-        let mut status = self.published_pages(document).await?;
-        status.active_requests = self
-            .store
-            .library_vision
-            .active
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, a)| a.bot == self.bot && a.document == document)
-            .map(|(&id, _)| id)
-            .collect();
-        Ok(status)
-    }
-
+    /// Cancel only the live operation belonging to this Bot and document.
     pub async fn cancel_transcription(&self, document: Uuid, request: Uuid) -> Result<bool> {
-        self.store.watch_library_deletion(self.bot).await?;
-        let active = self.store.library_vision.active.lock().unwrap();
-        let Some(run) = active
-            .get(&request)
-            .filter(|a| a.bot == self.bot && a.document == document)
-        else {
-            return Ok(false);
-        };
-        run.cancel.send_replace(true);
-        Ok(true)
+        let bot = self.bot;
+        let requests = self.store.library_vision.clone();
+        self.store
+            .with_library(bot, move |_, _, _| {
+                let active = requests.active();
+                let Some(run) = active
+                    .get(&request)
+                    .filter(|a| a.bot == bot && a.document == document)
+                else {
+                    return Ok(false);
+                };
+                run.cancel.send_replace(true);
+                Ok(true)
+            })
+            .await
     }
 
     pub async fn transcription_plan(
@@ -314,7 +310,7 @@ impl BotLibrary {
         let requests = &self.store.library_vision;
         let id = Uuid::new_v4();
         let (cancel, mut cancelled) = watch::channel(false);
-        requests.active.lock().unwrap().insert(
+        requests.active().insert(
             id,
             Active {
                 bot: self.bot,
