@@ -109,6 +109,16 @@ checkTranslations("App text", catalogs, new Set(["native.notification.title", "n
 checkTranslations("Problem messages", problemCatalogs);
 checkTranslations("Problem controls", problemControls);
 
+test("every Display Language distinguishes Library filters, time groups and processing states", () => {
+  for (const catalog of Object.values(catalogs)) {
+    const labels = ["all", "media", "files", "today", "week", "older", "indexing", "ready", "needs_ocr",
+      "unsupported_pending", "disconnected", "failed", "loading", "error", "empty", "noResults"] as const;
+    const messages = labels.map(name => catalog[`library.${name}`]);
+    expect(messages.every(message => message?.trim())).toBe(true);
+    expect(new Set(messages).size).toBe(labels.length);
+  }
+});
+
 test("each language distinguishes deletion failure, cleanup, completion and both retry actions", () => {
   for (const [locale, catalog] of Object.entries(catalogs)) {
     const labels = [catalog["conversation.nav.deleteFailed"], catalog["conversation.nav.cleaning"],

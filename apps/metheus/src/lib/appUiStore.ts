@@ -18,7 +18,7 @@ type OnboardingConnectionTab = "local" | "remote";
 export type BotAction = { kind: "create" }
   | { kind: "rename"; bot: AgentBot; returnFocus: ReturnFocus }
   | { kind: "delete"; bot: AgentBot; returnFocus?: ReturnFocus };
-type BotDetailsTab = "overview" | "settings";
+type BotDetailsTab = "overview" | "library" | "settings";
 export type BotDetailsState = { botId: string | undefined; tab: BotDetailsTab };
 
 type QueuedNotification = { scope: ConnectionScope; target: NotificationTarget };
