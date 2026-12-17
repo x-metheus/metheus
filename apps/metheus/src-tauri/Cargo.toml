@@ -33,7 +33,8 @@ metheus-daemon-instance.workspace = true
 metheus-egress.workspace = true
 metheus-local-tools.workspace = true
 metheus-private-fs.workspace = true
-reqwest = { workspace = true, features = ["json", "query"] }
+futures-util = { version = "0.3", default-features = false }
+reqwest = { workspace = true, features = ["json", "query", "stream"] }
 ring = "0.17"
 metheus-logging.workspace = true
 metheus-protocol.workspace = true

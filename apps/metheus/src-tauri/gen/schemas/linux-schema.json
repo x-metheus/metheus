@@ -369,6 +369,12 @@
           "markdownDescription": "Enables the cancel_daemon_request command without any pre-configured scope."
         },
         {
+          "description": "Enables the cancel_daemon_upload command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cancel-daemon-upload",
+          "markdownDescription": "Enables the cancel_daemon_upload command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_mcp_oauth_callback command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-mcp-oauth-callback",
@@ -427,6 +433,12 @@
           "type": "string",
           "const": "allow-open-browser",
           "markdownDescription": "Enables the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-daemon-attachment",
+          "markdownDescription": "Enables the open_daemon_attachment command without any pre-configured scope."
         },
         {
           "description": "Enables the open_log_folder command without any pre-configured scope.",
@@ -555,6 +567,12 @@
           "markdownDescription": "Enables the stream_daemon_events command without any pre-configured scope."
         },
         {
+          "description": "Enables the upload_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-upload-daemon-attachment",
+          "markdownDescription": "Enables the upload_daemon_attachment command without any pre-configured scope."
+        },
+        {
           "description": "Enables the watch_bot_screen command without any pre-configured scope.",
           "type": "string",
           "const": "allow-watch-bot-screen",
@@ -565,6 +583,12 @@
           "type": "string",
           "const": "allow-write-bot-screen",
           "markdownDescription": "Enables the write_bot_screen command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the write_daemon_upload_chunk command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-daemon-upload-chunk",
+          "markdownDescription": "Enables the write_daemon_upload_chunk command without any pre-configured scope."
         },
         {
           "description": "Denies the acknowledge_daemon_stream command without any pre-configured scope.",
@@ -589,6 +613,12 @@
           "type": "string",
           "const": "deny-cancel-daemon-request",
           "markdownDescription": "Denies the cancel_daemon_request command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel_daemon_upload command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cancel-daemon-upload",
+          "markdownDescription": "Denies the cancel_daemon_upload command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_mcp_oauth_callback command without any pre-configured scope.",
@@ -649,6 +679,12 @@
           "type": "string",
           "const": "deny-open-browser",
           "markdownDescription": "Denies the open_browser command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-daemon-attachment",
+          "markdownDescription": "Denies the open_daemon_attachment command without any pre-configured scope."
         },
         {
           "description": "Denies the open_log_folder command without any pre-configured scope.",
@@ -777,6 +813,12 @@
           "markdownDescription": "Denies the stream_daemon_events command without any pre-configured scope."
         },
         {
+          "description": "Denies the upload_daemon_attachment command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-upload-daemon-attachment",
+          "markdownDescription": "Denies the upload_daemon_attachment command without any pre-configured scope."
+        },
+        {
           "description": "Denies the watch_bot_screen command without any pre-configured scope.",
           "type": "string",
           "const": "deny-watch-bot-screen",
@@ -787,6 +829,12 @@
           "type": "string",
           "const": "deny-write-bot-screen",
           "markdownDescription": "Denies the write_bot_screen command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_daemon_upload_chunk command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-daemon-upload-chunk",
+          "markdownDescription": "Denies the write_daemon_upload_chunk command without any pre-configured scope."
         },
         {
           "description": "This permission set configures if your\napplication can enable or disable auto\nstarting the application on boot.\n\n#### Granted Permissions\n\nIt allows all to check, enable and\ndisable the automatic start on boot.\n\n\n#### This default permission set includes:\n\n- `allow-enable`\n- `allow-disable`\n- `allow-is-enabled`",

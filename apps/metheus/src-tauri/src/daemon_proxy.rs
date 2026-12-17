@@ -58,6 +58,8 @@ pub(super) struct Proxy {
     remote: OnceCell<Client>,
     protocol_mismatch: Mutex<Option<PeerProtocolMismatch>>,
     retired: CancellationToken,
+    // The OS opens files asynchronously. Keep private copies alive until disconnect or exit.
+    opened_files: Mutex<Vec<tempfile::TempPath>>,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
 }
 
@@ -72,6 +74,7 @@ struct CancellableRequest {
     started: bool,
     pending_frame: Option<(u32, oneshot::Sender<()>)>,
     screen_writer: Option<tokio::sync::mpsc::Sender<screen::Write>>,
+    upload_chunk: Option<attachments::upload::PendingChunk>,
 }
 
 struct ActiveCancellation<'a> {
@@ -94,6 +97,7 @@ impl Proxy {
             remote: OnceCell::new(),
             protocol_mismatch: Mutex::new(None),
             retired: CancellationToken::new(),
+            opened_files: Mutex::default(),
             requests: Mutex::new(HashMap::new()),
         }
     }
@@ -101,8 +105,17 @@ impl Proxy {
     /// Prevent further frame delivery and file writes, and cancel outstanding transport work.
     pub(super) fn retire(&self) {
         // Serialize retirement with Channel delivery and download writes.
-        let _requests = self.requests();
-        self.retired.cancel();
+        {
+            let _requests = self.requests();
+            self.retired.cancel();
+        }
+        let copies = std::mem::take(
+            &mut *self
+                .opened_files
+                .lock()
+                .expect("opened files lock poisoned"),
+        );
+        drop(copies);
     }
 
     pub(super) fn require_generation(
@@ -165,6 +178,7 @@ impl Proxy {
                     started: false,
                     pending_frame: None,
                     screen_writer: None,
+                    upload_chunk: None,
                 });
                 Ok(())
             }
