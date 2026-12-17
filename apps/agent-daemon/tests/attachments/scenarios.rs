@@ -79,6 +79,14 @@ async fn wait_for_parse(
                 .json()
                 .await?;
             match item["item"]["parse_status"].as_str() {
+                Some("needs_ocr")
+                    if matches!(
+                        item["item"]["ocr_status"].as_str(),
+                        Some("not_requested" | "pending" | "running")
+                    ) =>
+                {
+                    tokio::task::yield_now().await
+                }
                 Some(actual) if actual == status => return Ok(item),
                 Some("pending" | "running") => tokio::task::yield_now().await,
                 _ => anyhow::bail!("unexpected status {item}"),
@@ -260,7 +268,11 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
             &token,
             &format!("{}/bots/{owner}", daemon.url),
             id,
-            "needs_ocr",
+            if cfg!(target_os = "macos") {
+                "ready"
+            } else {
+                "needs_ocr"
+            },
         )
         .await
     };
@@ -295,6 +307,45 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
     let daemon = Daemon::start(&db, &provider).await;
     assert_eq!(parsed(&daemon).await?, recovered);
     daemon.stop().await;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn image_upload_reports_unavailable_ocr_and_never_calls_the_provider() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Composer").await;
+    let url = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "旅费.png")
+        .body(STANDARD.decode(PNG)?)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let item = wait_for_parse(&client, &token, &url, id, "needs_ocr").await?;
+    assert_eq!(item["item"]["ocr_status"], "unavailable");
+    let search: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query":"旅费"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(search["items"][0]["document_id"], receipt["document_id"]);
+    daemon.stop().await;
+    assert!(provider.calls.is_empty());
     Ok(())
 }
 

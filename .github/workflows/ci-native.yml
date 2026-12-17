@@ -56,3 +56,4 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --locked -p metheus-daemon-instance -p metheus --all-targets
       - run: cargo check --locked -p metheus-daemon-core -p metheus-agent-daemon --no-default-features --all-targets
+      - run: cargo test --locked -p metheus-daemon-core --lib macos_vision_reads_uploaded_receipt_and_scanned_pdf
