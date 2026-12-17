@@ -172,18 +172,35 @@ impl BotLibrary {
     ) -> Result<Option<String>> {
         let target = match &locator {
             None => ReadTarget::Start,
-            Some(location) => {
-                if location.cell_range.is_some() {
+            Some(LibraryLocator {
+                sheet: Some(sheet),
+                row_start: Some(start),
+                row_end: Some(end),
+                cell_range: Some(range),
+                chunk_index: None,
+                section_path: None,
+                page_number: None,
+                slide_number: None,
+            }) => {
+                let Some(limit) = end.checked_sub(*start).and_then(|n| n.checked_add(1)) else {
                     return Ok(None);
-                }
-                if let Some(index) = location.chunk_index {
-                    ReadTarget::Chunk(index)
-                } else if let Some(section) = &location.section_path {
-                    ReadTarget::Section(section.clone())
-                } else {
-                    return Ok(None);
-                }
+                };
+                let rows = self
+                    .read_sheet(id, Some(revision), sheet.clone(), *start, Some(limit))
+                    .await?;
+                return Ok(rows
+                    .filter(|(_, rows)| rows.cell_range == *range)
+                    .map(|(_, rows)| rows.preview()));
             }
+            Some(LibraryLocator {
+                chunk_index: Some(index),
+                ..
+            }) => ReadTarget::Chunk(*index),
+            Some(LibraryLocator {
+                section_path: Some(section),
+                ..
+            }) => ReadTarget::Section(section.clone()),
+            Some(_) => return Ok(None),
         };
         let Some(page) = self.read_chunks(id, Some(revision), target).await? else {
             return Ok(None);

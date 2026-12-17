@@ -375,6 +375,25 @@ async fn spreadsheet_attachment_returns_exact_later_rows_and_binds_their_range()
     assert_eq!(bound["locator"]["rowEnd"], 6);
     assert_eq!(bound["locator"]["cellRange"], "A6:D6");
     assert!(bound["locator"]["chunkIndex"].is_null());
+    let preview = |locator: &Value| {
+        client
+            .post(format!("{url}/library/{id}/preview"))
+            .bearer_auth(&token)
+            .json(&json!({"documentRevision":bound["documentRevision"], "locator":locator}))
+            .send()
+    };
+    let cells = preview(&bound["locator"])
+        .await?
+        .error_for_status()?
+        .json::<String>()
+        .await?;
+    assert_eq!(cells, "A6\tRotterdam\nB6\tNL-9\nC6\t99.25\nD6\tquarantine");
+    let mut wrong = bound["locator"].clone();
+    wrong["cellRange"] = json!("A5:D5");
+    assert_eq!(
+        preview(&wrong).await?.status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
     assert!(
         std::fs::read_dir(super::daemon_home(&path).join("workspace"))?
             .next()
