@@ -105,8 +105,16 @@ struct Availability<'w, 's> {
 }
 
 impl Availability<'_, '_> {
-    fn for_call(&self, call: Entity, scope: Option<ExecutionScope>) -> impl Fn(&str) -> bool {
+    fn for_call(
+        &self,
+        call: Entity,
+        scope: Option<ExecutionScope>,
+        access: Option<&ToolAccess>,
+    ) -> impl Fn(&str) -> bool {
         use std::cell::LazyCell;
+        let can_fetch = access.is_some_and(|tools| tools.allows(super::web_fetch::NAME));
+        let can_read =
+            access.is_some_and(|tools| tools.allows(metheus_daemon_core::host_tools::READ));
         let desktop = LazyCell::new(move || self.devices.available(call, scope));
         let workspace =
             LazyCell::new(|| self.workspace.as_ref().is_some_and(|root| root.available()));
@@ -121,9 +129,8 @@ impl Availability<'_, '_> {
                             )
                         }))
             }
-            None if matches!(name, super::reply_files::NAME | super::library::save::NAME) => {
-                *workspace
-            }
+            None if name == super::reply_files::NAME => *workspace,
+            None if name == super::library::save::NAME => can_fetch || (can_read && *workspace),
             None => {
                 name != metheus_daemon_core::web_search::NAME
                     || self.journal.store.has_web_search_provider()
@@ -135,6 +142,7 @@ impl Availability<'_, '_> {
 fn prepare(
     mut requests: Query<(Entity, &ForAgent, &CallOf, &mut ModelRequest), NewRequest>,
     agents: Query<&Connection>,
+    access: Query<&ToolAccess>,
     scopes: super::execution_permissions::ExecutionScopes,
     mut turns: Query<&mut Visibility>,
     tools: Res<ConversationTools>,
@@ -147,7 +155,7 @@ fn prepare(
             .or_else(|| agents.get(agent).ok())
             .is_some_and(|connection| connection.spec.input.image);
         let scope = scopes.for_call(call, agent);
-        let available = availability.for_call(call, scope);
+        let available = availability.for_call(call, scope, access.get(agent).ok());
         let Ok(mut state) = turns.get_mut(turn) else {
             continue;
         };
@@ -458,7 +466,7 @@ impl Discovery<'_, '_> {
             && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
             && owner == agent
         {
-            let available = self.availability.for_call(call, state.scope);
+            let available = self.availability.for_call(call, state.scope, Some(access));
             state
                 .eligible
                 .retain(|definition| available(definition.native.name));

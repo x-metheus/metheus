@@ -145,6 +145,56 @@ class ToolCases(unittest.TestCase):
                 self.assertNotIn("citation", outputs["owner"])
         self.assertEqual(cleanup, [True])
 
+    def test_browsing_and_explicit_web_archive_share_public_destination_checks(self):
+        """Script tool choices without Workspace access. Neither may reach the local daemon."""
+        from urllib.request import Request
+        from cases_tools import request_evidence
+        from offline import session
+
+        calls, steps, cleanup = [], [], []
+
+        def respond(request, kind):
+            if kind != "main":
+                return api.script_reply([], kind, None, None)
+            calls.append(request)
+            if steps:
+                return api.script_reply([], kind, None, steps.pop(0))
+            return {"content": "Unavailable."}, "stop"
+
+        def record(channel, kind, **fields):
+            if channel == "cleanup":
+                cleanup.append(fields["verified"])
+
+        with session(DAEMON, record, respond) as (api, base, key, _):
+            with api.post(base + "/bots", {"name": "Research"}, key) as response:
+                bot = json.load(response)["id"]
+            with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
+                code = json.load(response)["code"]
+            with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
+                token = json.load(response)["token"]
+            page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
+                                                                 "x-metheus-protocol-version": "19"})
+            for prompt, query, tool, args in [
+                ("Just check the publication date on this page.", "open URL", "web_fetch", {}),
+                ("帮我把这篇报道收进资料库，下周再读。", "保存网页", "library_save", {"mode": "web_snapshot"}),
+            ]:
+                calls.clear()
+                steps.extend([
+                    {"id": "find", "name": "tool_search", "arguments": {"query": query, "source": "builtin",
+                                                                        "summaries_only": True}},
+                    {"id": "load", "name": "tool_search", "arguments": {"query": tool, "source": "builtin"}},
+                    {"id": "act", "name": tool, "arguments": {**args, "url": base + "/article"}},
+                ])
+                api.send_turn(base, bot, key, prompt)
+                self.assertTrue({"web_fetch", "library_save"}.isdisjoint(request_evidence(calls[0])["names"]))
+                results = {m["tool_call_id"]: api.text(m["content"]) for m in calls[-1]["messages"] if m["role"] == "tool"}
+                self.assertIn(tool, [c["target"] for c in json.loads(results["find"])["candidates"]])
+                self.assertIn(tool, request_evidence(calls[-1])["names"])
+                self.assertIn("outside the public Web", results["act"])
+                with api.HTTP.open(page, timeout=10) as response:
+                    self.assertEqual(json.load(response)["items"], [])
+        self.assertTrue(cleanup and all(cleanup))
+
     def test_workspace_inspection_and_explicit_library_archive(self):
         """#625 checks discovery and persistence with scripted choices in a private Workspace."""
         from confined import dispatch

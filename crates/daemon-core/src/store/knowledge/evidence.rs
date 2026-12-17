@@ -102,12 +102,19 @@ fn metadata(doc: &Document) -> Value {
         .and_then(|uri| Url::parse(uri).ok())
         .filter(|url| matches!(url.scheme(), "https" | "http"))
         .map(|url| url.origin().ascii_serialization());
-    json!({
+    let mut item = json!({
         "document_id": doc.id, "document_revision": doc.document_revision,
         "title": title(doc), "kind": doc.kind,
         "source_uri": origin, "created_at": doc.created_at, "updated_at": doc.updated_at,
         "parse_status": doc.parse_status.as_str(),
-    })
+    });
+    if doc.origin == super::AssetOrigin::WebSnapshot.as_str() {
+        item["captured_at"] = json!(
+            chrono::DateTime::from_timestamp_millis(doc.created_at)
+                .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        );
+    }
+    item
 }
 
 impl LibraryEvidence {

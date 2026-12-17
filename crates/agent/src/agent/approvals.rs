@@ -172,6 +172,7 @@ fn arguments_for_request<'args>(
     let mut value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
+        ReviewArguments::WebSnapshot { url } => json!({"mode":"web_snapshot", "url":url}),
         ReviewArguments::BotComputer(review) => return review.arguments(),
         ReviewArguments::WorkspaceAttach => return Cow::Owned(json!({})),
         ReviewArguments::WorkspaceShell(shell) => {

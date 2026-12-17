@@ -183,6 +183,15 @@ pub struct Documents {
 
 /// Insert and index a document inside the caller's asset or projection transaction.
 fn insert_document(tx: &Transaction<'_>, bot: Uuid, document: NewDocument) -> Result<()> {
+    insert_document_at(tx, bot, document, Utc::now().timestamp_millis())
+}
+
+fn insert_document_at(
+    tx: &Transaction<'_>,
+    bot: Uuid,
+    document: NewDocument,
+    created_at: i64,
+) -> Result<()> {
     ensure!(
         !document.parser_version.is_empty(),
         "missing parser version"
@@ -219,7 +228,7 @@ fn insert_document(tx: &Transaction<'_>, bot: Uuid, document: NewDocument) -> Re
                    (SELECT content_hash FROM library_assets WHERE bot_id = ?2 AND asset_id = ?9)) RETURNING id",
                 params![document.id.as_bytes(), bot.as_bytes(), document.title, document.kind, document.caption,
                     document.source_uri, origin, mode, asset.as_ref().map(Uuid::as_bytes), root, path, authorized,
-                    document.parse_status.as_str(), document.parser_version, Utc::now().timestamp_millis()],
+                    document.parse_status.as_str(), document.parser_version, created_at],
                 |row| row.get(0),
             )?;
     index_metadata(tx, row_id)
