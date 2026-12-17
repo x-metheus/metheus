@@ -661,6 +661,43 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .message_id,
         107
     );
+    // Same-message "Cancel that now." and "Cancel that please." still revoke
+    // the earlier clause, while a later command targeting a different lookup
+    // ("Cancel that Birch lookup.") does not revoke the Alder stop.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 108, "Stop the Alder lookup. Cancel that now.");
+    assert!(freeze(&world, 38).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 109, "Stop the Alder lookup, please.");
+    deliver(
+        &mut world,
+        110,
+        "Stop the Alder lookup, please. Cancel that please.",
+    );
+    assert!(
+        freeze(&world, 39)
+            .authored_evidence("Stop the Alder lookup, please.", None)
+            .is_none()
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 111, quote);
+    deliver(&mut world, 112, "Cancel that Birch lookup.");
+    assert_eq!(
+        freeze(&world, 40)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        111
+    );
 }
 
 #[test]

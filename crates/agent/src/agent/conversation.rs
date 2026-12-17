@@ -277,10 +277,61 @@ const EVIDENCE_STOPWORDS: [&str; 49] = [
     "never",
     "no",
 ];
+const RETRACTION_TAIL_WORDS: [&str; 15] = [
+    "please",
+    "now",
+    "right",
+    "instead",
+    "actually",
+    "too",
+    "already",
+    "request",
+    "instruction",
+    "command",
+    "order",
+    "action",
+    "message",
+    "change",
+    "plan",
+];
+
 fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
     clause_words
         .split_whitespace()
         .any(|word| !EVIDENCE_STOPWORDS.contains(&word) && evidence_words.contains(&word))
+}
+
+fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior: bool) -> bool {
+    let trimmed = clause.trim();
+    if matches!(trimmed, "cancel that" | "cancel it") {
+        return true;
+    }
+    for marker in [" cancel that ", " cancel it "] {
+        let Some((_, tail)) = clause.split_once(marker) else {
+            continue;
+        };
+        let tail_words: Vec<&str> = tail.split_whitespace().collect();
+        if tail_words
+            .iter()
+            .all(|word| RETRACTION_TAIL_WORDS.contains(word))
+        {
+            return true;
+        }
+        if has_prior
+            && tail_words.iter().all(|word| {
+                RETRACTION_TAIL_WORDS.contains(word)
+                    || EVIDENCE_STOPWORDS.contains(word)
+                    || instruction_clauses.iter().any(|orig| {
+                        !orig.contains(" cancel that ")
+                            && !orig.contains(" cancel it ")
+                            && orig.contains(&format!(" {word} "))
+                    })
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn instruction_words(text: &str) -> String {
@@ -414,19 +465,11 @@ fn withdraws_instruction(raw_text: &str, instruction_clauses: &[String], is_late
             }
         }
     }
-    // "cancel that" / "cancel it" revokes an earlier instruction when it stands
-    // alone or follows a prior instruction, without falsely rejecting an exact
-    // standalone or repeated "Cancel that <target>." command.
+    // "cancel that" / "cancel it" revokes a prior instruction unless it names a
+    // distinct target command (e.g. standalone/repeated "Cancel that Alder
+    // lookup." or an independent "Cancel that Birch lookup.").
     let cancel_retraction = clauses.iter().enumerate().any(|(idx, clause)| {
-        let trimmed = clause.trim();
-        let bare = matches!(trimmed, "cancel that" | "cancel it");
-        let repeats_cancel = instruction_clauses
-            .iter()
-            .any(|orig| orig.trim() == trimmed);
-        let after_prior = (is_later || idx > 0)
-            && !repeats_cancel
-            && (clause.contains(" cancel that ") || clause.contains(" cancel it "));
-        bare || after_prior
+        is_cancel_retraction(clause, instruction_clauses, is_later || idx > 0)
     });
     if cancel_retraction {
         return true;
