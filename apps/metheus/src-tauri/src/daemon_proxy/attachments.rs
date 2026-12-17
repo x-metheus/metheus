@@ -497,11 +497,25 @@ fn validate_path(path: &str) -> Result<Uuid, ShellError> {
         .ok_or_else(|| request_denied("path"))?
         .split('/');
     let bot = id(segments.next()).ok_or_else(|| request_denied("path"))?;
-    if segments.next() == Some("attachments")
-        && id(segments.next()).is_some()
-        && matches!(segments.next(), None | Some("thumbnail"))
-        && segments.next().is_none()
-    {
+    let route = segments.next();
+    id(segments.next()).ok_or_else(|| request_denied("path"))?;
+    let allowed = match route {
+        Some("attachments") => matches!(segments.next(), None | Some("thumbnail")),
+        Some("library") => {
+            segments.next() == Some("revisions")
+                && segments
+                    .next()
+                    .and_then(|n| n.parse::<std::num::NonZeroU64>().ok())
+                    .is_some()
+                && segments.next() == Some("pages")
+                && segments
+                    .next()
+                    .and_then(|n| n.parse::<std::num::NonZeroU32>().ok())
+                    .is_some()
+        }
+        _ => false,
+    };
+    if allowed && segments.next().is_none() {
         Ok(bot)
     } else {
         Err(request_denied("path"))

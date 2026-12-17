@@ -329,7 +329,7 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const fromUser = role === "user";
   const response = "cardResponse" in message ? message.cardResponse : undefined;
   const align = fromUser ? "end" : "start";
-  const attachments = attachmentContext && "id" in message && message.attachments?.length
+  const attachments = attachmentContext && "id" in message && (message.attachments?.length || (!fromUser && message.citations?.length))
     ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>

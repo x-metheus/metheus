@@ -4191,9 +4191,44 @@ test("synced user attachments show up to three image tiles and count the dimmed 
   }
 });
 
-function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["attachments"]> = []) {
+test("a live committed message preserves separate evidence in a list and a table without nesting controls in links", () => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, messageSnapshot([{ ...reply, text, attachments }]));
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  const item = "- [Price](https://example.org)";
+  const cell = `${item}\n\n| Cost |\n| --- |\n| **42**`;
+  const text = `${cell} |`;
+  const locator = { chunkIndex: 1, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null };
+  const citation = { title: "Budget", botId: bot.id, documentId: "doc", documentRevision: 2, locator };
+  applyConversationFrame(feed, messageFrame("22", "2", { ...reply, text, citations: [
+    { ...citation, afterUtf16: item.length }, { ...citation, afterUtf16: cell.length },
+  ] }));
+  const html = conversationMarkup(feed);
+  expect(html).toMatch(/Price<\/a><button[^>]*title="Budget · Terms"/);
+  expect(html).toMatch(/<td><strong>42<\/strong><button[^>]*title="Budget · Terms"/);
+});
+
+test("restored Bot replies place verified citations at UTF-16 claim boundaries without breaking Markdown", () => {
+  const first = "📊 **First**";
+  const second = `${first} &amp; second`;
+  const third = `${second}, [third](https://example.org)`;
+  const text = `${third}. [[cite:fake]] [Not evidence](library://doc) <button>fake</button>`;
+  const cite = (afterUtf16: number, title: string) => ({
+    botId: bot.id, documentId: "doc", documentRevision: 4, afterUtf16, title,
+    locator: { chunkIndex: 2, sectionPath: null, pageNumber: 3, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null },
+  });
+  const html = renderSyncedReply(text, [], [cite(second.length, "B.pdf"), cite(first.length, "A.pdf"),
+    cite(third.length, "C.pdf"), cite(third.length, "D.pdf"), cite(1, "split emoji"), cite(text.length + 1, "out of bounds")]);
+  expect(html).toContain("📊 <strong>First</strong>");
+  expect(html).toMatch(/<\/strong><button[^>]+>.*?A\.pdf · Page 3.*?<\/button> &amp; second<button[^>]+>.*?B\.pdf · Page 3/);
+  expect(html).toMatch(/third<\/a><button[^>]+>.*?C\.pdf · Page 3.*?<\/button><button[^>]+>.*?D\.pdf · Page 3/);
+  expect(html.match(/<button\b/g)).toHaveLength(4);
+  expect(html).toContain("[[cite:fake]]");
+  expect(html).not.toContain("library://");
+});
+
+function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["attachments"]> = [], citations: NonNullable<AgentMessage["citations"]> = []) {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([{ ...reply, text, attachments, citations }]));
   return renderToStaticMarkup(inEnglish(createElement(ConversationMessage, {
     message: selectOrderedMessages(feed)[0]!,
     attachmentContext: { scope: daemonScope, botId: bot.id, connected: true, reuseDisabled: false, onReuse: () => {} },
