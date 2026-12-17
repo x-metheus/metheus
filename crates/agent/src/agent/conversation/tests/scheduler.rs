@@ -757,3 +757,31 @@ async fn same_frame_tool_completion_waits_for_incoming_steer_before_next_model_c
     fixture.rig.app.update();
     assert!(fixture.rig.world().get::<ActiveTurn>(root).is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn same_frame_model_reply_waits_for_incoming_steer_before_carry_on() {
+    let mut fixture = Fixture::new().await;
+    let root = fixture.rig.root;
+
+    // Start the turn with msg 1 and let msg 2 become Started in the root inbox.
+    fixture.send(fixture.request(1));
+    fixture.rig.app.update();
+    fixture.send(fixture.request(2));
+    fixture.rig.app.update();
+    assert_eq!(fixture.inputs(), [1]);
+
+    // Queue msg 3 and msg 4 in the same frame that the first model call returns
+    // plain text. Carry-on must wait for PreUpdate + Stage::Start so the next
+    // model request delivers [2, 3, 4] together instead of splitting [2] alone.
+    fixture.send(fixture.request(3));
+    fixture.send(fixture.request(4));
+    fixture
+        .rig
+        .answer(root, vec![AssistantContent::text("Let me check.")]);
+    fixture.rig.app.update();
+
+    assert_eq!(fixture.inputs(), [1, 2, 3, 4]);
+    fixture.reply("Saved.");
+    fixture.rig.app.update();
+    assert!(fixture.rig.world().get::<ActiveTurn>(root).is_none());
+}

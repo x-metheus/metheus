@@ -439,17 +439,17 @@ impl Conversations {
     }
 }
 
-/// Holds a completing root tool call for one pass while a steering chat message
-/// that arrived in the same frame finishes draining from `pending` and receives
-/// `Started` in `Stage::Start`, so the follow-up model request includes it
-/// instead of dispatching without it and triggering an extra carry-on call.
+/// Holds a completing root turn call (tool or model) for one pass while a
+/// steering chat message that arrived in the same frame finishes draining from
+/// `pending` and receives `Started` in `Stage::Start`, so the follow-up model
+/// request includes it instead of dispatching without it.
 #[derive(Component)]
 struct SteerOrderHold(Entity);
 
 #[derive(Component)]
 struct SteerOrderChecked(u8);
 
-type SettlingToolCall = (ReadyToSettle, ToolCalls, Without<Holds>);
+type SettlingRootCall = (ReadyToSettle, Or<(ToolCalls, (ModelCalls, With<TurnCall>))>);
 type UnstartedSteer = (
     With<UserMessageOrigin>,
     Without<Started>,
@@ -498,14 +498,14 @@ pub(super) fn install_steer_order(app: &mut App) {
         .add_systems(
             AgentPass,
             (
-                hold_tool_for_incoming_steer.in_set(ReviewSystems::Act),
+                hold_call_for_incoming_steer.in_set(ReviewSystems::Act),
                 release_steer_order_holds.after(rig_ecs::stage::Stage::Start),
             ),
         );
 }
 
-fn hold_tool_for_incoming_steer(
-    calls: Query<(Entity, &ForAgent, Option<&SteerOrderChecked>), SettlingToolCall>,
+fn hold_call_for_incoming_steer(
+    calls: Query<(Entity, &ForAgent, &CallOf, Option<&SteerOrderChecked>), SettlingRootCall>,
     state: SteerOrderState,
     mut commands: Commands,
 ) {
@@ -514,7 +514,7 @@ fn hold_tool_for_incoming_steer(
     }
     let pending_commands = state.pending_commands();
     let mut held_for_pending = false;
-    for (call, &ForAgent(agent), checked) in &calls {
+    for (call, &ForAgent(agent), &CallOf(turn), checked) in &calls {
         let count = checked.map_or(0, |seen| seen.0);
         if count >= 2 {
             continue;
@@ -522,9 +522,12 @@ fn hold_tool_for_incoming_steer(
         let Ok((active, work)) = state.roots.get(agent) else {
             continue;
         };
+        if active.turn() != turn {
+            continue;
+        }
         if !state
             .turns
-            .get(active.turn())
+            .get(turn)
             .ok()
             .is_some_and(|turn| TurnKind::of(turn) == TurnKind::InteractiveChat)
         {
