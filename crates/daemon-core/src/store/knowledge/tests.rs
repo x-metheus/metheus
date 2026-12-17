@@ -144,6 +144,70 @@ async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
 }
 
 #[tokio::test]
+async fn source_only_direct_upload_links_target_the_owner_and_reject_stale_or_replayed_markers()
+-> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let doc = upload_and_parse(&owner, "holdings.md", b"ClassifiedMarina".to_vec()).await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Viewer".into()).await?.id;
+    let scope = crate::recall::RecallScope {
+        bot_id: reader,
+        through: i64::MAX,
+    };
+    let evidence = LibraryEvidence::default();
+    let found = store
+        .search_library_provenance(scope, "holdings", LibraryFilter::All, &evidence)
+        .await?;
+    assert!(!found.to_string().contains("ClassifiedMarina"));
+    let marker = found["hits"][0]["source_link"].as_str().unwrap();
+    let publish = async |evidence: LibraryEvidence| -> Result<serde_json::Value> {
+        let mut reply = crate::store::Reply::from(format!("Ask the owner.{marker}"));
+        reply.parts.evidence = evidence;
+        let (event, _) = store
+            .commit_reply(reader, Uuid::new_v4(), reply, None, Default::default())
+            .await?;
+        Ok(serde_json::from_str(&event.data)?)
+    };
+    let message = publish(evidence.clone()).await?;
+    assert!(message.get("citations").is_none());
+    let id = message["id"].as_i64().unwrap();
+    let link: metheus_protocol::library::SourceLink =
+        serde_json::from_value(message["sourceLinks"][0].clone())?;
+    assert_eq!(link.bot_id, owner.bot);
+    assert_eq!(link.message_id, None);
+    assert_eq!(
+        store
+            .resolve_source_link(reader, id, link.id)
+            .await?
+            .as_ref(),
+        Some(&link)
+    );
+    assert!(
+        store
+            .resolve_source_link(owner.bot, id, link.id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        publish(LibraryEvidence::default())
+            .await?
+            .get("sourceLinks")
+            .is_none()
+    );
+    owner
+        .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+        .await?;
+    assert!(publish(evidence).await?.get("sourceLinks").is_none());
+    assert!(
+        store
+            .resolve_source_link(reader, id, link.id)
+            .await?
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn web_snapshot_search_by_capture_time_cites_the_earlier_page_after_restart() -> Result<()> {
     let (_dir, mut home, owner) = private_library().await?;
     let bot = owner.bot;
