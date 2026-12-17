@@ -12,6 +12,9 @@ use serde::Deserialize;
 use super::conversation::{AuthoredInputs, BotAgent};
 use super::work_control::{Tasks, activity};
 
+#[cfg(test)]
+mod tests;
+
 pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
 
@@ -34,8 +37,17 @@ pub(super) fn install(app: &mut App) {
         ToolOptions::default(),
         redirect,
     )
+    .add_observer(skip_on_acceptance)
     .add_observer(record_delivery)
-    .add_systems(AgentPass, mask_superseded.in_set(PrepareSystems::Edit));
+    .add_systems(
+        AgentPass,
+        (
+            skip_while_pending
+                .after(GateSystems::After)
+                .before(GateSystems::Fallback),
+            mask_superseded.in_set(PrepareSystems::Edit),
+        ),
+    );
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -130,6 +142,65 @@ fn redirect(
         ))
     };
     decision.decide(Decider::plugin(REDIRECT_WORK), result);
+}
+
+// Like Rig's ReadyToStart, but include calls still Waiting behind a conflicting write.
+// InReply keeps this scoped to model-requested tools, including their replacements.
+type OpenReplyCalls = (
+    ToolCalls,
+    With<InReply>,
+    With<Admitted>,
+    Without<Started>,
+    Without<Outcome>,
+    Without<Settled>,
+    Without<Holds>,
+    Without<SupersededBy>,
+    Without<Interrupted>,
+);
+
+// Rig 0.47.1 accepts messages after applying Gate decisions. Its start system
+// checks Decision again before dispatch, so decide synchronously at acceptance.
+fn skip_on_acceptance(
+    accepted: On<Add<Started>>,
+    corrections: Query<&ForAgent, With<Correction>>,
+    mut calls: Query<(&ForAgent, &mut Decision), OpenReplyCalls>,
+) {
+    if let Ok(&ForAgent(target)) = corrections.get(accepted.entity) {
+        skip_obsolete(target, &mut calls);
+    }
+}
+
+// The old model may return tools later, or a held tool may become eligible.
+// Delivery to the next model request answers the Incoming, ending this gate.
+type PendingCorrection = (
+    IncomingMessages,
+    With<Correction>,
+    With<Started>,
+    Without<Outcome>,
+    Without<Settled>,
+    Without<SupersededBy>,
+);
+
+fn skip_while_pending(
+    corrections: Query<(&ForAgent, &Decision), PendingCorrection>,
+    mut calls: Query<(&ForAgent, &mut Decision), OpenReplyCalls>,
+) {
+    for (&ForAgent(target), decision) in &corrections {
+        if !decision.is_decided() {
+            skip_obsolete(target, &mut calls);
+        }
+    }
+}
+
+fn skip_obsolete(target: Entity, calls: &mut Query<(&ForAgent, &mut Decision), OpenReplyCalls>) {
+    for (&ForAgent(agent), mut decision) in calls {
+        if agent == target && !decision.is_decided() {
+            decision.decide(
+                Decider::plugin(REDIRECT_WORK),
+                ToolResult::skipped("A parent correction arrived before this call started."),
+            );
+        }
+    }
 }
 
 fn record_delivery(

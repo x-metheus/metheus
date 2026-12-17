@@ -215,8 +215,8 @@ async fn a_correction_can_land_in_the_pass_that_unblocks_a_waiting_write() {
     assert!(rig.world().get::<Started>(correction).is_some());
     assert!(rig.world().get::<Settled>(first).is_some());
     assert!(rig.world().get::<Waiting>(second).is_none());
-    // Baseline Rig does not skip agent-authored Steer. BS-08 owns the new gate.
-    assert!(rig.world().get::<Started>(second).is_some());
+    assert!(rig.world().get::<Started>(second).is_none());
+    assert!(rig.world().get::<OpenWrite>(second).is_none());
 }
 
 #[tokio::test(start_paused = true)]

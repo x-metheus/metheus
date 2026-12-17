@@ -249,6 +249,66 @@ async fn wait_for_reply(daemon: &Daemon, client: &reqwest::Client, bot: &str, te
 }
 
 #[tokio::test]
+async fn only_the_corrected_subagent_step_can_write_the_label() {
+    const TASK: &str = "Save the north label in north.txt.";
+    const CORRECTION: &str = "Use south.txt instead and leave north.txt untouched.";
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut initial = ReplyStream::new(daemon.send(&client, id, TASK).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "label",
+            "task",
+            json!({"description": "Save label", "prompt": TASK, "tools": ["write"]}),
+        )])
+        .await;
+    let (root, old) = provider.delegated_calls(TASK).await;
+    let target = task_id(&root, "Save label").to_owned();
+    chat_reply(root, &mut initial, "Saving the label.").await;
+
+    let mut correction = ReplyStream::new(daemon.send(&client, id, CORRECTION).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "change",
+            "redirect_work",
+            json!({"agent": target, "text": CORRECTION, "evidence": CORRECTION}),
+        )])
+        .await;
+    chat_reply(
+        provider.next().await,
+        &mut correction,
+        "Switched to south.txt.",
+    )
+    .await;
+    let write = |path| json!({"target": "host", "path": path, "content": "label"});
+    old.tools(&[("obsolete", "write", write("north.txt"))])
+        .await;
+    let corrected = provider.next().await;
+    assert!(corrected.body["messages"].to_string().contains(CORRECTION));
+    assert!(!workspace.join("north.txt").try_exists().unwrap());
+    corrected
+        .tools(&[("current", "write", write("south.txt"))])
+        .await;
+    let done = provider.next().await;
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("south.txt")).unwrap(),
+        "label"
+    );
+    reply(done, "Saved south.txt.").await;
+    reply(provider.next().await, "Saved the new label.").await;
+    daemon.stop().await;
+    assert!(!workspace.join("north.txt").try_exists().unwrap());
+}
+
+#[tokio::test]
 async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late() {
     const START: &str = "Locate Alder in the north depot and count Birch.";
     const CORRECTION: &str = "Look for Alder in the south depot instead.";
