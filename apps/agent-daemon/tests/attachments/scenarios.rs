@@ -14,6 +14,11 @@ const LEDGER_PDF: &[u8] =
     include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf");
 const TEXT: &str = "Calibration sample: cobalt.";
 const VISION_MODEL: &str = "gpt-4.1-mini";
+const SCAN_STATUS: &str = if cfg!(target_os = "macos") {
+    "ready"
+} else {
+    "needs_ocr"
+};
 
 async fn start(db: &Path, provider: &Provider, model: &str) -> Daemon {
     let mut command = Daemon::command(db, provider);
@@ -81,6 +86,14 @@ async fn wait_for_parse(
                 .json()
                 .await?;
             match item["item"]["parse_status"].as_str() {
+                Some("needs_ocr")
+                    if matches!(
+                        item["item"]["ocr_status"].as_str(),
+                        Some("not_requested" | "pending" | "running")
+                    ) =>
+                {
+                    tokio::task::yield_now().await
+                }
                 Some(actual) if actual == status => return Ok(item),
                 Some("pending" | "running") => tokio::task::yield_now().await,
                 _ => anyhow::bail!("unexpected status {item}"),
@@ -257,10 +270,24 @@ async fn paired_removal_releases_quota_but_only_a_fresh_upload_can_readd_the_ite
     assert!(original.is_file());
     let mut changes = daemon.notifications(&client, &token).await;
     assert_eq!(delete(&url, &token).await?.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        changes.until("library_changed").await,
-        json!({"bot_id":bot,"library_revision":2})
-    );
+    let empty: Value = client
+        .get(format!("{url}/library"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(empty["items"], json!([]));
+    // Either Bot's OCR can publish revisions before the removal commits.
+    let revision = empty["library_revision"].as_i64().unwrap();
+    loop {
+        let change = changes.until("library_changed").await;
+        if change["bot_id"] == bot && change["library_revision"].as_i64().unwrap() >= revision {
+            assert_eq!(change["library_revision"], revision);
+            break;
+        }
+    }
     drop(changes);
     assert!(!original.try_exists()?);
     for suffix in [
@@ -378,7 +405,7 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
             &token,
             &format!("{}/bots/{owner}", daemon.url),
             id,
-            "needs_ocr",
+            SCAN_STATUS,
         )
         .await
     };
@@ -413,6 +440,45 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
     let daemon = Daemon::start(&db, &provider).await;
     assert_eq!(parsed(&daemon).await?, recovered);
     daemon.stop().await;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn image_upload_reports_unavailable_ocr_and_never_calls_the_provider() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Composer").await;
+    let url = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "旅费.png")
+        .body(STANDARD.decode(PNG)?)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let item = wait_for_parse(&client, &token, &url, id, "needs_ocr").await?;
+    assert_eq!(item["item"]["ocr_status"], "unavailable");
+    let search: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query":"旅费"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(search["items"][0]["document_id"], receipt["document_id"]);
+    daemon.stop().await;
+    assert!(provider.calls.is_empty());
     Ok(())
 }
 
@@ -779,7 +845,7 @@ async fn large_text_and_binary_have_bounded_source_references_and_intact_origina
             invoice,
             "invoice.pdf",
             LEDGER_PDF,
-            "needs_ocr",
+            SCAN_STATUS,
         ),
     ] {
         assert_eq!(summary["filename"], name);

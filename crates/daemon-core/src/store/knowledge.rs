@@ -17,6 +17,7 @@ mod chunks;
 mod embeddings;
 pub use embeddings::EmbeddingProvider;
 mod jobs;
+pub(super) mod ocr;
 mod pdf;
 mod search;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};

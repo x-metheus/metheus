@@ -30,6 +30,7 @@ use format::Format;
 
 const DOCX_PARSER_VERSION: &str = "docx-v1";
 const PPTX_PARSER_VERSION: &str = "pptx-v1";
+const IMAGE_VERSION: &str = "image-v1";
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -148,10 +149,12 @@ impl BotLibrary {
         let index = self.clone();
         tokio::spawn(async move {
             for id in documents {
-                if index.store.shutdown().requested() {
-                    break;
-                }
-                if let Err(error) = index.parse_private(id).await {
+                let result = tokio::select! {
+                    biased;
+                    _ = index.store.shutdown().wait_for_request() => break,
+                    result = index.parse_private(id) => result,
+                };
+                if let Err(error) = result {
                     if error.is::<super::LibraryBotUnavailable>() {
                         break;
                     }
@@ -169,6 +172,7 @@ impl BotLibrary {
         enum Parser {
             Blocking(fn(&Document, &[u8]) -> Result<IndexResult>),
             Pdf,
+            Image,
         }
 
         // Select a supported processor before claiming. The guarded claim checks
@@ -189,27 +193,40 @@ impl BotLibrary {
                 prepare_markdown(parse_pptx(bytes)?, ChunkBudget::default())
             }),
             pdf::VERSION => Parser::Pdf,
+            IMAGE_VERSION => Parser::Image,
             _ => return Ok(()),
         };
         let mut worker = self.clone();
         worker.job_document = Some(id);
-        worker
-            .run_next(Stage::Parse, version, |doc| async move {
-                let id = doc.asset_id.context("missing private asset id")?;
-                let bytes = self
-                    .asset(id)
-                    .await?
-                    .and_then(|asset| asset.content)
-                    .context("missing private asset")?;
-                match parser {
-                    Parser::Blocking(parse) => {
-                        tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+        if document.parse_status == super::ParseStatus::Pending {
+            worker
+                .run_next(Stage::Parse, version, |doc| async move {
+                    match parser {
+                        Parser::Blocking(parse) => {
+                            let bytes = self.private_bytes(&doc).await?;
+                            tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+                        }
+                        Parser::Pdf => pdf::prepare(self.private_bytes(&doc).await?).await,
+                        Parser::Image => Ok(IndexResult::NeedsOcr),
                     }
-                    Parser::Pdf => pdf::prepare(bytes).await,
-                }
-            })
-            .await?;
+                })
+                .await?;
+        }
+        if matches!(version, pdf::VERSION | IMAGE_VERSION) {
+            worker
+                .run_job(Stage::Ocr, Some(version.to_owned()), |doc, permit| {
+                    self.prepare_ocr(doc, permit)
+                })
+                .await?;
+        }
         Ok(())
+    }
+
+    pub(super) async fn private_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
+        self.asset(doc.asset_id.context("missing private asset id")?)
+            .await?
+            .and_then(|asset| asset.content)
+            .context("missing private asset")
     }
 
     /// Generate a bounded PNG on demand so there is no second copy to invalidate or sweep.

@@ -82,7 +82,7 @@ impl Format {
                 ParseStatus::Pending,
             )
         } else if image_format(media_type).is_some() {
-            ("image-v1", ParseStatus::NeedsOcr)
+            (super::IMAGE_VERSION, ParseStatus::NeedsOcr)
         } else {
             (TEXT_PARSER_VERSION, ParseStatus::Pending)
         };

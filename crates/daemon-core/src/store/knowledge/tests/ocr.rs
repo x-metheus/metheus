@@ -1,0 +1,312 @@
+use futures::future::BoxFuture;
+
+use super::*;
+
+async fn upload_image(owner: &BotLibrary, png: Vec<u8>) -> Result<Uuid> {
+    let mut upload = stage("snapshot.png");
+    upload.target = metheus_protocol::library::UploadTarget::Library;
+    let receipt = owner
+        .upload(upload, futures::stream::iter([Ok::<_, ()>(png)]))
+        .await?;
+    Ok(receipt.document_id.unwrap())
+}
+
+fn screenshot() -> Result<Vec<u8>> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(80, 60).write_to(&mut png, image::ImageFormat::Png)?;
+    Ok(png.into_inner())
+}
+
+pub(super) async fn wait_for_ocr(owner: &BotLibrary, id: Uuid, expected: &str) -> Result<Document> {
+    // Vision can take several seconds on a cold macOS runner.
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let (_, doc) = owner.document(id).await?.unwrap();
+            if doc.ocr_status == expected {
+                return Ok(doc);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn unavailable_host_preserves_image_metadata_and_original() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let png = screenshot()?;
+    let id = upload_image(&owner, png.clone()).await?;
+    owner
+        .update_metadata(id, "snapshot".into(), Some("报销说明".into()), None)
+        .await?;
+    let doc = wait_for_ocr(&owner, id, "unavailable").await?;
+    assert_eq!(doc.parse_status, ParseStatus::NeedsOcr);
+    assert_eq!(owner.search("报销说明", 1).await?.documents[0].id, id);
+    assert_eq!(
+        owner.asset(doc.asset_id.unwrap()).await?.unwrap().content,
+        Some(png)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn screenshot_ocr_is_searchable_and_scoped_to_the_upload() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    owner.store.library_ocr = Some(std::sync::Arc::new(|bytes| {
+        assert_eq!(image::guess_format(bytes)?, image::ImageFormat::Png);
+        Ok("提交订单 票據 Harbor".into())
+    }));
+    let id = upload_image(&owner, screenshot()?).await?;
+    let doc = wait_for_ocr(&owner, id, "ready").await?;
+    assert_eq!(doc.parse_status, ParseStatus::Ready);
+    assert_eq!(owner.search("票據", 1).await?.documents[0].id, id);
+    let hits = owner.search_chunks("Harbor", 1).await?;
+    assert_eq!(hits[0].document_id, id);
+    assert_eq!(hits[0].page_number, None);
+    assert_eq!(hits[0].extraction_method, markdown::ExtractionMethod::OsOcr);
+    let other = owner
+        .store
+        .knowledge_index(owner.store.create_bot("Other".into()).await?.id);
+    assert!(other.search_chunks("提交订单", 1).await?.is_empty());
+    Ok(())
+}
+
+/// Block a native call without holding the Store. Each response permits one more page.
+fn controlled_ocr(
+    owner: &mut BotLibrary,
+) -> tokio::sync::mpsc::UnboundedReceiver<std::sync::mpsc::Sender<String>> {
+    let (started, requests) = tokio::sync::mpsc::unbounded_channel();
+    owner.store.library_ocr = Some(std::sync::Arc::new(move |bytes| {
+        assert_eq!(image::guess_format(bytes)?, image::ImageFormat::Png);
+        let (send, receive) = std::sync::mpsc::channel();
+        started.send(send)?;
+        Ok(receive.recv_timeout(DEADLINE)?)
+    }));
+    requests
+}
+
+#[tokio::test]
+async fn late_image_ocr_cannot_replace_a_retry_or_resurrect_a_deleted_bot() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    let mut requests = controlled_ocr(&mut owner);
+    let id = upload_image(&owner, screenshot()?).await?;
+    let first = timeout(DEADLINE, requests.recv()).await?.unwrap();
+    owner.reindex(id, "image-v1".into(), None).await?;
+    owner.dispatch_private([id]);
+    let retry = timeout(DEADLINE, requests.recv()).await?.unwrap();
+    first.send("Superseded".into())?;
+    retry.send("Corrected".into())?;
+    assert_eq!(
+        wait_for_ocr(&owner, id, "ready").await?.document_revision,
+        2
+    );
+    assert_eq!(
+        owner.search_chunks("Corrected", 1).await?[0].document_id,
+        id
+    );
+    assert!(owner.search_chunks("Superseded", 1).await?.is_empty());
+
+    upload_image(&owner, screenshot()?).await?;
+    let late = timeout(DEADLINE, requests.recv()).await?.unwrap();
+    assert!(owner.store.delete_bot(owner.bot).await?);
+    late.send("Erased".into())?;
+    assert!(owner.search_chunks("Erased", 1).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_pdf_appends_only_scans_and_invalidates_a_racing_embedding_claim() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    let mut requests = controlled_ocr(&mut owner);
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let first = timeout(DEADLINE, requests.recv()).await?.unwrap();
+    let progress = owner
+        .run_next(Stage::Embed, pdf::VERSION, |_| async {
+            first.send("Portage".into())?;
+            timeout(DEADLINE, requests.recv())
+                .await?
+                .unwrap()
+                .send("Turbine".into())?;
+            wait_for_ocr(&owner, doc.id, "ready").await?;
+            // Leave a second claim running for the same revision. The stale
+            // completion must not mark the expanded chunk set as embedded.
+            let (started, active) = oneshot::channel();
+            tokio::select! {
+                result = owner.run_next(Stage::Embed, pdf::VERSION, |_| async {
+                    started.send(()).unwrap();
+                    std::future::pending().await
+                }) => panic!("unexpected completion: {result:?}"),
+                result = active => result?,
+            }
+            Ok(IndexResult::Ready)
+        })
+        .await?;
+    assert_eq!(progress, JobProgress::Discarded);
+    let pages = owner.pdf_pages(doc.id, 1).await?;
+    assert_eq!(pages.len(), 6);
+    for (query, page, method) in [
+        ("Portage", 2, markdown::ExtractionMethod::OsOcr),
+        ("Turbine", 5, markdown::ExtractionMethod::OsOcr),
+        ("匯款收據", 3, markdown::ExtractionMethod::Parser),
+    ] {
+        let hits = owner.search_chunks(query, 10).await?;
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0].page_number, Some(page));
+        assert_eq!(hits[0].extraction_method, method);
+        assert_eq!(pages[page as usize - 1].extraction_method, Some(method));
+    }
+    owner.store.recover_library_jobs().await?;
+    owner.store = owner
+        .store
+        .with_library_embeddings(LocalVectors("all-pages"));
+    let ready = tokio::select! {
+        result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = wait_for_hybrid(&owner, doc.id) => result?,
+    };
+    assert_eq!(ready.parse_status, ParseStatus::Ready);
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_resumes_interrupted_ocr_and_rechecks_host_availability() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    let interrupted = upload_image(&owner, screenshot()?).await?;
+    wait_for_ocr(&owner, interrupted, "unavailable").await?;
+    owner.reindex(interrupted, "image-v1".into(), None).await?;
+    owner
+        .run_next(Stage::Parse, "image-v1", |_| async {
+            Ok(IndexResult::NeedsOcr)
+        })
+        .await?;
+    let (started, active) = oneshot::channel();
+    tokio::select! {
+        result = owner.run_next(Stage::Ocr, "image-v1", |_| async {
+            started.send(()).unwrap();
+            std::future::pending().await
+        }) => panic!("unexpected completion: {result:?}"),
+        result = active => result?,
+    }
+    let unavailable = upload_image(&owner, screenshot()?).await?;
+    wait_for_ocr(&owner, unavailable, "unavailable").await?;
+    owner.store.library_ocr = Some(std::sync::Arc::new(|_| Ok("Recovered".into())));
+    owner.store.recover_library_jobs().await?;
+    owner.store.recover_uploads().await?;
+    for id in [interrupted, unavailable] {
+        wait_for_ocr(&owner, id, "ready").await?;
+    }
+    assert_eq!(owner.search_chunks("Recovered", 3).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_ocr_keeps_parser_search_and_can_retry_a_new_revision() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    owner.store.library_ocr = Some(std::sync::Arc::new(|_| anyhow::bail!("offline failure")));
+    owner.store = owner.store.with_library_embeddings(LocalVectors("local"));
+    let doc = upload_pdf(&owner, "ledger.pdf").await?;
+    let failed = wait_for_ocr(&owner, doc.id, "failed").await?;
+    assert_eq!(failed.parse_status, ParseStatus::NeedsOcr);
+    assert_eq!(owner.pdf_pages(doc.id, 1).await?[1].extraction_method, None);
+    let embedded = tokio::select! {
+        result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = wait_for_hybrid(&owner, doc.id) => result?,
+    };
+    assert_eq!(embedded.ocr_status, "failed");
+    owner.store.library_ocr = Some(std::sync::Arc::new(|_| Ok("Repaired".into())));
+    owner.reindex(doc.id, pdf::VERSION.into(), None).await?;
+    owner.dispatch_private([doc.id]);
+    let retried = wait_for_ocr(&owner, doc.id, "ready").await?;
+    assert_eq!(retried.document_revision, 2);
+    assert_eq!(owner.search_chunks("Repaired", 5).await?.len(), 2);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_vision_reads_uploaded_receipt_and_scanned_pdf() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    owner.store.library_ocr = Some(super::super::ocr::detect().expect("Vision language support"));
+    let scan = upload_pdf(&owner, "scan.pdf").await?;
+    let png = owner
+        .render_pdf_page(scan.id, scan.document_revision, 1)
+        .await?
+        .unwrap();
+    let image = upload_image(&owner, png).await?;
+    for id in [scan.id, image] {
+        wait_for_ocr(&owner, id, "ready").await?;
+    }
+    let hits = owner.search_chunks("receipt", 3).await?;
+    for (id, page) in [(scan.id, Some(1)), (image, None)] {
+        assert!(
+            hits.iter().any(|hit| hit.document_id == id
+                && hit.page_number == page
+                && hit.extraction_method == markdown::ExtractionMethod::OsOcr
+                && hit.text.contains("收款")),
+            "{hits:?}"
+        );
+    }
+    Ok(())
+}
+
+struct LocalVectors(&'static str);
+
+impl EmbeddingProvider for LocalVectors {
+    fn model_id(&self) -> &str {
+        self.0
+    }
+    fn dimensions(&self) -> usize {
+        1
+    }
+    fn max_tokens(&self) -> usize {
+        512
+    }
+    fn embed_passage(&self, _: String) -> BoxFuture<'_, Result<Vec<f32>>> {
+        Box::pin(async { Ok(vec![1.]) })
+    }
+    fn embed_query(&self, text: String) -> BoxFuture<'_, Result<Vec<f32>>> {
+        self.embed_passage(text)
+    }
+}
+
+async fn wait_for_hybrid(owner: &BotLibrary, id: Uuid) -> Result<Document> {
+    timeout(DEADLINE, async {
+        loop {
+            let result = owner.search_hits("采购合同", 1).await?;
+            if result.mode == SearchMode::Hybrid {
+                assert_eq!(result.hits[0].document.id, id);
+                return Ok(result.hits.into_iter().next().unwrap().document);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn mixed_pdf_wakes_embeddings_and_backfills_new_models_without_ocr() -> Result<()> {
+    let (_dir, _home, mut owner) = private_library().await?;
+    owner.store = owner.store.with_library_embeddings(LocalVectors("first"));
+    let id = tokio::select! {
+        biased;
+        result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = async {
+            let doc = upload_pdf(&owner, "ledger.pdf").await?;
+            let ready = wait_for_hybrid(&owner, doc.id).await?;
+            assert_eq!(ready.parse_status, ParseStatus::NeedsOcr);
+            assert_eq!(ready.embed_status, "ready");
+            Ok::<_, anyhow::Error>(doc.id)
+        } => result?,
+    };
+    owner.store = owner.store.with_library_embeddings(LocalVectors("second"));
+    assert_eq!(
+        owner.search_hits("采购合同", 1).await?.mode,
+        SearchMode::LexicalOnly
+    );
+    let doc = tokio::select! {
+        result = owner.store.run_library_embeddings() => panic!("worker stopped: {result:?}"),
+        result = wait_for_hybrid(&owner, id) => result?,
+    };
+    assert_eq!(doc.parse_status, ParseStatus::NeedsOcr);
+    assert_eq!(doc.ocr_status, "unavailable");
+    Ok(())
+}

@@ -1,9 +1,12 @@
 //! Status columns are the durable work queue. A claim changes one stage to
 //! running. A crash leaves it recoverable, never an unversioned work item.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
+use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 use super::{BotLibrary, Document, SELECT_DOCUMENT, Store, read_document};
@@ -23,18 +26,21 @@ impl Store {
     /// Requeue claims interrupted by a prior process. Called after replaying
     /// permanent deletions and before admitting workers or serving requests.
     pub async fn recover_library_jobs(&self) -> Result<()> {
+        let can_recognize = self.library_ocr.is_some();
         for bot in self.library_bots().await? {
             self.with_library_write(bot, move |_, db, _, commit| {
                 let tx = db.transaction()?;
                 let recovered = tx.execute(
                     "UPDATE documents SET
                         parse_status = CASE parse_status WHEN 'running' THEN 'pending' ELSE parse_status END,
-                        ocr_status = CASE ocr_status WHEN 'running' THEN 'pending' ELSE ocr_status END,
+                        ocr_status = CASE WHEN ocr_status = 'running' OR (?3 AND ocr_status = 'unavailable')
+                                          THEN 'pending' ELSE ocr_status END,
                         embed_status = CASE embed_status WHEN 'running' THEN 'pending' ELSE embed_status END,
                         updated_at = ?2
                      WHERE bot_id = ?1 AND removed_from_library = 0
-                        AND 'running' IN (parse_status, ocr_status, embed_status)",
-                    params![bot.as_bytes(), Utc::now().timestamp_millis()],
+                        AND ('running' IN (parse_status, ocr_status, embed_status)
+                             OR (?3 AND ocr_status = 'unavailable' AND parse_status = 'needs_ocr'))",
+                    params![bot.as_bytes(), Utc::now().timestamp_millis(), can_recognize],
                 )?;
                 // Phase 2A uploaded the original but had no PDF parser. Change
                 // the version once so a later failure stays failed on restart.
@@ -78,7 +84,11 @@ impl Stage {
             Self::Ocr => {
                 "parse_status = 'needs_ocr' AND ocr_status IN ('not_requested', 'pending')"
             }
-            Self::Embed => "parse_status = 'ready' AND embed_status = 'pending'",
+            Self::Embed => {
+                "embed_status = 'pending' AND (parse_status = 'ready' OR
+                (parse_status = 'needs_ocr' AND EXISTS (SELECT 1 FROM document_chunks c
+                    WHERE c.document_id = documents.document_id)))"
+            }
         }
     }
 }
@@ -95,6 +105,7 @@ pub enum IndexResult {
     MoreEmbeddings(PreparedIndex),
     Ready,
     NeedsOcr,
+    OcrUnavailable,
     /// Publish available text and the physical pages still awaiting OCR together.
     PreparedNeedsOcr(PreparedIndex),
     UnsupportedPending,
@@ -112,6 +123,9 @@ struct Claim {
     id: Uuid,
     revision: i64,
     parser_version: String,
+    // OCR can append chunks without changing the source revision. A prior
+    // embedding claim must not complete a new claim for the expanded text.
+    embedded_parse_status: Option<&'static str>,
     stage: Stage,
 }
 
@@ -129,8 +143,10 @@ impl BotLibrary {
         F: FnOnce(Document) -> Fut + Send,
         Fut: Future<Output = Result<IndexResult>> + Send,
     {
-        self.run_job(stage, Some(parser_version.to_owned()), process)
-            .await
+        self.run_job(stage, Some(parser_version.to_owned()), |doc, _| {
+            process(doc)
+        })
+        .await
     }
 
     // Embedding works on published chunks from any parser. Bind the completion
@@ -142,10 +158,12 @@ impl BotLibrary {
         process: F,
     ) -> Result<JobProgress>
     where
-        F: FnOnce(Document) -> Fut + Send,
+        F: FnOnce(Document, Arc<OwnedSemaphorePermit>) -> Fut + Send,
         Fut: Future<Output = Result<IndexResult>> + Send,
     {
-        let _permit = self.store.library_workers.acquire().await?;
+        // A synchronous native call may outlive cancellation. Let it retain
+        // its slot until it returns, without holding the Store lease.
+        let permit = Arc::new(self.store.library_workers.clone().acquire_owned().await?);
         let mut deletion = self.store.watch_library_deletion(self.bot).await?;
         let Some(document) = self.claim(stage, parser_version).await? else {
             return Ok(JobProgress::Idle);
@@ -153,6 +171,8 @@ impl BotLibrary {
         let claim = Claim {
             id: document.id,
             revision: document.document_revision,
+            embedded_parse_status: (stage == Stage::Embed)
+                .then_some(document.parse_status.as_str()),
             parser_version: document
                 .parser_version
                 .clone()
@@ -162,7 +182,7 @@ impl BotLibrary {
         let result = tokio::select! {
             biased;
             _ = deletion.changed() => return Ok(JobProgress::Discarded),
-            output = process(document) => output,
+            output = process(document, permit.clone()) => output,
         };
         match result {
             Ok(output) => self.finish(claim, output).await,
@@ -200,7 +220,11 @@ impl BotLibrary {
 
     async fn finish(&self, claim: Claim, output: IndexResult) -> Result<JobProgress> {
         let bot = self.bot;
-        let wake = claim.stage != Stage::Embed && matches!(output, IndexResult::Prepared(_));
+        let wake = claim.stage != Stage::Embed
+            && matches!(
+                output,
+                IndexResult::Prepared(_) | IndexResult::PreparedNeedsOcr(_)
+            );
         let progress = self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
@@ -209,16 +233,17 @@ impl BotLibrary {
                 (Stage::Embed, IndexResult::MoreEmbeddings(_)) => "pending",
                 (Stage::Parse, IndexResult::NeedsOcr | IndexResult::PreparedNeedsOcr(_)) => "needs_ocr",
                 (Stage::Parse, IndexResult::UnsupportedPending) => "unsupported_pending",
+                (Stage::Ocr, IndexResult::OcrUnavailable) => "unavailable",
                 _ => "failed",
             };
-            let promote = if claim.stage == Stage::Ocr && status == "ready" { ", parse_status = 'ready'" } else { "" };
+            let promote = if claim.stage == Stage::Ocr && status == "ready" { ", parse_status = 'ready', embed_status = 'pending'" } else { "" };
             let changed = tx.execute(
                 &format!("UPDATE documents SET {column} = ?5, updated_at = ?6 {promote}
                     WHERE bot_id = ?1 AND document_id = ?2 AND document_revision = ?3 AND parser_version = ?4
                       AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0
-                      AND {column} = 'running'"),
+                      AND {column} = 'running' AND (?7 IS NULL OR parse_status = ?7)"),
                 params![bot.as_bytes(), claim.id.as_bytes(), claim.revision, claim.parser_version,
-                    status, Utc::now().timestamp_millis()],
+                    status, Utc::now().timestamp_millis(), claim.embedded_parse_status],
             )?;
             if changed == 0 { return Ok(JobProgress::Discarded) }
             if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) | IndexResult::PreparedNeedsOcr(PreparedIndex(publish)) = output {
