@@ -174,7 +174,7 @@ impl Proposal {
         &self,
         library: &BotLibrary,
         id: Uuid,
-        action: impl FnOnce(&Transaction<'_>, &Document, &Requests) -> Result<(T, bool)>
+        action: impl FnOnce(&Connection, &Transaction<'_>, &Document, &Requests) -> Result<(T, bool)>
         + Send
         + 'static,
     ) -> Result<T> {
@@ -193,10 +193,11 @@ impl Proposal {
                         && crate::store::approvals::revision(&db.connection)? == revision,
                     "approval changed"
                 );
-                db.library.access(&db.connection, bot, |db, _, _| {
+                let main = &db.connection;
+                db.library.access(main, bot, |db, _, _| {
                     let tx = db.transaction()?;
                     let doc = source(&tx, bot, document, version)?;
-                    let (result, publish) = action(&tx, &doc, &requests)?;
+                    let (result, publish) = action(main, &tx, &doc, &requests)?;
                     // The Store lease orders this final check against cancellation
                     // and deletion. Release the registry before SQLite does I/O.
                     let current = requests
@@ -227,7 +228,7 @@ impl Proposal {
         let previous = self.attempts.get(&page).copied();
         let allowed = self.plan.send_pages.contains(&page);
         let charge = self.limits.input + self.limits.output;
-        self.guarded(library, id, move |tx, doc, requests| {
+        self.guarded(library, id, move |_, tx, doc, requests| {
             let cached = tx.query_row(
                 "SELECT attempt, title, markdown FROM vlm_pages
                  WHERE bot_id = ?1 AND content_hash = ?2 AND model_id = ?3
@@ -278,7 +279,8 @@ impl Proposal {
             anyhow::Ok((prepare_append([section], ChunkBudget::default())?, markdown))
         })
         .await??;
-        self.doc.document_revision = self.guarded(library, id, move |tx, doc, requests| {
+        let index = library.clone();
+        self.doc.document_revision = self.guarded(library, id, move |main, tx, doc, requests| {
             let document = doc.id.as_bytes();
             let published: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM vlm_usage
@@ -322,7 +324,7 @@ impl Proposal {
                  WHERE document_id = ?1 RETURNING id",
                 params![document, title, revision, Utc::now().timestamp_millis()], |row| row.get(0),
             )?;
-            knowledge::index_metadata(tx, row_id)?;
+            knowledge::index_metadata(tx, row_id, &index, Some(main))?;
             Ok((revision, true))
         }).await?;
         library.store.library_changes.notify_one();

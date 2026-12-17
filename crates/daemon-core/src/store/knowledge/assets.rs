@@ -172,6 +172,7 @@ impl BotLibrary {
         let bot = self.bot;
         let quota = self.store.library_quota;
         let index = self.clone();
+        let index = self.clone();
         // Store operations run on a blocking worker. If the HTTP task disappears
         // while queued or syncing the file, abort before the SQLite commit.
         let (request, _lifetime) = tokio::sync::oneshot::channel::<()>();
@@ -204,9 +205,9 @@ impl BotLibrary {
                 if let Some(capture) = capture {
                     let mut doc = format.document(document, id, title, AssetOrigin::WebSnapshot);
                     doc.source_uri = Some(capture.url.into());
-                    super::insert_document_at(&tx, bot, doc, capture.captured_at.timestamp_millis())?;
+                    super::insert_document_at(&tx, &index, doc, capture.captured_at.timestamp_millis())?;
                 } else {
-                    insert_document(&tx, bot, format.document(document, id, title, AssetOrigin::LibraryUpload))?;
+                    insert_document(&tx, &index, format.document(document, id, title, AssetOrigin::LibraryUpload))?;
                 }
             }
             publish(directory()?, id, &bytes, || {

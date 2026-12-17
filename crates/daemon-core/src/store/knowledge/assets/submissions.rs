@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{Asset, AssetOrigin, BotLibrary, Format, insert_document};
+use super::{Asset, AssetOrigin, BotLibrary, Format};
 use crate::attachments::{Metadata, Submission};
 use crate::store::Role;
-use crate::store::knowledge::commit;
+use crate::store::knowledge::{commit, index_metadata, insert_document_at};
 use crate::store::library::Library;
 
 impl Library {
@@ -64,7 +64,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
     let bot = index.bot;
     let pending = main
         .prepare(
-            "SELECT p.message_id, p.asset_id, m.created_at, m.role FROM pending_library_submissions p
+            "SELECT p.message_id, p.asset_id, m.created_at, m.role, m.text FROM pending_library_submissions p
          JOIN messages m ON m.bot_id = p.bot_id AND m.id = p.message_id
          WHERE p.bot_id = ?1 ORDER BY p.message_id",
         )?
@@ -74,6 +74,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
                 Uuid::from_bytes(row.get(1)?),
                 row.get::<_, i64>(2)?,
                 row.get::<_, Role>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -83,7 +84,7 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
     }
     let tx = db.transaction()?;
     let mut changed = false;
-    for (message, asset, attached_at, role) in pending {
+    for (message, asset, attached_at, role, text) in pending {
         // Include removed documents: historical reuse adds provenance without
         // republishing, reindexing, or changing the original document's origin.
         let existing = tx
@@ -105,15 +106,31 @@ fn project(main: &Connection, db: &mut Connection, index: &BotLibrary) -> Result
                 Role::Assistant => AssetOrigin::BotReply,
                 Role::User => AssetOrigin::ChatUpload,
             };
-            insert_document(&tx, bot, format.document(id, asset, metadata.name, origin))?;
+            insert_document_at(
+                &tx,
+                index,
+                format.document(id, asset, metadata.name, origin),
+                attached_at,
+            )?;
             created.push(id);
             id
         };
-        changed |= tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO document_messages(document_id, message_id, attached_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(document_id, message_id) DO NOTHING",
             params![document.as_bytes(), message, attached_at],
         )? != 0;
+        if inserted {
+            changed = true;
+            let caption = (role == Role::User && !text.trim().is_empty()).then_some(text.as_str());
+            let row = tx.query_row(
+                "UPDATE documents SET caption = coalesce(caption, ?2) WHERE document_id = ?1 AND removed_from_library = 0 RETURNING id",
+                params![document.as_bytes(), caption], |row| row.get(0),
+            ).optional()?;
+            if let Some(row) = row {
+                index_metadata(&tx, row, index, Some(main))?;
+            }
+        }
     }
     if changed {
         commit(tx, bot, &index.store.library_events)?;

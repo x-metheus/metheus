@@ -78,7 +78,7 @@ impl StagedFile {
                     metadata.name.clone(),
                     AssetOrigin::WorkspaceSnapshot,
                 );
-                insert_document(&tx, bot, document)?;
+                insert_document(&tx, &self.index, document)?;
                 ensure!(!request.is_closed(), "snapshot cancelled");
                 commit(tx)?;
                 self.cleanup = None;

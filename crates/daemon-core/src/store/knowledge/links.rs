@@ -278,6 +278,7 @@ impl BotLibrary {
             anyhow::bail!("Workspace Links require manual approval");
         };
         workspace_path::validate(&path).map_err(anyhow::Error::msg)?;
+        let index = self.clone();
         let bot = self.bot;
         let events = self.store.library_events.clone();
         self.store.run(move |db| {
@@ -299,7 +300,7 @@ impl BotLibrary {
                 ).optional()?;
                 let id = existing.unwrap_or_else(Uuid::new_v4);
                 if existing.is_none() {
-                    insert_document(&tx, bot, NewDocument {
+                    insert_document(&tx, &index, NewDocument {
                         id, title: title.clone(), kind: if format.media_type.starts_with("image/") { "image" } else { "file" }.into(),
                         caption: None, source_uri: None,
                         source: DocumentSource::WorkspaceLink { root_id: root_id.clone(), relative_path: path, authorized_at: now },

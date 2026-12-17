@@ -201,7 +201,8 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
             json!({"role": "assistant", "content": "Teal recorded."}),
             json!({"role": "user", "content": [
                 {"type":"text", "text":"Check the second swatch."},
-                {"type":"text", "text":"Violet sample B."}
+                {"type":"text", "text":"Violet sample B."},
+                super::attachments::inline_references(&call.chat_messages()[2]["content"][2], &["swatch.txt"])
             ]}),
         ]
     );

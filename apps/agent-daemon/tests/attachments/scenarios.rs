@@ -799,6 +799,106 @@ pub(super) async fn stage(
     json!({"type":"reference", "id":receipt["asset_id"]})
 }
 
+pub(super) fn inline_references(part: &Value, filenames: &[&str]) -> Value {
+    assert_eq!(part["type"], "text");
+    let data: Value = serde_json::from_str(part["text"].as_str().unwrap()).unwrap();
+    let refs = data["attachments"].as_array().unwrap();
+    assert_eq!(refs.len(), filenames.len());
+    for (i, name) in filenames.iter().enumerate() {
+        assert_eq!(refs[i]["filename"], *name);
+        assert_eq!(refs[i]["position"], i + 1);
+        Uuid::parse_str(refs[i]["document_id"].as_str().unwrap()).unwrap();
+    }
+    json!({"type":"text", "text":data.to_string()})
+}
+
+#[tokio::test]
+async fn same_name_files_have_inline_document_ids_and_searchable_send_metadata()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let token = super::host_tools::pair(&daemon, &client, "Reports").await;
+    let first = stage(&daemon, &client, bot, &token, "notes.txt", "First body").await;
+    let second = stage(&daemon, &client, bot, &token, "notes.txt", "Second body").await;
+    let mut stream = ReplyStream::new(
+        send(
+            &daemon,
+            &client,
+            bot,
+            json!({
+                "text":"cerulean", "attachments":[first, second]
+            }),
+        )
+        .await,
+    );
+    let call = provider.next().await;
+    let content = &call.chat_messages()[0]["content"];
+    assert_eq!(content[1]["text"], "First body");
+    assert_eq!(content[2]["text"], "Second body");
+    let refs: Value =
+        serde_json::from_str(content[3]["text"].as_str().expect("inline references"))?;
+    let mut date = String::new();
+    for (position, file) in [first, second.clone()].iter().enumerate() {
+        let reference = &refs["attachments"][position];
+        assert_eq!(reference["filename"], "notes.txt");
+        let id = Uuid::parse_str(reference["document_id"].as_str().unwrap())?;
+        let metadata = wait_for_parse(
+            &client,
+            &token,
+            &format!("{}/bots/{bot}", daemon.url),
+            id,
+            "ready",
+        )
+        .await?;
+        assert_eq!(metadata["item"]["asset_id"], file["id"]);
+        date = metadata["item"]["created_local"].as_str().unwrap()[..10].to_owned();
+    }
+    chat_reply(call, &mut stream, "assistantonly").await;
+    let mut stream = ReplyStream::new(
+        send(
+            &daemon,
+            &client,
+            bot,
+            json!({
+                "text":"vermillion", "attachments":[second]
+            }),
+        )
+        .await,
+    );
+    chat_reply(provider.next().await, &mut stream, "Done").await;
+    daemon.stop().await;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    for (query, count) in [
+        ("cerulean", 2),
+        ("vermillion", 1),
+        (&date, 2),
+        ("assistantonly", 0),
+    ] {
+        let result: Value = client
+            .post(format!("{}/bots/{bot}/library/search", daemon.url))
+            .bearer_auth(&token)
+            .json(&json!({"query":query}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(result["items"].as_array().unwrap().len(), count, "{query}");
+        if count == 1 {
+            assert_eq!(result["items"][0]["asset_id"], second["id"]);
+        }
+    }
+    daemon.stop().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn forwards_text_and_image_through_chat_completions() {
     let directory = tempfile::tempdir().unwrap();
@@ -1460,10 +1560,14 @@ async fn warns_about_unsupported_images_and_keeps_the_message() {
     let id = stream.cursor.expect("warnings have a durable event ID");
     assert!(id > cursor);
     let call = provider.next().await;
+    let refs = inline_references(
+        &call.chat_messages()[0]["content"][2],
+        &["pixel.png", "sample.txt"],
+    );
     assert_eq!(
         call.chat_messages()[0]["content"],
         json!([
-            {"type": "text", "text": text.trim()}, {"type": "text", "text": TEXT}
+            {"type": "text", "text": text.trim()}, {"type": "text", "text": TEXT}, refs
         ])
     );
     chat_reply(call, &mut stream, "The text sample is cobalt").await;
@@ -1532,7 +1636,8 @@ async fn forwards_text_and_image_through_an_unlisted_messages_alias() {
         json!({"role": "user", "content": [
             {"type": "text", "text": "What are the sample and pixel colors?"},
             {"type": "text", "text": TEXT},
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}},
+            inline_references(&call.body["messages"][0]["content"][3], &["sample.txt", "pixel.png"])
         ]})
     );
     call.messages_reply("Cobalt and red").await;

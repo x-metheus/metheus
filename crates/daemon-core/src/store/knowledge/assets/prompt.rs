@@ -35,7 +35,7 @@ impl Library {
             .into_iter()
             .map(|metadata| {
                 let id = metadata.id;
-                let content = self
+                let (content, inline_document_id) = self
                     .access(main, bot, |db, directory, _| {
                         let asset =
                             Asset::find(main, db, bot, id)?.context("missing attachment")?;
@@ -47,10 +47,11 @@ impl Library {
                             "Could not load message attachment",
                             &error,
                         );
-                        PromptContent::Unavailable
+                        (PromptContent::Unavailable, None)
                     });
                 PromptAttachment {
                     id,
+                    inline_document_id,
                     name: metadata.name,
                     content,
                 }
@@ -66,27 +67,36 @@ impl Budget {
         bot: Uuid,
         asset: Asset,
         directory: &dyn Fn() -> std::io::Result<Dir>,
-    ) -> Result<PromptContent> {
+    ) -> Result<(PromptContent, Option<Uuid>)> {
         let metadata = &asset.metadata;
+        let asset_id = metadata.id;
+        let inline = |content| {
+            let id = db.query_row(
+                "SELECT document_id FROM documents WHERE bot_id = ?1 AND asset_id = ?2 AND removed_from_library = 0",
+                params![bot.as_bytes(), asset_id.as_bytes()],
+                |row| row.get(0).map(Uuid::from_bytes),
+            ).optional()?;
+            Ok((content, id))
+        };
         let format = Format::for_file(&metadata.name, Some(&metadata.media_type))?;
         if format.parser == TEXT_PARSER_VERSION {
             let bytes = read_original(directory()?, metadata.id, asset.size, &asset.hash)?;
             let text = decode_text(&bytes)?;
             if text.len() > INLINE_TEXT_BYTES.min(self.text_left) {
-                return summary(db, bot, &asset, Some(&text));
+                return Ok((summary(db, bot, &asset, Some(&text))?, None));
             }
             self.text_left -= text.len();
-            return Ok(PromptContent::Text(text.into_owned()));
+            return inline(PromptContent::Text(text.into_owned()));
         }
         if image_format(format.media_type).is_some() && asset.size <= self.images_left as u64 {
             let bytes = read_original(directory()?, metadata.id, asset.size, &asset.hash)?;
             self.images_left -= bytes.len();
-            return Ok(PromptContent::Image {
+            return inline(PromptContent::Image {
                 media_type: asset.metadata.media_type,
                 bytes,
             });
         }
-        summary(db, bot, &asset, None)
+        Ok((summary(db, bot, &asset, None)?, None))
     }
 }
 

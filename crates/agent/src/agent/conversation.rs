@@ -512,7 +512,13 @@ fn deliver(world: &mut World) {
             let connection = world
                 .get::<Connection>(agent)
                 .expect("a Bot has its admitted connection");
-            for attachment in attachments {
+            let mut references = Vec::new();
+            for (position, attachment) in attachments.into_iter().enumerate() {
+                if let Some(document_id) = attachment.inline_document_id {
+                    references.push(serde_json::json!({
+                        "position": position + 1, "filename": attachment.name, "document_id": document_id,
+                    }));
+                }
                 match inbox_part(attachment, &connection.spec) {
                     Ok(part) => incoming.parts.push(MessagePart::Attachment(part)),
                     Err(warning) => {
@@ -523,6 +529,9 @@ fn deliver(world: &mut World) {
                         );
                     }
                 }
+            }
+            if !references.is_empty() {
+                incoming.parts.push(MessagePart::Text(serde_json::json!({ "attachments": references }).to_string()));
             }
             let mut delivery = world.spawn((
                 incoming,
