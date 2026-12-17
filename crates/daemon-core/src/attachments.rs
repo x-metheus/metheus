@@ -307,6 +307,12 @@ mod tests {
         for csv in ["BMI,weight\n22,70", "P1,price\n1,12"] {
             let file = Stored::reply_file("table.csv", csv.as_bytes().to_vec()).unwrap();
             assert_eq!(file.metadata.media_type, "text/plain");
+            let section = crate::store::knowledge::markdown::parse_text(
+                &file.metadata.name,
+                file.content.as_deref().unwrap(),
+            )
+            .unwrap();
+            assert!(section.markdown.contains("| --- | --- |"));
         }
         use image::ImageFormat::{Gif, Jpeg, Png, WebP};
         for (format, mime) in [

@@ -8,7 +8,9 @@ use uuid::Uuid;
 use super::Store;
 use crate::lexical;
 
+mod chunks;
 mod jobs;
+pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
 pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
 
 pub(super) const WORKER_LIMIT: usize = 2;
@@ -77,6 +79,8 @@ macro_rules! text_enum {
         }
     };
 }
+
+pub mod markdown;
 
 text_enum!(ParseStatus {
     Pending => "pending", Running => "running", NeedsOcr => "needs_ocr", UnsupportedPending => "unsupported_pending",

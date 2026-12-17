@@ -8,6 +8,139 @@ use super::*;
 const DEADLINE: Duration = Duration::from_secs(5);
 
 #[tokio::test]
+async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
+    let id = Uuid::new_v4();
+    owner
+        .add(NewDocument {
+            id,
+            title: "Instructions".into(),
+            kind: "file".into(),
+            caption: None,
+            source_uri: None,
+            source: DocumentSource::WorkspaceLink {
+                root_id: "root".into(),
+                relative_path: "manual.md".into(),
+                authorized_at: 1,
+            },
+            parse_status: ParseStatus::Pending,
+            parser_version: TEXT_PARSER_VERSION.into(),
+        })
+        .await?;
+    let result = owner
+        .parse_next_text(|doc| async move {
+            assert_eq!(doc.id, id);
+            Ok(include_bytes!("markdown/fixtures/manual.md").to_vec())
+        })
+        .await?;
+    assert_eq!(result, JobProgress::Published(3));
+    let (revision, doc) = owner.document(id).await?.unwrap();
+    assert_eq!(revision, 3);
+    assert_eq!(doc.parse_status, ParseStatus::Ready);
+    assert_eq!(doc.parser_version.as_deref(), Some(TEXT_PARSER_VERSION));
+    assert_eq!(doc.chunker_version.as_deref(), Some("markdown-v1:384:50"));
+    for query in ["订单", "查一下FOB-782-Q的进度", "packing"] {
+        let hits = owner.search_chunks(query, 10).await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document_id, id);
+        assert_eq!(hits[0].chunk_index, 1);
+        assert_eq!(hits[0].section_path.as_deref(), Some("Warehouse > Packing"));
+        assert_eq!(
+            hits[0].extraction_method,
+            markdown::ExtractionMethod::Parser
+        );
+        assert!(hits[0].text.contains("Verify seal"));
+        assert!(other.search_chunks(query, 10).await?.is_empty());
+    }
+    assert!(owner.search_chunks("!!!", 1).await?.is_empty());
+    owner.reindex(id, TEXT_PARSER_VERSION.into(), None).await?;
+    assert!(owner.search_chunks("packing", 1).await?.is_empty());
+    let result = owner
+        .parse_next_text(|_| async {
+            owner.remove(id).await?;
+            Ok(b"outdated".to_vec())
+        })
+        .await?;
+    assert_eq!(result, JobProgress::Discarded);
+    assert!(owner.search_chunks("outdated", 1).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_locators() -> Result<()>
+{
+    use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
+
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let id = upload(&owner, ParseStatus::Pending).await?;
+    let prepare = |_| async {
+        prepare_markdown(
+            [
+                MarkdownSection {
+                    markdown: "Orchid stock held at the eastern depot for overseas shipping".into(),
+                    section_path: Some("Scan".into()),
+                    locator: Locator::Page(7),
+                    extraction_method: ExtractionMethod::OsOcr,
+                },
+                MarkdownSection {
+                    markdown: "Orchid orchid orchid".into(),
+                    section_path: None,
+                    locator: Locator::Sheet {
+                        name: "Garden".into(),
+                        row_start: 3,
+                        row_end: 11,
+                    },
+                    extraction_method: ExtractionMethod::Parser,
+                },
+            ],
+            ChunkBudget::default(),
+        )
+    };
+    store
+        .with_library(owner.bot, |db, _, _| {
+            db.execute_batch(
+                "CREATE TRIGGER interrupt BEFORE INSERT ON document_chunks
+            WHEN NEW.chunk_index = 1 BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert!(
+        owner
+            .run_next(Stage::Parse, "pdf-v1", prepare)
+            .await
+            .is_err()
+    );
+    assert!(owner.search_chunks("orchid", 2).await?.is_empty());
+    let (revision, doc) = owner.document(id).await?.unwrap();
+    assert_eq!(revision, 2);
+    assert_eq!(doc.parse_status, ParseStatus::Running);
+    assert_eq!(doc.chunker_version, None);
+    store
+        .with_library(owner.bot, |db, _, _| {
+            Ok(db.execute_batch("DROP TRIGGER interrupt")?)
+        })
+        .await?;
+    store.recover_library_jobs().await?;
+    owner.run_next(Stage::Parse, "pdf-v1", prepare).await?;
+    let hits = owner.search_chunks("orchid", 2).await?;
+    assert_eq!(hits.len(), 2);
+    assert!(hits[0].rank < hits[1].rank);
+    assert_eq!(hits[0].sheet.as_deref(), Some("Garden"));
+    assert_eq!((hits[0].row_start, hits[0].row_end), (Some(3), Some(11)));
+    assert_eq!(hits[1].page_number, Some(7));
+    assert_eq!(hits[1].extraction_method, ExtractionMethod::OsOcr);
+    owner.remove(id).await?;
+    assert!(owner.search_chunks("orchid", 2).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn all_bots_share_worker_capacity_and_stages_advance_independently() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let store = Store::open(file.path())?;
