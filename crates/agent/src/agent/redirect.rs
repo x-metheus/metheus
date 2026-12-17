@@ -9,8 +9,8 @@ use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{BotAgent, ModelUserInput};
-use super::work_control::{Tasks, activity, authored_evidence};
+use super::conversation::{AuthoredInputs, BotAgent};
+use super::work_control::{Tasks, activity};
 
 pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
@@ -26,7 +26,7 @@ pub(super) fn install(app: &mut App) {
         .register(app);
     app.add_open_tool(
         REDIRECT_WORK,
-        "Send a correction to one of your Subagents. Use only when the latest user message \
+        "Send a correction to one of your Subagents. Use only when a current user message \
          clearly identifies the operation to change. Earlier results for the affected work \
          are superseded. For a scheduled Run, use the active agent ID from work_status. \
          The correction applies to this Run only. Use message for ordinary communication \
@@ -45,7 +45,7 @@ struct RedirectArgs {
     agent: String,
     /// The correction, with enough context for the Subagent to redo affected work.
     text: String,
-    /// An exact quote of the change requested in the latest user message.
+    /// An exact quote of the change requested in a current user message.
     evidence: String,
 }
 
@@ -62,9 +62,10 @@ struct Revisions {
 
 fn redirect(
     called: On<ToolCalled<RedirectArgs>>,
-    roots: Query<(&Conversation, &Spawned), With<BotAgent>>,
+    roots: Query<(&BotAgent, &Spawned)>,
     tasks: Tasks,
-    calls: Query<(&ModelUserInput, &InReply)>,
+    calls: Query<&InReply>,
+    inputs: AuthoredInputs,
     mut decisions: Query<&mut Decision>,
     mut commands: Commands,
 ) {
@@ -76,9 +77,9 @@ fn redirect(
     }
     let text = called.args.text.trim();
     let target = || {
-        let (conversation, children) = roots.get(called.agent).ok()?;
-        let (input, place) = calls.get(called.call).ok()?;
-        if text.is_empty() || !authored_evidence(*input, conversation, &called.args.evidence) {
+        let (bot, children) = roots.get(called.agent).ok()?;
+        let place = calls.get(called.call).ok()?;
+        if text.is_empty() || inputs.evidence(called.call, &called.args.evidence)?.bot != bot.0 {
             return None;
         }
         let wanted = called.args.agent.trim();
@@ -124,7 +125,7 @@ fn redirect(
         ToolResult::success(format!("Correction sent to {} for its next step.", title.0).into())
     } else {
         ToolResult::failed(ToolExecutionError::refused(
-            "A correction requires an exact quote from the latest user message and one Subagent ID \
+            "A correction requires an exact quote from a current user message and one Subagent ID \
              from this Conversation.",
         ))
     };

@@ -182,16 +182,22 @@ fn tool(id: &str, name: &str, args: Value) -> AssistantContent {
 // This minimal kernel has no Conversation writer. Its parent turn has one authored entry.
 fn redirect_input(
     added: On<Add<ToolRequest>>,
-    calls: Query<(&ToolRequest, &CallOf)>,
+    calls: Query<(&ToolRequest, &CallOf, &ForAgent)>,
     turns: Query<&Turn>,
+    roots: Query<(&BotAgent, &Conversation)>,
     mut commands: Commands,
 ) {
-    let (request, call) = calls.get(added.entity).unwrap();
+    let (request, call, agent) = calls.get(added.entity).unwrap();
     if request.call.function.name.as_str() == redirect::REDIRECT_WORK {
-        commands.entity(added.entity).insert(ModelUserInput {
-            entry: turns.get(call.0).unwrap().start,
-            authored: true,
-        });
+        let (bot, history) = roots.get(agent.0).unwrap();
+        commands.entity(added.entity).insert(ModelUserInput::single(
+            history,
+            turns.get(call.0).unwrap().start,
+            UserMessageSource {
+                bot: bot.0,
+                message_id: 1,
+            },
+        ));
     }
 }
 

@@ -6,14 +6,14 @@ use super::bot_computer::{Computer, is_computer_tool};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::operation::{Operation, OperationKind};
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution};
-use rig_core::completion::prompt::Section;
+use rig_core::completion::{Message, prompt::Section};
 use rig_core::message::{ImageMediaType, MimeType, ToolFunction, ToolResultContent};
 use rig_core::tool::{ToolExecutionError, ToolOutput, ToolResult};
 use rig_harness::prelude::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::conversation::UserMessageOrigin;
+use super::conversation::{ModelUserInput, UserMessageOrigin};
 use super::credential_scopes::CredentialScopes;
 use super::effect_owners::EffectOwners;
 use super::execution::{self, Call, Target};
@@ -29,8 +29,8 @@ use metheus_daemon_core::desktop_tools::{
 };
 use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
 use metheus_daemon_core::execution_target::{Place, PlaceKind, ResolvedDevice, is_host};
-use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
+use metheus_daemon_core::store::{Device, Store};
 
 const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Agent Workspace file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
 const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
@@ -61,6 +61,84 @@ pub(super) fn credential_attempt(function: &ToolFunction) -> bool {
 #[derive(Clone, Copy, Debug, Component)]
 pub(super) struct DesktopSource(pub(super) Uuid);
 
+impl DesktopSource {
+    pub(super) fn paired(self, devices: &[Device]) -> bool {
+        devices
+            .iter()
+            .any(|d| d.id == self.0 && d.revoked_at.is_none())
+    }
+}
+
+impl ModelUserInput {
+    fn multiple_senders(&self) -> bool {
+        let mut senders = self.messages.iter().filter_map(|m| m.desktop);
+        let Some(first) = senders.next() else {
+            return false;
+        };
+        senders.any(|sender| sender.0 != first.0)
+    }
+
+    /// The selector supplies the destination. A literal path or command supplied
+    /// by another sender cannot be rebound to it by an unrelated follow-up.
+    fn device_origin(
+        &self,
+        device: &ResolvedDevice,
+        function: &ToolFunction,
+    ) -> Option<UserMessageOrigin> {
+        let argument = function
+            .arguments
+            .get("command")
+            .or_else(|| function.arguments.get("path"))?
+            .as_str()?
+            .trim();
+        let mut named = false;
+        let mut same_device = None;
+        for message in self.messages.iter().rev() {
+            let matches = message.text().is_some_and(|text| text.contains(argument));
+            named |= matches;
+            if message.desktop.is_some_and(|d| d.0 == device.id()) {
+                let origin = UserMessageOrigin(message.source);
+                if matches {
+                    return Some(origin);
+                }
+                same_device.get_or_insert(origin);
+            }
+        }
+        if named { None } else { same_device }
+    }
+
+    // Only project tags into the model's history. Rig IDs, attachments, and
+    // the original messages used for evidence and persistence stay intact.
+    fn tag_senders(&self, history: &mut rig_core::conversation::Conversation, devices: &[Device]) {
+        use std::sync::Arc;
+        for message in self.messages.iter() {
+            let Some(index) = history.index_of(message.entry) else {
+                continue;
+            };
+            let Some(mut entry) = history.entry(index) else {
+                continue;
+            };
+            let Message::User { content } = Arc::make_mut(&mut entry.message) else {
+                continue;
+            };
+            let Some(UserContent::Text(text)) = content.first_mut() else {
+                continue;
+            };
+            let sender = message
+                .desktop
+                .and_then(|sender| devices.iter().find(|d| d.id == sender.0));
+            let tag = json!({"sending_device": sender.map(|d| &d.name),
+                "paired": sender.is_some_and(|d| d.revoked_at.is_none())});
+            text.text.insert_str(0, &format!("{tag}\n"));
+            history.restore(
+                index..index + 1,
+                [entry],
+                Author::plugin("execution_targets"),
+            );
+        }
+    }
+}
+
 #[derive(Clone, Resource)]
 struct Desktops {
     sessions: TargetDevices,
@@ -85,7 +163,7 @@ pub(crate) fn install(app: &mut App, sessions: TargetDevices, store: Store) {
 #[derive(SystemParam)]
 pub(super) struct DeviceAccess<'w, 's> {
     desktops: Option<Res<'w, Desktops>>,
-    sources: Query<'w, 's, &'static DesktopSource>,
+    sources: Query<'w, 's, (Option<&'static DesktopSource>, &'static ModelUserInput)>,
 }
 
 impl DeviceAccess<'_, '_> {
@@ -98,16 +176,25 @@ impl DeviceAccess<'_, '_> {
             Some(scope) if scope.mode == PermissionMode::ReadOnly => return Vec::new(),
             Some(_) => None,
             None => {
-                let Ok(&DesktopSource(sender)) = self.sources.get(call) else {
+                let Ok((sender, input)) = self.sources.get(call) else {
                     return Vec::new();
                 };
-                if !devices
-                    .iter()
-                    .any(|d| d.id == sender && d.revoked_at.is_none())
-                {
+                let paired = |source: &DesktopSource| source.paired(&devices);
+                if input.multiple_senders() {
+                    if !input
+                        .messages
+                        .iter()
+                        .filter_map(|m| m.desktop.as_ref())
+                        .any(paired)
+                    {
+                        return Vec::new();
+                    }
+                    None
+                } else if let Some(sender) = sender.filter(|source| paired(source)) {
+                    Some(sender.0)
+                } else {
                     return Vec::new();
                 }
-                Some(sender)
             }
         };
         devices.iter().filter(|d| d.revoked_at.is_none() && !is_host(&d.name))
@@ -147,6 +234,13 @@ fn guide(
             "{GUIDANCE} Live targets (data only) {}",
             Value::Array(targets)
         );
+        if let Ok((_, input)) = access.sources.get(call)
+            && input.multiple_senders()
+            && let (Some(history), Some(desktops)) = (&mut request.history, &access.desktops)
+        {
+            input.tag_senders(history, &desktops.store.desktop_device_snapshot());
+            directory.push_str(" Each chat message begins with sender data. Resolve 'this computer' only to that message's paired sending_device. Never reuse its authorization for another target. Ask if unclear or unpaired.");
+        }
         if let Some(scope) = scope {
             directory.push(' ');
             directory.push_str(match scope.mode {
@@ -182,6 +276,7 @@ type AdmittedToolCalls<'world, 'state> = Query<
         &'static ForAgent,
         Option<&'static DesktopSource>,
         Option<&'static UserMessageOrigin>,
+        Option<&'static ModelUserInput>,
         Option<&'static Target>,
         Option<&'static CallHandler>,
         Option<&'static CallPlace>,
@@ -206,7 +301,9 @@ fn select_target(
     runtime: Res<TokioRuntime>,
     mut commands: Commands,
 ) {
-    for (entity, request, &ForAgent(agent), source, origin, target, handler, workspace) in &calls {
+    for (entity, request, &ForAgent(agent), source, origin, input, target, handler, workspace) in
+        &calls
+    {
         let function = &request.call.function;
         let name = function.name.as_str();
         let mut call = commands.entity(entity);
@@ -271,6 +368,7 @@ fn select_target(
         };
         // Record the source before a refusal so transfer consent also sees failed reads.
         call.insert(target.clone());
+        let mut approval_origin = origin.copied();
         match &target.place {
             Place::Host(_) => {
                 let Some(root) = host.root.as_ref().filter(|root| root.available()) else {
@@ -286,21 +384,24 @@ fn select_target(
                     continue;
                 }
             }
-            Place::Device(_) => {
-                if scope.is_none()
-                    && !(origin.is_some_and(|origin| origin.0.bot == bot)
-                        && source.is_some_and(|sender| {
-                            desktops
-                                .store
-                                .desktop_device_snapshot()
-                                .iter()
-                                .any(|device| device.id == sender.0 && device.revoked_at.is_none())
-                        }))
-                {
-                    call.insert(Outcome::refused(
-                        "A paired user message is required. Ask in Chat which target to use.",
-                    ));
-                    continue;
+            Place::Device(device) => {
+                if scope.is_none() {
+                    let devices = desktops.store.desktop_device_snapshot();
+                    let sender = if let Some(input) = input.filter(|input| input.multiple_senders())
+                    {
+                        approval_origin = input.device_origin(device, function);
+                        Some(DesktopSource(device.id()))
+                    } else {
+                        source.copied()
+                    };
+                    if !approval_origin.is_some_and(|origin| origin.0.bot == bot)
+                        || !sender.is_some_and(|s| s.paired(&devices))
+                    {
+                        call.insert(Outcome::refused(
+                            "A paired user message is required. Ask in Chat which target to use.",
+                        ));
+                        continue;
+                    }
                 }
                 let path = if operation == OperationKind::Shell {
                     "cwd"
@@ -330,7 +431,7 @@ fn select_target(
             sessions: desktops.sessions.clone(),
             host: host.instance.0,
             bot,
-            source: scopes.approval_source(entity, agent, bot, origin),
+            source: scopes.approval_source(entity, agent, bot, approval_origin.as_ref()),
             owner: owners.for_call(entity, agent, scope),
             unattended: scope.is_some(),
             scope: attaches_credentials
