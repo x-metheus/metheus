@@ -1,8 +1,8 @@
 # Spec: Whole Bot messages and Conversation motion
 
-[Metheus glossary](../../GLOSSARY.md#language) · [ADR 0040](../agents/adr/0040-send-bot-messages-whole.md) · [ADR 0041](../agents/adr/0041-derive-activity-status-from-bot-steps.md) · [ADR 0028](../agents/adr/0028-exclude-tool-activity-from-conversation-timeline.md) · [ADR 0032](../agents/adr/0032-native-questions-and-a2ui-bot-cards.md) · [ADR 0029](../agents/adr/0029-minimum-protocol-version.md)
+[Metheus glossary](../../GLOSSARY.md#language) · [ADR 0040](../agents/adr/0040-send-bot-messages-whole.md) · [ADR 0041](../agents/adr/0041-derive-activity-status-from-bot-steps.md) · [ADR 0043](../agents/adr/0043-detach-and-steer-mid-turn-messages.md) · [ADR 0028](../agents/adr/0028-exclude-tool-activity-from-conversation-timeline.md) · [ADR 0032](../agents/adr/0032-native-questions-and-a2ui-bot-cards.md) · [ADR 0029](../agents/adr/0029-minimum-protocol-version.md)
 
-Revised after two independent reviews by codex/gpt-6.3-astra.
+Revised after two independent reviews by codex/gpt-6.3-astra. Upstream provider transport, hang timeouts, and fake-provider streaming fixture ownership are superseded by [the Bot Steer specification](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport) and [ADR 0043](../agents/adr/0043-detach-and-steer-mid-turn-messages.md); client-visible whole messages, **Interim Replies**, **Activity Status**, motion, and compatibility contracts below remain in force.
 
 ## Problem Statement
 
@@ -14,7 +14,7 @@ Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Av
 
 ## Solution
 
-- **Whole messages.** Every model completion attempt is one non-streaming provider request (ADR 0040). Reply text reaches clients only as committed messages. Each **Interim Reply** and final reply appears whole.
+- **Whole messages.** Reply text reaches clients only as committed whole messages (ADR 0040). Each **Interim Reply** and final reply appears complete, with zero client-visible streaming fragments. (Original non-streaming upstream transport is superseded by daemon-buffered upstream streaming under [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport).)
 - **Derived Activity Status** (ADR 0041). The **Agent Daemon** sets the status whenever a step starts: *thinking* during a model request, a kind derived from the tool when a tool call starts, or the **Bot**'s optional `purpose` for that call. The same kind drives the **Bot Avatar**'s pose. `set_status` is removed.
 - **One motion system.** Shared tokens for application transitions, one **Desktop Settings** choice of Full, Reduced or Off, and one place that combines it with the OS preference and applies it to CSS, the `motion` library, imperative icon controls, avatars and smooth scrolling.
 - **Message motion.** Timeline items that arrive live enter the same way, whoever sent them. The **Activity Status** hands over to the final reply without an empty gap.
@@ -63,7 +63,9 @@ Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Av
 
 ## Implementation Decisions
 
-### Delivery order
+### Delivery order (historical)
+
+The table below records the original delivery sequence for this spec. Upstream buffered streaming and its fixture conversion are owned separately by Ticket `2A` in [the Bot Steer specification](bot-steer-interruption.md#7-delivery-order-and-sole-owners).
 
 | Ticket | Blocked by |
 |---|---|
@@ -79,13 +81,13 @@ Tickets 1 and 2 are independent because both protocol-15 combinations interopera
 
 ### Whole messages (ADR 0040)
 
-- **Wrapper.** Wrap the handler once in `model_connection()` (agent crate, providers module), which builds every built-in Chat Completions, Anthropic Messages and custom Responses connection. The wrapper rewrites `EffectKind::Completion { stream: true }` to `stream: false` and passes `check()`, `descriptor()` and every other effect through. Verified in Rig 0.47.1: the ECS Start stage always asks for a stream, `ModelAdapter` selects a unary HTTP request from the effect's flag, and a unary `Reply::Outcome` is accepted under a streaming dispatch, with the terminal `Done` carrying the original complete response. This covers **Bot** turns, **Subagents** (they inherit the parent connection), **Scheduled Task** **Runs**, approval reviews, autonomous task planning and **Observational Memory** calls.
-- **Rig still emits `StreamDelta`.** Rig synthesizes stream events from the completed response and feeds them through ECS. Metheus stops consuming them: delete `stream_deltas`, the reply turn's `streamed` flag, `StreamedModelCall`, `mark_streamed_model_calls`, `give_up_after_streaming` and their system registrations and settlement queries. Synthesized events are never published to clients.
-- **Retries.** Each completion attempt is one non-streaming request. Keep the existing `RetryPolicy` (two automatic retries) and cancellation behavior. Keep the existing 30-second deadlines on approval reviews and task planning. Add no new request timeout and no streaming fallback.
-- **Failure classification.** Preserve existing HTTP-status and refusal precedence, including authentication and rate-limit notices. Remove `StreamProgress` and output-progress-dependent classification, and stop producing `TurnFailure::StreamTruncated` in both interactive and **Scheduled Task** classification. Exhausted retryable transport and provider-unavailable failures use the existing provider-unavailable notice and Retry. Keep `Problem::TurnStreamTruncated`, its recovery reader, desktop problem mapping and translations so stored notices still render.
+- **Wrapper (superseded by [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport)).** Originally `model_connection()` wrapped each handler to rewrite `stream: true` to `stream: false`. Upstream provider streaming, buffering, and transport deadlines are now defined solely in [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport), covering **Bot** turns, **Subagents**, **Scheduled Task** **Runs**, approval reviews, autonomous task planning, and **Observational Memory** calls.
+- **No live client fragments.** Upstream deltas are never forwarded in real time to Rig ECS. Rig may still synthesize completion events internally from the returned `Reply::Outcome`, which Metheus does not publish to clients: `stream_deltas`, the reply turn's `streamed` flag, `StreamedModelCall`, `mark_streamed_model_calls`, and `give_up_after_streaming` stay removed.
+- **Retries.** Keep the existing `RetryPolicy` (two automatic retries) and cancellation behavior. Keep the existing 30-second deadlines on approval reviews and task planning. Upstream transport deadlines and truncation handling are governed by [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport).
+- **Failure classification.** Preserve existing HTTP-status and refusal precedence, including authentication and rate-limit notices. Remove `StreamProgress` and output-progress-dependent classification. Upstream stream truncations and timeouts fail as retryable Rig `ErrorReport`s, and exhausted retryable transport failures map to `TurnFailure::ProviderUnavailable` (with existing provider-unavailable notice and Retry). Keep `Problem::TurnStreamTruncated`, its recovery reader, desktop problem mapping, and translations so stored historical notices still render.
 - **Interim Replies.** Keep the accepted-step persistence barrier, receipt identity `(turnId, replyEntryId)`, admission-scoped subscribers, `LiveSources` registration, status-echo suppression (ticket 4 switches it from `set_status` to `purpose`), the sibling-tool failure barrier and the empty-final-after-interim behavior. Remove only the fragment-discard calls on steering and on suppressed interim text, and the live segment bookkeeping. Keep `ReplySink`, which committed records still use. Keep the committed-event metadata protocol-15 desktops read.
 - **Completion semantics.** Preserve Rig's existing handling of reasoning and provider-native replay, structured tool calls, usage, refusals and stop reasons, and the existing public reply projection. A complete response that ends at a token limit keeps today's caller-specific behavior. An interrupted HTTP response never publishes partial text or executes partial tool arguments.
-- **Regression check (hypothesis).** Rig applies Anthropic's `ToolChoiceNeedsTools` rewrite only in streaming mode, and the exhausted Bot Card repair path retains a search tool. Cover that repair case on the Anthropic wire before adding any provider-specific workaround.
+- **Provider wire coverage.** Streaming-mode provider specifics—including Anthropic's `ToolChoiceNeedsTools` rewrite, OpenAI Chat finish-reason termination, and Responses `response.incomplete` handling—are covered by [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport) (Ticket `2A`).
 
 ### Protocol compatibility (ADR 0029)
 
@@ -194,22 +196,14 @@ Tickets 1 and 2 are independent because both protocol-15 combinations interopera
 
 Test behavior at the existing seams. Child tickets carry behavior-level acceptance criteria and keep existing checks passing. The scenarios below run once all children land.
 
-### Daemon fake provider (ticket 1)
+### Daemon fake provider (historical ticket 1; superseded for upstream transport by [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport))
 
-The daemon integration fake provider in the agent-daemon `conversation` test harness serves SSE today. Convert it so that:
+The original ticket 1 converted the daemon integration fake provider, smoke providers, and memory-eval fixture to unary JSON and asserted `stream != true`. Under [BS-05](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport), Ticket `2A` in [the Bot Steer specification](bot-steer-interruption.md#7-delivery-order-and-sole-owners) owns converting those upstream fixtures to SSE while preserving every client-side invariant from this spec:
 
-- request capture is separate from response delivery. A test can read the captured request immediately, then hold the HTTP response and complete it exactly once. Fixtures that only capture a request before substituting a failure (provider settings, duties) must not deadlock;
-- it serves complete Chat Completions, Responses (including reasoning and function-call items) and Anthropic Messages JSON bodies, explicit HTTP errors, and interrupted or malformed responses;
-- client cancellation stays observable (the channel-lifetime checks in deletion, scheduled tasks, observational memory and work control);
+- request capture stays separate from response delivery so tests can hold and complete responses deterministically and observe client cancellation;
 - automatic Observer/Reflector replies keep working;
-- direct `frame` / `chunk` users and the common helpers are both converted, and every request asserts `stream` is never `true`;
-- the common daemon event reader fails on any newly emitted `fragment`, `fragment_snapshot` or `fragment_discarded`.
-
-Tests that waited on `fragment` as a synchronization point switch to the captured outstanding request. Areas to rework: overlap and steering, reconnect and pairing, deletion and cancellation, Interim Replies and Activity Status, failed settlement, recovery and retry, staged card rollback, delegated work, crate-level retry tests (retire injected-delta retry suppression; keep ordinary retry coverage), independent memory snapshots, and direct fragment expectations across attachments, Bot Questions, graphical routing, scheduled tasks, Tool Discovery and live work control. The Computer Help transport's own `stream` flag, MCP SSE, daemon event SSE and memory transcript fragmentation are unrelated and stay.
-
-Ticket 1 owns conversion of the fake provider and existing streaming fixtures. Ticket 2 owns the desktop's legacy fragment compatibility coverage. Ticket 4 owns the status protocol bindings, current status fixtures and replacement of `set_status`-based scenarios, including the fast-sibling durability barrier, failed Interim Reply persistence and staged-question cases. Keep the nonempty legacy provisional fixture (agent-daemon bindings tests).
-
-Also update the deployment smoke provider, the release smoke provider and the memory-evaluation Chat Completions fixture to serve non-streaming JSON, preserving delayed-response scenarios. Historical evaluation baselines stay unchanged.
+- the common daemon event reader continues to fail on any newly emitted `fragment`, `fragment_snapshot` or `fragment_discarded`;
+- desktop legacy fragment compatibility, nonempty legacy provisional fixture, and `TurnStreamTruncated` historical rendering stay intact.
 
 ### Integrated scenarios
 
@@ -230,7 +224,7 @@ Also update the deployment smoke provider, the release smoke provider and the me
 - Model-authored motion or animation data (Lottie, SVG, CSS, video) in replies or **Bot Cards**.
 - Optimistic display of the user's message before the **Agent Daemon** accepts it.
 - A Stop control in the **Conversation**.
-- A streaming fallback, per-provider streaming setting or new request timeout.
+- A client-visible token streaming fallback or per-provider streaming setting (upstream daemon-buffered streaming and transport timeouts are governed by [the Bot Steer specification](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport)).
 - Agent cursor or click overlays on the **Bot Screen**, and GIF or video replay of **Bot** work.
 - Evaluating `purpose` quality across providers (fold into #390's live evaluation if needed).
 - Status updates from inside a **Subagent**'s own steps.

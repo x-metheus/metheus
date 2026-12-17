@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for design. Implementation is pending under [#367](https://github.com/x-metheus/metheus/issues/367). This decision preserves the distinction between Bot Questions and Bot Cards in [the original specification](https://github.com/x-metheus/metheus/issues/109) and [ADR 0028](0028-exclude-tool-activity-from-conversation-timeline.md).
+Accepted for design. Core implementation landed under [#367](https://github.com/x-metheus/metheus/issues/367); release verification remains open under [#385](https://github.com/x-metheus/metheus/issues/385) and [#390](https://github.com/x-metheus/metheus/issues/390). This decision preserves the distinction between Bot Questions and Bot Cards in [the original specification](https://github.com/x-metheus/metheus/issues/109) and [ADR 0028](0028-exclude-tool-activity-from-conversation-timeline.md). Amended by [ADR 0043](0043-detach-and-steer-mid-turn-messages.md) for independent **Card Response** turn scheduling.
 
 ## Decision
 
@@ -76,7 +76,7 @@ Handle navigation, field edits, validation, and operations on already available 
 
 Record each accepted **Card Response** once. Confirm a **Bot Question** in place. Return a receipt and publish the answer and its work status at the question's original position. Each answer has its own ID for delivery and retry, even when several questions share one reply. Do not create a user message or a second timeline position for the answer. For a **Bot Card**, update the originating card and show a readable user entry in the **Conversation Timeline** from that same record. Distinguish the user's choices and edits from labels, prefilled values, and messages supplied by the **Bot**. Preserve the response's origin when delivering it through the existing **Conversation** inbox.
 
-Schedule **Card Responses** through the same mechanism as ordinary user messages under [ADR 0017](0017-rig-agent-daemon.md). Keep submission state independent across cards so that a pending submission on one card leaves other cards usable. The **Bot** can run independent work concurrently, coordinate dependencies, and accept targeted corrections. A2UI adds no separate queue or requirement to start a new task for each click.
+Keep submission state independent across cards so that a pending submission on one card leaves other cards usable, and keep independent background **Subagents** concurrent. Under [ADR 0043](0043-detach-and-steer-mid-turn-messages.md), **Card Responses** run in dedicated turns rather than steering into an active chat turn; detailed scheduling rules live in [the Bot Steer specification](../../specs/bot-steer-interruption.md#bs-11-independent-card-response-turns-amends-adr-0032).
 
 Before acting on external state, recheck the relevant object and conditions. If a material condition has changed, explain the change and ask for confirmation. If the object is gone, explain why the operation cannot proceed. Avoid a blanket expiration time for every card.
 
