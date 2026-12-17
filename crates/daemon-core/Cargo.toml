@@ -88,7 +88,7 @@ windows = { version = "0.62", features = [
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
-    "Win32_System_WinRT",
+    "Win32_Foundation",
 ] }
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",

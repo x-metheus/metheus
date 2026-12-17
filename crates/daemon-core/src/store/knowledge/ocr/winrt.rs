@@ -10,42 +10,24 @@ use windows::{
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,
     Storage::Streams::DataWriter,
-    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    Win32::Foundation::REGDB_E_CLASSNOTREG,
 };
 
 use super::super::assets::IMAGE_DIMENSION;
 use crate::{attachments::decode_static_image, lexical::is_cjk};
 
 #[cfg(windows)]
-fn with_winrt<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            // SAFETY: A guard exists only after successful initialization and never
-            // leaves this synchronous call on the initializing thread.
-            unsafe { RoUninitialize() };
-        }
-    }
-    // SAFETY: Balance every success (including S_FALSE) after local objects drop.
-    // The startup probe and each blocking worker can run on different threads.
-    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
-    let _apartment = Apartment;
-    work()
-}
-
-#[cfg(windows)]
 pub(in crate::store::knowledge) fn installed_languages() -> Result<Vec<String>> {
-    with_winrt(|| {
-        let installed = match OcrEngine::AvailableRecognizerLanguages() {
-            Err(e) if e.code() == windows::Win32::Foundation::REGDB_E_CLASSNOTREG => {
-                return Ok(Vec::new());
-            }
-            other => other?,
-        };
-        (0..installed.Size()?)
-            .map(|i| Ok(installed.GetAt(i)?.LanguageTag()?.to_string()))
-            .collect()
-    })
+    // windows-core initializes the MTA on demand and caches agile factories for
+    // the process. Tearing down the last apartment after a probe can invalidate
+    // the cached OcrEngine factory before the next probe or blocking worker.
+    let installed = match OcrEngine::AvailableRecognizerLanguages() {
+        Err(e) if e.code() == REGDB_E_CLASSNOTREG => return Ok(Vec::new()),
+        other => other?,
+    };
+    (0..installed.Size()?)
+        .map(|i| Ok(installed.GetAt(i)?.LanguageTag()?.to_string()))
+        .collect()
 }
 
 #[cfg(windows)]
@@ -54,9 +36,7 @@ pub(super) fn detect() -> Option<super::HostOcr> {
     if tags.is_empty() {
         return None;
     }
-    Some(std::sync::Arc::new(move |bytes| {
-        with_winrt(|| recognize(bytes, &tags))
-    }))
+    Some(std::sync::Arc::new(move |bytes| recognize(bytes, &tags)))
 }
 
 #[cfg(windows)]
@@ -158,6 +138,27 @@ fn languages(installed: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ocr_reprobes_languages_after_worker_exit() -> Result<()> {
+        // Overlapping workers could keep the MTA alive and mask premature teardown.
+        fn probe() -> Result<Vec<String>> {
+            let mut tags = std::thread::spawn(installed_languages)
+                .join()
+                .expect("OCR probe panicked")?;
+            tags.sort_unstable();
+            Ok(tags)
+        }
+
+        eprintln!("Windows OCR: probing on first worker");
+        let installed = probe()?;
+        for worker in 2..=3 {
+            eprintln!("Windows OCR: probing on worker {worker} after previous worker exited");
+            assert_eq!(probe()?, installed);
+        }
+        Ok(())
+    }
 
     #[test]
     fn windows_ocr_preserves_searchable_words_across_recognizers() {
