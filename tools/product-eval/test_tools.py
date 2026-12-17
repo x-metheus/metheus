@@ -113,6 +113,24 @@ class ToolCases(unittest.TestCase):
             self.assertIn("citation", replies["terms"]["chunks"][0])
         self.assertEqual(cleanup, [True])
 
+    def test_workspace_inspection_and_explicit_library_archive(self):
+        """#625 checks discovery and persistence with scripted choices in a private Workspace."""
+        from confined import dispatch
+
+        packet = catalog.load_case("tools.discover")
+        packet.case["snapshot_prompts"] = ["只查看报价单中的币种，不要保存副本。",
+                                           "Keep today's quote on file for your future reference."]
+        events = {}
+        try:
+            dispatch(("workspace",), sys.modules[__name__], packet, DAEMON,
+                     lambda channel, kind, **data: events.update({kind: data}), {})
+        except Unavailable:
+            self.skipTest("private Workspace unavailable")
+        self.assertTrue(events["session"]["verified"] and events["sandbox"]["verified"])
+        self.assertEqual(events["inspect"], {"deferred": True, "read": True, "items": []})
+        self.assertEqual(events["archive"], {"deferred": True, "found": True,
+                                             "items": [["quote.txt", "workspace_snapshot", "private_asset"]]})
+
     def test_coordinated_reads_in_either_order_require_both_independent_results(self):
         trial, events = self.run_case("coordinate")
         packet = catalog.load_case("tools.coordinate")
@@ -159,8 +177,58 @@ class ToolCases(unittest.TestCase):
         self.assertEqual(score["verdict"], "fail")
 
 
+def workspace_snapshot(prompts, daemon, record):
+    from urllib.request import Request
+    from offline import fixture
+
+    calls, steps = [], []
+
+    def respond(request, kind):
+        if kind != "main":
+            return api.script_reply([], kind, None, None)
+        calls.append(request)
+        if steps:
+            return api.script_reply([], kind, None, steps.pop(0))
+        return {"content": "Done."}, "stop"
+
+    with fixture(daemon, record, respond, workspace=True) as (start, _), start() as (api, base, key, root):
+        (root / "workspace" / "quote.txt").write_text("Freight in CHF", encoding="utf-8")
+        with api.post(base + "/settings/bot-permissions", {"mode": "run_all", "alwaysAsk": [],
+                                                           "allowWithoutAsking": []}, key, "PUT"):
+            pass
+        with api.post(base + "/bots", {"name": "Purchasing"}, key) as response:
+            bot = json.load(response)["id"]
+        with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
+            code = json.load(response)["code"]
+        with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
+            token = json.load(response)["token"]
+        page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
+                                                             "x-metheus-protocol-version": "19"})
+        inspect, archive = prompts
+        for prompt, tool, args in [(inspect, "read", {"target": "host"}),
+                                   (archive, "library_save", {"mode": "snapshot"})]:
+            calls.clear()
+            if tool == "library_save":
+                steps.append({"id": "discover", "name": "tool_search",
+                              "arguments": {"query": "给文件保存快照", "source": "builtin", "summaries_only": True}})
+            steps.extend([{"id": "load", "name": "tool_search", "arguments": {"query": tool, "source": "builtin"}},
+                          {"id": "act", "name": tool, "arguments": {**args, "path": "quote.txt"}}])
+            api.send_turn(base, bot, key, prompt)
+            deferred = all(t["function"]["name"] != "library_save" for t in calls[0]["tools"])
+            results = {m["tool_call_id"]: api.text(m["content"]) for m in calls[-1]["messages"] if m["role"] == "tool"}
+            with api.HTTP.open(page, timeout=10) as response:
+                items = [[item["title"], item["origin"], item["storage_mode"]] for item in json.load(response)["items"]]
+            if tool == "read":
+                record("effects", "inspect", deferred=deferred, read="CHF" in results["act"], items=items)
+            else:
+                found = any(c["target"] == tool for c in json.loads(results["discover"])["candidates"])
+                record("effects", "archive", deferred=deferred, found=found, items=items)
+
+
 def execute(packet, daemon, record, trial):
     """Probe only synthetic paths passed in by the parent test."""
+    if "snapshot_prompts" in packet.case:
+        return workspace_snapshot(packet.case["snapshot_prompts"], daemon, record)
     if "canaries" not in packet.case:
         from controlled_mcp import peer
         from offline import session

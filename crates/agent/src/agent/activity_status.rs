@@ -40,7 +40,9 @@ fn tool(name: &str) -> Option<(ActivityKind, bool)> {
         web_fetch::NAME => (Reading, true),
         super::library::SEARCH => (Searching, false),
         host_tools::READ | recall::TOOL_NAME | super::library::READ => (Reading, false),
-        host_tools::EDIT | host_tools::WRITE | reply_files::NAME => (Writing, false),
+        host_tools::EDIT | host_tools::WRITE | reply_files::NAME | super::library::save::NAME => {
+            (Writing, false)
+        }
         host_tools::SHELL => (RunningCommand, true),
         mcp::CALL => (UsingApp, true),
         http_request::REQUEST => (ContactingService, true),

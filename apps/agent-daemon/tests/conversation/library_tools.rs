@@ -11,9 +11,10 @@ use uuid::Uuid;
 #[tokio::test]
 async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join(".metheus/metheus.sqlite3");
     let mut provider = Provider::start().await;
-    let daemon = Daemon::start(&path, &provider).await;
+    let (daemon, workspace) =
+        host_tools::start_for_model(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    std::fs::write(workspace.join("private.txt"), "Private workspace draft")?;
     let client = http_client();
     let token = host_tools::pair(&daemon, &client, "Reader").await;
     let owner = daemon.create(&client).await;
@@ -96,7 +97,7 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         .await;
     let (root, mut child) = provider.delegated_calls(prompt).await;
     chat_reply(root, &mut stream, "Checking.").await;
-    for name in ["library_read", "library_search"] {
+    for name in ["library_read", "library_search", "library_save"] {
         let (next, result) = super::scheduled_tasks::discovery::search(
             &mut provider,
             child,
@@ -109,12 +110,137 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         child = next;
     }
     child
-        .tools(&[("guess", "library_read", json!({"document_id":first}))])
+        .tools(&[
+            ("guess", "library_read", json!({"document_id":first})),
+            (
+                "archive",
+                "library_save",
+                json!({"mode":"snapshot","path":"private.txt"}),
+            ),
+        ])
         .await;
     let child = provider.next().await;
     assert!(!output(&child, "guess").contains("Kestrel"));
+    assert!(!output(&child, "archive").contains("document_id"));
     child.text("Unavailable.").await;
     provider.next().await.text("Checked.").await;
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() -> anyhow::Result<()>
+{
+    use host_tools::{NO_MATCH, approval, review};
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        host_tools::start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    std::fs::write(workspace.join("draft.txt"), "Original draft")?;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reviewer").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot, "Summarize my draft.").await);
+    let first = provider.next().await;
+    let mut call = load_native(&mut provider, first, "library_save").await;
+    for (decision, status, resolution) in [
+        ("deny", reqwest::StatusCode::ACCEPTED, "denied"),
+        ("approve", reqwest::StatusCode::CONFLICT, "stale"),
+    ] {
+        call.tools(&[(
+            decision,
+            "library_save",
+            json!({"mode":"snapshot","path":"draft.txt"}),
+        )])
+        .await;
+        review(&mut provider, NO_MATCH).await;
+        let pending = approval(&mut events).await;
+        assert_eq!(pending["status"], "pending");
+        assert_eq!(pending["tool"], "library_save");
+        let operation = pending["operation"].as_str().unwrap();
+        assert!(operation.contains("draft.txt") && operation.contains("snapshot"));
+        if decision == "approve" {
+            std::fs::rename(&workspace, dir.path().join("former"))?;
+            std::fs::create_dir(&workspace)?;
+            std::fs::write(workspace.join("draft.txt"), "Different draft")?;
+        }
+        let id = pending["id"].as_str().unwrap();
+        let response = client
+            .post(format!("{url}/approvals/{id}"))
+            .bearer_auth(&token)
+            .json(&json!({"decision":decision}))
+            .send()
+            .await?;
+        assert_eq!(response.status(), status);
+        assert_eq!(approval(&mut events).await["status"], resolution);
+        call = provider.next().await;
+        assert!(output(&call, decision).contains("denied or its approval expired"));
+    }
+    chat_reply(call, &mut stream, "No copy saved.").await;
+    let page: Value = client
+        .get(format!("{url}/library"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page["library_revision"], 0);
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_save_refuses_unsafe_files_and_unrecognized_modes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        host_tools::start_for_model(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, "Never archive this")?;
+    std::fs::write(workspace.join("valid.txt"), "Local draft")?;
+    std::fs::write(workspace.join("broken.pdf"), "Invalid PDF")?;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "Archive a file.").await);
+    let first = provider.next().await;
+    let mut call = load_native(&mut provider, first, "library_save").await;
+    let mut invalid = vec![
+        (
+            json!({"mode":"snapshot","path":"../outside.txt"}),
+            "relative file path",
+        ),
+        (
+            json!({"mode":"snapshot","path":outside}),
+            "relative file path",
+        ),
+        (
+            json!({"mode":"snapshot","path":"broken.pdf"}),
+            "invalid or unsupported",
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, workspace.join("link.txt"))?;
+        std::os::unix::fs::symlink(dir.path(), workspace.join("alias"))?;
+        for path in ["link.txt", "alias/outside.txt"] {
+            invalid.push((json!({"mode":"snapshot","path":path}), "without symlinks"));
+        }
+    }
+    invalid.push((json!({"mode":"link","path":"valid.txt"}), "snapshot"));
+    for (index, (args, expected)) in invalid.into_iter().enumerate() {
+        let id = format!("reject_{index}");
+        call.tools(&[(&id, "library_save", args)]).await;
+        call = provider.next().await;
+        let result = output(&call, &id);
+        assert!(result.contains(expected), "{result}");
+        assert!(!result.contains("document_id"));
+    }
+    chat_reply(call, &mut stream, "No files saved.").await;
     daemon.stop().await;
     Ok(())
 }

@@ -219,7 +219,7 @@ pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String
 }
 
 const AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
-const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
+pub(super) const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
 
 pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     let reviewer = provider.next().await;
@@ -236,6 +236,92 @@ pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     .unwrap();
     reviewer.text(response).await;
     input
+}
+
+#[tokio::test]
+async fn library_save_reviews_a_one_time_copy_without_publishing_an_attachment()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    fs::create_dir(workspace.join("reports"))?;
+    let original = workspace.join("reports/Budget.md");
+    fs::write(&original, "Coriander allocation 750 EUR")?;
+    let client = http_client();
+    let token = pair(&daemon, &client, "Archivist").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let request = "Keep a one-time copy of reports/Budget.md in your Library.";
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, request).await);
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_save").await;
+    let args = json!({"mode":"snapshot", "path":"reports/Budget.md"});
+    call.tools(&[("archive", "library_save", args.clone())])
+        .await;
+    let input = review(&mut provider, AUTHORIZED).await;
+    assert_eq!(input["request"], request);
+    assert_eq!(input["proposed_call"]["tool"], "library_save");
+    assert_eq!(input["proposed_call"]["place"], "host");
+    assert_eq!(input["proposed_call"]["arguments"], args);
+    assert!(!input.to_string().contains("Coriander"));
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    let call = provider.next().await;
+    let result: Value = serde_json::from_str(latest_result(&call))?;
+    let id = serde_json::from_value(result["document_id"].clone())?;
+    assert_eq!(result["title"], "Budget.md");
+    // A retry of the same request still requires review, but owns one snapshot.
+    call.tools(&[("retry", "library_save", args)]).await;
+    review(&mut provider, AUTHORIZED).await;
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    let call = provider.next().await;
+    assert_eq!(serde_json::from_str::<Value>(latest_result(&call))?, result);
+    fs::write(&original, "Replacement 900 EUR")?;
+    let item = super::attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["origin"], "workspace_snapshot");
+    assert_eq!(item["item"]["storage_mode"], "private_asset");
+    assert_eq!(item["item"]["title"], "Budget.md");
+    fs::remove_file(&original)?;
+    let call = load_native(&mut provider, call, "library_search").await;
+    call.tools(&[("find", "library_search", json!({"query":"Coriander"}))])
+        .await;
+    let call = provider.next().await;
+    let found: Value = serde_json::from_str(latest_result(&call))?;
+    assert_eq!(found["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(found["hits"][0]["document_id"], json!(id));
+    assert!(
+        found["hits"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("750 EUR")
+    );
+    call.text("Archived.").await;
+    let committed = reply.until("committed").await;
+    assert!(
+        committed["attachments"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(
+        daemon.read(&client, bot).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    daemon.stop().await;
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let item = super::attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["document_revision"], 1);
+    fs::write(&original, "User's new document")?;
+    client.delete(&url).send().await?.error_for_status()?;
+    daemon.stop().await;
+    assert_eq!(fs::read_to_string(&original)?, "User's new document");
+    Ok(())
 }
 
 #[tokio::test]
@@ -1707,6 +1793,9 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     .await;
     assert_eq!(result["status"], "no_match");
     assert!(tool_definition(&call, "attach_images").is_none());
+    let call =
+        super::tool_discovery_search::external::unavailable(&mut provider, call, "library_save")
+            .await;
     tool(call, 1, "attach_images", json!({"paths":["first.png"]})).await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("attach_images"));

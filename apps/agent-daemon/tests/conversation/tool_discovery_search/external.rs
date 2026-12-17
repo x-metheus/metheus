@@ -56,14 +56,22 @@ async fn a_workspace_that_moves_mid_turn_loses_candidates_and_loaded_definitions
             ("zh_write", "需要写入文件", "write"),
             ("en_shell", "Run command in workspace", "shell"),
             ("zh_shell", "请执行命令", "shell"),
+            ("zh_archive", "把工作区文件保存到资料库", "library_save"),
+            (
+                "en_archive",
+                "archive this file in my Library",
+                "library_save",
+            ),
         ],
     )
     .await;
     let call = load_native(&mut provider, call, "read").await;
+    let call = load_native(&mut provider, call, "library_save").await;
     std::fs::rename(workspace, dir.path().join("moved")).unwrap();
     let call = unavailable(&mut provider, call, "read").await;
     let call = unavailable(&mut provider, call, "write").await;
     let call = unavailable(&mut provider, call, "attach_images").await;
+    let call = unavailable(&mut provider, call, "library_save").await;
     chat_reply(call, &mut stream, "Workspace unavailable.").await;
     daemon.stop().await;
 }

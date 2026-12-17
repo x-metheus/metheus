@@ -1,10 +1,13 @@
 //! Deferred tools for the Library of the Bot that owns the interactive turn.
 
+pub(super) mod save;
+
+use bevy_ecs::system::SystemParam;
 use metheus_daemon_core::store::knowledge::{BotLibrary, LibraryEvidence, ReadTarget};
 use metheus_protocol::library::LibraryFilter;
 use rig_core::tool::{Scope, ToolExecutionError, ToolOutput, ToolResult};
 use rig_harness::prelude::{
-    App, AppToolsExt, CallOf, Commands, On, Outcome, Query, Res, TokioRuntime, ToolCalled,
+    App, AppToolsExt, CallOf, Commands, Entity, On, Outcome, Query, Res, TokioRuntime, ToolCalled,
     ToolOptions, Touches, TurnOf, Wake,
 };
 use schemars::JsonSchema;
@@ -12,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::conversation::{BotAgent, ReplyTurn};
+use super::conversation::{BotAgent, ReplyTurn, UserMessageOrigin};
 use super::recovery::Journal;
 use super::spawn_tool_answer;
 use super::tool_discovery::{Loading, Native};
@@ -55,6 +58,7 @@ struct Read {
 }
 
 pub(super) fn register(app: &mut App) {
+    save::register(app);
     Native::root_only(
         Loading::Deferred,
         SEARCH,
@@ -155,23 +159,34 @@ impl Lookup for Read {
     }
 }
 
+#[derive(SystemParam)]
+struct LibraryTurns<'w, 's> {
+    bots: Query<'w, 's, &'static BotAgent>,
+    calls: Query<'w, 's, (&'static CallOf, Option<&'static UserMessageOrigin>)>,
+    turns: Query<'w, 's, (&'static TurnOf, &'static ReplyTurn)>,
+}
+
+impl LibraryTurns<'_, '_> {
+    fn root(
+        &self,
+        call: Entity,
+        agent: Entity,
+    ) -> Option<(Uuid, &ReplyTurn, Option<&UserMessageOrigin>)> {
+        let &BotAgent(bot) = self.bots.get(agent).ok()?;
+        let (&CallOf(turn), source) = self.calls.get(call).ok()?;
+        let (&TurnOf(owner), turn) = self.turns.get(turn).ok()?;
+        (owner == agent).then_some((bot, turn, source))
+    }
+}
+
 fn called<A: Lookup>(
     called: On<ToolCalled<A>>,
-    bots: Query<&BotAgent>,
-    calls: Query<&CallOf>,
-    turns: Query<(&TurnOf, &ReplyTurn)>,
+    turns: LibraryTurns,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let turn = calls
-        .get(called.call)
-        .ok()
-        .and_then(|call| turns.get(call.0).ok());
-    let (Ok(&BotAgent(bot)), Some((_, turn))) = (
-        bots.get(called.agent),
-        turn.filter(|(owner, _)| owner.0 == called.agent),
-    ) else {
+    let Some((bot, turn, _)) = turns.root(called.call, called.agent) else {
         commands.entity(called.call).insert(Outcome::refused(
             "Library access requires a Bot conversation.",
         ));
