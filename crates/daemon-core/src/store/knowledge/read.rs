@@ -4,7 +4,8 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use super::{BotLibrary, ChunkHit, Document, SELECT_DOCUMENT, read_document};
+use super::markdown::spreadsheet::{self, SheetRows};
+use super::{BotLibrary, ChunkHit, Document, SELECT_DOCUMENT, assets, read_document};
 
 pub(super) const READABLE: &str =
     "AND d.source_status = 'available' AND d.authorization_revoked = 0";
@@ -63,6 +64,68 @@ pub(super) fn readable_document(
 }
 
 impl BotLibrary {
+    /// Read verified bytes under the owner's lease, parse off the store thread,
+    /// then re-admit the same revision even when the caller omitted a revision.
+    pub(super) async fn read_sheet(
+        &self,
+        id: Uuid,
+        revision: Option<i64>,
+        sheet: String,
+        start: u32,
+        limit: Option<u32>,
+    ) -> Result<Option<(Document, SheetRows)>> {
+        if !spreadsheet::valid_request(&sheet, start, limit) {
+            return Ok(None);
+        }
+        let bot = self.bot;
+        let permit = self.store.library_workers.clone().acquire_owned().await?;
+        let Some((doc, bytes, mut deleted)) = self
+            .store
+            .with_library(bot, move |db, directory, deleted| {
+                let Some(doc) = readable_document(db, bot, id, revision)? else {
+                    return Ok(None);
+                };
+                let (Some(asset), Some(size), Some(hash)) =
+                    (doc.asset_id, doc.byte_size, doc.content_hash.as_deref())
+                else {
+                    return Ok(None);
+                };
+                if doc.storage_mode != "private_asset"
+                    || doc.parser_version.as_deref() != Some(spreadsheet::VERSION)
+                {
+                    return Ok(None);
+                }
+                let bytes = assets::read_original(directory()?, asset, size.try_into()?, hash)?;
+                Ok(Some((doc, bytes, deleted)))
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let media_type = doc.media_type.clone();
+        let task = tokio::task::spawn_blocking(move || -> Result<_> {
+            let _permit = permit;
+            let sheets = spreadsheet::parse(media_type.as_deref(), &bytes)?;
+            Ok(sheets.iter().find_map(|s| s.range(&sheet, start, limit)))
+        });
+        let Some(rows) = (tokio::select! {
+            biased;
+            _ = deleted.changed() => return Ok(None),
+            result = task => result??,
+        }) else {
+            return Ok(None);
+        };
+        self.store
+            .with_library(bot, move |db, _, _| {
+                Ok(readable_document(db, bot, id, Some(doc.document_revision))?
+                    .filter(|current| {
+                        current.asset_id == doc.asset_id && current.content_hash == doc.content_hash
+                    })
+                    .map(|current| (current, rows)))
+            })
+            .await
+    }
+
     /// Read at most three indexed chunks in a single admitted snapshot. A missing
     /// or stale target never falls back to the start of a different revision.
     pub async fn read_chunks(
