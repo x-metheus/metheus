@@ -58,7 +58,7 @@ pub(super) fn credential_attempt(function: &ToolFunction) -> bool {
     metheus_daemon_core::host_tools::credential_attempt(function.name.as_str(), &function.arguments)
 }
 
-#[derive(Clone, Copy, Debug, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Component)]
 pub(super) struct DesktopSource(pub(super) Uuid);
 
 impl DesktopSource {
@@ -67,6 +67,112 @@ impl DesktopSource {
             .iter()
             .any(|d| d.id == self.0 && d.revoked_at.is_none())
     }
+}
+
+const DEICTIC_DEVICE_PHRASES: [&str; 12] = [
+    "this computer",
+    "this device",
+    "this machine",
+    "this mac",
+    "this pc",
+    "this laptop",
+    "这台电脑",
+    "这台设备",
+    "這台電腦",
+    "這台設備",
+    "このコンピュータ",
+    "このデバイス",
+];
+
+fn argument_boundary_before(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '.' | '_' | '-' | ':'))
+}
+
+fn argument_boundary_after(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        None => true,
+        Some('.') => chars
+            .next()
+            .is_none_or(|next| !next.is_alphanumeric() && !matches!(next, '/' | '\\' | '_' | '-')),
+        Some(c) => !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '_' | '-'),
+    }
+}
+
+fn name_boundary_ok(context: &str, start: usize, len: usize) -> bool {
+    let before_ok = context[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '_' | '-'));
+    let after_ok = context[start + len..]
+        .chars()
+        .next()
+        .is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '/' | '\\' | '_' | '-'));
+    before_ok && after_ok
+}
+
+fn match_device_origin(
+    messages: &[(DesktopSource, &str)],
+    target_id: Uuid,
+    argument: &str,
+    devices: &[(Uuid, &str, bool)],
+) -> Option<DesktopSource> {
+    if argument.is_empty() {
+        return None;
+    }
+    for &(sender, text) in messages.iter().rev() {
+        for (index, _) in text.match_indices(argument) {
+            if !argument_boundary_before(&text[..index])
+                || !argument_boundary_after(&text[index + argument.len()..])
+            {
+                continue;
+            }
+            // Scope names to the instruction clause containing this argument.
+            // In "A on Laptop and B on this computer" or "A on this computer,
+            // report back to Phone", only names in A's own clause bind A.
+            let before = text[..index].to_lowercase();
+            let after = text[index + argument.len()..].to_lowercase();
+            let mut prefix = before.as_str();
+            let mut suffix = after.as_str();
+            for boundary in [" and ", ". ", ";", "\n", ", then ", ", "] {
+                if let Some((_, last)) = prefix.rsplit_once(boundary) {
+                    prefix = last;
+                }
+                if let Some((first, _)) = suffix.split_once(boundary) {
+                    suffix = first;
+                }
+            }
+            let context = format!("{prefix} {suffix}");
+            let mut targets = devices.iter().filter(|&&(id, name, paired)| {
+                if !paired {
+                    return false;
+                }
+                let lowered = name.trim().to_lowercase();
+                // A device literally named "this computer" must not hijack
+                // deictic phrasing from another sender.
+                if id != sender.0 && DEICTIC_DEVICE_PHRASES.contains(&lowered.as_str()) {
+                    return false;
+                }
+                !lowered.is_empty()
+                    && context
+                        .match_indices(&lowered)
+                        .any(|(i, matched)| name_boundary_ok(&context, i, matched.len()))
+            });
+            // A unique explicit non-deictic name takes precedence. Deictic or
+            // unnamed requests belong only to the author of this exact argument.
+            let matches = match targets.next() {
+                Some(&(id, _, _)) => id == target_id && targets.next().is_none(),
+                None => sender.0 == target_id,
+            };
+            if matches {
+                return Some(sender);
+            }
+        }
+    }
+    None
 }
 
 impl ModelUserInput {
@@ -92,51 +198,16 @@ impl ModelUserInput {
             .or_else(|| function.arguments.get("path"))?
             .as_str()?
             .trim();
-        if argument.is_empty() {
-            return None;
-        }
-        for message in self.messages.iter().rev() {
-            let Some(sender) = message.desktop else {
-                continue;
-            };
-            let Some(text) = message.text() else { continue };
-            for (index, _) in text.match_indices(argument) {
-                // Scope names to the instruction containing this argument. In
-                // "A on Laptop and B on this computer", Laptop only owns A.
-                let before = text[..index].to_lowercase();
-                let after = text[index + argument.len()..].to_lowercase();
-                let mut prefix = before.as_str();
-                let mut suffix = after.as_str();
-                for boundary in [" and ", ". ", ";", "\n", ", then "] {
-                    if let Some((_, last)) = prefix.rsplit_once(boundary) {
-                        prefix = last;
-                    }
-                    if let Some((first, _)) = suffix.split_once(boundary) {
-                        suffix = first;
-                    }
-                }
-                let context = format!("{prefix} {suffix}");
-                let mut targets = devices.iter().filter(|candidate| {
-                    candidate.revoked_at.is_none()
-                        && context
-                            .match_indices(&candidate.name.to_lowercase())
-                            .any(|(i, name)| {
-                                !context[..i].ends_with(char::is_alphanumeric)
-                                    && !context[i + name.len()..].starts_with(char::is_alphanumeric)
-                            })
-                });
-                // A unique explicit name takes precedence. Deictic or unnamed
-                // requests belong only to the author of this exact argument.
-                let matches = match targets.next() {
-                    Some(target) => target.id == device.id() && targets.next().is_none(),
-                    None => sender.0 == device.id(),
-                };
-                if matches {
-                    return Some(sender);
-                }
-            }
-        }
-        None
+        let authored: Vec<(DesktopSource, &str)> = self
+            .messages
+            .iter()
+            .filter_map(|m| Some((m.desktop?, m.text()?)))
+            .collect();
+        let paired: Vec<(Uuid, &str, bool)> = devices
+            .iter()
+            .map(|d| (d.id, d.name.as_str(), d.revoked_at.is_none()))
+            .collect();
+        match_device_origin(&authored, device.id(), argument, &paired)
     }
 
     // Only project tags into the model's history. Rig IDs, attachments, and
@@ -630,4 +701,106 @@ fn tool_output(device: &str, output: CompletedOutput) -> ToolOutput {
         }
     }));
     ToolOutput::content(content).expect("location is present")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_origin_respects_boundaries_clauses_and_deictic_device_names() {
+        let laptop = DesktopSource(Uuid::new_v4());
+        let phone = DesktopSource(Uuid::new_v4());
+        let named_deictic = DesktopSource(Uuid::new_v4());
+        let devices = [
+            (laptop.0, "Laptop", true),
+            (phone.0, "Phone", true),
+            (named_deictic.0, "this computer", true),
+        ];
+
+        // Path component "Phone/" inside a Laptop deictic request must not
+        // rebind a substring "Documents/label.txt" to Phone.
+        let path_msg = [
+            (laptop, "Read Phone/Documents/label.txt on this computer."),
+            (phone, "Thanks."),
+        ];
+        assert_eq!(
+            match_device_origin(&path_msg, phone.0, "Documents/label.txt", &devices),
+            None
+        );
+        assert_eq!(
+            match_device_origin(&path_msg, laptop.0, "Phone/Documents/label.txt", &devices),
+            Some(laptop)
+        );
+
+        // Partial path prefix must not match "Documents/label.txt.bak".
+        let bak_msg = [
+            (laptop, "Read Documents/other.txt on this computer."),
+            (phone, "Read Documents/label.txt.bak on Phone."),
+        ];
+        assert_eq!(
+            match_device_origin(&bak_msg, phone.0, "Documents/label.txt", &devices),
+            None
+        );
+        assert_eq!(
+            match_device_origin(&bak_msg, laptop.0, "Documents/label.txt", &devices),
+            None
+        );
+
+        // A paired device literally named "this computer" must not hijack a
+        // deictic request authored on Laptop.
+        let deictic_msg = [
+            (laptop, "Read Documents/label.txt on this computer."),
+            (named_deictic, "Hello."),
+        ];
+        assert_eq!(
+            match_device_origin(
+                &deictic_msg,
+                named_deictic.0,
+                "Documents/label.txt",
+                &devices
+            ),
+            None
+        );
+        assert_eq!(
+            match_device_origin(&deictic_msg, laptop.0, "Documents/label.txt", &devices),
+            Some(laptop)
+        );
+
+        // Comma terminates the clause: "on this computer, report back to Phone"
+        // stays bound to Laptop, never Phone.
+        let comma_msg = [
+            (
+                laptop,
+                "Read Documents/label.txt on this computer, report back to Phone.",
+            ),
+            (phone, "Waiting."),
+        ];
+        assert_eq!(
+            match_device_origin(&comma_msg, phone.0, "Documents/label.txt", &devices),
+            None
+        );
+        assert_eq!(
+            match_device_origin(&comma_msg, laptop.0, "Documents/label.txt", &devices),
+            Some(laptop)
+        );
+
+        // Explicit target + deictic reporting clause in Phone's message stays
+        // bound to Laptop (authored by Phone).
+        let mixed_msg = [
+            (
+                phone,
+                "Read Documents/label.txt on Laptop and report back to this device.",
+            ),
+            (laptop, "Ready."),
+        ];
+        assert_eq!(
+            match_device_origin(&mixed_msg, laptop.0, "Documents/label.txt", &devices),
+            Some(phone)
+        );
+        assert_eq!(
+            match_device_origin(&mixed_msg, phone.0, "Documents/label.txt", &devices),
+            None
+        );
+    }
 }

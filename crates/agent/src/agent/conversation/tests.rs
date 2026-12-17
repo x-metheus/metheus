@@ -405,6 +405,15 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
         ("Stop the Alder lookup. I take that back.", false),
         ("Stop the Alder lookup. Never mind.", false),
         ("Stop the Alder lookup. Check Birch instead.", false),
+        (
+            "Stop the Alder lookup, actually stop the Birch lookup instead.",
+            false,
+        ),
+        (
+            "Stop the Alder lookup. Don't ever stop the Alder lookup.",
+            false,
+        ),
+        ("Stop the Alder lookup. Cancel that.", false),
         ("Stop the Alder lookup. Don't email anyone.", true),
         ("Stop the Alder lookup. Never send the archive.", true),
         ("Don't publish anything. Stop the Alder lookup.", true),
@@ -445,6 +454,40 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
     assert!(
         freeze(&world, 22)
             .authored_evidence(retracted, None)
+            .is_none()
+    );
+    // Subsequent message with adverbial negation ("Don't ever stop ...")
+    deliver(&mut world, 81, quote);
+    deliver(&mut world, 82, "Don't ever stop the Alder lookup.");
+    let adverb_revoked = freeze(&world, 23);
+    assert!(adverb_revoked.authored_evidence(quote, None).is_none());
+    // Standalone "Cancel that <object>." remains valid authorization, while
+    // a later bare "Cancel that." revokes an earlier instruction.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let standalone_cancel = "Cancel that Alder lookup.";
+    deliver(&mut world, 83, standalone_cancel);
+    assert_eq!(
+        freeze(&world, 24)
+            .authored_evidence(standalone_cancel, None)
+            .unwrap()
+            .message_id,
+        83
+    );
+    deliver(&mut world, 84, "Actually, use blue instead.");
+    assert_eq!(
+        freeze(&world, 25)
+            .authored_evidence("Actually, use blue instead.", None)
+            .unwrap()
+            .message_id,
+        84
+    );
+    deliver(&mut world, 85, "Cancel that.");
+    assert!(
+        freeze(&world, 26)
+            .authored_evidence("use blue instead", None)
             .is_none()
     );
 }

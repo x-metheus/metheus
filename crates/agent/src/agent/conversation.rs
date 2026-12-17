@@ -154,11 +154,15 @@ impl ModelUserInput {
         let text = message.text()?;
         let instruction = instruction_words(text);
         if negated_quote(text, evidence)
-            || withdraws_instruction(&instruction, &instruction)
-            || later.iter().filter_map(AuthoredMessage::text).any(|text| {
-                let words = instruction_words(text);
-                words.contains(" instead ") || withdraws_instruction(&words, &instruction)
-            })
+            || withdraws_instruction(text, &instruction, false)
+            || later
+                .iter()
+                .filter_map(AuthoredMessage::text)
+                .any(|later_text| {
+                    let words = instruction_words(later_text);
+                    words.contains(" instead ")
+                        || withdraws_instruction(later_text, &instruction, true)
+                })
         {
             return None;
         }
@@ -183,6 +187,10 @@ impl AuthoredInputs<'_, '_> {
 }
 
 const NEGATIONS: [&str; 3] = [" don't ", " do not ", " never "];
+const NEGATION_FILLERS: [&str; 12] = [
+    "ever", "actually", "really", "even", "just", "yet", "still", "again", "try", "to", "please",
+    "bother",
+];
 
 fn instruction_words(text: &str) -> String {
     let words = text
@@ -196,16 +204,26 @@ fn instruction_words(text: &str) -> String {
     format!(" {words} ")
 }
 
+fn split_clauses(text: &str) -> impl Iterator<Item = &str> {
+    text.split(". ")
+        .flat_map(|s| s.split(['!', '?', ';', ',', '\n']))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn negated_quote(text: &str, evidence: &str) -> bool {
-    // "Use blue instead" can itself be the new instruction. A subsequent
-    // sentence replacing this instruction still invalidates the quote.
-    if text
-        .split(". ")
-        .flat_map(|sentence| sentence.split(['!', '?', ';', '\n']))
-        .skip(1)
-        .any(|sentence| instruction_words(sentence).contains(" instead "))
-    {
-        return true;
+    // "Use blue instead" or "Actually, use blue instead" can itself be the new
+    // instruction. A subsequent sentence or comma-clause replacing an earlier
+    // multi-word instruction (e.g. "Stop Alder, actually stop Birch instead.")
+    // invalidates the quote.
+    let mut clauses = split_clauses(text);
+    if let Some(first) = clauses.next() {
+        let first_is_instruction = first.split_whitespace().count() >= 2;
+        if first_is_instruction
+            && clauses.any(|clause| instruction_words(clause).contains(" instead "))
+        {
+            return true;
+        }
     }
     // A positive fragment can be quoted from inside a prohibition.
     text.match_indices(evidence).any(|(start, _)| {
@@ -218,39 +236,69 @@ fn negated_quote(text: &str, evidence: &str) -> bool {
     })
 }
 
+fn is_negated_occurrence(clause_words: &str, byte_offset: usize) -> bool {
+    let prefix = &clause_words[..byte_offset];
+    let recent: Vec<&str> = prefix.split_whitespace().rev().take(4).collect();
+    let window = format!(
+        " {} ",
+        recent.into_iter().rev().collect::<Vec<_>>().join(" ")
+    );
+    NEGATIONS.iter().any(|negation| window.contains(negation))
+}
+
 /// Fail closed on explicit reversals, even when the tool quotes the earlier
 /// instruction verbatim. The Bot must still resolve intent in context.
-fn withdraws_instruction(padded: &str, instruction: &str) -> bool {
-    for marker in NEGATIONS {
-        for (index, _) in padded.match_indices(marker) {
-            let rest = &padded[index + marker.len()..];
-            let Some(action) = rest.split_whitespace().next() else {
-                return true;
-            };
-            // An unrelated prohibition (e.g. "don't email") is not its
-            // own reversal. Look for an affirmative occurrence of that action.
-            if matches!(action, "do" | "it" | "that" | "proceed" | "continue" | "go")
-                || instruction
-                    .match_indices(&format!(" {action} "))
-                    .any(|(i, _)| {
-                        !NEGATIONS
-                            .iter()
-                            .any(|negation| instruction[..=i].ends_with(negation))
-                    })
-            {
-                return true;
+fn withdraws_instruction(raw_text: &str, instruction: &str, is_later: bool) -> bool {
+    let padded = instruction_words(raw_text);
+    let clauses: Vec<String> = split_clauses(raw_text).map(instruction_words).collect();
+    for clause in &clauses {
+        for marker in NEGATIONS {
+            for (index, _) in clause.match_indices(marker) {
+                let rest = &clause[index + marker.len()..];
+                let mut words = rest.split_whitespace();
+                let mut action = None;
+                for word in words.by_ref() {
+                    if !NEGATION_FILLERS.contains(&word) {
+                        action = Some(word);
+                        break;
+                    }
+                }
+                let Some(action) = action else {
+                    return true;
+                };
+                // An unrelated prohibition (e.g. "don't email") is not its
+                // own reversal. Look for an affirmative occurrence of that action.
+                let pattern = format!(" {action} ");
+                if matches!(action, "do" | "it" | "that" | "proceed" | "continue" | "go")
+                    || instruction
+                        .match_indices(&pattern)
+                        .any(|(i, _)| !is_negated_occurrence(instruction, i))
+                {
+                    return true;
+                }
             }
         }
+    }
+    // "cancel that" / "cancel it" revokes an earlier instruction when it appears
+    // in a later message, a subsequent clause, or stands alone without an object
+    // (avoiding false refusal of standalone "Cancel that Alder lookup.").
+    let cancel_retraction = clauses.iter().enumerate().any(|(idx, clause)| {
+        let trimmed = clause.trim();
+        let bare = matches!(trimmed, "cancel that" | "cancel it");
+        let after_prior = (is_later || idx > 0)
+            && (clause.contains(" cancel that ") || clause.contains(" cancel it "));
+        bare || after_prior
+    });
+    if cancel_retraction {
+        return true;
     }
     [
         " ignore that ",
         " ignore the last ",
-        " cancel it ",
         " forget that ",
         " never mind ",
         " nevermind ",
         " scratch that ",
-        " cancel that ",
         " ignore my ",
         " ignore the previous ",
         " disregard ",
