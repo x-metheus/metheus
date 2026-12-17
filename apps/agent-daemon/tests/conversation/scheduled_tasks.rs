@@ -2015,6 +2015,24 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
         .map(Vec::len)
         .sum();
     assert_eq!(committed_images, 1);
+    let knowledge =
+        rusqlite::Connection::open(directory.path().join("conversation/.metheus/knowledge.db"))
+            .unwrap();
+    timeout(DEADLINE, async {
+        while knowledge
+            .query_row("SELECT count(*) FROM library_assets", [], |row| {
+                row.get::<_, usize>(0)
+            })
+            .unwrap()
+            != 1
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("quiet, malformed and cancelled reports discard their approved stages");
+    let message = knowledge.query_row("SELECT message_id FROM documents JOIN document_messages USING(document_id) WHERE origin='bot_reply'", [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(message, result["id"].as_i64().unwrap());
     daemon.stop().await;
 }
 

@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::knowledge::LibraryBotUnavailable;
 use super::library::Library;
 use super::{Database, Role, Store};
-use crate::attachments::MAX_ATTACHMENTS;
+use crate::attachments::{MAX_ATTACHMENTS, MAX_REPLY_FILES};
 use crate::embedder::dot_product;
 use crate::lexical;
 use crate::recall::{
@@ -76,7 +76,16 @@ pub(crate) struct PendingMessage {
 
 impl Database {
     // Resolve only the bounded results of Recall. Never read assets or indexed text.
-    fn recall_attachments(&mut self, owner: Uuid, message: i64) -> Result<Vec<Attachment>> {
+    fn recall_attachments(
+        &mut self,
+        owner: Uuid,
+        message: i64,
+        role: Role,
+    ) -> Result<Vec<Attachment>> {
+        let limit = match role {
+            Role::User => MAX_ATTACHMENTS as usize,
+            Role::Assistant => MAX_REPLY_FILES,
+        };
         self.library.access(&self.connection, owner, |db, _, _| {
             // SQLite keeps CROSS JOIN order. Start with the message's links even
             // without statistics, avoiding a scan of the Bot's entire Library.
@@ -87,16 +96,13 @@ impl Database {
                  WHERE link.message_id = ?1 AND d.bot_id = ?2 AND d.removed_from_library = 0
                  ORDER BY d.id LIMIT ?3",
             )?;
-            let rows = statement.query_map(
-                params![message, owner.as_bytes(), MAX_ATTACHMENTS],
-                |row| {
-                    Ok(Attachment {
-                        id: Uuid::from_bytes(row.get(0)?),
-                        title: row.get(1)?,
-                        kind: row.get(2)?,
-                    })
-                },
-            )?;
+            let rows = statement.query_map(params![message, owner.as_bytes(), limit], |row| {
+                Ok(Attachment {
+                    id: Uuid::from_bytes(row.get(0)?),
+                    title: row.get(1)?,
+                    kind: row.get(2)?,
+                })
+            })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
@@ -281,7 +287,8 @@ impl Store {
             drop(after_stmt);
             before.extend(after);
             for message in &mut before {
-                message.attachments = db.recall_attachments(owner_bot_id, message.message_id)?;
+                message.attachments =
+                    db.recall_attachments(owner_bot_id, message.message_id, message.role)?;
             }
             Ok(before)
         })
@@ -374,7 +381,7 @@ impl Store {
             }
             let mut live = Vec::with_capacity(hits.len());
             for mut hit in hits {
-                match db.recall_attachments(hit.bot_id, hit.message_id) {
+                match db.recall_attachments(hit.bot_id, hit.message_id, hit.role) {
                     Ok(attachments) => hit.attachments = attachments,
                     Err(error) if error.is::<LibraryBotUnavailable>() => continue,
                     Err(error) => return Err(error),
@@ -1043,6 +1050,16 @@ mod tests {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
         let bot_id = store.create_bot("Gallery".into()).await?.id;
+        let request = store
+            .with_connection(move |db| {
+                Ok(crate::store::insert_message(
+                    db,
+                    bot_id,
+                    crate::store::Role::User,
+                    "Share the drawings.",
+                )?)
+            })
+            .await?;
         let (_, through) = store
             .commit_reply(
                 bot_id,
@@ -1052,27 +1069,30 @@ mod tests {
                 Default::default(),
             )
             .await?;
-        let first = link_image(&store, bot_id, &[through]).await?;
+        let first = link_image(&store, bot_id, &[request, through]).await?;
         store
             .knowledge_index(bot_id)
             .update_metadata(first, "画".repeat(300), None, None)
             .await?;
-        for _ in 0..crate::attachments::MAX_ATTACHMENTS {
-            link_image(&store, bot_id, &[through]).await?;
+        // Excess links exercise the per-role metadata bounds independently of submission.
+        for _ in 0..20 {
+            link_image(&store, bot_id, &[request, through]).await?;
         }
+        let scope = RecallScope { bot_id, through };
         let messages = store
-            .recall_message_context(
-                RecallScope { bot_id, through },
-                LookupScope::CurrentBot,
-                through,
-                0,
-            )
+            .recall_message_context(scope, LookupScope::CurrentBot, through, 1)
             .await?;
         let messages = serde_json::to_value(messages)?;
-        let links = messages[0]["attachments"].as_array().unwrap();
-        assert_eq!(links.len(), 8);
-        assert_eq!(links[0]["id"], first.to_string());
-        assert_eq!(links[0]["title"], "画".repeat(255));
+        for (message, limit) in [(&messages[0], 8), (&messages[1], 20)] {
+            let links = message["attachments"].as_array().unwrap();
+            assert_eq!(links.len(), limit);
+            assert_eq!(links[0]["id"], first.to_string());
+            assert_eq!(links[0]["title"], "画".repeat(255));
+        }
+        let hits = store
+            .search_recall(scope, LookupScope::CurrentBot, "Sketches".into(), None)
+            .await?;
+        assert_eq!(hits[0].attachments.len(), 20);
         Ok(())
     }
 

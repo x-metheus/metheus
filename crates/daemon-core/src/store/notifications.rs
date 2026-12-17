@@ -283,13 +283,20 @@ mod tests {
                 let tx = db.connection.transaction()?;
                 settle_reply(
                     &tx,
+                    &mut db.library,
                     bot,
                     &"Chat reply".into(),
                     ReplyOrigin::Chat(Uuid::new_v4()),
                 )?;
                 // A quiet Run can update its schedule without publishing a message.
                 events::append(&tx, bot, "scheduled_tasks", "null".into())?;
-                settle_reply(&tx, bot, &"New finding".into(), ReplyOrigin::ScheduledTask)?;
+                settle_reply(
+                    &tx,
+                    &mut db.library,
+                    bot,
+                    &"New finding".into(),
+                    ReplyOrigin::ScheduledTask,
+                )?;
                 append(&tx, bot, Kind::ActionableFailure)?;
                 append_actionable_failure(&tx, bot, NotificationDestination::ScheduledTasks)?;
                 tx.commit()?;
