@@ -698,6 +698,35 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .message_id,
         111
     );
+    // Modifiers around an explicit prior-instruction withdrawal still revoke
+    // the earlier quote, while repeating "Cancel that plan." stays valid.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 113, quote);
+    deliver(&mut world, 114, "Cancel that last stop request.");
+    assert!(freeze(&world, 41).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 115, quote);
+    deliver(&mut world, 116, "Cancel that stop request immediately.");
+    assert!(freeze(&world, 42).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 117, "Cancel that plan.");
+    deliver(&mut world, 118, "Cancel that plan.");
+    assert_eq!(
+        freeze(&world, 43)
+            .authored_evidence("Cancel that plan.", None)
+            .unwrap()
+            .message_id,
+        118
+    );
 }
 
 #[test]

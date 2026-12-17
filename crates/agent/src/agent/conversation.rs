@@ -277,28 +277,38 @@ const EVIDENCE_STOPWORDS: [&str; 49] = [
     "never",
     "no",
 ];
-const RETRACTION_TAIL_WORDS: [&str; 15] = [
+const CANCEL_ADVERBS: [&str; 11] = [
     "please",
     "now",
     "right",
+    "away",
     "instead",
     "actually",
     "too",
     "already",
+    "immediately",
+    "asap",
+    "then",
+];
+const META_INSTRUCTION_NOUNS: [&str; 6] = [
     "request",
     "instruction",
     "command",
     "order",
-    "action",
-    "message",
-    "change",
-    "plan",
+    "directive",
+    "reversal",
 ];
 
 fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
     clause_words
         .split_whitespace()
         .any(|word| !EVIDENCE_STOPWORDS.contains(&word) && evidence_words.contains(&word))
+}
+
+fn leading_action_word(clause: &str) -> Option<&str> {
+    clause
+        .split_whitespace()
+        .find(|word| !EVIDENCE_STOPWORDS.contains(word) && !CANCEL_ADVERBS.contains(word))
 }
 
 fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior: bool) -> bool {
@@ -311,23 +321,26 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
             continue;
         };
         let tail_words: Vec<&str> = tail.split_whitespace().collect();
-        if tail_words
-            .iter()
-            .all(|word| RETRACTION_TAIL_WORDS.contains(word))
+        if tail_words.is_empty()
+            || (has_prior && tail_words.iter().all(|word| CANCEL_ADVERBS.contains(word)))
         {
             return true;
         }
-        if has_prior
-            && tail_words.iter().all(|word| {
-                RETRACTION_TAIL_WORDS.contains(word)
-                    || EVIDENCE_STOPWORDS.contains(word)
-                    || instruction_clauses.iter().any(|orig| {
-                        !orig.contains(" cancel that ")
-                            && !orig.contains(" cancel it ")
-                            && orig.contains(&format!(" {word} "))
-                    })
-            })
+        if !has_prior {
+            continue;
+        }
+        if tail_words
+            .iter()
+            .any(|word| META_INSTRUCTION_NOUNS.contains(word))
         {
+            return true;
+        }
+        if instruction_clauses.iter().any(|orig| {
+            !orig.contains(" cancel that ")
+                && !orig.contains(" cancel it ")
+                && !NEGATIONS.iter().any(|neg| orig.contains(neg))
+                && leading_action_word(orig).is_some_and(|verb| tail_words.contains(&verb))
+        }) {
             return true;
         }
     }
