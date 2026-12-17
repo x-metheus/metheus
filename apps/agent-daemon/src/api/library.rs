@@ -4,11 +4,12 @@ use axum::{
     Json,
     extract::State,
     http::StatusCode,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use metheus_protocol::library::{
-    LibraryAction, LibraryFilter, LibraryItem, LibraryMetadata, LibraryPage,
+    LibraryAction, LibraryFilter, LibraryItem, LibraryMetadata, LibraryPage, TranscriptionPlan,
+    TranscriptionRequest, TranscriptionStatus,
 };
 use ring::digest;
 use serde::Deserialize;
@@ -22,6 +23,21 @@ use crate::store::knowledge::{Document, KnowledgeIndex};
 
 pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.both(Shared::Device, "/bots/{bot}/library", get(list));
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/transcription/plan",
+        post(plan),
+    );
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/transcription",
+        get(status).post(transcribe),
+    );
+    routes.both(
+        Shared::Device,
+        "/bots/{bot}/library/{document}/transcription/{request}",
+        delete(cancel),
+    );
     routes.both(Shared::Device, "/bots/{bot}/library/search", post(search));
     routes.both(
         Shared::Device,
@@ -44,6 +60,72 @@ struct Search {
     query: String,
     #[serde(flatten)]
     page: Page,
+}
+
+async fn plan(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, doc)): RequestPath<(Uuid, Uuid)>,
+    RequestJson(request): RequestJson<TranscriptionRequest>,
+) -> Result<Json<TranscriptionPlan>, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .transcription_plan(doc, request, &metheus_agent::providers::VisualTranscription)
+        .await
+        .map(Json)
+        .map_err(|_| transcription_unavailable())
+}
+
+async fn transcribe(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, doc)): RequestPath<(Uuid, Uuid)>,
+    RequestJson(request): RequestJson<TranscriptionRequest>,
+) -> Result<Json<TranscriptionStatus>, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .request_transcription(doc, request, &metheus_agent::providers::VisualTranscription)
+        .await
+        .map(Json)
+        .map_err(|_| transcription_unavailable())
+}
+
+fn transcription_unavailable() -> ApiError {
+    ApiError::coded(
+        StatusCode::CONFLICT,
+        DaemonProblem::RequestInvalid,
+        "Visual transcription unavailable or interrupted. Refresh coverage and check provider, page selection and budget before requesting approval.",
+    )
+}
+
+async fn status(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, doc)): RequestPath<(Uuid, Uuid)>,
+) -> Result<Json<TranscriptionStatus>, ApiError> {
+    daemon
+        .store
+        .knowledge_index(bot)
+        .transcription_status(doc)
+        .await
+        .map(Json)
+        .map_err(|_| document_not_found())
+}
+
+async fn cancel(
+    State(daemon): State<Daemon>,
+    RequestPath((bot, doc, request)): RequestPath<(Uuid, Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    if daemon
+        .store
+        .knowledge_index(bot)
+        .cancel_transcription(doc, request)
+        .await
+        .map_err(store_error)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(document_not_found())
+    }
 }
 
 async fn list(
@@ -192,11 +274,20 @@ fn item(
     local_time: &impl Fn(i64) -> anyhow::Result<String>,
 ) -> Result<LibraryItem, ApiError> {
     let available_actions = if document.source_status == "available" {
-        vec![
+        let mut actions = vec![
             LibraryAction::Preview,
             LibraryAction::Open,
             LibraryAction::Remove,
-        ]
+        ];
+        if document.asset_id.is_some()
+            && document.media_type.as_deref().is_some_and(|mime| {
+                mime == "application/pdf"
+                    || metheus_daemon_core::attachments::image_format(mime).is_some()
+            })
+        {
+            actions.push(LibraryAction::Transcribe);
+        }
+        actions
     } else {
         vec![LibraryAction::Remove]
     };

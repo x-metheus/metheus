@@ -156,6 +156,9 @@ pub enum ApprovalDisplay {
     WorkspaceAttach {
         paths: Vec<String>,
     },
+    LibraryTranscription {
+        plan: Box<metheus_protocol::library::TranscriptionPlan>,
+    },
     Transfer {
         sources: Vec<TransferLocation>,
         destination: TransferLocation,

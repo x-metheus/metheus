@@ -47,6 +47,17 @@ Tests that spawn a standalone process isolate the Daemon Home with an absolute `
 - Wire types and error codes are defined in [crates/protocol/src/lib.rs](../../crates/protocol/src/lib.rs) and exported to TypeScript via `mise run gen-types`.
 - HTTP routes and SSE streams are defined in [src/api.rs](src/api.rs).
 
+### Library visual transcription
+
+Paired clients use `/bots/{bot}/library/{document}/transcription` for private image and PDF items with the `transcribe` action. The [wire types](../../crates/protocol/src/library.rs) use one-based physical pages.
+
+- `GET` returns `TranscriptionStatus` with the document revision, total page count, published pages across models and active request IDs. Use it after reconnecting.
+- `POST` to `/plan` under this path takes `TranscriptionRequest` and returns a `TranscriptionPlan` without contacting the provider. Use `first` for the first three pages, `current` with a page number for preview, `pages` with an array for a range, or `whole` for an explicitly selected whole file. A selection must fit one approval of at most 20 pages.
+- `POST` to the base path with that request asks for fresh manual approval through the same Conversation flow as `library_transcribe`. Keep the request open while the user responds. The approval event carries the authoritative plan. The existing approval endpoint accepts the decision. Only approval of that exact request allows dispatch. Success returns `TranscriptionStatus`.
+- `DELETE` at `/{request}` under this path cancels the approval or running operation. A disconnect can also interrupt work. After an interruption or HTTP 409, refresh status and plan before requesting approval again. Previously attempted pages without a result may already have incurred charges.
+
+The Daemon dispatches one page at a time in batches of up to five. `METHEUS_VLM_DOCUMENT_PAGES` bounds distinct pages per document (default 100). `METHEUS_VLM_DOCUMENT_TOKENS` sets a cumulative token ceiling (default 1,100,000 times the page limit). A request can lower its own ceiling with `max_tokens`. Each dispatch reserves the model's full input capacity plus the enforced output cap of up to 4,096 tokens. These conservative reservations include failed attempts and survive restart and model changes. They are not estimates of actual billing. Unknown models or models without verified image support and token limits are unavailable.
+
 ## Checks
 
 Run verification tasks from the repository root via [mise.toml](../../mise.toml):

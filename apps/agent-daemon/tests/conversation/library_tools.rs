@@ -9,6 +9,160 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[tokio::test]
+async fn transcription_from_chat_waits_for_a_paired_human_and_shares_the_library_cache()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let daemon = Daemon::start_with_model(
+        &dir.path().join(".metheus/metheus.sqlite3"),
+        &provider,
+        "gpt-4.1-mini",
+    )
+    .await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let receipt: Value = attachments::upload(
+        &client,
+        &url,
+        &token,
+        "library",
+        Uuid::new_v4(),
+        "columns.pdf",
+    )
+    .body(
+        include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/columns.pdf").as_slice(),
+    )
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
+    let id: Uuid = serde_json::from_value(receipt["document_id"].clone())?;
+    attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    let action = format!("{url}/library/{id}/transcription");
+    let scope = json!({"document_revision":1,"selection":{"kind":"current","value":1}});
+    let quote = || {
+        client
+            .post(format!("{action}/plan"))
+            .bearer_auth(&token)
+            .json(&scope)
+    };
+    let plan: Value = quote().send().await?.error_for_status()?.json().await?;
+    assert_eq!(plan["send_pages"], json!([1]));
+    let mut events = ReplyStream::new(
+        client
+            .get(format!("{url}/events"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?,
+    );
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Please transcribe the first page visually.")
+            .await,
+    );
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "library_transcribe").await;
+    call.tools(&[(
+        "scan",
+        "library_transcribe",
+        json!({"document_id":id,"document_revision":1,"pages":[1]}),
+    )])
+    .await;
+    let pending = host_tools::approval(&mut events).await;
+    assert_eq!(pending["display"]["plan"], plan);
+    assert_eq!(pending["status"], "pending");
+    for expected in [
+        "columns.pdf",
+        "gpt-4.1-mini",
+        "[1]",
+        &plan["max_tokens"].to_string(),
+        &id.to_string(),
+    ] {
+        assert!(
+            pending["operation"].as_str().unwrap().contains(expected),
+            "{pending}"
+        );
+    }
+    let status: Value = client
+        .get(&action)
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(status["active_requests"][0], pending["id"]);
+    client
+        .post(format!(
+            "{url}/approvals/{}",
+            pending["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .json(&json!({"decision":"approve"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let image = provider.next().await;
+    assert!(image.body.to_string().contains("data:image/png;base64,"));
+    image
+        .text(r#"{"title":"Balance sheet","markdown":"QuayDue 599"}"#)
+        .await;
+    let call = provider.next().await;
+    assert!(output(&call, "scan").contains("completed_pages"));
+    let call = load_native(&mut provider, call, "library_search").await;
+    call.tools(&[("find", "library_search", json!({"query":"QuayDue"}))])
+        .await;
+    let call = provider.next().await;
+    let evidence: Value = serde_json::from_str(&output(&call, "find"))?;
+    assert_eq!(evidence["hits"][0]["extraction_method"], "vlm");
+    assert!(
+        evidence["hits"][0]["verification"]
+            .as_str()
+            .unwrap()
+            .contains("uncertain")
+    );
+    chat_reply(call, &mut reply, "The amount is uncertain.").await;
+    let hit: Value = quote().send().await?.error_for_status()?.json().await?;
+    assert_eq!(hit["max_tokens"], 0);
+    // Reconnecting on another desktop can cancel even while the first client
+    // is waiting for approval. A stale approval cannot restart that operation.
+    let peer = host_tools::pair(&daemon, &client, "Tablet").await;
+    let _resolved = host_tools::approval(&mut events).await;
+    let post = client.post(&action).bearer_auth(&token).json(&scope).send();
+    let cancel = async {
+        let approval = host_tools::approval(&mut events).await;
+        assert_eq!(approval["display"]["plan"]["max_tokens"], 0);
+        let id = approval["id"].as_str().unwrap();
+        let response = client
+            .delete(format!("{action}/{id}"))
+            .bearer_auth(&peer)
+            .send()
+            .await?;
+        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+        anyhow::Ok(())
+    };
+    let (response, cancelled) = tokio::join!(post, cancel);
+    cancelled?;
+    assert_eq!(response?.status(), reqwest::StatusCode::CONFLICT);
+    let status: Value = client
+        .get(&action)
+        .bearer_auth(&peer)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(status["completed_pages"], json!([1]));
+    assert_eq!(status["active_requests"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join(".metheus/metheus.sqlite3");
@@ -96,7 +250,7 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         .await;
     let (root, mut child) = provider.delegated_calls(prompt).await;
     chat_reply(root, &mut stream, "Checking.").await;
-    for name in ["library_read", "library_search"] {
+    for name in ["library_read", "library_search", "library_transcribe"] {
         let (next, result) = super::scheduled_tasks::discovery::search(
             &mut provider,
             child,

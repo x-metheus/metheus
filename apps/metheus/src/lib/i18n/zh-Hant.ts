@@ -572,6 +572,7 @@ export const zhHant = {
   "conversation.approval.controls": "檢查應用程式控制項",
   "conversation.approval.click": "按一下按鈕",
   "conversation.approval.append": "附加文字",
+  "conversation.approval.transcribe": "使用 {provider} / {model} 辨識並轉錄 {filename}。共 {total} 頁，已選取第 {selected} 頁。將從主機傳送 {count} 張頁面影像（{send}）。輸入與輸出合計上限為 {tokens} 個權杖。再次嘗試轉錄先前的頁面（{retry}）可能重複計費。文件 {document}，修訂版 {revision}，Bot {bot}。",
   "conversation.approval.attach": "將 Agent 工作區中的 {paths} 傳送到這段對話",
   "conversation.approval.windows": "列出視窗標題",
   "conversation.approval.capture": "擷取螢幕畫面",

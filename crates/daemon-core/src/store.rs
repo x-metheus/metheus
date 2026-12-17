@@ -425,6 +425,7 @@ pub struct Store {
     library_quota: u64,
     library_provider: Option<Arc<dyn knowledge::EmbeddingProvider>>,
     library_ocr: Option<knowledge::ocr::HostOcr>,
+    library_vision: Arc<knowledge::transcription::Requests>,
     library_changes: Arc<tokio::sync::Notify>,
     library_events: broadcast::Sender<LibraryChanged>,
     vault_key: vault::KeySource,
@@ -500,6 +501,7 @@ impl Store {
             library_quota: 512 * 1024 * 1024,
             library_provider: None,
             library_ocr: knowledge::ocr::detect(),
+            library_vision: Arc::new(knowledge::transcription::Requests::from_env()?),
             library_changes: Arc::new(tokio::sync::Notify::new()),
             library_events: broadcast::Sender::new(256),
             db: Arc::new(connection::Slot::new(Database {

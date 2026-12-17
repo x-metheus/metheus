@@ -8,6 +8,7 @@ use super::*;
 mod docx;
 mod ocr;
 mod pptx;
+mod transcription;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 

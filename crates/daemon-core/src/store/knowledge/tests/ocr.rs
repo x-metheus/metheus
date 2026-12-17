@@ -2,7 +2,7 @@ use futures::future::BoxFuture;
 
 use super::*;
 
-async fn upload_image(owner: &BotLibrary, png: Vec<u8>) -> Result<Uuid> {
+pub(super) async fn upload_image(owner: &BotLibrary, png: Vec<u8>) -> Result<Uuid> {
     let mut upload = stage("snapshot.png");
     upload.target = metheus_protocol::library::UploadTarget::Library;
     let receipt = owner
@@ -11,7 +11,7 @@ async fn upload_image(owner: &BotLibrary, png: Vec<u8>) -> Result<Uuid> {
     Ok(receipt.document_id.unwrap())
 }
 
-fn screenshot() -> Result<Vec<u8>> {
+pub(super) fn screenshot() -> Result<Vec<u8>> {
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(80, 60).write_to(&mut png, image::ImageFormat::Png)?;
     Ok(png.into_inner())

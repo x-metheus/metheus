@@ -60,6 +60,18 @@ export function approvalOperation(locale: Locale, { display, operation, target, 
         return translate(locale, `conversation.approval.${display.kind}`, { cwd: JSON.stringify(display.cwd), port: String(display.port), command: display.command });
       case "unserve":
         return translate(locale, "conversation.approval.unserve", { port: String(display.port), command: display.command });
+      case "library_transcription": {
+        const { plan } = display;
+        const numbers = new Intl.NumberFormat(locale);
+        const pages = (values: number[]) => values.map(n => numbers.format(n)).join(", ") || "—";
+        return translate(locale, "conversation.approval.transcribe", {
+          provider: plan.provider, model: plan.model, filename: JSON.stringify(plan.filename),
+          bot: plan.bot_id, document: plan.document_id, revision: numbers.format(plan.document_revision),
+          selected: pages(plan.selected_pages), total: numbers.format(plan.total_pages),
+          send: pages(plan.send_pages), count: numbers.format(plan.send_pages.length),
+          retry: pages(plan.retry_pages), tokens: numbers.format(plan.max_tokens),
+        });
+      }
       case "workspace_attach":
         return translate(locale, "conversation.approval.attach", { paths: JSON.stringify(display.paths) });
       case "transfer": return operation;

@@ -57,6 +57,10 @@ const KNOWLEDGE_MIGRATIONS: &[Migration] = &[
         apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v2.sql"))?),
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v3.sql"))?),
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Clone, Copy)]

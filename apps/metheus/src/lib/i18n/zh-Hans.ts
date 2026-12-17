@@ -572,6 +572,7 @@ export const zhHans = {
   "conversation.approval.controls": "检查应用控件",
   "conversation.approval.click": "点击按钮",
   "conversation.approval.append": "追加文本",
+  "conversation.approval.transcribe": "使用 {provider} / {model} 对 {filename} 进行视觉转录。共 {total} 页，已选第 {selected} 页。将从主机发送 {count} 张页面图像（{send}）。输入和输出合计最多 {tokens} 个令牌。重试之前尝试过的页面（{retry}）可能会再次收费。文档 {document}，修订版 {revision}，Bot {bot}。",
   "conversation.approval.attach": "将 Agent 工作区中的 {paths} 发送到此对话",
   "conversation.approval.windows": "列出窗口标题",
   "conversation.approval.capture": "截取屏幕",
