@@ -36,6 +36,7 @@ impl Fixture {
             })
             .add_observer(on_delivery)
             .add_systems(PreUpdate, deliver);
+        crate::agent::conversation::scheduler::install_steer_order(&mut rig.app);
         let fixture = Self {
             rig,
             commands,
@@ -711,4 +712,48 @@ async fn chat_waits_for_the_running_card_then_starts_before_other_pending_cards(
     assert_eq!(fixture.inputs(), [2]);
     fixture.finish();
     assert_eq!(fixture.inputs(), [4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_frame_tool_completion_waits_for_incoming_steer_before_next_model_call() {
+    use rig_core::message::ToolName;
+    use rig_ecs::tools::ToolRequest;
+
+    let mut fixture = Fixture::new().await;
+    let root = fixture.rig.root;
+
+    // Start the turn and invoke the held fixture_write tool.
+    fixture.send(fixture.request(1));
+    fixture.rig.app.update();
+    assert_eq!(fixture.inputs(), [1]);
+    fixture.rig.answer(
+        root,
+        vec![AssistantContent::tool_call(
+            "save",
+            ToolName::new("fixture_write").unwrap(),
+            json!({}),
+        )],
+    );
+    fixture.rig.app.update();
+    let call = {
+        let world = fixture.rig.world();
+        world
+            .query_filtered::<Entity, With<ToolRequest>>()
+            .single(world)
+            .expect("one open fixture_write call")
+    };
+
+    // Release the tool AND admit a steering chat message before the next single
+    // frame so PreUpdate spawns msg 2 (Without<Started>) in the same frame that
+    // Stage::Arrive receives the completed tool Outcome.
+    fixture.rig.release(call, "saved");
+    fixture.send(fixture.request(2));
+    fixture.rig.app.update();
+
+    // The follow-up model call must already contain msg 2 without needing a
+    // second carry-on model call.
+    assert_eq!(fixture.inputs(), [1, 2]);
+    fixture.reply("Archived and noted.");
+    fixture.rig.app.update();
+    assert!(fixture.rig.world().get::<ActiveTurn>(root).is_none());
 }

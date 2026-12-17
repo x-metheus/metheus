@@ -11,8 +11,8 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
-    CardResponseInput, ContinueWork, Conversations, Journal, ToolFreeSummary, TurnDelivery,
-    UserMessageOrigin, command_bot,
+    BotAgent, CardResponseInput, ContinueWork, Conversations, Journal, ShutdownState,
+    ToolFreeSummary, TurnDelivery, UserMessageOrigin, command_bot,
 };
 use metheus_daemon_core::logging::agent_wait;
 use metheus_daemon_core::runtime_port::{RuntimeCommand, TurnRequest};
@@ -436,5 +436,133 @@ impl Conversations {
         blocked.entry(bot).or_default().block_starts = true;
         self.deferred.push_back(held);
         Ok(None)
+    }
+}
+
+/// Holds a completing root tool call for one pass while a steering chat message
+/// that arrived in the same frame finishes draining from `pending` and receives
+/// `Started` in `Stage::Start`, so the follow-up model request includes it
+/// instead of dispatching without it and triggering an extra carry-on call.
+#[derive(Component)]
+struct SteerOrderHold(Entity);
+
+#[derive(Component)]
+struct SteerOrderChecked(u8);
+
+type SettlingToolCall = (ReadyToSettle, ToolCalls, Without<Holds>);
+type UnstartedSteer = (
+    With<UserMessageOrigin>,
+    Without<Started>,
+    Without<Outcome>,
+    Without<Settled>,
+    Without<SupersededBy>,
+    Without<Holds>,
+);
+
+#[derive(bevy_ecs::system::SystemParam)]
+struct SteerOrderState<'w, 's> {
+    roots: Query<'w, 's, (&'static ActiveTurn, Option<&'static AgentWork>), With<BotAgent>>,
+    turns: Query<'w, 's, EntityRef<'static>, With<Turn>>,
+    incoming: Query<'w, 's, (&'static Incoming, &'static Decision), UnstartedSteer>,
+    conversations: Option<Res<'w, Conversations>>,
+    shutdown: Option<Res<'w, ShutdownState>>,
+    wake: Option<Res<'w, Wake>>,
+}
+
+impl SteerOrderState<'_, '_> {
+    fn shutting_down(&self) -> bool {
+        self.shutdown
+            .as_ref()
+            .is_some_and(|state| state.0.requested())
+    }
+
+    fn pending_commands(&self) -> bool {
+        !self.shutting_down()
+            && self
+                .conversations
+                .as_ref()
+                .is_some_and(|conv| !conv.pending.is_empty())
+    }
+
+    fn has_unstarted_steer(&self, work: Option<&AgentWork>) -> bool {
+        work.into_iter().flat_map(AgentWork::iter).any(|id| {
+            self.incoming.get(id).is_ok_and(|(msg, decision)| {
+                msg.mode == DeliveryMode::Steer && !decision.is_decided()
+            })
+        })
+    }
+}
+
+pub(super) fn install_steer_order(app: &mut App) {
+    app.add_systems(PreUpdate, release_steer_order_holds.after(super::deliver))
+        .add_systems(
+            AgentPass,
+            (
+                hold_tool_for_incoming_steer.in_set(ReviewSystems::Act),
+                release_steer_order_holds.after(rig_ecs::stage::Stage::Start),
+            ),
+        );
+}
+
+fn hold_tool_for_incoming_steer(
+    calls: Query<(Entity, &ForAgent, Option<&SteerOrderChecked>), SettlingToolCall>,
+    state: SteerOrderState,
+    mut commands: Commands,
+) {
+    if state.shutting_down() {
+        return;
+    }
+    let pending_commands = state.pending_commands();
+    let mut held_for_pending = false;
+    for (call, &ForAgent(agent), checked) in &calls {
+        let count = checked.map_or(0, |seen| seen.0);
+        if count >= 2 {
+            continue;
+        }
+        let Ok((active, work)) = state.roots.get(agent) else {
+            continue;
+        };
+        if !state
+            .turns
+            .get(active.turn())
+            .ok()
+            .is_some_and(|turn| TurnKind::of(turn) == TurnKind::InteractiveChat)
+        {
+            continue;
+        }
+        if pending_commands || state.has_unstarted_steer(work) {
+            commands.spawn((HoldOf(call), SteerOrderHold(agent)));
+            commands.entity(call).insert(SteerOrderChecked(count + 1));
+            held_for_pending |= pending_commands;
+        }
+    }
+    if held_for_pending && let Some(wake) = &state.wake {
+        wake.wake();
+    }
+}
+
+fn release_steer_order_holds(
+    holds: Query<(Entity, &SteerOrderHold)>,
+    state: SteerOrderState,
+    mut commands: Commands,
+) {
+    let shutting_down = state.shutting_down();
+    let pending_commands = state.pending_commands();
+    for (hold, &SteerOrderHold(agent)) in &holds {
+        if shutting_down {
+            commands.entity(hold).despawn();
+            continue;
+        }
+        if pending_commands {
+            continue;
+        }
+        let unstarted = state
+            .roots
+            .get(agent)
+            .ok()
+            .is_some_and(|(_, work)| state.has_unstarted_steer(work));
+        if !unstarted {
+            commands.entity(hold).despawn();
+        }
     }
 }

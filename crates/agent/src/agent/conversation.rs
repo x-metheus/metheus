@@ -856,6 +856,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
         PostUpdate,
         (super::tool_observability::settled, finish_turns).chain(),
     );
+    scheduler::install_steer_order(app);
 }
 
 fn delete_bot(
