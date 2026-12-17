@@ -26,6 +26,7 @@ struct Fixture {
     remote: String,
     operator: String,
     client: Client,
+    update_client: crate::network::ServiceClient,
     store: Store,
     recall: Recall,
     diagnostics: metheus_logging::Diagnostics,
@@ -105,6 +106,10 @@ impl Fixture {
             url,
             remote,
             operator: instance.token.to_string(),
+            #[cfg(any(windows, target_os = "macos"))]
+            update_client: crate::network::ServiceClient::from(client.clone()),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            update_client: client.clone(),
             client,
             store,
             recall,

@@ -10,6 +10,8 @@ use super::{Daemon, Provider, ReplyStream, bot_id, chat_reply, http_client};
 
 pub(super) const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+const LEDGER_PDF: &[u8] =
+    include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf");
 const TEXT: &str = "Calibration sample: cobalt.";
 const VISION_MODEL: &str = "gpt-4.1-mini";
 
@@ -43,7 +45,7 @@ async fn download(daemon: &Daemon, client: &Client, bot: &str, attachment: &str)
         .expect("read Conversation attachment")
 }
 
-fn upload(
+pub(super) fn upload(
     client: &Client,
     url: &str,
     token: &str,
@@ -223,7 +225,7 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
         Uuid::new_v4(),
         "ledger.pdf",
     )
-    .body(&include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf")[..])
+    .body(LEDGER_PDF)
     .send()
     .await?
     .error_for_status()?
@@ -497,6 +499,28 @@ async fn private_document_round_trip(
     Ok(())
 }
 
+pub(super) async fn stage(
+    daemon: &Daemon,
+    client: &Client,
+    bot: &str,
+    token: &str,
+    name: &str,
+    bytes: impl Into<reqwest::Body>,
+) -> Value {
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let receipt: Value = upload(client, &url, token, "chat", Uuid::new_v4(), name)
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    json!({"type":"reference", "id":receipt["asset_id"]})
+}
+
 #[tokio::test]
 async fn forwards_text_and_image_through_chat_completions() {
     let directory = tempfile::tempdir().unwrap();
@@ -507,20 +531,33 @@ async fn forwards_text_and_image_through_chat_completions() {
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
     let bot = daemon.create(&client).await;
+    let token = super::host_tools::pair(&daemon, &client, "Chat").await;
+    let mut changes = daemon.notifications(&client, &token).await;
+    let sample = stage(&daemon, &client, bot_id(&bot), &token, "sample.txt", TEXT).await;
+    let pixel = stage(
+        &daemon,
+        &client,
+        bot_id(&bot),
+        &token,
+        "pixel.png",
+        STANDARD.decode(PNG).unwrap(),
+    )
+    .await;
     let mut stream = ReplyStream::new(
         send(
             &daemon,
             &client,
             bot_id(&bot),
-            json!({"text": "What are the sample and pixel colors?", "attachments": [
-                {"type": "inline", "name": "sample.txt", "mediaType": "text/plain", "content": TEXT},
-                {"type": "inline", "name": "pixel.png", "mediaType": "image/png", "content": PNG}
-            ]}),
+            json!({"text": "What are the sample and pixel colors?", "attachments": [sample, pixel]}),
         )
         .await,
     );
     let call = provider.next().await;
     call.assert_request(super::CHAT_PATH, VISION_MODEL, super::BOOTSTRAP_KEY);
+    assert_eq!(
+        changes.until("library_changed").await,
+        json!({"bot_id": bot_id(&bot), "library_revision": 1})
+    );
     let message = &call.chat_messages()[0];
     assert_eq!(message["role"], "user");
     assert_eq!(
@@ -557,6 +594,88 @@ async fn forwards_text_and_image_through_chat_completions() {
 }
 
 #[tokio::test]
+async fn large_text_and_binary_have_bounded_source_references_and_intact_originals()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let token = super::host_tools::pair(&daemon, &client, "Reports").await;
+    let text = format!("Shanghai balance {} NEVER-IN-PROMPT", "货".repeat(30_000));
+    let report = stage(&daemon, &client, bot, &token, "report.txt", text.clone()).await;
+    let invoice = stage(&daemon, &client, bot, &token, "invoice.pdf", LEDGER_PDF).await;
+    let mut stream = ReplyStream::new(
+        send(
+            &daemon,
+            &client,
+            bot,
+            json!({
+                "text":"Compare the reports.", "attachments":[report, invoice]
+            }),
+        )
+        .await,
+    );
+    let call = provider.next().await;
+    let content = &call.chat_messages()[0]["content"];
+    let prompt = content.to_string();
+    assert!(prompt.len() < 4096);
+    assert!(!prompt.contains("NEVER-IN-PROMPT"));
+    assert!(!prompt.contains("%PDF-"));
+    let report_summary: Value = serde_json::from_str(content[1]["text"].as_str().unwrap())?;
+    let invoice_summary: Value = serde_json::from_str(content[2]["text"].as_str().unwrap())?;
+    assert!(
+        report_summary["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Shanghai balance")
+    );
+    assert!(invoice_summary["excerpt"].is_null());
+    chat_reply(call, &mut stream, "I will check the files.").await;
+
+    let url = format!("{}/bots/{bot}", daemon.url);
+    for (summary, reference, name, bytes, parsed) in [
+        (
+            &report_summary,
+            report,
+            "report.txt",
+            text.as_bytes(),
+            "ready",
+        ),
+        (
+            &invoice_summary,
+            invoice,
+            "invoice.pdf",
+            LEDGER_PDF,
+            "needs_ocr",
+        ),
+    ] {
+        assert_eq!(summary["filename"], name);
+        assert_eq!(summary["byte_size"], bytes.len());
+        assert_eq!(summary["parse_status"], "pending");
+        let id = Uuid::parse_str(summary["document_id"].as_str().unwrap())?;
+        let metadata = wait_for_parse(&client, &token, &url, id, parsed).await?;
+        assert_eq!(metadata["item"]["document_id"], summary["document_id"]);
+        assert_eq!(metadata["item"]["asset_id"], reference["id"]);
+        assert_eq!(metadata["item"]["origin"], "chat_upload");
+        let asset = reference["id"].as_str().unwrap();
+        let original = download(&daemon, &client, bot, asset)
+            .await
+            .error_for_status()?;
+        assert_eq!(original.bytes().await?.as_ref(), bytes);
+    }
+    daemon.stop().await;
+    let index = open_library(&db, Uuid::parse_str(bot)?)?;
+    let hits = index.search_chunks("請求書", 1).await?;
+    let hit = hits.first().expect("indexed chat PDF page");
+    assert_eq!(hit.document_id.to_string(), invoice_summary["document_id"]);
+    assert_eq!(hit.page_number, Some(4));
+    Ok(())
+}
+
+#[tokio::test]
 async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
@@ -569,17 +688,71 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let bot = bot_id(&bot);
     let other = daemon.create(&client).await;
     let other = bot_id(&other);
-    let mut stream = ReplyStream::new(send(&daemon, &client, bot, json!({
-        "text": "Keep these samples available.", "attachments": [
-            {"type": "inline", "name": "sample.txt", "mediaType": "text/plain", "content": TEXT},
-            {"type": "inline", "name": "pixel.png", "mediaType": "image/png", "content": PNG}
-        ]
-    })).await);
+    let token = super::host_tools::pair(&daemon, &client, "Samples").await;
+    let sample = stage(&daemon, &client, bot, &token, "sample.txt", TEXT).await;
+    let pixel = stage(
+        &daemon,
+        &client,
+        bot,
+        &token,
+        "pixel.png",
+        STANDARD.decode(PNG).unwrap(),
+    )
+    .await;
+    let rejected = send(
+        &daemon,
+        &client,
+        other,
+        json!({"text":"Read this.","attachments":[sample]}),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+    // A crash after knowledge.db commits can leave acknowledged links in the outbox.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop_ack BEFORE DELETE ON pending_library_submissions
+         BEGIN SELECT RAISE(ABORT, 'interrupted acknowledgement'); END;",
+        )
+        .unwrap();
+    let request = json!({"requestId":Uuid::new_v4(), "text": "Keep these samples available.", "attachments":[sample,pixel]});
+    let mut stream = ReplyStream::new(send(&daemon, &client, bot, request.clone()).await);
     chat_reply(provider.next().await, &mut stream, "Stored").await;
     let before_restart = daemon.read(&client, bot).await;
     daemon.stop().await;
 
+    let removed = {
+        use metheus_daemon_core::store::{
+            Store, knowledge::KnowledgeIndex, schema, vault::KeySource,
+        };
+        let main = schema::open(&db).unwrap();
+        main.execute_batch("DROP TRIGGER stop_ack").unwrap();
+        assert_eq!(
+            main.query_row(
+                "SELECT count(*) FROM pending_library_submissions",
+                [],
+                |row| row.get::<_, usize>(0)
+            )
+            .unwrap(),
+            2
+        );
+        let knowledge = schema::open_knowledge(&db.with_file_name("knowledge.db")).unwrap();
+        let document = knowledge
+            .query_row(
+                "SELECT document_id FROM documents WHERE kind='image'",
+                [],
+                |row| row.get(0).map(Uuid::from_bytes),
+            )
+            .unwrap();
+        let index = Store::recover_on_startup(main, knowledge, KeySource::Fixture)
+            .unwrap()
+            .knowledge_index(Uuid::parse_str(bot).unwrap());
+        assert!(index.remove(document).await.unwrap().is_some());
+        document
+    };
     let daemon = start(&db, &provider, VISION_MODEL).await;
+    let retry = send(&daemon, &client, bot, request).await;
+    assert_eq!(retry.status(), StatusCode::OK);
     let restored = daemon.read(&client, bot).await;
     assert_eq!(restored, before_restart);
     let first = &restored["messages"][0];
@@ -622,18 +795,28 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
             response.json::<Value>().await.unwrap()["code"],
             "attachment_not_found"
         );
-        let response = send(&daemon, &client, target, json!({
-            "text": "Reject the entire submission.", "attachments": [
-                {"type": "inline", "name": "unused.txt", "mediaType": "text/plain", "content": "unused"},
-                {"type": "reference", "id": id}
-            ]
-        })).await;
+        let unused = stage(&daemon, &client, target, &token, "unused.txt", "unused").await;
+        let response = send(
+            &daemon,
+            &client,
+            target,
+            json!({
+                "text": "Reject the entire submission.", "attachments": [unused,
+                    {"type": "reference", "id": id}
+                ]
+            }),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.json::<Value>().await.unwrap()["code"],
             "attachment_not_found"
         );
     }
+    let legacy = send(&daemon, &client, bot, json!({
+        "text":"No inline uploads.","attachments":[{"type":"inline","name":"x.txt","mediaType":"text/plain","content":"x"}]
+    })).await;
+    assert_eq!(legacy.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let response = send(&daemon, &client, bot, json!({
         "text": "Reject a malformed ID.", "attachments": [{"type": "reference", "id": "not-a-uuid"}]
     })).await;
@@ -669,10 +852,47 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
         json!([attachments[1], attachments[0]])
     );
     daemon.stop().await;
+    let main = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        main.query_row("SELECT count(content) FROM attachments", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        main.query_row(
+            "SELECT count(*) FROM pending_library_submissions",
+            [],
+            |row| row.get::<_, usize>(0)
+        )
+        .unwrap(),
+        0
+    );
+    let knowledge =
+        rusqlite::Connection::open(super::daemon_home(&db).join("knowledge.db")).unwrap();
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM documents", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        2
+    );
+    assert!(
+        knowledge
+            .query_row(
+                "SELECT removed_from_library FROM documents WHERE document_id = ?1",
+                [removed.as_bytes()],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+    for id in [image, sample] {
+        assert_eq!(knowledge.query_row("SELECT count(*) FROM document_messages JOIN documents USING(document_id) WHERE asset_id = ?1 AND origin = 'chat_upload'", [Uuid::parse_str(id).unwrap().as_bytes()], |row| row.get::<_, usize>(0)).unwrap(), 2);
+    }
 }
 
 #[tokio::test]
-async fn deleting_a_bot_removes_exclusive_attachments_and_keeps_shared_content() {
+async fn deleting_a_bot_removes_its_private_copy_and_preserves_another_bots_identical_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -685,39 +905,49 @@ async fn deleting_a_bot_removes_exclusive_attachments_and_keeps_shared_content()
     let survivor = daemon.create(&client).await;
     let survivor = bot_id(&survivor);
 
+    let token = super::host_tools::pair(&daemon, &client, "Copies").await;
+    let first = stage(&daemon, &client, owner, &token, "shared.txt", TEXT).await;
+    let second = stage(&daemon, &client, survivor, &token, "shared.txt", TEXT).await;
+    assert_ne!(first, second);
+    let extra = stage(&daemon, &client, owner, &token, "exclusive.txt", "Ochre.").await;
     let mut stream = ReplyStream::new(
-        send(&daemon, &client, owner, json!({
-            "text": "Save both samples.", "attachments": [
-                {"type": "inline", "name": "shared.txt", "mediaType": "text/plain", "content": TEXT},
-                {"type": "inline", "name": "exclusive.txt", "mediaType": "text/plain", "content": "Ochre."}
-            ]
-        })).await,
+        send(
+            &daemon,
+            &client,
+            owner,
+            json!({
+                "text": "Save both samples.", "attachments": [first, extra]
+            }),
+        )
+        .await,
     );
     chat_reply(provider.next().await, &mut stream, "Saved both.").await;
     let mut stream = ReplyStream::new(
-        daemon
-            .send(&client, survivor, "Keep the shared sample.")
-            .await,
+        send(
+            &daemon,
+            &client,
+            survivor,
+            json!({"text":"Keep my sample.", "attachments":[second]}),
+        )
+        .await,
     );
     chat_reply(provider.next().await, &mut stream, "Saved.").await;
     let owner_history = daemon.read(&client, owner).await;
     let survivor_history = daemon.read(&client, survivor).await;
-    let message = survivor_history["messages"][0]["id"].as_i64().unwrap();
+    let copy = survivor_history["messages"][0]["attachments"][0]["id"]
+        .as_str()
+        .unwrap();
     let attachments = &owner_history["messages"][0]["attachments"];
     let shared = attachments[0]["id"].as_str().unwrap();
     let exclusive = attachments[1]["id"].as_str().unwrap();
     daemon.stop().await;
 
-    // The API only grants existing Conversation access. Seed a second association in this fixture.
-    rusqlite::Connection::open(&db)
-        .unwrap()
-        .execute(
-            "INSERT INTO message_attachments (message_id, position, attachment_id) VALUES (?1, 0, ?2)",
-            rusqlite::params![message, Uuid::parse_str(shared).unwrap().as_bytes()],
-        )
-        .unwrap();
     let daemon = start(&db, &provider, VISION_MODEL).await;
-    let shared_bytes = download(&daemon, &client, survivor, shared).await;
+    assert_eq!(
+        download(&daemon, &client, survivor, shared).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let shared_bytes = download(&daemon, &client, survivor, copy).await;
     assert_eq!(shared_bytes.text().await.unwrap(), TEXT);
     let response = client
         .delete(format!("{}/bots/{owner}", daemon.url))
@@ -746,13 +976,13 @@ async fn deleting_a_bot_removes_exclusive_attachments_and_keeps_shared_content()
         download(&daemon, &client, owner, shared).await.status(),
         StatusCode::NOT_FOUND
     );
-    let shared_bytes = download(&daemon, &client, survivor, shared).await;
+    let shared_bytes = download(&daemon, &client, survivor, copy).await;
     assert_eq!(shared_bytes.text().await.unwrap(), TEXT);
     daemon.stop().await;
 }
 
 #[tokio::test]
-async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_message() {
+async fn warns_about_unsupported_images_and_keeps_the_message() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -765,35 +995,34 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
     let before = daemon.snapshot(&client, bot).await;
     let cursor = before["cursor"].as_str().unwrap().parse().unwrap();
     let text = "  Explain the failed samples.  ";
-    let mut stream = ReplyStream::new(send(&daemon, &client, bot, json!({
-        "text": text, "attachments": [
-            {"type": "inline", "name": "pixel.png", "mediaType": "image/png", "content": PNG},
-            {"type": "inline", "name": "missing.txt", "mediaType": "text/plain"},
-            {"type": "inline", "name": "bad.png", "mediaType": "image/png", "content": "bm90IGFuIGltYWdl"},
-            {"type": "inline", "name": "bad.pdf", "mediaType": "application/pdf", "content": "not suitable"},
-            {"type": "inline", "name": "sample.txt", "mediaType": "text/plain", "content": TEXT}
-        ]
-    })).await);
+    let token = super::host_tools::pair(&daemon, &client, "Warnings").await;
+    let pixel = stage(
+        &daemon,
+        &client,
+        bot,
+        &token,
+        "pixel.png",
+        STANDARD.decode(PNG).unwrap(),
+    )
+    .await;
+    let sample = stage(&daemon, &client, bot, &token, "sample.txt", TEXT).await;
+    let mut stream = ReplyStream::new(
+        send(
+            &daemon,
+            &client,
+            bot,
+            json!({"text":text,"attachments":[pixel,sample]}),
+        )
+        .await,
+    );
     let message = &daemon.read(&client, bot).await["messages"][0];
     assert_eq!(message["text"], text);
-    let mut warnings = Vec::new();
-    for (index, (code, available)) in [
-        ("attachment_model_unsupported", true),
-        ("attachment_unavailable", false),
-        ("attachment_unavailable", false),
-        ("attachment_format_unsupported", false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let warning = stream.expect("attachment_warning").await;
-        assert_eq!(warning["code"], code);
-        assert_eq!(warning["attachmentId"], message["attachments"][index]["id"]);
-        assert_eq!(message["attachments"][index]["available"], available);
-        let id = stream.cursor.expect("warnings have a durable event ID");
-        assert!(id > cursor);
-        warnings.push((id, warning));
-    }
+    let warning = stream.expect("attachment_warning").await;
+    assert_eq!(warning["code"], "attachment_model_unsupported");
+    assert_eq!(warning["attachmentId"], message["attachments"][0]["id"]);
+    assert_eq!(message["attachments"][0]["available"], true);
+    let id = stream.cursor.expect("warnings have a durable event ID");
+    assert!(id > cursor);
     let call = provider.next().await;
     assert_eq!(
         call.chat_messages()[0]["content"],
@@ -804,22 +1033,13 @@ async fn warns_about_unavailable_and_unsupported_attachments_and_keeps_the_messa
     chat_reply(call, &mut stream, "The text sample is cobalt").await;
 
     let mut replay = daemon.events(&client, bot, cursor).await;
-    for (id, warning) in warnings {
-        assert_eq!(replay.until("attachment_warning").await, warning);
-        assert_eq!(replay.cursor, Some(id));
-    }
+    assert_eq!(replay.until("attachment_warning").await, warning);
+    assert_eq!(replay.cursor, Some(id));
     let snapshot = daemon.snapshot(&client, bot).await;
     let items = super::timeline_items(&snapshot);
     assert_eq!(items.len(), 2, "only the user message and Bot reply remain");
     assert!(items.iter().all(|item| item["kind"] == "message"));
 
-    let missing = message["attachments"][1]["id"].as_str().unwrap();
-    let response = download(&daemon, &client, bot, missing).await;
-    assert_eq!(response.status(), StatusCode::GONE);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["code"],
-        "attachment_unavailable"
-    );
     daemon.stop().await;
 }
 
@@ -843,12 +1063,28 @@ async fn forwards_text_and_image_through_an_unlisted_messages_alias() {
     )
     .await;
     let bot = daemon.create(&client).await;
-    let mut stream = ReplyStream::new(send(&daemon, &client, bot_id(&bot), json!({
-        "text": "What are the sample and pixel colors?", "attachments": [
-            {"type": "inline", "name": "sample.txt", "mediaType": "text/plain", "content": TEXT},
-            {"type": "inline", "name": "pixel.png", "mediaType": "image/png", "content": PNG}
-        ]
-    })).await);
+    let token = super::host_tools::pair(&daemon, &client, "Messages").await;
+    let sample = stage(&daemon, &client, bot_id(&bot), &token, "sample.txt", TEXT).await;
+    let pixel = stage(
+        &daemon,
+        &client,
+        bot_id(&bot),
+        &token,
+        "pixel.png",
+        STANDARD.decode(PNG).unwrap(),
+    )
+    .await;
+    let mut stream = ReplyStream::new(
+        send(
+            &daemon,
+            &client,
+            bot_id(&bot),
+            json!({
+                "text": "What are the sample and pixel colors?", "attachments": [sample, pixel]
+            }),
+        )
+        .await,
+    );
     let call = provider.next().await;
     call.assert_request(
         super::MESSAGES_PATH,

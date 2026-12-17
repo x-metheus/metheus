@@ -23,6 +23,8 @@ mod archive;
 pub use archive::checked_archive;
 mod cleanup;
 mod format;
+mod prompt;
+mod submissions;
 use format::Format;
 
 const DOCX_PARSER_VERSION: &str = "docx-v1";
@@ -238,26 +240,56 @@ impl BotLibrary {
     /// Read only the current Bot's verified original, including retained Timeline references.
     pub async fn asset(&self, id: Uuid) -> Result<Option<Stored>> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, directory, _| {
-            let record = db.query_row(
+        self.store
+            .with_library(bot, move |db, directory, _| {
+                Asset::find(db, bot, id)?
+                    .map(|asset| asset.read(directory()?))
+                    .transpose()
+            })
+            .await
+    }
+}
+
+struct Asset {
+    metadata: Metadata,
+    size: u64,
+    hash: Vec<u8>,
+}
+
+impl Asset {
+    fn find(db: &rusqlite::Connection, bot: Uuid, id: Uuid) -> Result<Option<Self>> {
+        let asset = db
+            .query_row(
                 "SELECT a.filename, a.media_type, a.byte_size, a.content_hash FROM library_assets a
-                 LEFT JOIN documents d ON d.bot_id = a.bot_id AND d.asset_id = a.asset_id
-                 WHERE a.bot_id = ?1 AND a.asset_id = ?2 AND (d.id IS NULL OR d.removed_from_library = 0
-                    OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
-                params![bot.as_bytes(), id.as_bytes()], |row| {
+             LEFT JOIN documents d ON d.bot_id = a.bot_id AND d.asset_id = a.asset_id
+             WHERE a.bot_id = ?1 AND a.asset_id = ?2 AND (
+                (d.id IS NULL AND a.upload_key IS NOT NULL) OR d.removed_from_library = 0
+                OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id))",
+                params![bot.as_bytes(), id.as_bytes()],
+                |row| {
                     let metadata = Metadata {
                         id,
                         name: row.get(0)?,
                         media_type: row.get(1)?,
                         available: true,
                     };
-                    Ok((metadata, row.get::<_, u64>(2)?, row.get::<_, Vec<u8>>(3)?))
+                    Ok(Self {
+                        metadata,
+                        size: row.get(2)?,
+                        hash: row.get(3)?,
+                    })
                 },
-            ).optional()?;
-            let Some((metadata, size, hash)) = record else { return Ok(None) };
-            let content = read_original(directory()?, id, size, &hash)?;
-            Ok(Some(Stored { metadata, content: Some(content) }))
-        }).await
+            )
+            .optional()?;
+        Ok(asset)
+    }
+
+    fn read(self, directory: Dir) -> Result<Stored> {
+        let content = read_original(directory, self.metadata.id, self.size, &self.hash)?;
+        Ok(Stored {
+            metadata: self.metadata,
+            content: Some(content),
+        })
     }
 }
 
