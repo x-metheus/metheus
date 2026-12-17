@@ -7,6 +7,174 @@ use super::*;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
+async fn private_library() -> Result<(
+    tempfile::TempDir,
+    metheus_daemon_instance::LockedDaemonHome,
+    BotLibrary,
+)> {
+    use crate::store::{schema, vault};
+    let dir = tempfile::tempdir()?;
+    let mut home = metheus_daemon_instance::DaemonHome::at(dir.path())?.lock()?;
+    let instance = crate::instance::Instance::initialize(&mut home)?;
+    let store = Store::recover_on_startup(
+        schema::open(&instance.database)?,
+        schema::open_knowledge(&instance.knowledge_database)?,
+        vault::KeySource::Fixture,
+    )?;
+    store.recover_library_deletions(&home).await?;
+    let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    Ok((dir, home, owner))
+}
+
+fn stage(name: &str) -> assets::Upload {
+    assets::Upload {
+        filename: name.into(),
+        target: metheus_protocol::library::UploadTarget::Chat,
+        key: Uuid::new_v4(),
+        media_type: None,
+    }
+}
+
+#[tokio::test]
+async fn staged_cleanup_protects_submission_intent_and_published_files() -> Result<()> {
+    use futures::stream;
+    let (dir, _home, owner) = private_library().await?;
+    let data = b"%PDF-1.5\n1 0 obj << /Type /Catalog >> endobj\n%%EOF";
+    let body = || stream::iter(data.chunks(7).map(Ok::<_, ()>));
+    let pending = owner.upload(stage("reserved.pdf"), body()).await?.asset_id;
+    let abandoned = owner.upload(stage("unused.pdf"), body()).await?.asset_id;
+    let mut upload = stage("direct.pdf");
+    upload.target = metheus_protocol::library::UploadTarget::Library;
+    let committed = owner.upload(upload, body()).await?.asset_id;
+    let bot = owner.bot;
+    owner.store.with_connection(move |db| {
+        db.execute("INSERT INTO messages(id,bot_id,role,text,created_at) VALUES(1,?1,0,'Sent',100)", [bot.as_bytes()])?;
+        db.execute("INSERT INTO pending_library_submissions(message_id,bot_id,asset_id) VALUES(1,?1,?2)", params![bot.as_bytes(),pending.as_bytes()])?;
+        Ok(())
+    }).await?;
+    let files = dir
+        .path()
+        .join(crate::instance::LIBRARY_ASSETS)
+        .join(bot.to_string());
+    let partial = files.join(format!("{}.original", Uuid::new_v4()));
+    std::fs::write(&partial, b"interrupted publication")?;
+    assert!(!owner.discard_staged(pending).await?);
+    assert!(!owner.discard_staged(committed).await?);
+    owner.store.recover_uploads().await?;
+    assert!(!partial.exists());
+    assert!(owner.asset(abandoned).await?.is_none());
+    for id in [pending, committed] {
+        assert_eq!(
+            owner
+                .store
+                .attachment(bot, id)
+                .await?
+                .unwrap()
+                .content
+                .unwrap(),
+            data
+        );
+    }
+    let path = files.join(format!("{pending}.original"));
+    std::fs::write(&path, vec![b'X'; data.len()])?;
+    assert!(owner.asset(pending).await.is_err());
+    #[cfg(unix)]
+    {
+        let external = dir.path().join("external");
+        std::fs::write(&external, data)?;
+        std::fs::remove_file(&path)?;
+        std::os::unix::fs::symlink(&external, &path)?;
+        assert!(owner.asset(pending).await.is_err());
+    }
+    owner.store.delete_bot(bot).await?;
+    assert!(!files.exists());
+    assert!(owner.asset(committed).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn streaming_caps_and_deletion_interrupt_before_publication() -> Result<()> {
+    use futures::stream;
+    let (dir, _home, owner) = private_library().await?;
+    for (name, mib) in [("huge.png", 10), ("huge.txt", 25)] {
+        let chunk = vec![b'Z'; 1024 * 1024];
+        let stream = stream::iter((0..=mib).map(|_| Ok::<_, ()>(&chunk)));
+        let error = owner.upload(stage(name), stream).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<assets::UploadError>(),
+            Some(assets::UploadError::TooLarge)
+        ));
+    }
+    let (entered, ready) = oneshot::channel();
+    let reader = owner.clone();
+    let task = tokio::spawn(async move {
+        let mut entered = Some(entered);
+        let body = stream::poll_fn(move |_| {
+            if let Some(entered) = entered.take() {
+                entered.send(()).unwrap();
+                std::task::Poll::Ready(Some(Ok::<_, ()>(b"first frame")))
+            } else {
+                std::task::Poll::Pending
+            }
+        });
+        reader.upload(stage("document.txt"), body).await
+    });
+    timeout(DEADLINE, ready).await??;
+    owner.store.delete_bot(owner.bot).await?;
+    assert!(
+        timeout(DEADLINE, task)
+            .await??
+            .unwrap_err()
+            .is::<LibraryBotUnavailable>()
+    );
+    assert!(
+        !dir.path()
+            .join(crate::instance::LIBRARY_ASSETS)
+            .join(owner.bot.to_string())
+            .exists()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn office_packages_require_matching_parts_and_bounded_expansion() -> Result<()> {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    let (_dir, _home, owner) = private_library().await?;
+    let package = |filler: usize| -> Result<Vec<u8>> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("[Content_Types].xml", options)?;
+        writer.write_all(b"<Types/>")?;
+        writer.start_file("word/document.xml", options)?;
+        writer.write_all(b"<w:document/>")?;
+        for i in 0..filler {
+            writer.start_file(format!("word/part-{i}"), options)?;
+        }
+        Ok(writer.finish()?.into_inner())
+    };
+    let send = |name: &str, bytes: Vec<u8>| {
+        owner.upload(stage(name), futures::stream::iter([Ok::<_, ()>(bytes)]))
+    };
+    let bytes = package(0)?;
+    let item = send("terms.docx", bytes.clone()).await?;
+    assert_eq!(
+        item.media_type,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert!(send("false.xlsx", bytes.clone()).await.is_err());
+    assert!(send("crowded.docx", package(2048)?).await.is_err());
+    let mut forged = bytes;
+    let offset = forged
+        .windows(4)
+        .position(|part| part == b"PK\x01\x02")
+        .unwrap();
+    forged[offset + 24..offset + 28].copy_from_slice(&100_000_000_u32.to_le_bytes());
+    assert!(send("expanded.docx", forged).await.is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;

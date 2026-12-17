@@ -54,6 +54,18 @@ A request from an **Agent** to a **Subagent** to carry out work. The same **Suba
 
 A **Subagent**’s response to the **Agent** that delegated work to it. A single report can resolve several **Delegations** and can indicate success or failure.
 
+**Bot Collaboration**
+
+Work that independent **Bots** do together for the user. Each **Bot** keeps its own duties and permissions.
+
+**Collaboration Request**
+
+A user-authorized question or task that one **Bot** sends to another **Bot**. The user can follow its progress and cancel it.
+
+**Collaboration Response**
+
+An answer and its sources, or an explanation of why the receiving **Bot** could not complete a **Collaboration Request**.
+
 **Tool Discovery**
 
 The process by which an **Agent** finds built-in tools and tools from **MCP Connections** and learns how to use the ones it needs for the current turn. Discovery grants no permission to run a tool.

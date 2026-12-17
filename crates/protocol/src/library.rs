@@ -5,6 +5,29 @@ use specta::Type;
 use specta_typescript::Number;
 use uuid::Uuid;
 
+/// Destination of a raw request body sent to `POST /bots/{bot}/uploads`.
+/// Send a UUID `Idempotency-Key` and the UTF-8 basename encoded as unpadded
+/// base64url in `X-Metheus-Filename`. Content-Type may be application/octet-stream.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadTarget {
+    Chat,
+    Library,
+}
+
+/// A chat upload has no document until message submission. Retry returns the same IDs.
+#[derive(Debug, Deserialize, Serialize, Type)]
+pub struct UploadReceipt {
+    pub asset_id: Uuid,
+    pub document_id: Option<Uuid>,
+    pub filename: String,
+    pub media_type: String,
+    pub byte_size: u32,
+}
+
+pub const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
 /// Applied before ranking or paging a Bot's Library.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]

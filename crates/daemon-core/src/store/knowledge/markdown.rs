@@ -33,7 +33,7 @@ pub struct MarkdownSection {
 }
 
 /// Decode a text asset strictly. GB18030 includes the two-byte GBK repertoire.
-pub fn parse_text(filename: &str, bytes: &[u8]) -> Result<MarkdownSection> {
+pub(super) fn decode_text(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
     let text = if let Some(utf8) = bytes.strip_prefix(b"\xef\xbb\xbf") {
         std::str::from_utf8(utf8)?.into()
     } else {
@@ -47,7 +47,14 @@ pub fn parse_text(filename: &str, bytes: &[u8]) -> Result<MarkdownSection> {
         !text.trim().is_empty() && !text.contains('\0') && !text.trim_start().starts_with("%PDF-"),
         "invalid text asset"
     );
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    Ok(text)
+}
+
+/// Normalize a validated text source into a Markdown section.
+pub fn parse_text(filename: &str, bytes: &[u8]) -> Result<MarkdownSection> {
+    let text = decode_text(bytes)?
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let extension = filename
         .rsplit_once('.')
         .map_or("", |(_, ext)| ext)

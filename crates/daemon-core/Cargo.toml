@@ -17,6 +17,7 @@ anyhow = "1"
 base64.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true
+cfb = "0.14"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 chrono-tz = "0.10"
 csv = "1"
@@ -53,6 +54,7 @@ url.workspace = true
 unicode-ident = "1"
 uuid.workspace = true
 zeroize.workspace = true
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", default-features = false }
