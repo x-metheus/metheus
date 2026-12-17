@@ -5,6 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentConversationView, ConversationMessage } from "../src/components/AgentConversation.tsx";
 import { AgentDesktop } from "../src/components/AgentDesktop.tsx";
+import { AgentMessageAttachments } from "../src/components/AgentMessageAttachments.tsx";
 import { BotAvatar } from "../src/components/BotAvatar.tsx";
 import { BotLibrary } from "../src/components/BotLibrary.tsx";
 import { BotAvatarPicker } from "../src/components/BotAvatarPicker.tsx";
@@ -1260,6 +1261,52 @@ test("a foreign Bot citation cannot request metadata or a body", async () => {
     expect(reads).toBe(0);
   }, citedReply(passage, "other"), 19);
 });
+
+for (const surface of ["Library", "Conversation"]) {
+  test.each([
+    { encoding: "GBK", bytes: [0xd6, 0xd0, 0xce, 0xc4], expected: "中文" },
+    { encoding: "four-byte GB18030", bytes: [0x95, 0x32, 0x82, 0x36], expected: "𠀀" },
+    { encoding: "UTF-8 also valid as GB18030", bytes: [0xc3, 0xa9], expected: "é" },
+    { encoding: "UTF-8 with BOM", bytes: [0xef, 0xbb, 0xbf, 0xc3, 0xa9], expected: "é" },
+    { encoding: "invalid UTF-8 after BOM", bytes: [0xef, 0xbb, 0xbf, 0x81], expected: undefined },
+    { encoding: "truncated GB18030", bytes: [0x81], expected: undefined },
+    { encoding: "blank text", bytes: [0x20, 0x0a], expected: undefined },
+    { encoding: "embedded NUL", bytes: [0x61, 0, 0x62], expected: undefined },
+    { encoding: "PDF signature", bytes: [...new TextEncoder().encode(" %PDF-1.7")], expected: undefined },
+  ])(`${surface} previews original attachment bytes ($encoding)`, async ({ bytes, expected }) => {
+    const preview = spyOn(commands, "previewDaemonAttachment").mockResolvedValue({ status: "ok", data: {
+      connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+        contentType: "text/plain", bytes: [...bytes],
+      } },
+    } });
+    try {
+      const library = surface === "Library";
+      await withSettingsResponses({
+        "/bots/planner/library": libraryPage,
+        "/bots/planner/library/doc": { bot_id: "planner", item: libraryFile },
+      }, async (browser, start) => {
+        initializeConnection(await daemonBootstrap());
+        await start(["en"]);
+        const title = library ? "notes.txt" : "View notes.txt";
+        const button = await waitForSettingsElement(browser, `button[title="${title}"]`) as BrowserButton;
+        await act(async () => button.click());
+        if (expected === undefined) {
+          await waitForText(() => browser.document.body.textContent, "Content unavailable");
+          expect(browser.document.querySelector('[role="dialog"] pre')).toBeNull();
+        } else {
+          const content = await waitForSettingsElement(browser, '[role="dialog"] pre');
+          expect(content.textContent).toBe(expected);
+        }
+      }, library ? <BotLibrary scope={scope} botId="planner" /> :
+        <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
+          message={{ id: 1, role: "user", text: "Read this.", attachments: [
+            { id: "asset", name: "notes.txt", mediaType: "text/plain", available: true },
+          ] }} />, 19);
+    } finally {
+      preview.mockRestore();
+    }
+  });
+}
 
 test("Library previews the native original and checks the document again before saving or opening", async () => {
   let item = libraryFile;
