@@ -107,6 +107,32 @@ pub(in crate::store::knowledge) struct SheetRows {
     more: bool,
 }
 
+fn column_label(mut column: u32) -> String {
+    let mut label = String::new();
+    while column > 0 {
+        column -= 1;
+        label.insert(0, char::from(b'A' + (column % 26) as u8));
+        column /= 26;
+    }
+    label
+}
+
+impl SheetRows {
+    /// Label each value with its physical cell, including blank cells. Keep
+    /// headers outside the cited range out of the displayed evidence.
+    pub(in crate::store::knowledge) fn preview(&self) -> String {
+        let mut lines = Vec::new();
+        for (row, cells) in (self.row_start..=self.row_end).zip(&self.rows) {
+            for (column, value) in (1..).zip(cells) {
+                let address = column_label(column);
+                let value = value.as_deref().unwrap_or_default();
+                lines.push(format!("{address}{row}\t{value}"));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
 impl Sheet {
     pub(in crate::store::knowledge) fn range(
         &self,
@@ -140,13 +166,7 @@ impl Sheet {
             values.resize(self.width as usize, None);
             Some(values)
         };
-        let mut column = self.width;
-        let mut label = String::new();
-        while column > 0 {
-            column -= 1;
-            label.insert(0, char::from(b'A' + (column % 26) as u8));
-            column /= 26;
-        }
+        let label = column_label(self.width);
         let page = SheetRows {
             sheet: self.name.clone(),
             row_start: start,

@@ -81,7 +81,7 @@ async fn thumbnail(
     Ok(download("image/png", png))
 }
 
-fn download(media_type: &str, bytes: Vec<u8>) -> axum::response::Response {
+pub(super) fn download(media_type: &str, bytes: Vec<u8>) -> axum::response::Response {
     (
         [
             (header::CONTENT_TYPE, media_type),
