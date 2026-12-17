@@ -1,4 +1,4 @@
-import { isAttachmentImage } from "./agentAttachments.ts";
+import { decodeAttachmentText, isAttachmentImage } from "./agentAttachments.ts";
 import { agentDaemon, DaemonError } from "./agentDaemon.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { LibraryCitation, LibraryLocator } from "./generated/daemonApi.ts";
@@ -49,7 +49,7 @@ export async function loadLibraryPreview(scope: ConnectionScope, botId: string, 
       const { bytes, contentType } = await agentDaemon.attachment(botId, item.asset_id, signal, scope);
       if (contentType.split(";", 1)[0] !== item.media_type) throw unavailable();
       if (isAttachmentImage(item.media_type)) image = new Blob([new Uint8Array(bytes)], { type: item.media_type });
-      else text = new TextDecoder().decode(new Uint8Array(bytes));
+      else text = decodeAttachmentText(new Uint8Array(bytes));
     } else {
       text = await agentDaemon.libraryPassage(botId, documentId, documentRevision, locator, signal, scope);
       if (typeof text !== "string") throw unavailable();

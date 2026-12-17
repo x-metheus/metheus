@@ -34,6 +34,21 @@ export function isAttachmentImage(mediaType: string): boolean {
   return imageTypes.includes(mediaType);
 }
 
+export function decodeAttachmentText(bytes: Uint8Array): string | undefined {
+  // Match the daemon's markdown::decode_text. A BOM commits the file to UTF-8.
+  const utf8Bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  for (const encoding of utf8Bom ? ["utf-8"] : ["utf-8", "gb18030"]) {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      if (text.includes("\0") || /^\p{White_Space}*(?:$|%PDF-)/u.test(text)) return undefined;
+      return text;
+    } catch {
+      // Try the next permitted encoding without replacing invalid bytes.
+    }
+  }
+  return undefined;
+}
+
 export function validateAttachment({ name, size }: File): void {
   const dot = name.lastIndexOf(".");
   if (name.trim() !== name || /[\\/:\p{Cc}]/u.test(name) || dot < 1 || !/[^. ]/.test(name.slice(0, dot))) {
