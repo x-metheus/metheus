@@ -13,7 +13,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use url::Url;
 use uuid::Uuid;
 
-use super::markdown::{ChunkBudget, parse_docx, parse_pptx, parse_text, spreadsheet};
+use super::markdown::{ChunkBudget, parse_docx, parse_pptx, spreadsheet};
 use super::{
     AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
     insert_document, pdf, prepare_markdown,
@@ -280,7 +280,7 @@ impl BotLibrary {
                 } else {
                     bytes
                 };
-                prepare_markdown([parse_text(name, bytes)?], ChunkBudget::default())
+                super::chunks::prepare_text(name, bytes)
             }),
             DOCX_PARSER_VERSION => Parser::Blocking(|_, bytes| {
                 prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())

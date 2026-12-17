@@ -41,13 +41,14 @@ impl BotLibrary {
                 .clone()
                 .context("missing source filename")?;
             let bytes = read(document).await?;
-            tokio::task::spawn_blocking(move || {
-                prepare_markdown([parse_text(&filename, &bytes)?], ChunkBudget::default())
-            })
-            .await?
+            tokio::task::spawn_blocking(move || prepare_text(&filename, &bytes)).await?
         })
         .await
     }
+}
+
+pub(super) fn prepare_text(filename: &str, bytes: &[u8]) -> Result<IndexResult> {
+    prepare_markdown([parse_text(filename, bytes)?], ChunkBudget::default())
 }
 
 /// Prepare a complete replacement for the document claimed by `run_next`.

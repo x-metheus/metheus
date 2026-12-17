@@ -32,10 +32,7 @@ impl BotLibrary {
         filter: LibraryFilter,
         evidence: &LibraryEvidence,
     ) -> Result<Value> {
-        let page = match filter {
-            LibraryFilter::All => self.search_hits(query, 6).await?,
-            filter => self.search_filtered_hits(query, filter, 6).await?,
-        };
+        let page = self.search_filtered_hits(query, filter, 6).await?;
         let hits = page
             .hits
             .into_iter()
