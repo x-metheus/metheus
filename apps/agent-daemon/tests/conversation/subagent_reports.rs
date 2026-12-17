@@ -221,6 +221,137 @@ async fn chat_releases_the_wait_but_the_delegation_completes_only_after_its_repo
 }
 
 #[tokio::test]
+async fn scheduling_race_detached_reports_join_chat_only_after_the_queued_card_replies() {
+    use super::bot_cards::{action_message, decisions, expect_tool_result, message_item};
+    use super::bot_questions::{accepted, assert_delivered};
+
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let mut initial = ReplyStream::new(daemon.send(&client, id, "Show options.").await);
+    let mut optional = decisions();
+    for rule in optional["responses"].as_array_mut().unwrap() {
+        rule["blocking"] = json!(false);
+    }
+    provider
+        .next()
+        .await
+        .tools(&[("options", "show_card", optional)])
+        .await;
+    provider.next().await.finish().await;
+    let options = initial.expect("committed").await;
+    let surface = &options["cards"][0]["id"];
+    let submission = json!({
+        "requestId":uuid::Uuid::new_v4(), "card":{"messageId":options["id"],"cardId":surface},
+        "action":action_message(surface, "ship", "deploy", json!({"project":"atlas"}), json!({}))
+    });
+    let (mut compare, alder, birch) =
+        compare_while_waiting(&daemon, &client, &mut provider, id).await;
+    let receipt = accepted(
+        super::bot_questions::answer(&client, &daemon, id, SETTINGS_TOKEN, &submission)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let card_status = |snapshot: &Value| {
+        let item = message_item(snapshot, &receipt);
+        assert_eq!(item["message"], receipt);
+        item["work"]["status"].clone()
+    };
+    assert_eq!(card_status(&daemon.snapshot(&client, id).await), "queued");
+    let mut steer = ReplyStream::new(daemon.send(&client, id, "Progress please.").await);
+    let resumed = provider.next().await;
+    expect_tool_result(&resumed, "hold", "new user message");
+    let history = resumed.body["messages"].to_string();
+    for text in ["Progress please.", "pending card submission"] {
+        assert_eq!(history.matches(text).count(), 1, "{history}");
+    }
+    assert!(!history.contains("enteredValues"));
+    chat_reply(resumed, &mut steer, "Both checks are running.").await;
+    assert_eq!(
+        compare.until("committed").await["text"],
+        "Both checks are running."
+    );
+
+    let card = provider.next().await;
+    assert_delivered(&card, &receipt);
+    let mut events = daemon.events(&client, id, steer.cursor.unwrap()).await;
+    for (child, text) in [(alder, "Alder 471"), (birch, "Birch 812")] {
+        answer(child, text).await;
+        wait_for_commit(directory.path(), text).await;
+    }
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "Which is larger?").await);
+    card.tools(&[("status", "work_status", json!({}))]).await;
+    let step = provider.next().await;
+    assert_eq!(step.last_message()["tool_call_id"], "status");
+    assert!(
+        serde_json::from_str::<Value>(latest_result(&step))
+            .unwrap()
+            .is_array()
+    );
+    let history = step.body["messages"].to_string();
+    for text in ["Alder 471", "Birch 812", "Which is larger?"] {
+        assert!(!history.contains(text), "{history}");
+    }
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(work_status(&snapshot, "Which is larger?"), "queued");
+    assert_eq!(card_status(&snapshot), "running");
+    answer(step, "Deployment requested.").await;
+    assert_eq!(
+        events.until("committed").await["text"],
+        "Deployment requested."
+    );
+
+    let next = provider.next().await;
+    let history = next.body["messages"].to_string();
+    for text in [
+        "Alder 471",
+        "Birch 812",
+        "Which is larger?",
+        "Deployment requested.",
+    ] {
+        assert_eq!(history.matches(text).count(), 1, "{history}");
+    }
+    let snapshot = daemon.snapshot(&client, id).await;
+    assert_eq!(card_status(&snapshot), "completed");
+    for prompt in ["Check Alder", "Compare the two."] {
+        assert_eq!(work_status(&snapshot, prompt), "waiting");
+    }
+    chat_reply(next, &mut chat, "Birch is larger.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    for prompt in [
+        "Check Alder",
+        "Compare the two.",
+        "Progress please.",
+        "Which is larger?",
+    ] {
+        assert_eq!(work_status(&snapshot, prompt), "completed", "{prompt}");
+    }
+    assert_eq!(
+        super::transcript(&Daemon::conversation_from_snapshot(&snapshot)),
+        [
+            ("user", "Show options."),
+            ("assistant", ""),
+            ("user", "Check Alder"),
+            ("assistant", "Checking."),
+            ("user", "Compare the two."),
+            ("user", receipt["text"].as_str().unwrap()),
+            ("user", "Progress please."),
+            ("assistant", "Both checks are running."),
+            ("user", "Which is larger?"),
+            ("assistant", "Deployment requested."),
+            ("assistant", "Birch is larger."),
+        ]
+    );
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn quiet_reports_share_one_turn_after_the_foreground_reply() {
     use std::time::{Duration, Instant};
     let directory = tempfile::tempdir().unwrap();
@@ -260,6 +391,90 @@ async fn quiet_reports_share_one_turn_after_the_foreground_reply() {
         assert_eq!(item["work"]["status"], "completed");
     }
     daemon.stop().await;
+}
+
+fn work_status<'a>(snapshot: &'a Value, prompt: &str) -> &'a str {
+    let item = timeline_items(snapshot)
+        .iter()
+        .find(|item| item["message"]["text"] == prompt)
+        .expect("prompt in timeline");
+    item["work"]["status"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn scheduling_race_restart_recovers_only_queued_chat_with_both_committed_reports() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (_, first) = delegate(&daemon, &client, &mut provider, id, "Check Alder").await;
+    let (_, second) = delegate(&daemon, &client, &mut provider, id, "Check Birch").await;
+    let active = daemon.send(&client, id, "Inspect the workspace.").await;
+    let held = provider.next().await;
+    let queued = daemon.send(&client, id, "Compare the results.").await;
+    // Neither report can reach a model step before the crash.
+    for (child, text) in [(first, "Alder 471"), (second, "Birch 812")] {
+        answer(child, text).await;
+        wait_for_commit(directory.path(), text).await;
+    }
+    let before = daemon.snapshot(&client, id).await;
+    assert_eq!(work_status(&before, "Inspect the workspace."), "running");
+    assert_eq!(work_status(&before, "Compare the results."), "queued");
+    daemon.stop().await;
+    drop((active, queued));
+    held.cancelled().await;
+
+    let daemon = Daemon::start(&db, &provider).await;
+    let recovered = provider.next().await;
+    let input = recovered.last_message().to_string();
+    for text in [
+        "Compare the results.",
+        "previous task was interrupted and unfinished",
+    ] {
+        assert_eq!(input.matches(text).count(), 1, "{input}");
+    }
+    let history = recovered.body["messages"].to_string();
+    assert!(!history.contains("Inspect the workspace."), "{history}");
+    for text in ["Alder 471", "Birch 812"] {
+        assert_eq!(history.matches(text).count(), 1, "{history}");
+    }
+    let snapshot = daemon.snapshot(&client, id).await;
+    let mut events = daemon
+        .events(
+            &client,
+            id,
+            snapshot["cursor"].as_str().unwrap().parse().unwrap(),
+        )
+        .await;
+    answer(recovered, "Inspection interrupted. Birch has more.").await;
+    assert_eq!(
+        events.until("committed").await["text"],
+        "Inspection interrupted. Birch has more."
+    );
+    let after = daemon.snapshot(&client, id).await;
+    for prompt in ["Check Alder", "Check Birch", "Inspect the workspace."] {
+        assert_eq!(work_status(&after, prompt), "interrupted");
+    }
+    assert_eq!(work_status(&after, "Compare the results."), "completed");
+    assert_eq!(
+        super::transcript(&Daemon::conversation_from_snapshot(&after)),
+        [
+            ("user", "Check Alder"),
+            ("assistant", "Checking."),
+            ("user", "Check Birch"),
+            ("assistant", "Checking."),
+            ("user", "Inspect the workspace."),
+            ("user", "Compare the results."),
+            ("assistant", "Inspection interrupted. Birch has more."),
+        ]
+    );
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
 }
 
 #[tokio::test]

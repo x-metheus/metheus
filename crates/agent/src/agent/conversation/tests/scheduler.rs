@@ -125,6 +125,21 @@ impl Fixture {
             .reference()
     }
 
+    fn assert_replies(&self, expected: &[&str]) {
+        let world = self.rig.app.world();
+        assert!(world.get::<ActiveTurn>(self.rig.root).is_none());
+        let history = world.get::<Conversation>(self.rig.root).unwrap();
+        let replies: Vec<_> = history
+            .messages()
+            .iter()
+            .filter_map(|entry| match &**entry {
+                Message::Assistant(reply) if !reply.text().is_empty() => Some(reply.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, expected);
+    }
+
     fn assert_pending_card_note(&self) {
         let history = self
             .rig
@@ -144,8 +159,12 @@ impl Fixture {
     }
 
     fn finish(&mut self) {
+        self.reply("Done");
+    }
+
+    fn reply(&mut self, text: &str) {
         self.rig
-            .answer(self.rig.root, vec![AssistantContent::text("Done")]);
+            .answer(self.rig.root, vec![AssistantContent::text(text)]);
         self.rig.app.update();
         assert!(
             self.rig
@@ -155,6 +174,162 @@ impl Fixture {
                 .is_none()
         );
         self.rig.app.update();
+    }
+}
+
+fn tool(id: &str, name: &str, args: serde_json::Value) -> AssistantContent {
+    AssistantContent::ToolCall(ToolCall::new(
+        CallId::from_wire(id),
+        ToolFunction::new(ToolName::new(name).unwrap(), args),
+    ))
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduling_race_chat_overtakes_two_same_frame_cards_without_skipping_writes() {
+    let mut fixture = Fixture::new().await;
+    let root = fixture.rig.root;
+    fixture.send(fixture.request(1));
+    fixture.rig.app.update();
+    fixture.rig.answer(
+        root,
+        vec![
+            tool("first", "fixture_write", json!({"label":"A"})),
+            tool("second", "fixture_write", json!({"label":"B"})),
+        ],
+    );
+    fixture.rig.app.update();
+    // Both clicks arrive while the second write is still waiting for the first.
+    fixture.card(2);
+    fixture.card(3);
+    fixture.rig.app.update();
+    for (index, result) in [(0, "Wrote A"), (1, "Wrote B")] {
+        let world = fixture.rig.world();
+        let (call, position) = world
+            .query_filtered::<(Entity, &InReply), (With<ToolRequest>, With<Started>, Without<Outcome>)>()
+            .single(world)
+            .expect("one running write");
+        assert_eq!(position.at().index, index);
+        if index == 1 {
+            assert_eq!(fixture.inputs(), [1]);
+            fixture.send(fixture.request(4));
+            let world = fixture.rig.world();
+            world.run_schedule(PreUpdate);
+            let notes: Vec<_> = world
+                .query::<&Incoming>()
+                .iter(world)
+                .filter(|input| input.author == Author::plugin("metheus-daemon"))
+                .map(|input| input.mode)
+                .collect();
+            assert_eq!(notes, [DeliveryMode::Inform]);
+            fixture.rig.app.update();
+        }
+        fixture.rig.release(call, result);
+        fixture.rig.app.update();
+    }
+    assert_eq!(fixture.inputs(), [1, 4]);
+    fixture.assert_pending_card_note();
+    fixture.reply("Labels written");
+    assert_eq!(fixture.inputs(), [2]);
+    fixture.reply("First selection");
+    assert_eq!(fixture.inputs(), [3]);
+    fixture.reply("Second selection");
+    fixture.assert_replies(&["Labels written", "First selection", "Second selection"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduling_race_wait_decides_once_with_a_report_steer_and_card_in_one_pass() {
+    use rig_basics::subagents::{Awaiting, Awaits, Report, Request, WAIT};
+
+    for report_first in [true, false] {
+        let mut fixture = Fixture::new().await;
+        let root = fixture.rig.root;
+        let reader = fixture.rig.child();
+        let other = fixture.rig.child();
+        let request = |child, name: &str| Request {
+            id: RequestId(name.into()),
+            to: fixture
+                .rig
+                .app
+                .world()
+                .get::<AgentId>(child)
+                .unwrap()
+                .clone(),
+        };
+        let reading = request(reader, "read");
+        let outstanding = request(other, "compare");
+        fixture
+            .rig
+            .world()
+            .entity_mut(root)
+            .insert(Awaiting(vec![reading.clone(), outstanding.clone()]));
+        fixture.send(fixture.request(1));
+        fixture.rig.app.update();
+        fixture.rig.answer(
+            root,
+            vec![tool("hold", WAIT, json!({"agent":reading.to.0}))],
+        );
+        fixture.rig.app.update();
+        let world = fixture.rig.world();
+        let wait = world
+            .query_filtered::<Entity, With<Awaits>>()
+            .single(world)
+            .unwrap();
+
+        // Place the report on either side of the runtime's delivery pass, then
+        // let Rig accept all inputs together with the wait still open.
+        fixture.card(2);
+        fixture.send(fixture.request(3));
+        let world = fixture.rig.world();
+        if !report_first {
+            world.run_schedule(PreUpdate);
+        }
+        let author = Author::agent(reading.to, Some(reading.id));
+        world.spawn((
+            Incoming::new("Alder 471", DeliveryMode::Steer).with_author(author),
+            ForAgent(root),
+            Report,
+        ));
+        if report_first {
+            world.run_schedule(PreUpdate);
+        }
+        assert!(world.get::<Awaits>(wait).is_some());
+        fixture.rig.pass();
+        assert!(fixture.rig.world().get::<Awaits>(wait).is_none());
+        fixture.rig.app.update();
+        assert_eq!(fixture.inputs(), [1, 3]);
+        let world = fixture.rig.app.world();
+        assert_eq!(world.get::<Awaiting>(root).unwrap().0, [outstanding]);
+        let history = world.get::<Conversation>(root).unwrap();
+        let results: Vec<_> = history
+            .messages()
+            .iter()
+            .filter_map(|entry| match &**entry {
+                Message::User { content } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(UserContent::as_tool_result)
+            .collect();
+        assert_eq!(results.len(), 1);
+        let result = results[0].content[0].as_text().unwrap();
+        let winner = if report_first {
+            "sent you a message"
+        } else {
+            "new user message"
+        };
+        assert!(result.contains(winner), "{result}");
+        assert_eq!(
+            history
+                .entries()
+                .filter_map(|entry| entry.author?.request.as_ref())
+                .filter(|request| request.0 == "read")
+                .count(),
+            1
+        );
+        fixture.reply("Alder checked");
+        assert_eq!(fixture.inputs(), [2]);
+        fixture.reply("Selection handled");
+        fixture.assert_replies(&["Alder checked", "Selection handled"]);
     }
 }
 
@@ -332,6 +507,86 @@ async fn shutdown_releases_held_streams_and_discards_late_commands() {
     fixture.send(late);
     deliver_during_shutdown(fixture.rig.world(), &shutdown);
     assert!(rx.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduling_race_queued_chat_and_card_resolve_each_switch_with_a_deferred_report() {
+    use crate::agent::conversation::scheduler;
+    use crate::agent::recovery::{DeliveredReports, ResolvedDelegations};
+    use metheus_daemon_core::store::work::{DelegationId, Report, ReportCoverage, SubagentId};
+
+    let mut fixture = Fixture::new().await;
+    let root = fixture.rig.root;
+    let (writer, writes) = conversation_writer::channel();
+    fixture.rig.app.insert_resource(Writer(writer));
+    scheduler::install_reports(&mut fixture.rig.app);
+    fixture.card(1);
+    fixture.card(2);
+    fixture.rig.app.update();
+    let coverage = ReportCoverage {
+        named: Report {
+            agent: SubagentId(Uuid::new_v4()),
+            request: DelegationId(Uuid::new_v4()),
+        },
+        additional: vec![],
+    };
+    let report = fixture
+        .rig
+        .world()
+        .spawn((
+            ForAgent(root),
+            Incoming::new("Alder 471", DeliveryMode::Steer)
+                .with_author(Author::agent("reader", Some(RequestId("read".into())))),
+            ResolvedDelegations {
+                coverage: coverage.clone(),
+                outcome: Ok(()),
+            },
+        ))
+        .id();
+    scheduler::defer_report(fixture.rig.world(), root, report);
+    fixture.send(fixture.request(3));
+    fixture.rig.app.update();
+    fixture.configure("gpt-4.1-mini").await;
+    fixture.rig.app.update();
+    assert_eq!(fixture.model(), "openai/gpt-4o");
+    assert_eq!(fixture.inputs(), [1]);
+    assert!(fixture.rig.world().get::<Incoming>(report).is_none());
+
+    fixture
+        .rig
+        .answer(root, vec![AssistantContent::text("First selection")]);
+    fixture.rig.app.update();
+    // Inspect the actual delivery mode after the scheduler grants chat the root,
+    // before Rig consumes the reinserted Incoming in the next AgentPass.
+    fixture.rig.world().run_schedule(PreUpdate);
+    assert_eq!(
+        fixture.rig.world().get::<Incoming>(report).unwrap().mode,
+        DeliveryMode::Inform
+    );
+    fixture.rig.app.update();
+    assert_eq!(fixture.inputs(), [3]);
+    assert_eq!(fixture.model(), "openai/gpt-4.1-mini");
+    let chat = fixture.turn();
+    assert_eq!(
+        fixture.rig.world().get::<DeliveredReports>(chat).unwrap().0,
+        [coverage]
+    );
+    fixture.configure("gpt-4.1").await;
+    fixture.rig.app.update();
+    assert_eq!(fixture.model(), "openai/gpt-4.1-mini");
+    fixture.reply("Alder result received");
+    assert_eq!(fixture.inputs(), [2]);
+    assert_eq!(fixture.model(), "openai/gpt-4.1");
+    fixture.reply("Second selection");
+    fixture.assert_replies(&[
+        "First selection",
+        "Alder result received",
+        "Second selection",
+    ]);
+    assert!(
+        writes.is_empty(),
+        "a report delivered in chat must not also call consumed_report"
+    );
 }
 
 #[tokio::test(start_paused = true)]
