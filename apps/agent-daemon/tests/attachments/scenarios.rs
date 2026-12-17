@@ -272,12 +272,38 @@ async fn staged_upload_verifies_format_quota_and_thumbnail_without_publishing() 
 
 #[tokio::test]
 async fn private_text_is_indexed_after_upload_and_requeued_on_restart() -> anyhow::Result<()> {
-    use metheus_daemon_core::store::{
-        Store,
-        knowledge::{KnowledgeIndex, TEXT_PARSER_VERSION},
-        schema,
-        vault::KeySource,
-    };
+    private_document_round_trip(
+        "route.md",
+        b"# Inventory\n\nShip the persimmons to Shanghai.",
+        "persimmons",
+        "Shanghai",
+        "Inventory",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn private_docx_is_searchable_by_table_cell_and_requeued_on_restart() -> anyhow::Result<()> {
+    private_document_round_trip(
+        "filing.docx",
+        include_bytes!(
+            "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/filing.docx"
+        ),
+        "海淀库区",
+        "Kingston",
+        "采购合同 > Settlement > 境内交割",
+    )
+    .await
+}
+
+async fn private_document_round_trip(
+    filename: &str,
+    bytes: &'static [u8],
+    query: &str,
+    after_restart: &str,
+    section: &str,
+) -> anyhow::Result<()> {
+    use metheus_daemon_core::store::{Store, knowledge::KnowledgeIndex, schema, vault::KeySource};
     let directory = tempfile::tempdir()?;
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let provider = Provider::start().await;
@@ -286,8 +312,8 @@ async fn private_text_is_indexed_after_upload_and_requeued_on_restart() -> anyho
     let token = super::host_tools::pair(&daemon, &client, "Reader").await;
     let bot = Uuid::parse_str(bot_id(&daemon.create(&client).await))?;
     let url = format!("{}/bots/{bot}", daemon.url);
-    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "route.md")
-        .body("# Inventory\n\nShip the persimmons to Shanghai.")
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), filename)
+        .body(bytes)
         .send()
         .await?
         .error_for_status()?
@@ -323,23 +349,34 @@ async fn private_text_is_indexed_after_upload_and_requeued_on_restart() -> anyho
         .await?
     };
     ready(daemon.url.clone()).await?;
+    let page: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query": query}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["items"][0]["document_id"], receipt["document_id"]);
     daemon.stop().await;
     {
         let index = open()?;
-        assert_eq!(
-            index.search_chunks("persimmons", 1).await?[0].document_id,
-            id
-        );
-        index.reindex(id, TEXT_PARSER_VERSION.into(), None).await?;
+        let page = index.search_hits(query, 1).await?;
+        let hit = &page.hits[0];
+        assert_eq!(hit.chunk.as_ref().unwrap().document_id, id);
+        index
+            .reindex(id, hit.document.parser_version.clone().unwrap(), None)
+            .await?;
     }
     let daemon = Daemon::start(&db, &provider).await;
     ready(daemon.url.clone()).await?;
     daemon.stop().await;
     assert_eq!(
-        open()?.search_chunks("Shanghai", 1).await?[0]
+        open()?.search_chunks(after_restart, 1).await?[0]
             .section_path
             .as_deref(),
-        Some("Inventory")
+        Some(section)
     );
     Ok(())
 }

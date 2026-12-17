@@ -12,7 +12,11 @@ use ring::digest::{SHA256, digest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::{AssetOrigin, BotLibrary, insert_document};
+use super::markdown::{ChunkBudget, parse_docx, parse_text};
+use super::{
+    AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
+    insert_document, prepare_markdown,
+};
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
 mod archive;
@@ -20,6 +24,8 @@ pub use archive::checked_archive;
 mod cleanup;
 mod format;
 use format::Format;
+
+const DOCX_PARSER_VERSION: &str = "docx-v1";
 
 #[derive(Debug)]
 pub enum UploadError {
@@ -121,8 +127,8 @@ impl BotLibrary {
                 }
                 Ok(())
             })?;
-            if let Some(id) = receipt.document_id && format.parser == super::TEXT_PARSER_VERSION {
-                index.dispatch_text([id]);
+            if let Some(id) = receipt.document_id {
+                index.dispatch_private([id]);
             }
             Ok(receipt)
         }).await
@@ -130,41 +136,62 @@ impl BotLibrary {
 
     /// Queue newly committed or recovered private documents. Claims remain versioned
     /// and conditional, so redundant dispatch after a retry is harmless.
-    pub fn dispatch_text<I>(&self, documents: I)
+    pub fn dispatch_private<I>(&self, documents: I)
     where
         I: IntoIterator<Item = Uuid> + Send + 'static,
         I::IntoIter: Send,
     {
-        let mut index = self.clone();
+        let index = self.clone();
         tokio::spawn(async move {
             for id in documents {
                 if index.store.shutdown().requested() {
                     break;
                 }
-                index.job_document = Some(id);
-                let reader = &index;
-                let result = index
-                    .parse_next_text(|doc| async move {
-                        let id = doc.asset_id.context("missing private asset id")?;
-                        reader
-                            .asset(id)
-                            .await?
-                            .and_then(|asset| asset.content)
-                            .context("missing private asset")
-                    })
-                    .await;
-                if let Err(error) = result {
+                if let Err(error) = index.parse_private(id).await {
                     if error.is::<super::LibraryBotUnavailable>() {
                         break;
                     }
                     crate::logging::failure(
-                        "library_text_failed",
-                        "Could not index Library text",
+                        "library_parse_failed",
+                        "Could not index Library document",
                         &error,
                     );
                 }
             }
         });
+    }
+
+    async fn parse_private(&self, id: Uuid) -> Result<()> {
+        // Select a supported processor before claiming. The guarded claim checks
+        // both this version and job_document again, including after a reindex.
+        let Some((_, document)) = self.document(id).await? else {
+            return Ok(());
+        };
+        let version = document.parser_version.as_deref().unwrap_or_default();
+        let parse: fn(&Document, &[u8]) -> Result<IndexResult> = match version {
+            TEXT_PARSER_VERSION => |doc, bytes| {
+                let name = doc.filename.as_deref().context("missing source filename")?;
+                prepare_markdown([parse_text(name, bytes)?], ChunkBudget::default())
+            },
+            DOCX_PARSER_VERSION => {
+                |_, bytes| prepare_markdown(parse_docx(bytes)?, ChunkBudget::default())
+            }
+            _ => return Ok(()),
+        };
+        let mut worker = self.clone();
+        worker.job_document = Some(id);
+        worker
+            .run_next(Stage::Parse, version, |doc| async move {
+                let id = doc.asset_id.context("missing private asset id")?;
+                let bytes = self
+                    .asset(id)
+                    .await?
+                    .and_then(|asset| asset.content)
+                    .context("missing private asset")?;
+                tokio::task::spawn_blocking(move || parse(&doc, &bytes)).await?
+            })
+            .await?;
+        Ok(())
     }
 
     /// Generate a bounded PNG on demand so there is no second copy to invalidate or sweep.
