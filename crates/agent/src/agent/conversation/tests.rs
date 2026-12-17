@@ -1,6 +1,7 @@
 pub(crate) mod frames;
 mod loop_breaker;
 pub(crate) mod model;
+mod scheduler;
 pub(crate) mod steer;
 
 use std::time::Duration;
@@ -79,11 +80,16 @@ async fn a_second_device_can_send_while_the_admitted_model_is_held() {
         Default::default(),
     ));
     laptop.send(&writer, bot, "Read the label.").await;
-    let Some(RuntimeCommand::Message(first)) = turns.recv().await else {
+    // Admission has committed before the runtime takes even its first frame.
+    let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
+    assert_eq!(snapshot.work.len(), 1);
+    assert_eq!(snapshot.work[0].status, "queued");
+    let Ok(RuntimeCommand::Message(first)) = turns.try_recv() else {
         panic!("expected first message")
     };
+    assert_eq!(snapshot.work[0].message_id, first.message_id);
     assert_eq!(first.desktop, Some(laptop.id));
-    let connection = providers::resolve(&first.model_snapshot).unwrap();
+    let connection = providers::resolve(&store.foreground_model().unwrap().unwrap()).unwrap();
     let request = CompletionRequest::new(first.text.clone());
     let run = tokio::spawn(async move {
         connection

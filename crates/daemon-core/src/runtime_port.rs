@@ -10,7 +10,6 @@ use crate::attachments::Stored as StoredAttachment;
 use crate::cards::CardResponse;
 use crate::conversation_writer::{ReplySink, WriterError};
 use crate::reply_entry_id::ReplyEntryId;
-use crate::settings::ModelAdmissionSnapshot;
 use crate::store::autonomous_tasks::{DutyRevisionId, Planning};
 use crate::store::scheduled_tasks::{Arguments, Plan, Run, events::Event as TriggerEvent};
 use crate::store::work::{Continuation, UserMessageSource};
@@ -65,6 +64,7 @@ impl RuntimeCommand {
     }
 }
 
+/// An admitted input. The foreground scheduler selects the model at Turn start.
 pub struct TurnRequest {
     pub bot: Uuid,
     pub history: Option<RestoredConversation>,
@@ -73,7 +73,6 @@ pub struct TurnRequest {
     pub card_response: Option<Box<CardResponse>>,
     pub attachments: Vec<StoredAttachment>,
     pub desktop: Option<Uuid>,
-    pub model_snapshot: ModelAdmissionSnapshot,
     pub stream: Option<ReplySink>,
     pub execution: ActiveExecution,
     pub continuation: Option<Box<Continuation>>,

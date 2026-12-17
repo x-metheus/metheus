@@ -183,12 +183,24 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     .await;
     let call = provider.next().await;
     call.assert_request(CHAT_PATH, "recovery-model", REPLACEMENT_KEY);
+    let messages = call.chat_messages();
+    let (note, history) = messages.split_last().unwrap();
     assert_eq!(
-        call.chat_messages(),
+        note["content"][0]["text"], "Check the second swatch.",
+        "{note}"
+    );
+    assert!(
+        note["content"][1]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("metheus-daemon")
+                && text.contains("previous task was interrupted and unfinished")),
+        "{note}"
+    );
+    assert_eq!(
+        history,
         [
             json!({"role": "user", "content": "Remember teal."}),
             json!({"role": "assistant", "content": "Teal recorded."}),
-            json!({"role": "user", "content": "Check the second swatch."}),
         ]
     );
     events.expect_work(queued_id, "running").await;
@@ -215,6 +227,12 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let call = provider.next().await;
     call.assert_request(CHAT_PATH, "recovery-model", REPLACEMENT_KEY);
     assert_eq!(call.last_message()["content"], "Check the first swatch.");
+    assert!(
+        !call
+            .body
+            .to_string()
+            .contains("previous task was interrupted")
+    );
     events.expect_work(active_id, "queued").await;
     events.expect_work(active_id, "running").await;
     call.text("First swatch is amber.").await;
