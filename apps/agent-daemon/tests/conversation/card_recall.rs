@@ -688,7 +688,7 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
             message["content"]
                 .as_str()
                 .unwrap()
-                .contains("either query or card_id"),
+                .contains("exactly one of query, message_id, or card_id"),
             "{message}"
         );
     }
