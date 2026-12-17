@@ -64,6 +64,41 @@ pub(super) fn readable_document(
 }
 
 impl BotLibrary {
+    /// Read at most three indexed chunks in a single admitted snapshot. A missing
+    /// or stale target never falls back to the start of a different revision.
+    pub async fn read_chunks(
+        &self,
+        id: Uuid,
+        revision: Option<i64>,
+        target: ReadTarget,
+    ) -> Result<Option<ReadPage>> {
+        let bot = self.bot;
+        self.store.with_library(bot, move |db, _, _| {
+            let Some(document) = readable_document(db, bot, id, revision)? else {
+                return Ok(None);
+            };
+            let (start, section, limit) = match &target {
+                ReadTarget::Start => (0, None, 3),
+                ReadTarget::Chunk(0) => (0, None, 2),
+                ReadTarget::Chunk(index) => (index - 1, None, 3),
+                ReadTarget::Section(path) => (0, Some(path), 3),
+            };
+            let mut statement = db.prepare_cached(&format!(
+                "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id = ?1
+                 AND chunk_index >= ?2 AND (?3 IS NULL OR section_path = ?3)
+                 ORDER BY chunk_index LIMIT ?4"
+            ))?;
+            let mut chunks = statement.query_map(params![id.as_bytes(), start, section, limit + 1],
+                |row| read_chunk(row, id, 0.0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let more = chunks.len() > limit;
+            chunks.truncate(limit);
+            if chunks.is_empty() || matches!(target, ReadTarget::Chunk(i) if !chunks.iter().any(|c| c.chunk_index == i)) {
+                return Ok(None);
+            }
+            Ok(Some(ReadPage { document, chunks, more }))
+        }).await
+    }
+
     /// Preview only the cited passage, or the beginning of a document opened from the drawer.
     /// An exact locator must never silently degrade to nearby text.
     pub async fn preview_text(
@@ -106,40 +141,5 @@ impl BotLibrary {
             .map(|chunk| chunk.text.as_str())
             .collect::<Vec<_>>();
         Ok((!passages.is_empty()).then(|| passages.join("\n\n")))
-    }
-
-    /// Read at most three indexed chunks in a single admitted snapshot. A missing
-    /// or stale target never falls back to the start of a different revision.
-    pub async fn read_chunks(
-        &self,
-        id: Uuid,
-        revision: Option<i64>,
-        target: ReadTarget,
-    ) -> Result<Option<ReadPage>> {
-        let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
-            let Some(document) = readable_document(db, bot, id, revision)? else {
-                return Ok(None);
-            };
-            let (start, section, limit) = match &target {
-                ReadTarget::Start => (0, None, 3),
-                ReadTarget::Chunk(0) => (0, None, 2),
-                ReadTarget::Chunk(index) => (index - 1, None, 3),
-                ReadTarget::Section(path) => (0, Some(path), 3),
-            };
-            let mut statement = db.prepare_cached(&format!(
-                "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id = ?1
-                 AND chunk_index >= ?2 AND (?3 IS NULL OR section_path = ?3)
-                 ORDER BY chunk_index LIMIT ?4"
-            ))?;
-            let mut chunks = statement.query_map(params![id.as_bytes(), start, section, limit + 1],
-                |row| read_chunk(row, id, 0.0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let more = chunks.len() > limit;
-            chunks.truncate(limit);
-            if chunks.is_empty() || matches!(target, ReadTarget::Chunk(i) if !chunks.iter().any(|c| c.chunk_index == i)) {
-                return Ok(None);
-            }
-            Ok(Some(ReadPage { document, chunks, more }))
-        }).await
     }
 }
