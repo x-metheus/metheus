@@ -969,6 +969,47 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .authored_evidence(reply_quote, None)
             .is_none()
     );
+    // Trailing adverbial phrases ("without delay") do not defeat an explicit
+    // revocation, while distinct multiword targets ("Alice Kelly" vs "Alice
+    // Smith") never lose authorization to a suffix heuristic.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 159, quote);
+    deliver(
+        &mut world,
+        160,
+        "Cancel that stop request for the Alder lookup without delay.",
+    );
+    assert!(freeze(&world, 64).authored_evidence(quote, None).is_none());
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let alice_smith = "Stop the lookup for Alice Smith.";
+    deliver(&mut world, 161, alice_smith);
+    deliver(&mut world, 162, "Cancel that stop for Alice Kelly.");
+    assert_eq!(
+        freeze(&world, 65)
+            .authored_evidence(alice_smith, None)
+            .unwrap()
+            .message_id,
+        161
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 163, alice_smith);
+    deliver(&mut world, 164, "Cancel that request for Alice Kelly.");
+    assert_eq!(
+        freeze(&world, 66)
+            .authored_evidence(alice_smith, None)
+            .unwrap()
+            .message_id,
+        163
+    );
 }
 
 #[test]

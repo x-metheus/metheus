@@ -285,7 +285,7 @@ const EVIDENCE_STOPWORDS: [&str; 49] = [
     "never",
     "no",
 ];
-const CANCEL_MODIFIERS: [&str; 31] = [
+const CANCEL_MODIFIERS: [&str; 32] = [
     "please",
     "now",
     "right",
@@ -296,6 +296,7 @@ const CANCEL_MODIFIERS: [&str; 31] = [
     "too",
     "already",
     "immediately",
+    "instantly",
     "asap",
     "then",
     "last",
@@ -383,7 +384,7 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
             }
             let head: Vec<&str> = tail_words
                 .into_iter()
-                .take_while(|word| !matches!(*word, "and" | "but" | "so"))
+                .take_while(|word| !matches!(*word, "and" | "but" | "so" | "without"))
                 .collect();
             if head.is_empty()
                 || head
@@ -408,8 +409,7 @@ fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior:
                         let mut target = &suffix[prep_pos + 1..];
                         while let Some((&last, rest)) = target.split_last() {
                             if rest.iter().any(|word| !EVIDENCE_STOPWORDS.contains(word))
-                                && (is_cancel_modifier(last)
-                                    || (last.len() > 4 && last.ends_with("ly")))
+                                && is_cancel_modifier(last)
                             {
                                 target = rest;
                             } else {
