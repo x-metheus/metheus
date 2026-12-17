@@ -38,6 +38,37 @@ pub enum LibraryFilter {
     Files,
 }
 
+/// A reference to evidence retrieved in this reply's turn. Recheck Bot access and
+/// the exact revision before opening. The reference conveys no file access.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryCitation {
+    /// Insert the citation immediately after this many UTF-16 units of message text.
+    pub after_utf16: u32,
+    pub bot_id: Uuid,
+    pub document_id: Uuid,
+    #[specta(type = Number)]
+    pub document_revision: i64,
+    pub title: String,
+    pub locator: LibraryLocator,
+}
+
+/// The most specific available location. Page, slide and row numbers are one-based.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryLocator {
+    /// Zero-based. Structured range reads can have no indexed chunk.
+    pub chunk_index: Option<u32>,
+    pub section_path: Option<String>,
+    pub page_number: Option<u32>,
+    pub slide_number: Option<u32>,
+    pub sheet: Option<String>,
+    pub row_start: Option<u32>,
+    pub row_end: Option<u32>,
+    /// A1-style range on `sheet` for verified cell evidence.
+    pub cell_range: Option<String>,
+}
+
 /// Operations supported by the current source, independent of indexing progress.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]

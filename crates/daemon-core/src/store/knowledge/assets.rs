@@ -20,6 +20,7 @@ use super::{
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
 mod archive;
+pub(super) use archive::PPTX;
 pub use archive::checked_archive;
 mod cleanup;
 mod format;

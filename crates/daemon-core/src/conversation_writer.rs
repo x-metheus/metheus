@@ -568,7 +568,7 @@ impl ConversationWriter {
         bot: Uuid,
         position: ReplySegment,
         entry: ReplyEntryId,
-        text: String,
+        message: Reply,
         streams: &[ReplySink],
     ) -> Result<i64, WriterError> {
         let (record, id) = self.request_blocking("commit_interim_reply", |reply| {
@@ -576,7 +576,7 @@ impl ConversationWriter {
                 Box::pin(async move {
                     let result = ctx
                         .store
-                        .commit_interim_reply(bot, position, entry, text)
+                        .commit_interim_reply(bot, position, entry, message)
                         .await
                         .map_err(log_storage_error);
                     if result.is_ok() {

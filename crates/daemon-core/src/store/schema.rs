@@ -26,21 +26,27 @@ struct Migration {
 }
 
 // Entry n advances the schema to version n + 1. Append new steps here.
-const MIGRATIONS: &[Migration] = &[Migration {
-    apply: |tx| {
-        tx.execute_batch(include_str!("schema/v1.sql"))?;
-        let mut key = Zeroizing::new([0_u8; 32]);
-        SystemRandom::new()
-            .fill(&mut *key)
-            .map_err(|_| anyhow::anyhow!("generate recovery fingerprint key"))?;
-        tx.execute(
-            "INSERT INTO recovery_fingerprint_key VALUES (1, ?1)",
-            [&key[..]],
-        )?;
-        Ok(())
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(include_str!("schema/v1.sql"))?;
+            let mut key = Zeroizing::new([0_u8; 32]);
+            SystemRandom::new()
+                .fill(&mut *key)
+                .map_err(|_| anyhow::anyhow!("generate recovery fingerprint key"))?;
+            tx.execute(
+                "INSERT INTO recovery_fingerprint_key VALUES (1, ?1)",
+                [&key[..]],
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
     },
-    disable_foreign_keys: false,
-}];
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/v2.sql"))?),
+        disable_foreign_keys: false,
+    },
+];
 
 const KNOWLEDGE_MIGRATIONS: &[Migration] = &[
     Migration {

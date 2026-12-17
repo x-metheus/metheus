@@ -31,6 +31,14 @@ pub(super) const CONVERSATION: &[Case] = &[
     ("zh_components", "有哪些卡片组件？", "card_components"),
     ("en_description", "earlier conversation messages", "recall"),
     ("zh_recall", "搜索聊天记录", "recall"),
+    ("zh_library_lookup", "查找知识库里的合同", "library_search"),
+    (
+        "en_library_lookup",
+        "find uploaded documents",
+        "library_search",
+    ),
+    ("zh_library_open", "阅读资料库文档", "library_read"),
+    ("en_library_open", "read document section", "library_read"),
     (
         "en_question",
         "Ask a question about my preferences",

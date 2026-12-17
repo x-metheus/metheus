@@ -15,13 +15,17 @@ use crate::lexical;
 pub mod assets;
 mod chunks;
 mod embeddings;
+mod evidence;
 pub use embeddings::EmbeddingProvider;
+pub use evidence::LibraryEvidence;
 mod jobs;
 mod pdf;
+mod read;
 mod search;
 pub use chunks::{ChunkHit, TEXT_PARSER_VERSION, prepare_markdown};
 pub use jobs::{IndexResult, JobProgress, PreparedIndex, Stage};
 pub use pdf::PdfPage;
+pub use read::{ReadPage, ReadTarget};
 pub use search::{LibraryHit, SearchHits};
 
 pub(super) const WORKER_LIMIT: usize = 2;
@@ -328,11 +332,7 @@ impl BotLibrary {
         offset: u32,
     ) -> Result<Documents> {
         let bot = self.bot;
-        let media = match filter {
-            LibraryFilter::All => None,
-            LibraryFilter::Media => Some(true),
-            LibraryFilter::Files => Some(false),
-        };
+        let media = media_filter(filter);
         if !query.trim().is_empty() {
             let page = self
                 .ranked(query, media, search::Results::Documents, limit, offset)
@@ -373,6 +373,14 @@ const SELECT_DOCUMENT: &str = "SELECT d.document_id, d.title, d.kind, d.caption,
     d.source_status, d.parse_status, d.ocr_status, d.embed_status, d.chunker_version, d.content_hash,
     a.media_type, a.byte_size
     FROM documents d LEFT JOIN library_assets a ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id";
+
+fn media_filter(filter: LibraryFilter) -> Option<bool> {
+    match filter {
+        LibraryFilter::All => None,
+        LibraryFilter::Media => Some(true),
+        LibraryFilter::Files => Some(false),
+    }
+}
 
 // Private assets have a verified media type. Workspace Links only carry the document kind.
 const VISIBLE_DOCUMENTS: &str = "WHERE d.bot_id = ?1 AND d.removed_from_library = 0

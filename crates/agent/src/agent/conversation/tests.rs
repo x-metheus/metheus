@@ -186,6 +186,7 @@ fn interim_text_ignores_only_same_step_top_level_purpose_echoes() {
 fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),
+        evidence: Default::default(),
         started_reports: 0,
         model: None,
         last_interim: None,

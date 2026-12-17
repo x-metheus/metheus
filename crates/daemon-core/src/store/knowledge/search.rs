@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::read::{CHUNK_COLUMNS, READABLE, read_chunk};
 use anyhow::Result;
-use metheus_protocol::SearchMode;
+use metheus_protocol::{SearchMode, library::LibraryFilter};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -38,7 +39,19 @@ pub(super) enum Results {
 impl BotLibrary {
     /// Search current-Bot metadata and ranked body evidence together.
     pub async fn search_hits(&self, query: &str, limit: u32) -> Result<SearchHits> {
-        self.ranked(query, None, Results::Hits, limit, 0).await
+        self.search_filtered_hits(query, LibraryFilter::All, limit)
+            .await
+    }
+
+    /// Apply the same kind filter as Library browsing before RRF and limiting.
+    pub async fn search_filtered_hits(
+        &self,
+        query: &str,
+        filter: LibraryFilter,
+        limit: u32,
+    ) -> Result<SearchHits> {
+        self.ranked(query, super::media_filter(filter), Results::Hits, limit, 0)
+            .await
     }
 
     /// Body-only view of the same ranking, excluding metadata-only results before limiting.
@@ -66,7 +79,7 @@ impl BotLibrary {
             .with_library(bot, move |db, _, _| {
                 let mut ranking = Ranking::default();
                 if let Some(fts) = fts {
-                    ranking.lexical(db, bot, media, &fts)?;
+                    ranking.lexical(db, bot, media, &fts, &results)?;
                 }
                 let model_id = match vector {
                     Some((model, vector)) if ranking.dense(db, bot, media, &model, &vector)? => {
@@ -123,7 +136,6 @@ impl BotLibrary {
 
 const VISIBLE: &str = "FROM documents d LEFT JOIN library_assets a
     ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id";
-const READABLE: &str = "AND d.source_status = 'available' AND d.authorization_revoked = 0";
 
 #[derive(Default)]
 struct Ranking {
@@ -138,10 +150,17 @@ impl Ranking {
         bot: Uuid,
         media: Option<bool>,
         fts: &str,
+        results: &Results,
     ) -> Result<()> {
+        // The drawer can show disconnected metadata. Agent tools cannot.
+        let access = if *results == Results::Hits {
+            READABLE
+        } else {
+            ""
+        };
         let mut metadata = db.prepare_cached(&format!(
             "SELECT d.id {VISIBLE} JOIN documents_fts ON documents_fts.rowid = d.id
-             {VISIBLE_DOCUMENTS} AND documents_fts MATCH ?3 ORDER BY rank, d.created_at DESC, d.id DESC"
+             {VISIBLE_DOCUMENTS} {access} AND documents_fts MATCH ?3 ORDER BY rank, d.created_at DESC, d.id DESC"
         ))?;
         for (rank, id) in metadata
             .query_map(params![bot.as_bytes(), media, fts], |row| row.get(0))?
@@ -232,10 +251,9 @@ impl Ranking {
         keys.sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
         matched.clear();
         let mut documents = db.prepare_cached(&format!("{SELECT_DOCUMENT} WHERE d.id = ?1"))?;
-        let mut chunks = db.prepare_cached(
-            "SELECT chunk_index, text, section_path, page_number, sheet, row_start, row_end, extraction_method
-             FROM document_chunks WHERE chunk_id = ?1 AND document_id = ?2"
-        )?;
+        let mut chunks = db.prepare_cached(&format!(
+            "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE chunk_id = ?1 AND document_id = ?2"
+        ))?;
         keys.into_iter()
             .filter(|(doc, _, _)| results != Results::Documents || matched.insert(*doc))
             .skip(offset as usize)
@@ -243,23 +261,11 @@ impl Ranking {
             .map(|(doc, chunk, score)| {
                 let document = documents.query_row([doc], read_document)?;
                 let chunk = match chunk {
-                    Some(id) if results != Results::Documents => Some(chunks.query_row(
-                        params![id, document.id.as_bytes()],
-                        |row| {
-                            Ok(ChunkHit {
-                                document_id: document.id,
-                                chunk_index: row.get(0)?,
-                                text: row.get(1)?,
-                                section_path: row.get(2)?,
-                                page_number: row.get(3)?,
-                                sheet: row.get(4)?,
-                                row_start: row.get(5)?,
-                                row_end: row.get(6)?,
-                                extraction_method: row.get(7)?,
-                                rank: -f64::from(score),
-                            })
-                        },
-                    )?),
+                    Some(id) if results != Results::Documents => Some(
+                        chunks.query_row(params![id, document.id.as_bytes()], |row| {
+                            read_chunk(row, document.id, -f64::from(score))
+                        })?,
+                    ),
                     _ => None,
                 };
                 Ok(LibraryHit { document, chunk })
