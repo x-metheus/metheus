@@ -477,6 +477,84 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
 }
 
 #[tokio::test]
+async fn paired_link_previews_use_the_live_revision_and_stop_on_revocation() -> anyhow::Result<()> {
+    use base64::Engine;
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        host_tools::start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Viewer").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let png = base64::engine::general_purpose::STANDARD.decode(attachments::PNG)?;
+    std::fs::write(workspace.join("receipt.png"), &png)?;
+    std::fs::write(
+        workspace.join("scan.pdf"),
+        include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/scan.pdf"),
+    )?;
+    let mut stream = ReplyStream::new(
+        daemon
+            .send(&client, bot, "Follow changes to both scans in my Library.")
+            .await,
+    );
+    let first = provider.next().await;
+    let mut call = load_native(&mut provider, first, "library_save").await;
+    for (name, suffix) in [("receipt.png", "image"), ("scan.pdf", "pages/1")] {
+        call.tools(&[(
+            name,
+            "library_save",
+            json!({"mode":"workspace_link", "path":name}),
+        )])
+        .await;
+        let pending = host_tools::approval(&mut events).await;
+        assert_eq!(
+            pending["display"],
+            json!({"kind":"workspace_link", "path":name})
+        );
+        client
+            .post(format!(
+                "{url}/approvals/{}",
+                pending["id"].as_str().unwrap()
+            ))
+            .bearer_auth(&token)
+            .json(&json!({"decision":"approve"}))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(host_tools::approval(&mut events).await["status"], "allowed");
+        call = provider.next().await;
+        let saved: Value = serde_json::from_str(&output(&call, name))?;
+        let item = format!("{url}/library/{}", saved["document_id"].as_str().unwrap());
+        let preview = || {
+            client
+                .get(format!("{item}/revisions/1/{suffix}"))
+                .bearer_auth(&token)
+                .send()
+        };
+        let response = preview().await?.error_for_status()?;
+        assert_eq!(response.headers()["content-type"], "image/png");
+        let data = response.bytes().await?;
+        assert!(data.starts_with(b"\x89PNG"));
+        if suffix == "image" {
+            assert_eq!(data, png);
+        }
+        client
+            .delete(format!("{item}/authorization"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(preview().await?.status(), reqwest::StatusCode::NOT_FOUND);
+    }
+    chat_reply(call, &mut stream, "Reviewed").await;
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_link_requires_human_consent_tracks_edits_and_stays_revoked_after_restart()
 -> anyhow::Result<()> {
     use host_tools::{approval, pair};
