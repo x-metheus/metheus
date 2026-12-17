@@ -80,8 +80,7 @@ CREATE TABLE recall_vectors (
 CREATE TABLE attachments (
     id BLOB PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    media_type TEXT NOT NULL,
-    content BLOB
+    media_type TEXT NOT NULL
 );
 
 CREATE TABLE message_attachments (

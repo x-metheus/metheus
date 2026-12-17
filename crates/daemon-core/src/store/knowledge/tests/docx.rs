@@ -178,7 +178,7 @@ async fn docx_bad_xml_leaves_only_metadata_and_the_original() -> Result<()> {
     assert_eq!(hit.document.id, id);
     assert!(hit.chunk.is_none());
     let asset = owner.asset(hit.document.asset_id.unwrap()).await?.unwrap();
-    assert_eq!(asset.content.unwrap(), bytes);
+    assert_eq!(asset.content, bytes);
     Ok(())
 }
 
