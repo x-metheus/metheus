@@ -117,6 +117,10 @@ async fn library_save_reviews_web_snapshots_without_workspace_access() -> anyhow
     assert_eq!(review["proposed_call"]["arguments"], args);
     let pending = host_tools::approval(&mut events).await;
     assert_eq!(pending["tool"], "library_save");
+    assert_eq!(
+        pending["display"],
+        json!({"kind":"web_snapshot", "url":"https://example.org/report"})
+    );
     assert_eq!(pending["status"], "pending");
     let id = pending["id"].as_str().unwrap();
     client

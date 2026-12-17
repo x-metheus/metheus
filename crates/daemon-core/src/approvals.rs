@@ -156,6 +156,15 @@ pub enum ApprovalDisplay {
     WorkspaceAttach {
         paths: Vec<String>,
     },
+    WorkspaceSnapshot {
+        path: String,
+    },
+    WorkspaceLink {
+        path: String,
+    },
+    WebSnapshot {
+        url: String,
+    },
     LibraryTranscription {
         plan: Box<metheus_protocol::library::TranscriptionPlan>,
     },

@@ -188,7 +188,11 @@ async fn save_workspace(
     .map_err(|_| MOVED)?;
     let link = matches!(mode, Mode::WorkspaceLink);
     let proposal = Proposal {
-        display: None,
+        display: Some(if link {
+            approvals::ApprovalDisplay::WorkspaceLink { path: path.clone() }
+        } else {
+            approvals::ApprovalDisplay::WorkspaceSnapshot { path: path.clone() }
+        }),
         bot,
         source,
         target: approvals::Target::daemon_host(host),

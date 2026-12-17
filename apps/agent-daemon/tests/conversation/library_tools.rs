@@ -396,6 +396,12 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
         assert_eq!(pending["tool"], "library_save");
+        let kind = if mode == "snapshot" {
+            "workspace_snapshot"
+        } else {
+            "workspace_link"
+        };
+        assert_eq!(pending["display"], json!({"kind":kind, "path":"draft.txt"}));
         let operation = pending["operation"].as_str().unwrap();
         assert!(operation.contains("draft.txt"));
         assert!(operation.contains(if mode == "snapshot" {
