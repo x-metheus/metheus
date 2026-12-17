@@ -351,6 +351,9 @@ fn run_desktop(
         .setup(move |app| {
             bindings.mount_events(app);
             notifications::install(app.handle())?;
+            app.manage(daemon_proxy::opened_files::OpenDirectory::start(
+                &app.path().app_local_data_dir()?,
+            ));
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path()
                     .app_local_data_dir()?

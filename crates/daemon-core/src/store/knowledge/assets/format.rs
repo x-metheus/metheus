@@ -76,13 +76,13 @@ impl Format {
             (
                 match media_type {
                     DOCX => super::DOCX_PARSER_VERSION,
-                    PPTX => "pptx-v1",
+                    PPTX => super::PPTX_PARSER_VERSION,
                     _ => "sheet-v1",
                 },
                 ParseStatus::Pending,
             )
         } else if image_format(media_type).is_some() {
-            ("image-v1", ParseStatus::NeedsOcr)
+            (super::IMAGE_VERSION, ParseStatus::NeedsOcr)
         } else {
             (TEXT_PARSER_VERSION, ParseStatus::Pending)
         };

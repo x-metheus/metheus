@@ -744,7 +744,7 @@ async fn incompatible_knowledge_database_prevents_binding_and_preserves_both_sna
     for (marker, version, code) in [
         (METHEUS_APP_ID, 1, "database_schema_unversioned"),
         (0x4D54_4B31, 0, "database_schema_unversioned"),
-        (0x4D54_4B31, 2, "database_schema_too_new"),
+        (0x4D54_4B31, i32::MAX, "database_schema_too_new"),
     ] {
         let profile = tempfile::tempdir().unwrap();
         let home = configured_home(profile.path());

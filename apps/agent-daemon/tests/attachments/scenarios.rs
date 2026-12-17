@@ -14,6 +14,11 @@ const LEDGER_PDF: &[u8] =
     include_bytes!("../../../../crates/daemon-core/tests/fixtures/pdf/ledger.pdf");
 const TEXT: &str = "Calibration sample: cobalt.";
 const VISION_MODEL: &str = "gpt-4.1-mini";
+const SCAN_STATUS: &str = if cfg!(target_os = "macos") {
+    "ready"
+} else {
+    "needs_ocr"
+};
 
 async fn start(db: &Path, provider: &Provider, model: &str) -> Daemon {
     let mut command = Daemon::command(db, provider);
@@ -81,6 +86,14 @@ async fn wait_for_parse(
                 .json()
                 .await?;
             match item["item"]["parse_status"].as_str() {
+                Some("needs_ocr")
+                    if matches!(
+                        item["item"]["ocr_status"].as_str(),
+                        Some("not_requested" | "pending" | "running")
+                    ) =>
+                {
+                    tokio::task::yield_now().await
+                }
                 Some(actual) if actual == status => return Ok(item),
                 Some("pending" | "running") => tokio::task::yield_now().await,
                 _ => anyhow::bail!("unexpected status {item}"),
@@ -262,7 +275,7 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
             &token,
             &format!("{}/bots/{owner}", daemon.url),
             id,
-            "needs_ocr",
+            SCAN_STATUS,
         )
         .await
     };
@@ -297,6 +310,45 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
     let daemon = Daemon::start(&db, &provider).await;
     assert_eq!(parsed(&daemon).await?, recovered);
     daemon.stop().await;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn image_upload_reports_unavailable_ocr_and_never_calls_the_provider() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let provider = Provider::start().await;
+    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let client = http_client();
+    let token = super::host_tools::pair(&daemon, &client, "Composer").await;
+    let url = format!(
+        "{}/bots/{}",
+        daemon.url,
+        bot_id(&daemon.create(&client).await)
+    );
+    let receipt: Value = upload(&client, &url, &token, "library", Uuid::new_v4(), "旅费.png")
+        .body(STANDARD.decode(PNG)?)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = Uuid::parse_str(receipt["document_id"].as_str().unwrap())?;
+    let item = wait_for_parse(&client, &token, &url, id, "needs_ocr").await?;
+    assert_eq!(item["item"]["ocr_status"], "unavailable");
+    let search: Value = client
+        .post(format!("{url}/library/search"))
+        .bearer_auth(&token)
+        .json(&json!({"query":"旅费"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(search["items"][0]["document_id"], receipt["document_id"]);
+    daemon.stop().await;
+    assert!(provider.calls.is_empty());
     Ok(())
 }
 
@@ -434,6 +486,20 @@ async fn private_docx_is_searchable_by_table_cell_and_requeued_on_restart() -> a
         "海淀库区",
         "Kingston",
         "采购合同 > Settlement > 境内交割",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn private_pptx_is_searchable_by_notes_and_requeued_on_restart() -> anyhow::Result<()> {
+    private_document_round_trip(
+        "dispatch.pptx",
+        include_bytes!(
+            "../../../../crates/daemon-core/src/store/knowledge/markdown/fixtures/dispatch.pptx"
+        ),
+        "barometer",
+        "签收手续",
+        "Slide 3",
     )
     .await
 }
@@ -649,7 +715,7 @@ async fn large_text_and_binary_have_bounded_source_references_and_intact_origina
             invoice,
             "invoice.pdf",
             LEDGER_PDF,
-            "needs_ocr",
+            SCAN_STATUS,
         ),
     ] {
         assert_eq!(summary["filename"], name);
