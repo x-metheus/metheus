@@ -1,7 +1,7 @@
 //! Status columns are the durable work queue. A claim changes one stage to
 //! running. A crash leaves it recoverable, never an unversioned work item.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
@@ -79,6 +79,8 @@ pub struct PreparedIndex(pub(crate) Publish);
 
 pub enum IndexResult {
     Prepared(PreparedIndex),
+    /// Publish this embedding batch and leave the remaining chunks queued.
+    MoreEmbeddings(PreparedIndex),
     Ready,
     NeedsOcr,
     UnsupportedPending,
@@ -113,15 +115,34 @@ impl BotLibrary {
         F: FnOnce(Document) -> Fut + Send,
         Fut: Future<Output = Result<IndexResult>> + Send,
     {
+        self.run_job(stage, Some(parser_version.to_owned()), process)
+            .await
+    }
+
+    // Embedding works on published chunks from any parser. Bind the completion
+    // to the actual version claimed, just like a version-specific processor.
+    pub(super) async fn run_job<F, Fut>(
+        &self,
+        stage: Stage,
+        parser_version: Option<String>,
+        process: F,
+    ) -> Result<JobProgress>
+    where
+        F: FnOnce(Document) -> Fut + Send,
+        Fut: Future<Output = Result<IndexResult>> + Send,
+    {
         let _permit = self.store.library_workers.acquire().await?;
         let mut deletion = self.store.watch_library_deletion(self.bot).await?;
-        let Some(document) = self.claim(stage, parser_version.to_owned()).await? else {
+        let Some(document) = self.claim(stage, parser_version).await? else {
             return Ok(JobProgress::Idle);
         };
         let claim = Claim {
             id: document.id,
             revision: document.document_revision,
-            parser_version: parser_version.to_owned(),
+            parser_version: document
+                .parser_version
+                .clone()
+                .context("missing parser version")?,
             stage,
         };
         let result = tokio::select! {
@@ -138,13 +159,17 @@ impl BotLibrary {
         }
     }
 
-    async fn claim(&self, stage: Stage, parser_version: String) -> Result<Option<Document>> {
+    async fn claim(
+        &self,
+        stage: Stage,
+        parser_version: Option<String>,
+    ) -> Result<Option<Document>> {
         let bot = self.bot;
         self.store.with_library(bot, move |db, _, _| {
             let tx = db.transaction()?;
             let row_id: Option<i64> = tx.query_row(
                 &format!("UPDATE documents SET {} = 'running', updated_at = ?3
-                    WHERE id = (SELECT id FROM documents WHERE bot_id = ?1 AND parser_version = ?2
+                    WHERE id = (SELECT id FROM documents WHERE bot_id = ?1 AND parser_version IS NOT NULL AND (?2 IS NULL OR parser_version = ?2)
                         AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0
                         AND {} ORDER BY created_at, id LIMIT 1) RETURNING id", stage.column(), stage.eligible()),
                 params![bot.as_bytes(), parser_version, Utc::now().timestamp_millis()],
@@ -159,11 +184,13 @@ impl BotLibrary {
 
     async fn finish(&self, claim: Claim, output: IndexResult) -> Result<JobProgress> {
         let bot = self.bot;
-        self.store.with_library(bot, move |db, _, _| {
+        let wake = claim.stage != Stage::Embed && matches!(output, IndexResult::Prepared(_));
+        let progress = self.store.with_library(bot, move |db, _, _| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {
                 (_, IndexResult::Ready | IndexResult::Prepared(_)) => "ready",
+                (Stage::Embed, IndexResult::MoreEmbeddings(_)) => "pending",
                 (Stage::Parse, IndexResult::NeedsOcr) => "needs_ocr",
                 (Stage::Parse, IndexResult::UnsupportedPending) => "unsupported_pending",
                 _ => "failed",
@@ -178,10 +205,14 @@ impl BotLibrary {
                     status, Utc::now().timestamp_millis()],
             )?;
             if changed == 0 { return Ok(JobProgress::Discarded) }
-            if let IndexResult::Prepared(PreparedIndex(publish)) = output {
+            if let IndexResult::Prepared(PreparedIndex(publish)) | IndexResult::MoreEmbeddings(PreparedIndex(publish)) = output {
                 publish(&tx, claim.id)?;
             }
             commit(tx, bot).map(JobProgress::Published)
-        }).await
+        }).await?;
+        if wake && matches!(progress, JobProgress::Published(_)) {
+            self.store.library_changes.notify_one();
+        }
+        Ok(progress)
     }
 }

@@ -150,6 +150,9 @@ async fn library_browse_and_search_filter_before_paging_and_reject_stale_cursors
         .await?;
     assert_eq!(ranked["items"], second["items"]);
     assert_eq!(ranked["library_revision"], 3);
+    assert_eq!(ranked["mode"], "lexical_only");
+    assert!(ranked["note"].as_str().is_some_and(|note| !note.is_empty()));
+    assert!(first.get("mode").is_none());
     input["cursor"] = ranked["next_cursor"].clone();
     let rest = search(fixture.bot, input.clone())
         .await?
@@ -176,6 +179,24 @@ async fn library_browse_and_search_filter_before_paging_and_reject_stale_cursors
     let stale = search(fixture.bot, input).await?;
     assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
     assert_eq!(stale.json::<Value>().await?["field"], "cursor");
+
+    let mut manual = linked("guide.md", "file", ParseStatus::Pending);
+    manual.parser_version = crate::store::knowledge::TEXT_PARSER_VERSION.into();
+    index.add(manual).await?;
+    index
+        .parse_next_text(|_| async {
+            Ok(b"# Outer\nwrap the parcel\n\n# Inner\nweigh the parcel".to_vec())
+        })
+        .await?;
+    let page = search(fixture.bot, json!({"query":"parcel", "limit":1}))
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(page["mode"], "lexical_only");
+    assert_eq!(page["items"][0]["title"], "guide.md");
+    assert_eq!(page["next_cursor"], Value::Null);
+    assert!(!page.to_string().contains("weigh"));
     Ok(())
 }
 
@@ -243,11 +264,13 @@ async fn library_queries_require_a_paired_device_and_bound_page_and_search_input
             .unwrap()
             .error_for_status()
             .unwrap();
-        assert_eq!(
-            response.json::<Value>().await.unwrap(),
-            json!({
-                "bot_id":fixture.bot, "library_revision":0, "items":[], "next_cursor":null
-            })
-        );
+        let mut expected = json!({
+            "bot_id":fixture.bot, "library_revision":0, "items":[], "next_cursor":null
+        });
+        if response.url().path().ends_with("/search") {
+            expected["mode"] = json!("lexical_only");
+            expected["note"] = json!("Semantic search is unavailable. Results use keywords only.");
+        }
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
     }
 }

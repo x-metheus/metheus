@@ -1,4 +1,4 @@
-//! Shared local embedding engine for Recall and future Knowledge Base indexing.
+//! Shared local embedding engine for Recall and Bot Library indexing.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -21,6 +21,17 @@ use crate::recall_assets::{self, ModelLocation};
 
 /// Vector dimensionality of the pinned multilingual-e5-small model.
 pub const DIMENSIONS: usize = 384;
+
+/// Similarity of normalized vectors after the caller verifies the stored layout.
+pub(crate) fn dot_product(bytes: &[u8], vector: &[f32]) -> f32 {
+    bytes
+        .chunks_exact(size_of::<f32>())
+        .zip(vector.iter())
+        .map(|(bytes, query)| {
+            f32::from_le_bytes(bytes.try_into().expect("four bytes per vector value")) * query
+        })
+        .sum::<f32>()
+}
 
 /// Prefix required by E5 models for indexed passages.
 pub const PASSAGE_PREFIX: &str = "passage: ";
@@ -60,7 +71,7 @@ pub struct Embedder(Arc<EmbedderInner>);
 struct EmbedderInner {
     model: OnceLock<Result<Encoder, Unavailable>>,
     status: watch::Sender<Availability>,
-    inference: Mutex<()>,
+    inference: Arc<Mutex<()>>,
 }
 
 impl Embedder {
@@ -77,7 +88,7 @@ impl Embedder {
         let embedder = Self(Arc::new(EmbedderInner {
             model: OnceLock::new(),
             status,
-            inference: Mutex::default(),
+            inference: Arc::default(),
         }));
         if let Some(location) = location {
             let worker = embedder.clone();
@@ -145,9 +156,12 @@ impl Embedder {
         T: Send + 'static,
         F: FnOnce(&EncoderHandle<'_>) -> Result<T> + Send + 'static,
     {
-        let _guard = self.0.inference.lock().await;
+        let guard = self.0.inference.clone().lock_owned().await;
         let embedder = self.clone();
         tokio::task::spawn_blocking(move || {
+            // Cancelling a Library job cannot stop an in-flight blocking call.
+            // Keep exclusive access until that call actually returns.
+            let _guard = guard;
             let encoder = embedder.encoder()?;
             f(&EncoderHandle(encoder))
         })

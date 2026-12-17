@@ -407,6 +407,9 @@ export type LibraryPage = {
 	library_revision: number,
 	items: LibraryItem[],
 	next_cursor: string | null,
+	/**  Only present for a text search. */
+	mode?: SearchMode,
+	note?: string,
 };
 
 /**  Response from the authenticated local `/internal/managed-session` endpoint. */
@@ -747,6 +750,9 @@ export type Script = {
 	/**  Initial observation as JSON text. */
 	expectedJson: string | null,
 };
+
+/**  Retrieval used for a Recall or Library query. */
+export type SearchMode = "hybrid" | "lexical_only";
 
 export type Selection = SingleSelection | QuestionSelection[] | ActionSelection;
 

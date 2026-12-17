@@ -11,7 +11,7 @@ use crate::lexical;
 /// Queue text assets with this version and `ParseStatus::Pending`.
 pub const TEXT_PARSER_VERSION: &str = "text-v1";
 
-/// One current-Bot body match in ascending SQLite BM25 order.
+/// One current-Bot body match. Smaller rank values are better.
 #[derive(Debug)]
 pub struct ChunkHit {
     pub document_id: Uuid,
@@ -47,46 +47,6 @@ impl BotLibrary {
             .await?
         })
         .await
-    }
-
-    /// Rank published body chunks. Metadata lookup and browsing stay independent.
-    pub async fn search_chunks(&self, query: &str, limit: u32) -> Result<Vec<ChunkHit>> {
-        let bot = self.bot;
-        let fts = lexical::build_fts_query(query);
-        self.store
-            .with_library(bot, move |db, _, _| {
-                let Some(fts) = fts else {
-                    return Ok(Vec::new());
-                };
-                let mut statement = db.prepare_cached(
-                    "SELECT c.document_id, c.chunk_index, c.text, c.section_path, c.page_number,
-                            c.sheet, c.row_start, c.row_end, c.extraction_method, rank
-                     FROM document_chunks_fts
-                     JOIN document_chunks c ON c.chunk_id = document_chunks_fts.rowid
-                     JOIN documents d ON d.document_id = c.document_id
-                     WHERE d.bot_id = ?1 AND d.removed_from_library = 0
-                       AND d.source_status = 'available' AND d.authorization_revoked = 0
-                       AND document_chunks_fts MATCH ?2
-                     ORDER BY rank, c.chunk_id LIMIT ?3",
-                )?;
-                Ok(statement
-                    .query_map(params![bot.as_bytes(), fts, limit], |row| {
-                        Ok(ChunkHit {
-                            document_id: Uuid::from_bytes(row.get(0)?),
-                            chunk_index: row.get(1)?,
-                            text: row.get(2)?,
-                            section_path: row.get(3)?,
-                            page_number: row.get(4)?,
-                            sheet: row.get(5)?,
-                            row_start: row.get(6)?,
-                            row_end: row.get(7)?,
-                            extraction_method: row.get(8)?,
-                            rank: row.get(9)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<_>>()?)
-            })
-            .await
     }
 }
 
