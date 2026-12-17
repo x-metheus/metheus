@@ -2,8 +2,6 @@
 
 use std::io::Cursor;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -17,69 +15,8 @@ const MAX_IMAGE_DIMENSION: u32 = 2048;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Input {
-    Inline {
-        name: String,
-        #[serde(rename = "mediaType")]
-        media_type: String,
-        content: Option<String>,
-    },
-    Reference {
-        id: Uuid,
-    },
-}
-
-impl Input {
-    pub fn valid_metadata(&self) -> bool {
-        match self {
-            Self::Inline {
-                name, media_type, ..
-            } => {
-                !name.trim().is_empty()
-                    && name.len() <= 255
-                    && !name.contains(['/', '\\'])
-                    && !name.chars().any(char::is_control)
-                    && media_type.len() <= 127
-                    && media_type.split_once('/').is_some_and(|(kind, subtype)| {
-                        !kind.is_empty()
-                            && !subtype.is_empty()
-                            && [kind, subtype].into_iter().all(|part| {
-                                part.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte)
-                                })
-                            })
-                    })
-            }
-            Self::Reference { .. } => true,
-        }
-    }
-
-    pub fn prepare(self) -> Submission {
-        match self {
-            Self::Reference { id } => Submission::Reference(id),
-            Self::Inline {
-                name,
-                media_type,
-                content,
-            } => {
-                let content = content.and_then(|content| validated_content(&media_type, content));
-                Submission::Inline(Stored {
-                    metadata: Metadata {
-                        id: Uuid::new_v4(),
-                        name,
-                        media_type,
-                        available: content.is_some(),
-                    },
-                    content,
-                })
-            }
-        }
-    }
-}
-
 pub enum Submission {
-    Inline(Stored),
-    Reference(Uuid),
+    Reference { id: Uuid },
 }
 
 #[derive(Debug, Serialize)]
@@ -90,6 +27,19 @@ pub struct Metadata {
     pub name: String,
     pub media_type: String,
     pub available: bool,
+}
+
+/// Only the bounded, originating-turn representation crosses into the model runtime.
+pub struct PromptAttachment {
+    pub id: Uuid,
+    pub name: String,
+    pub content: PromptContent,
+}
+
+pub enum PromptContent {
+    Text(String),
+    Image { media_type: String, bytes: Vec<u8> },
+    Unavailable,
 }
 
 pub struct Stored {
@@ -134,7 +84,7 @@ impl Stored {
     }
 }
 
-pub(crate) fn insert(db: &Connection, attachment: &Stored) -> rusqlite::Result<()> {
+pub(crate) fn insert_reply(db: &Connection, attachment: &Stored) -> rusqlite::Result<()> {
     let metadata = &attachment.metadata;
     db.execute(
         "INSERT INTO attachments (id, name, media_type, content) VALUES (?1, ?2, ?3, ?4)
@@ -145,6 +95,25 @@ pub(crate) fn insert(db: &Connection, attachment: &Stored) -> rusqlite::Result<(
             metadata.media_type,
             attachment.content
         ],
+    )?;
+    Ok(())
+}
+
+/// Record the private original by ID only. Stages become sweep-proof in this transaction.
+pub(crate) fn submit(
+    db: &Connection,
+    bot: Uuid,
+    message: i64,
+    metadata: &Metadata,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO attachments (id, name, media_type) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
+        params![metadata.id.as_bytes(), metadata.name, metadata.media_type],
+    )?;
+    db.execute(
+        "INSERT INTO pending_library_submissions (message_id, bot_id, asset_id) VALUES (?1, ?2, ?3)
+         ON CONFLICT(message_id, asset_id) DO NOTHING",
+        params![message, bot.as_bytes(), metadata.id.as_bytes()],
     )?;
     Ok(())
 }
@@ -164,7 +133,7 @@ pub(crate) fn associate(
 
 pub(crate) fn for_bot(db: &Connection, bot: Uuid, id: Uuid) -> rusqlite::Result<Option<Stored>> {
     db.prepare_cached(
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, a.content
+        "SELECT a.id, a.name, a.media_type, a.content
          FROM attachments a
          WHERE a.id = ?1 AND EXISTS (
              SELECT 1 FROM message_attachments ma JOIN messages m ON m.id = ma.message_id
@@ -177,7 +146,7 @@ pub(crate) fn for_bot(db: &Connection, bot: Uuid, id: Uuid) -> rusqlite::Result<
 
 pub(crate) fn for_message(db: &Connection, message: i64) -> rusqlite::Result<Vec<Stored>> {
     db.prepare_cached(
-        "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, a.content
+        "SELECT a.id, a.name, a.media_type, a.content
          FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
          WHERE ma.message_id = ?1 ORDER BY ma.position",
     )?
@@ -188,7 +157,7 @@ pub(crate) fn for_message(db: &Connection, message: i64) -> rusqlite::Result<Vec
 fn stored(row: &Row<'_>) -> rusqlite::Result<Stored> {
     Ok(Stored {
         metadata: metadata(row)?,
-        content: row.get(4)?,
+        content: row.get(3)?,
     })
 }
 
@@ -204,7 +173,7 @@ pub(crate) fn visit_metadata(
     let mut rows = match bot.as_ref() {
         Some(bot) => {
             statement = db.prepare_cached(
-                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                "SELECT a.id, a.name, a.media_type, ma.message_id
                  FROM messages m JOIN message_attachments ma ON ma.message_id = m.id
                  JOIN attachments a ON a.id = ma.attachment_id
                  WHERE ma.message_id BETWEEN ?1 AND ?2 AND m.bot_id = ?3
@@ -214,7 +183,7 @@ pub(crate) fn visit_metadata(
         }
         None => {
             statement = db.prepare_cached(
-                "SELECT a.id, a.name, a.media_type, a.content IS NOT NULL, ma.message_id
+                "SELECT a.id, a.name, a.media_type, ma.message_id
                  FROM message_attachments ma JOIN attachments a ON a.id = ma.attachment_id
                  WHERE ma.message_id BETWEEN ?1 AND ?2 ORDER BY ma.message_id, ma.position",
             )?;
@@ -222,7 +191,7 @@ pub(crate) fn visit_metadata(
         }
     };
     while let Some(row) = rows.next()? {
-        visit(row.get(4)?, metadata(row)?);
+        visit(row.get(3)?, metadata(row)?);
     }
     Ok(())
 }
@@ -232,7 +201,9 @@ fn metadata(row: &Row<'_>) -> rusqlite::Result<Metadata> {
         id: Uuid::from_bytes(row.get(0)?),
         name: row.get(1)?,
         media_type: row.get(2)?,
-        available: row.get(3)?,
+        // All admitted attachments have an original. A NULL content column
+        // identifies a private file, not an unavailable inline payload.
+        available: true,
     })
 }
 
@@ -248,21 +219,6 @@ pub fn image_format(media_type: &str) -> Option<ImageFormat> {
 
 fn valid_text(content: &str) -> bool {
     content.len() <= MAX_TEXT_BYTES && !content.trim().is_empty() && !content.contains('\0')
-}
-
-fn validated_content(media_type: &str, content: String) -> Option<Vec<u8>> {
-    if media_type == "text/plain" {
-        return valid_text(&content).then(|| content.into_bytes());
-    }
-    let format = image_format(media_type)?;
-    if content.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
-        return None;
-    }
-    let bytes = STANDARD.decode(content).ok()?;
-    if image::guess_format(&bytes).ok()? != format {
-        return None;
-    }
-    valid_image(format, &bytes).then_some(bytes)
 }
 
 fn valid_image(format: ImageFormat, bytes: &[u8]) -> bool {

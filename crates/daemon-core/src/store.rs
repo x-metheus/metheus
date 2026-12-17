@@ -344,7 +344,7 @@ pub enum Admission {
         message_id: i64,
         text: String,
         card_response: Option<CardResponse>,
-        attachments: Vec<Stored>,
+        attachments: Vec<attachments::PromptAttachment>,
         desktop: Option<Uuid>,
         model: ModelAdmissionSnapshot,
         execution: ActiveExecution,
@@ -851,23 +851,37 @@ impl Store {
 
     /// Resolve a paired download, including message rows whose bytes live on disk.
     pub async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
-        let message = self.message_attachment(bot, id).await?;
-        if message.as_ref().is_some_and(|item| item.content.is_some()) {
-            return Ok(message);
+        if let Some(message) = self.message_attachment(bot, id).await? {
+            return Ok(Some(message));
         }
-        Ok(self.knowledge_index(bot).asset(id).await?.or(message))
+        self.knowledge_index(bot).asset(id).await
     }
 
     /// Local Conversation access alone does not authorize private Library downloads.
     pub async fn message_attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
-        self.run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
-            .await
+        let message = self
+            .run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
+            .await?;
+        if message.as_ref().is_some_and(|item| item.content.is_none()) {
+            return self.knowledge_index(bot).asset(id).await;
+        }
+        Ok(message)
     }
 
     /// Recover a receipt when a repeated request fails new-message validation.
     pub async fn message_receipt(&self, bot: Uuid, request_id: Uuid) -> Result<Option<Message>> {
-        self.run(move |db| Ok(message_receipt(&db.connection, bot, request_id)?))
-            .await
+        let index = self.knowledge_index(bot);
+        self.run(move |db| {
+            let receipt = message_receipt(&db.connection, bot, request_id)?;
+            if receipt
+                .as_ref()
+                .is_some_and(|message| !message.attachments.is_empty())
+            {
+                index.publish_submissions(&db.connection, &mut db.library);
+            }
+            Ok(receipt)
+        })
+        .await
     }
 
     pub async fn accept_message(
@@ -877,6 +891,7 @@ impl Store {
         desktop: Option<Uuid>,
         history: History,
     ) -> Result<Admission> {
+        let index = self.knowledge_index(bot);
         let admission = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
@@ -896,6 +911,10 @@ impl Store {
                     }
                 };
                 if let Some(receipt) = receipt {
+                    drop(transaction);
+                    if !receipt.attachments.is_empty() {
+                        index.publish_submissions(&db.connection, &mut db.library);
+                    }
                     return Ok(Admission::Replay(Receipt::Message(receipt)));
                 }
                 let history = match history {
@@ -928,24 +947,9 @@ impl Store {
                         }
                     }
                 };
-                // Resolve against committed history before inserting any associations for this message.
-                let mut attachments = Vec::with_capacity(submissions.len());
-                for submission in submissions {
-                    let attachment = match submission {
-                        Submission::Inline(attachment) => {
-                            attachments::insert(&transaction, &attachment)?;
-                            attachment
-                        }
-                        Submission::Reference(id) => {
-                            let Some(attachment) = attachments::for_bot(&transaction, bot, id)?
-                            else {
-                                return Ok(Admission::AttachmentNotFound);
-                            };
-                            attachment
-                        }
-                    };
-                    attachments.push(attachment);
-                }
+                let Some(attachments) = db.library.resolve_submissions(&transaction, bot, submissions)? else {
+                    return Ok(Admission::AttachmentNotFound);
+                };
                 let question = card.as_ref().is_some_and(|(_, resolved, _, _)| {
                     resolved.response.group_id().is_none()
                 });
@@ -965,6 +969,9 @@ impl Store {
                     )?;
                 }
                 for (position, attachment) in attachments.iter().enumerate() {
+                    if attachment.content.is_none() {
+                        attachments::submit(&transaction, bot, message_id, &attachment.metadata)?;
+                    }
                     attachments::associate(
                         &transaction,
                         message_id,
@@ -1007,6 +1014,10 @@ impl Store {
                 }
                 let execution = ActiveExecution::admit(&db.active_executions);
                 transaction.commit()?;
+                if !attachments.is_empty() {
+                    index.publish_submissions(&db.connection, &mut db.library);
+                }
+                let attachments = db.library.prompt_attachments(&db.connection, bot, attachments);
                 Ok(Admission::Accepted {
                     history,
                     message_id,
@@ -1426,7 +1437,7 @@ fn settle_reply(
     let id = insert_message(tx, bot, Role::Assistant, &reply.text)?;
     let position = timeline::insert_message(tx, bot, id, !reply.parts.has_blocking_card())?;
     for (position, attachment) in reply.parts.attachments.iter().enumerate() {
-        attachments::insert(tx, attachment)?;
+        attachments::insert_reply(tx, attachment)?;
         attachments::associate(tx, id, position, attachment.metadata.id)?;
     }
     if !reply.parts.cards.is_empty() {

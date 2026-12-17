@@ -337,7 +337,8 @@ impl Store {
         source: UserMessageSource,
         history: super::History,
     ) -> Result<Option<(Admission, Option<Continuation>)>> {
-        let db = self.db.checkout()?;
+        let mut lease = self.db.checkout()?;
+        let db = &mut *lease;
         let Some(model) = db.settings.admission_snapshot() else {
             return Ok(None);
         };
@@ -399,13 +400,16 @@ impl Store {
         for &id in input_ids {
             stored_attachments.extend(attachments::for_message(&db.connection, id)?);
         }
+        let attachments =
+            db.library
+                .prompt_attachments(&db.connection, source.bot, stored_attachments);
         Ok(Some((
             Admission::Accepted {
                 history,
                 message_id: source.message_id,
                 text,
                 card_response,
-                attachments: stored_attachments,
+                attachments,
                 desktop,
                 model,
                 execution: super::ActiveExecution::admit(&db.active_executions),

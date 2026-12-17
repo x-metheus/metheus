@@ -31,6 +31,37 @@ impl Library {
         }
     }
 
+    /// Admit both regular Library work and Conversation transactions that already
+    /// hold the Store lease. Never check authorization in a separate checkout.
+    pub(super) fn access<T>(
+        &mut self,
+        main: &Connection,
+        bot: Uuid,
+        operation: impl FnOnce(
+            &mut Connection,
+            &dyn Fn() -> io::Result<Dir>,
+            watch::Receiver<()>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        let live: bool = main.query_row(
+            "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
+            [bot.as_bytes()],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(live, super::knowledge::LibraryBotUnavailable);
+        let assets = || {
+            let home = self.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+            prepare_library_assets(home, bot)
+        };
+        let cancellation = self
+            .jobs
+            .entry(bot)
+            .or_insert_with(|| watch::Sender::new(()))
+            .subscribe();
+        operation(&mut self.knowledge, &assets, cancellation)
+    }
+
     pub(super) fn assert_idle(&self) {
         // DELETE journaling leaves no WAL to checkpoint on the final lease.
         debug_assert!(
@@ -86,29 +117,10 @@ impl Store {
         + 'static,
     ) -> Result<T> {
         self.run(move |db| {
-            let live: bool = db.connection.query_row(
-                "SELECT EXISTS (SELECT 1 FROM bots WHERE id = ?1)
-                 AND NOT EXISTS (SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
-                [bot.as_bytes()],
-                |row| row.get(0),
-            )?;
-            anyhow::ensure!(live, super::knowledge::LibraryBotUnavailable);
-            let library = &mut db.library;
-            let assets = || {
-                let home = library.home.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-                prepare_library_assets(home, bot)
-            };
-            let cancellation = library
-                .jobs
-                .entry(bot)
-                .or_insert_with(|| watch::Sender::new(()))
-                .subscribe();
-            operation(
-                &db.connection,
-                &mut library.knowledge,
-                &assets,
-                cancellation,
-            )
+            db.library
+                .access(&db.connection, bot, |knowledge, assets, cancellation| {
+                    operation(&db.connection, knowledge, assets, cancellation)
+                })
         })
         .await
     }
