@@ -97,6 +97,17 @@ impl Library {
 }
 
 impl Store {
+    /// Format Unix milliseconds in one saved or host time zone for the entire page.
+    /// Each instant gets its own UTC offset, including across daylight saving changes.
+    pub fn library_local_time(&self) -> impl Fn(i64) -> Result<String> {
+        let zone = self.message_time_zone();
+        move |millis| {
+            let time = chrono::DateTime::from_timestamp_millis(millis)
+                .context("invalid Library timestamp")?;
+            Ok(super::local_time(time, zone))
+        }
+    }
+
     /// Live invalidations only. A lagging desktop must reconnect and refetch.
     pub fn subscribe_library_changes(&self) -> broadcast::Receiver<LibraryChanged> {
         self.library_events.subscribe()

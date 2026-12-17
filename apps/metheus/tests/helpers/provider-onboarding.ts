@@ -271,6 +271,8 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
         }
         if (path.endsWith("/credential-requests") || path.endsWith("/credential-requests?status=pending")) return reply([]);
         if (path.endsWith("/scheduled-tasks")) return reply({ plans: [], failures: [] });
+        if (path.endsWith("/library")) return reply({ bot_id: path.split("/")[2], library_revision: 0,
+          local_now: "2026-04-01T09:00:00Z", items: [], next_cursor: null });
         if (path.endsWith("/capabilities")) return reply({ botComputer: "unsupported" });
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot && method === "DELETE") {
@@ -943,7 +945,10 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
     case "bot-sidebar-ctrl-details-navigation":
     case "bot-sidebar-macos-details-navigation": {
       const details = await openDrawer();
-      await act(async () => (details.querySelector('button[aria-label="Close drawer"]') as HTMLButtonElement).focus());
+      await click("Library", details as typeof document.body);
+      const library = details.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+      await act(async () => library.focus());
+      assert.equal(library.textContent, "Library");
       assert.equal(await shortcut("ArrowRight", { altKey: true }), true);
       await element('button[aria-label="Work"][aria-pressed="true"]');
       assert.ok(details.isConnected);
@@ -2155,7 +2160,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
     case "bot-settings": {
       const drawer = await openDrawer();
       const tabs = [...drawer.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-      assert.deepEqual(tabs.map(tab => tab.textContent), ["Overview", "Settings"]);
+      assert.deepEqual(tabs.map(tab => tab.textContent), ["Overview", "Library", "Settings"]);
       function checkOverview() {
         assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
         assert.ok(drawer.querySelector("#scheduled-tasks-title"));
@@ -2164,13 +2169,17 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       }
       checkOverview();
       await act(async () => tabs[1]!.click());
+      await until(() => drawer.textContent.includes("This Bot’s Library is empty."), "empty Library");
+      assert.equal(tabs[1]!.getAttribute("aria-selected"), "true");
+      assert.ok(drawer.querySelector('input[aria-label="Search Library"]'));
+      await act(async () => tabs[2]!.click());
       assert.equal(drawer.querySelector("#scheduled-tasks-title"), null);
       const settings = drawer.querySelector('[role="tabpanel"]')!;
       assert.ok(settings.querySelector("#bot-autonomous-tasks"));
       assert.equal(settings.lastElementChild?.textContent.trim(), "Delete Bot");
       await act(async () => tabs[0]!.click());
       checkOverview();
-      await act(async () => tabs[1]!.click());
+      await act(async () => tabs[2]!.click());
       const toggle = await element("#bot-autonomous-tasks") as HTMLButtonElement;
       assert.equal(toggle.getAttribute("aria-checked"), "false");
       await act(async () => toggle.click());

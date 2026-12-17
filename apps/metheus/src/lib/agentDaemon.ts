@@ -12,7 +12,7 @@ import { commands, type ScreenGrant, type AttachmentResponse, type CancellationH
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
-  DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
+  DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
@@ -242,6 +242,8 @@ async function uploadAttachment(
 }
 
 const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
+export type LibrarySearch = { filter: LibraryFilter; query: string };
+
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
@@ -440,8 +442,17 @@ export const agentDaemon = {
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<CardReceipt>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
-  async library(id: string, signal: AbortSignal, scope: ConnectionScope) {
-    const page = await json<LibraryPage>(`${botPath(id)}/library`, { signal }, scope);
+  async library(id: string, signal: AbortSignal, scope: ConnectionScope,
+    { filter, query }: LibrarySearch = { filter: "all", query: "" }, cursor: string | null = null) {
+    const path = `${botPath(id)}/library`;
+    const params = new URLSearchParams();
+    if (filter !== "all") params.set("filter", filter);
+    if (cursor) params.set("cursor", cursor);
+    const page = query
+      ? await json<LibraryPage>(`${path}/search`, {
+          method: "POST", signal, body: JSON.stringify({ query, filter, cursor: cursor ?? undefined }),
+        }, scope)
+      : await json<LibraryPage>(params.size ? `${path}?${params}` : path, { signal }, scope);
     if (page.bot_id !== id) throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
     return page;
   },
