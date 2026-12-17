@@ -6,6 +6,7 @@ use tokio::time::timeout;
 use super::*;
 
 mod docx;
+mod ocr;
 mod pptx;
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -19,11 +20,13 @@ async fn private_library() -> Result<(
     let dir = tempfile::tempdir()?;
     let mut home = metheus_daemon_instance::DaemonHome::at(dir.path())?.lock()?;
     let instance = crate::instance::Instance::initialize(&mut home)?;
-    let store = Store::recover_on_startup(
+    let mut store = Store::recover_on_startup(
         schema::open(&instance.database)?,
         schema::open_knowledge(&instance.knowledge_database)?,
         vault::KeySource::Fixture,
     )?;
+    // Keep parser fixtures deterministic even on OCR-capable hosts.
+    store.library_ocr = None;
     store.recover_library_deletions(&home).await?;
     let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
     Ok((dir, home, owner))
@@ -158,7 +161,7 @@ async fn pdf_scans_keep_searchable_text_on_other_physical_pages() -> Result<()> 
     let (_dir, _home, owner) = private_library().await?;
     let ledger = upload_pdf(&owner, "ledger.pdf").await?;
     assert_eq!(ledger.parse_status, ParseStatus::NeedsOcr);
-    assert_eq!(ledger.ocr_status, "not_requested");
+    ocr::wait_for_ocr(&owner, ledger.id, "unavailable").await?;
     for (query, number, first, last) in [
         ("采购合同", 1, "采购合同", "书面通知"),
         ("匯款收據", 3, "匯款收據", "櫃檯辦理"),
@@ -661,26 +664,47 @@ async fn parser_version_change_alone_invalidates_the_prepared_write() -> Result<
 
 #[tokio::test]
 async fn paused_indexing_releases_store_and_late_results_cannot_publish() -> Result<()> {
+    check_late_results(Stage::Parse, ParseStatus::Pending).await?;
+    check_late_results(Stage::Ocr, ParseStatus::NeedsOcr).await
+}
+
+async fn check_late_results(stage: Stage, initial: ParseStatus) -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let store = Store::open(file.path())?;
     let owner = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
-    let id = upload(&owner, ParseStatus::Pending).await?;
     for action in ["reindex", "remove", "delete_bot"] {
+        let id = upload(&owner, initial).await?;
         let index = owner.clone();
         let (started, paused) = oneshot::channel();
         let (resume, resumed) = oneshot::channel();
         let worker = tokio::spawn(async move {
             index
-                .run_next(Stage::Parse, "pdf-v1", |document| async move {
+                .run_next(stage, "pdf-v1", |document| async move {
                     started.send(document.id).unwrap();
                     let _ = resumed.await;
-                    Ok(IndexResult::Ready)
+                    prepare_markdown(
+                        [markdown::MarkdownSection {
+                            markdown: "obsolete".into(),
+                            section_path: None,
+                            locator: markdown::Locator::Page(1),
+                            extraction_method: if stage == Stage::Ocr {
+                                markdown::ExtractionMethod::OsOcr
+                            } else {
+                                markdown::ExtractionMethod::Parser
+                            },
+                        }],
+                        markdown::ChunkBudget::default(),
+                    )
                 })
                 .await
         });
         let claimed = timeout(DEADLINE, paused).await??;
         let page = timeout(DEADLINE, owner.search("inventory", 1)).await??;
-        assert_eq!(page.documents[0].parse_status, ParseStatus::Running);
+        if stage == Stage::Ocr {
+            assert_eq!(page.documents[0].ocr_status, "running");
+        } else {
+            assert_eq!(page.documents[0].parse_status, ParseStatus::Running);
+        }
         timeout(
             DEADLINE,
             store.commit_reply(
@@ -706,15 +730,16 @@ async fn paused_indexing_releases_store_and_late_results_cannot_publish() -> Res
         };
         resume.send(()).unwrap();
         assert_eq!(worker.await??, JobProgress::Discarded);
+        assert!(owner.search_chunks("obsolete", 1).await?.is_empty());
         let current = owner.search("inventory", 1).await?;
         assert_eq!(Some(current.library_revision), published);
         if action == "reindex" {
             assert_eq!(current.documents[0].document_revision, 2);
             assert_eq!(current.documents[0].content_hash, Some(vec![1]));
             assert_eq!(current.documents[0].parse_status, ParseStatus::Pending);
+            owner.remove(id).await?;
         } else {
             assert!(current.documents.is_empty());
-            upload(&owner, ParseStatus::Pending).await?;
         }
     }
     Ok(())

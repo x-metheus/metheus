@@ -74,6 +74,9 @@ reqwest-middleware = { version = "0.5", default-features = false, features = ["j
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.9"
 keyring = { version = "=3.6.3", features = ["apple-native"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSString"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = ["VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler"] }
 security-framework = "2.11"
 security-framework-sys = "2"
 
