@@ -907,6 +907,33 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .authored_evidence(forget_fact, None)
             .is_none()
     );
+    // Names and verbs ending in "-ly" ("Emily", "reply") are not treated as
+    // generic cancel modifiers.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 149, quote);
+    deliver(&mut world, 150, "Cancel that order for Emily.");
+    assert_eq!(
+        freeze(&world, 59)
+            .authored_evidence(quote, None)
+            .unwrap()
+            .message_id,
+        149
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let reply_quote = "Reply to Alice.";
+    deliver(&mut world, 151, reply_quote);
+    deliver(&mut world, 152, "Cancel that reply to Alice.");
+    assert!(
+        freeze(&world, 60)
+            .authored_evidence(reply_quote, None)
+            .is_none()
+    );
 }
 
 #[test]

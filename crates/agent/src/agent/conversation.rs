@@ -285,7 +285,7 @@ const EVIDENCE_STOPWORDS: [&str; 49] = [
     "never",
     "no",
 ];
-const CANCEL_MODIFIERS: [&str; 27] = [
+const CANCEL_MODIFIERS: [&str; 31] = [
     "please",
     "now",
     "right",
@@ -308,6 +308,10 @@ const CANCEL_MODIFIERS: [&str; 27] = [
     "second",
     "whole",
     "entire",
+    "entirely",
+    "completely",
+    "totally",
+    "altogether",
     "very",
     "quick",
     "quickly",
@@ -334,7 +338,7 @@ fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
 }
 
 fn is_cancel_modifier(word: &str) -> bool {
-    CANCEL_MODIFIERS.contains(&word) || (word.len() > 4 && word.ends_with("ly"))
+    CANCEL_MODIFIERS.contains(&word)
 }
 
 fn leading_imperative_word(clause: &str) -> Option<&str> {
