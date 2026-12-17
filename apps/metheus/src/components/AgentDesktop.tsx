@@ -3,6 +3,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, PlusIcon, Trash2Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -43,6 +44,7 @@ import { SidebarRenameStatus, useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDetails } from "./BotDetails.tsx";
+import { BotDeletionStatus, refreshDeletions } from "./BotDeletionStatus.tsx";
 import { BotEditFailures } from "./BotEditor.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { BotShortcuts } from "./BotShortcuts.tsx";
@@ -191,6 +193,7 @@ export function AgentDesktop({ daemon, macos = false, paired, baseUrl, connectio
   return <ProviderOnboarding phase={phase} scope={scope} local={daemon.paired} settings={settings} disconnect={<DisconnectService scope={scope} />}>
     {pairingProblem}
     {shellProblems}
+    <BotDeletionStatus scope={scope} />
   </ProviderOnboarding>;
 }
 
@@ -281,6 +284,12 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   }, [details, bots.data]);
   const feed = bot && conversationFeed(feeds, bot.id);
   const botDialog = action?.kind === "rename" ? undefined : action;
+  useEffect(() => {
+    // A paired desktop or a list event can confirm removal before DELETE returns.
+    if (botDialog?.kind === "delete" && bots.data && !bots.data.some(item => item.id === botDialog.bot.id)) {
+      setBotAction(undefined, botDialog);
+    }
+  }, [botDialog, bots.data]);
   const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!botDialog);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
@@ -320,6 +329,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
         previews: receivePreviews,
         refreshBots: event => {
           if (isCurrentConnection(scope)) void refresh(event);
+          if (event !== "bot_profile_changed") void refreshDeletions(queryClient, scope);
         },
         onProblem: setSyncProblem,
         credentials: {
@@ -412,6 +422,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
           {rename && <SidebarRenameStatus rename={rename} />}
           <BotEditFailures edits={edits} bots={bots.data} details={details.botId} rename={rename?.bot.id} />
           {missingBot && <ProblemDisplay problem={missingBot} />}
+          <BotDeletionStatus scope={scope} />
           {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
           {syncProblem && <ProblemDisplay problem={syncProblem} />}
         </div>
@@ -445,9 +456,19 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       void bots.refetch();
     }} submit={async (name, avatar) => {
       if (botDialog.kind === "delete") {
-        await agentDaemon.remove(botDialog.bot.id, scope);
+        const id = botDialog.bot.id;
+        try {
+          await agentDaemon.remove(id, scope);
+        } catch {
+          if (!isCurrentConnection(scope)) return;
+          // A dropped response (or a repeated DELETE returning 404) says
+          // nothing about the commit. Reconcile without resubmitting it.
+          const current = await agentDaemon.bots(undefined, scope);
+          if (current.some(item => item.id === id)) throw new DeletionFailed();
+        }
         if (!isCurrentConnection(scope)) return;
-        forget(botDialog.bot.id);
+        void refreshDeletions(queryClient, scope, id);
+        forget(id);
       } else {
         const created = await lists.createBot(name, avatar);
         if (created) select(created.id);
@@ -456,6 +477,8 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     }} />}
   </ConversationLayout>;
 }
+
+class DeletionFailed extends Error {}
 
 function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit }: {
   action: Exclude<BotAction, { kind: "rename" }>;
@@ -499,7 +522,9 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
     cancelLabel={translate(locale, "conversation.cancel")}
     confirmLabel={<>{busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} {translate(locale, "conversation.nav.deletePermanently")}</>}
     confirmVariant="destructive" onConfirm={save}>
-    {notice}
+    {error && <Alert variant="destructive"><AlertDescription>
+      {translate(locale, saveMutation.error instanceof DeletionFailed ? "conversation.nav.deleteFailed" : "conversation.nav.cleanupUnknown")}
+    </AlertDescription></Alert>}
   </ConfirmDialog>;
 
   return <Dialog open onOpenChange={closeOnDismiss}>
