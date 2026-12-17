@@ -4126,6 +4126,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "dirs 7.0.0",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",

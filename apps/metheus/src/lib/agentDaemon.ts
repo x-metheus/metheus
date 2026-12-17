@@ -8,7 +8,7 @@ import {
 } from "./daemonIpc.ts";
 import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import type { ScreenChannel } from "./screenChannel.ts";
-import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
@@ -203,6 +203,40 @@ async function requestAttachment<T>(
   run: (cancellationId: CancellationId | null) => Promise<NativeResult<AttachmentResponse<T>>>,
 ): Promise<T> {
   const { status, outcome } = await daemonCall(scope, signal, { request: run });
+  if (outcome.kind === "success") return outcome.value;
+  throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+}
+
+async function uploadAttachment(
+  botId: string, file: File, target: UploadTarget, idempotencyKey: string, signal: AbortSignal, scope: ConnectionScope,
+): Promise<UploadReceipt> {
+  const stop = new AbortController();
+  const streamSignal = AbortSignal.any([signal, stop.signal]);
+  const { status, outcome } = await daemonCall<AttachmentResponse<UploadReceipt>>(scope, signal, {
+    streamSignal,
+    stream: async handle => {
+      const chunks = new Channel<UploadChunkRequest>();
+      chunks.onmessage = async ({ connectionGeneration, offset, length }) => {
+        try {
+          if (connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+          await assertActiveScope(scope);
+          streamSignal.throwIfAborted();
+          const bytes = await file.slice(offset, offset + length).arrayBuffer();
+          streamSignal.throwIfAborted();
+          await resultOf(commands.writeDaemonUploadChunk(handle, offset, Array.from(new Uint8Array(bytes))));
+        } catch (cause) {
+          stop.abort(cause);
+        }
+      };
+      try {
+        return await commands.uploadDaemonAttachment(handle, {
+          botId, target, idempotencyKey, filename: file.name, byteSize: file.size,
+        }, chunks);
+      } finally {
+        chunks.onmessage = () => {};
+      }
+    },
+  });
   if (outcome.kind === "success") return outcome.value;
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
@@ -426,6 +460,13 @@ export const agentDaemon = {
       method: "PATCH", body: JSON.stringify({ enabled }),
     }, scope);
   },
+  uploadAttachment,
+  cancelUpload: (botId: string, assetId: string, signal: AbortSignal | undefined, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.cancelDaemonUpload(scope, botId, assetId, cancellationId)),
+  thumbnail: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope, `${attachmentPath(botId, id)}/thumbnail`, cancellationId)),
+  openAttachment: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.openDaemonAttachment(scope, attachmentPath(botId, id), cancellationId)),
   attachment: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
     requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId)),
   saveAttachment: (botId: string, id: string, filename: string, signal: AbortSignal | undefined, scope: ConnectionScope) =>
