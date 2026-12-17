@@ -503,15 +503,16 @@ async fn a_duties_change_requires_current_user_text_and_a_completed_reply() {
     establish_duties(&daemon, &client, &mut provider, id).await;
 
     let alternate_duties = "Number all future samples.";
+    let token = super::host_tools::pair(&daemon, &client, "Duties").await;
+    let note =
+        super::attachments::stage(&daemon, &client, id, &token, "note.txt", NUMBERING_REQUEST)
+            .await;
     let mut reply = ReplyStream::new(
         client
             .post(format!("{}/bots/{id}/messages", daemon.url))
             .json(&json!({
                 "text": "Summarize the attached note.",
-                "attachments": [{
-                    "type": "inline", "name": "note.txt", "mediaType": "text/plain",
-                    "content": NUMBERING_REQUEST
-                }]
+                "attachments": [note]
             }))
             .send()
             .await

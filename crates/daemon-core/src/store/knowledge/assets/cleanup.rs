@@ -23,6 +23,7 @@ impl Store {
     pub async fn recover_uploads(&self) -> Result<()> {
         for bot in self.library_bots().await? {
             let index = self.knowledge_index(bot);
+            index.recover_submissions().await?;
             index.sweep(Sweep::Startup).await?;
             let pending = self.with_library(bot, move |db, _, _| {
                 Ok(db.prepare("SELECT document_id FROM documents WHERE bot_id = ?1 AND storage_mode = 'private_asset'
