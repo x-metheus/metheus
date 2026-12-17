@@ -808,6 +808,46 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
             .message_id,
         133
     );
+    // Adverb-prefixed imperatives ("Quickly stop...", "Immediately stop...")
+    // still detect "Cancel that stop.", while "Cancel that request for the
+    // Birch lookup." preserves both independent commands.
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let quick_stop = "Quickly stop the Alder lookup.";
+    deliver(&mut world, 134, quick_stop);
+    deliver(&mut world, 135, "Cancel that stop.");
+    assert!(
+        freeze(&world, 51)
+            .authored_evidence(quick_stop, None)
+            .is_none()
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    let immediate_stop = "Immediately stop the Alder lookup.";
+    deliver(&mut world, 136, immediate_stop);
+    deliver(&mut world, 137, "Cancel that stop.");
+    assert!(
+        freeze(&world, 52)
+            .authored_evidence(immediate_stop, None)
+            .is_none()
+    );
+    world
+        .get_mut::<Conversation>(agent)
+        .unwrap()
+        .push(Message::assistant("Standing by."));
+    deliver(&mut world, 138, quote);
+    let birch_req = "Cancel that request for the Birch lookup.";
+    deliver(&mut world, 139, birch_req);
+    let both = freeze(&world, 53);
+    assert_eq!(both.authored_evidence(quote, None).unwrap().message_id, 138);
+    assert_eq!(
+        both.authored_evidence(birch_req, None).unwrap().message_id,
+        139
+    );
 }
 
 #[test]
