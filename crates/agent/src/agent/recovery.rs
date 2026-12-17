@@ -37,8 +37,16 @@ pub(super) struct Delegation {
 #[derive(Component)]
 pub(super) struct Delegations {
     pub(super) id: SubagentId,
-    open: Vec<(RequestId, DelegationId)>,
+    open: Vec<OpenDelegation>,
     scheduled_brief: Option<RequestId>,
+}
+
+struct OpenDelegation {
+    request: RequestId,
+    durable: DelegationId,
+    // Work can be rebound to a later report Turn. Keep the creating Turn
+    // alongside the exact request admitted by the writer.
+    created_by: Uuid,
 }
 
 impl Default for Delegations {
@@ -63,7 +71,11 @@ impl Delegations {
         {
             return false;
         }
-        self.open.push((origin.request.clone(), request));
+        self.open.push(OpenDelegation {
+            request: origin.request.clone(),
+            durable: request,
+            created_by: origin.turn,
+        });
         true
     }
 
@@ -76,8 +88,8 @@ impl Delegations {
             .rev()
             .find(|request| request.to == *replacement)
             .map(|request| request.id.clone());
-        awaiting.0.extend(self.open.iter().map(|(id, _)| Request {
-            id: id.clone(),
+        awaiting.0.extend(self.open.iter().map(|open| Request {
+            id: open.request.clone(),
             to: replacement.clone(),
         }));
     }
@@ -87,7 +99,7 @@ impl Delegations {
         let expected = self
             .open
             .last()
-            .map(|(id, _)| id)
+            .map(|open| &open.request)
             .or(self.scheduled_brief.as_ref());
         expected.is_some() && expected == author.request.as_ref()
     }
@@ -100,22 +112,70 @@ impl Delegations {
     /// The caller has matched the sender and its parent. Only that sender's requests
     /// through the named one are retired by Rig 0.47.1.
     pub(super) fn reported(&mut self, author: &Author) -> Option<ReportCoverage> {
+        self.reported_for(author, None)
+            .map(|(coverage, _)| coverage)
+    }
+
+    /// Test the same prefix we retire, including all additional requests.
+    pub(super) fn reported_for(
+        &mut self,
+        author: &Author,
+        turn: Option<Uuid>,
+    ) -> Option<(ReportCoverage, bool)> {
         let named = author.request.as_ref()?;
-        let index = self.open.iter().rposition(|(id, _)| id == named)?;
-        self.take_through(index)
+        let index = self.open.iter().rposition(|open| &open.request == named)?;
+        let current = self.open[..=index]
+            .iter()
+            .any(|open| Some(open.created_by) == turn);
+        Some((self.take_through(index)?, current))
     }
 
     fn take_through(&mut self, index: usize) -> Option<ReportCoverage> {
         let mut covered = self.open.drain(..=index);
-        let (_, request) = covered.next_back()?;
+        let request = covered.next_back()?.durable;
         Some(ReportCoverage {
             named: Report {
                 agent: self.id,
                 request,
             },
-            additional: covered.map(|(_, id)| id).collect(),
+            additional: covered.map(|open| open.durable).collect(),
         })
     }
+}
+
+#[test]
+fn additional_requests_confer_relevance_but_later_requests_do_not() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let third = Uuid::new_v4();
+    let mut delegations = Delegations::default();
+    let mut record = |request: &str, created_by| {
+        let durable = DelegationId(Uuid::new_v4());
+        delegations.open.push(OpenDelegation {
+            request: RequestId(request.into()),
+            durable,
+            created_by,
+        });
+        durable
+    };
+    let earlier = record("earlier", first);
+    let named = record("named", second);
+    let unrelated = record("unrelated", second);
+    let later = record("later", third);
+    let report = |id: &str| Author::agent("child", Some(RequestId(id.into())));
+    let (coverage, relevant) = delegations
+        .reported_for(&report("named"), Some(first))
+        .unwrap();
+    assert!(relevant);
+    assert_eq!(coverage.named.request, named);
+    assert_eq!(coverage.additional, [earlier]);
+    let (coverage, relevant) = delegations
+        .reported_for(&report("unrelated"), Some(third))
+        .unwrap();
+    assert!(!relevant);
+    assert_eq!(coverage.named.request, unrelated);
+    assert!(coverage.additional.is_empty());
+    assert_eq!(delegations.finish_pending().unwrap().named.request, later);
 }
 
 #[derive(Component)]
@@ -126,6 +186,57 @@ pub(super) struct ResolvedDelegations {
 
 #[derive(Component, Default)]
 pub(super) struct DeliveredReports(pub(super) Vec<ReportCoverage>);
+
+#[tokio::test(start_paused = true)]
+async fn coalesced_reports_settle_in_the_turn_without_a_direct_consume() {
+    use super::conversation::{scheduler, tests::frames::Frames};
+    use metheus_daemon_core::conversation_writer;
+
+    let mut rig = Frames::new();
+    let root = rig.root;
+    let (writer, writes) = conversation_writer::channel();
+    rig.app
+        .insert_resource(Writer(writer))
+        .add_observer(on_report);
+    scheduler::install_reports(&mut rig.app);
+    let mut originals = Vec::new();
+    // A stopped-agent note alone is consumed directly. With a report it
+    // must join the same turn even when the note arrived first.
+    for (sender, mode, outcome) in [
+        ("stopped", DeliveryMode::Inform, Err(TurnFailure::BotFailed)),
+        ("completed", DeliveryMode::Steer, Ok(())),
+    ] {
+        let coverage = ReportCoverage {
+            named: Report {
+                agent: SubagentId(Uuid::new_v4()),
+                request: DelegationId(Uuid::new_v4()),
+            },
+            additional: vec![DelegationId(Uuid::new_v4())],
+        };
+        originals.push(coverage.clone());
+        let author = Author::agent(sender, Some(RequestId(sender.into())));
+        let report = rig
+            .world()
+            .spawn((
+                ForAgent(root),
+                Incoming::new(sender, mode).with_author(author),
+                ResolvedDelegations { coverage, outcome },
+            ))
+            .id();
+        scheduler::defer_report(rig.world(), root, report);
+    }
+    rig.app.update();
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    rig.app.update();
+    let turn = rig.world().get::<ActiveTurn>(root).unwrap().turn();
+    let reports = &rig.world().get::<DeliveredReports>(turn).unwrap().0;
+    assert_eq!(reports.len(), 2);
+    assert!(originals.iter().all(|original| reports.contains(original)));
+    assert!(
+        writes.is_empty(),
+        "consumed_report would release work before the answer"
+    );
+}
 
 pub(super) fn register(app: &mut App, store: &Store) {
     app.insert_resource(Journal {

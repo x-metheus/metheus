@@ -30,6 +30,244 @@ async fn timeline_page_before(daemon: &Daemon, client: &Client, bot: &str, befor
         .expect("decode Conversation Timeline page")
 }
 
+async fn delegate(
+    daemon: &Daemon,
+    client: &Client,
+    provider: &mut Provider,
+    bot: &str,
+    prompt: &str,
+) -> (String, ProviderCall) {
+    let mut stream = ReplyStream::new(daemon.send(client, bot, prompt).await);
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "delegate",
+            "task",
+            json!({"description":prompt,"prompt":prompt}),
+        )])
+        .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let agent = root.started_agent().to_owned();
+    chat_reply(root, &mut stream, "Checking.").await;
+    (agent, child)
+}
+
+// Reports are intentionally absent from the public timeline. Synchronize on the
+// commit so the next model step exercises Memory with the report already stored.
+async fn wait_for_commit(directory: &std::path::Path, text: &str) {
+    let db = rusqlite::Connection::open(directory.join("conversation/.metheus/metheus.sqlite3"))
+        .unwrap();
+    tokio::time::timeout(super::DEADLINE, async {
+        while !db.query_row("SELECT EXISTS(SELECT 1 FROM messages JOIN memory_reports ON message_id = id WHERE text = ?1)", [text], |row| row.get::<_, bool>(0)).unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.expect("Subagent Report committed");
+}
+
+#[tokio::test]
+async fn unrelated_reports_stay_out_of_memory_then_join_chat_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (_, first) = delegate(&daemon, &client, &mut provider, id, "Check Alder").await;
+    let (_, second) = delegate(&daemon, &client, &mut provider, id, "Check Birch").await;
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "Check the workspace").await);
+    let foreground = provider.next().await;
+    for (child, text) in [(first, "Alder 471"), (second, "Birch 812")] {
+        answer(child, text).await;
+        wait_for_commit(directory.path(), text).await;
+    }
+    foreground
+        .tools(&[("check", "work_status", json!({}))])
+        .await;
+    let step = provider.next().await;
+    let history = step.body["messages"].to_string();
+    assert!(
+        !history.contains("Alder 471") && !history.contains("Birch 812"),
+        "{history}"
+    );
+    chat_reply(step, &mut chat, "Workspace checked.").await;
+    let mut next = ReplyStream::new(daemon.send(&client, id, "Any news?").await);
+    let call = provider.next().await;
+    let history = call.body["messages"].to_string();
+    for text in ["Any news?", "Alder 471", "Birch 812"] {
+        assert_eq!(history.matches(text).count(), 1, "{history}");
+    }
+    for item in timeline_items(&daemon.snapshot(&client, id).await)
+        .iter()
+        .filter(|item| {
+            matches!(
+                item["message"]["text"].as_str(),
+                Some("Check Alder" | "Check Birch")
+            )
+        })
+    {
+        assert_eq!(item["work"]["status"], "waiting");
+    }
+    chat_reply(call, &mut next, "Both results arrived.").await;
+    let snapshot = daemon.snapshot(&client, id).await;
+    for item in timeline_items(&snapshot)
+        .iter()
+        .filter(|item| item["work"].is_object())
+    {
+        assert_eq!(item["work"]["status"], "completed");
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn current_and_awaited_delegations_reach_the_next_step_together() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (agent, previous) = delegate(&daemon, &client, &mut provider, id, "Check Alder").await;
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "Compare the two.").await);
+    provider
+        .next()
+        .await
+        .tools(&[
+            ("hold", "wait", json!({"agent":agent})),
+            (
+                "new",
+                "task",
+                json!({"description":"Check Birch","prompt":"Check Birch"}),
+            ),
+        ])
+        .await;
+    let current = provider.next().await;
+    assert!(current.last_message().to_string().contains("Check Birch"));
+    answer(current, "Birch 812").await;
+    wait_for_commit(directory.path(), "Birch 812").await;
+    answer(previous, "Alder 471").await;
+    let step = tokio::time::timeout(std::time::Duration::from_secs(2), provider.next())
+        .await
+        .expect("report ends wait without a quiet period");
+    let messages = step.body["messages"].to_string();
+    for text in ["Alder 471", "Birch 812"] {
+        assert_eq!(messages.matches(text).count(), 1, "{messages}");
+    }
+    assert!(
+        step.chat_messages()
+            .iter()
+            .any(|message| message["tool_call_id"] == "hold")
+    );
+    chat_reply(step, &mut chat, "Birch has more.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn quiet_reports_share_one_turn_after_the_foreground_reply() {
+    use std::time::{Duration, Instant};
+    let directory = tempfile::tempdir().unwrap();
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (daemon, _) = start(directory.path(), &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let (_, first) = delegate(&daemon, &client, &mut provider, id, "Check Alder").await;
+    let (_, second) = delegate(&daemon, &client, &mut provider, id, "Check Birch").await;
+    let mut chat = ReplyStream::new(daemon.send(&client, id, "What time is it?").await);
+    let foreground = provider.next().await;
+    answer(first, "Alder 471").await;
+    wait_for_commit(directory.path(), "Alder 471").await;
+    second.finish().await;
+    let before_reply = Instant::now();
+    chat_reply(foreground, &mut chat, "Noon.").await;
+    let mut events = daemon.events(&client, id, chat.cursor.unwrap()).await;
+    let report = tokio::time::timeout(Duration::from_secs(6), provider.next())
+        .await
+        .expect("quiet report turn");
+    assert!(before_reply.elapsed() >= Duration::from_secs(3));
+    let history = report.body["messages"].to_string();
+    for text in ["Alder 471", "Failed:"] {
+        assert_eq!(history.matches(text).count(), 1, "{history}");
+    }
+    answer(report, "Alder succeeded, Birch failed.").await;
+    assert_eq!(
+        events.until("committed").await["text"],
+        "Alder succeeded, Birch failed."
+    );
+    let snapshot = daemon.snapshot(&client, id).await;
+    for item in timeline_items(&snapshot)
+        .iter()
+        .filter(|item| item["work"].is_object())
+    {
+        assert_eq!(item["work"]["status"], "completed");
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn shutdown_preserves_undelivered_history_and_deletion_discards_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let (mut daemon, _) = start(directory.path(), &provider).await;
+    let kept = daemon.create(&client).await;
+    let kept = bot_id(&kept);
+    let gone = daemon.create(&client).await;
+    let gone = bot_id(&gone);
+    let (_, first) = delegate(&daemon, &client, &mut provider, kept, "Check Alder").await;
+    let (_, second) = delegate(&daemon, &client, &mut provider, gone, "Check Birch").await;
+    for (child, text) in [(first, "Alder 471"), (second, "Birch 812")] {
+        answer(child, text).await;
+        wait_for_commit(directory.path(), text).await;
+    }
+    let deleted = format!("{}/bots/{gone}", daemon.url);
+    assert_eq!(
+        client.delete(deleted).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let shutdown = client
+        .post(format!("{}/internal/shutdown", daemon.url))
+        .header("X-Metheus-Shutdown-Token", "fixture-shutdown-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shutdown.status(), StatusCode::ACCEPTED);
+    tokio::time::timeout(super::DEADLINE, async {
+        while daemon.child.0.try_wait().unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("deferred reports must not hold shutdown open");
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    let daemon = Daemon::start(&db, &provider).await;
+    assert_eq!(
+        client
+            .get(format!("{}/bots/{gone}", daemon.url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let snapshot = daemon.snapshot(&client, kept).await;
+    assert_eq!(
+        timeline_items(&snapshot)[0]["work"]["status"],
+        "interrupted"
+    );
+    let mut chat = ReplyStream::new(daemon.send(&client, kept, "What's recorded?").await);
+    let call = provider.next().await;
+    let history = call.body["messages"].to_string();
+    assert_eq!(history.matches("Alder 471").count(), 1, "{history}");
+    assert!(!history.contains("Birch 812"));
+    chat_reply(call, &mut chat, "Alder was recorded.").await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn a_failed_report_retry_protects_writes_completed_while_user_work_waited() {
     const TASK: &str = "Write the daily tally to tally.txt.";

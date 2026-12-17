@@ -2,10 +2,12 @@
 //! until `ActiveTurn` takes over. Both are linked to the Bot, so cancellation
 //! releases the reservation without a separate callback or timer.
 use std::collections::HashMap;
+use std::time::Duration;
 
 use bevy_ecs::relationship::RelationshipTarget;
 use rig_ecs::stage::AgentWork;
 use rig_harness::prelude::*;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{
@@ -59,6 +61,164 @@ impl TurnKind {
             .then(|| Self::of(input))
         })
     }
+}
+
+/// Keep each report's original entity linked to its Bot. Memory still sees
+/// CommittedReport, and deletion still drops all work through ForAgent.
+#[derive(Component)]
+struct DeferredReports {
+    pending: Vec<(Entity, Incoming)>,
+    first: Instant,
+    quiet_since: Option<Instant>,
+}
+
+const REPORT_QUIET: Duration = Duration::from_secs(3);
+const REPORT_MAX: Duration = Duration::from_secs(30);
+
+pub(crate) fn defer_report(world: &mut World, root: Entity, report: Entity) {
+    let Ok(mut entity) = world.get_entity_mut(report) else {
+        return;
+    };
+    let Some(message) = entity.take::<Incoming>() else {
+        return;
+    };
+    // Remove the message first, before Rig can admit or record its effect.
+    // Reinserting Incoming later assigns a fresh effect after any chat input.
+    entity.remove::<Effect>();
+    world
+        .entity_mut(root)
+        .entry::<DeferredReports>()
+        .or_insert_with(|| DeferredReports {
+            pending: Vec::new(),
+            first: Instant::now(),
+            quiet_since: None,
+        })
+        .into_mut()
+        .pending
+        .push((report, message));
+}
+
+pub(crate) fn install_reports(app: &mut App) {
+    app.add_systems(PreUpdate, release_reports.after(super::deliver))
+        .add_observer(wake_after_turn);
+}
+
+fn wake_after_turn(
+    ended: On<Remove<ActiveTurn>>,
+    pending: Query<(), With<DeferredReports>>,
+    wake: Res<Wake>,
+) {
+    if pending.contains(ended.entity) {
+        wake.wake();
+    }
+}
+
+fn release_reports(world: &mut World) {
+    if world
+        .get_resource::<super::ShutdownState>()
+        .is_some_and(|state| state.0.requested())
+    {
+        return;
+    }
+    let roots: Vec<_> = world
+        .query_filtered::<Entity, With<DeferredReports>>()
+        .iter(world)
+        .collect();
+    for root in roots {
+        release_at(world, root, Instant::now());
+    }
+}
+
+fn release_at(world: &mut World, root: Entity, now: Instant) {
+    // Only join a chat admitted by deliver this frame, including Steer. A
+    // previous chat still waiting for a model step predates these reports.
+    let chat = world.get::<AgentWork>(root).is_some_and(|work| {
+        work.iter().any(|id| {
+            world.get_entity(id).is_ok_and(|input| {
+                input.contains::<Incoming>()
+                    && input.contains::<UserMessageOrigin>()
+                    && !input.contains::<Started>()
+                    && !input.contains::<Outcome>()
+                    && TurnKind::of(input) == TurnKind::InteractiveChat
+            })
+        })
+    });
+    let foreground = TurnKind::foreground(world, root);
+    let mut bot = world.entity_mut(root);
+    if !chat {
+        let mut reports = bot.get_mut::<DeferredReports>().expect("pending reports");
+        if foreground.is_some() {
+            // Even at the maximum, wait for the end of the foreground turn.
+            reports.quiet_since = None;
+            bot.remove::<(WakeAt, Due)>();
+            return;
+        }
+        let quiet = *reports.quiet_since.get_or_insert(now);
+        let due = (quiet + REPORT_QUIET).min(reports.first + REPORT_MAX);
+        if due > now {
+            // The harness alarm only wakes us. Recheck monotonic time and
+            // foreground ownership before releasing anything.
+            if !bot.contains::<WakeAt>() || bot.contains::<Due>() {
+                bot.insert(WakeAt::after(due - now));
+            }
+            return;
+        }
+    }
+    bot.remove::<(WakeAt, Due)>();
+    let mut batch = bot.take::<DeferredReports>().expect("pending reports");
+    // Rig delivers a leading Inform outside the turn. Let the first
+    // turn-starting report lead, retaining the original stopped notes.
+    if !chat
+        && let Some(start) = batch
+            .pending
+            .iter()
+            .position(|(_, message)| message.mode != DeliveryMode::Inform)
+    {
+        batch.pending[..=start].rotate_right(1);
+    }
+    for (report, mut message) in batch.pending {
+        if chat {
+            message.mode = DeliveryMode::Inform;
+        }
+        world.entity_mut(report).insert(message);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn overdue_reports_wait_for_the_foreground_answer_then_start_together() {
+    use super::tests::frames::Frames;
+    use rig_core::message::AssistantContent;
+
+    let mut rig = Frames::new();
+    let bot = rig.root;
+    rig.start(bot, "Check the workspace");
+    let defer = |rig: &mut Frames, text| {
+        let report = rig.steer(bot, text);
+        defer_report(rig.world(), bot, report);
+        report
+    };
+    let first = defer(&mut rig, "First report");
+    tokio::time::advance(Duration::from_secs(29)).await;
+    let second = defer(&mut rig, "Second report");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    release_reports(rig.world());
+    assert!(rig.world().get::<Incoming>(first).is_none());
+    rig.answer(bot, vec![AssistantContent::text("All checked.")]);
+    rig.app.update();
+    assert!(rig.world().get::<ActiveTurn>(bot).is_none());
+    release_reports(rig.world());
+    for report in [first, second] {
+        assert_eq!(
+            rig.world().get::<Incoming>(report).unwrap().mode,
+            DeliveryMode::Steer
+        );
+    }
+    rig.app.update();
+    let history = rig.world().get::<Conversation>(bot).unwrap();
+    assert_eq!(history.turns().count(), 2);
+    assert!(
+        matches!(&*history.messages()[1], rig_core::completion::Message::Assistant(reply) if reply.text() == "All checked.")
+    );
 }
 
 /// A card update can settle without a visible reply. After Memory restores
