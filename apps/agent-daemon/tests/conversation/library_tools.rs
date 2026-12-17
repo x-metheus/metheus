@@ -199,24 +199,49 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
     let mut stream = ReplyStream::new(daemon.send(&client, bot, "Summarize my draft.").await);
     let first = provider.next().await;
     let mut call = load_native(&mut provider, first, "library_save").await;
-    for (decision, status, resolution) in [
-        ("deny", reqwest::StatusCode::ACCEPTED, "denied"),
-        ("approve", reqwest::StatusCode::CONFLICT, "stale"),
+    for (mode, decision, status, resolution) in [
+        ("snapshot", "deny", reqwest::StatusCode::ACCEPTED, "denied"),
+        (
+            "workspace_link",
+            "deny",
+            reqwest::StatusCode::ACCEPTED,
+            "denied",
+        ),
+        (
+            "workspace_link",
+            "approve",
+            reqwest::StatusCode::CONFLICT,
+            "stale",
+        ),
+        (
+            "snapshot",
+            "approve",
+            reqwest::StatusCode::CONFLICT,
+            "stale",
+        ),
     ] {
+        let attempt = format!("{mode}_{decision}");
         call.tools(&[(
-            decision,
+            &attempt,
             "library_save",
-            json!({"mode":"snapshot","path":"draft.txt"}),
+            json!({"mode":mode,"path":"draft.txt"}),
         )])
         .await;
-        review(&mut provider, NO_MATCH).await;
+        if mode == "snapshot" {
+            review(&mut provider, NO_MATCH).await;
+        }
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
         assert_eq!(pending["tool"], "library_save");
         let operation = pending["operation"].as_str().unwrap();
-        assert!(operation.contains("draft.txt") && operation.contains("snapshot"));
+        assert!(operation.contains("draft.txt"));
+        assert!(operation.contains(if mode == "snapshot" {
+            "snapshot"
+        } else {
+            "ongoing"
+        }));
         if decision == "approve" {
-            std::fs::rename(&workspace, dir.path().join("former"))?;
+            std::fs::rename(&workspace, dir.path().join(mode))?;
             std::fs::create_dir(&workspace)?;
             std::fs::write(workspace.join("draft.txt"), "Different draft")?;
         }
@@ -230,7 +255,7 @@ async fn library_save_rejects_denial_and_a_replaced_workspace_during_approval() 
         assert_eq!(response.status(), status);
         assert_eq!(approval(&mut events).await["status"], resolution);
         call = provider.next().await;
-        assert!(output(&call, decision).contains("denied or its approval expired"));
+        assert!(output(&call, &attempt).contains("denied or its approval expired"));
     }
     chat_reply(call, &mut stream, "No copy saved.").await;
     let page: Value = client

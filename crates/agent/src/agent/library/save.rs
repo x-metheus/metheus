@@ -28,10 +28,11 @@ use super::LibraryTurns;
 
 pub(in crate::agent) const NAME: &str = "library_save";
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     Snapshot,
+    WorkspaceLink,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -45,11 +46,14 @@ pub(super) fn register(app: &mut App) {
     Native::root_only(
         Loading::Deferred,
         NAME,
-        "Save a Workspace file as a Library snapshot",
+        "Save a Workspace file as a Library snapshot or authorize a Workspace Link",
     )
     .aliases(&[
         "archive",
         "keep a copy",
+        "track file changes",
+        "reconnect workspace link",
+        "持续同步工作区文件",
         "save to library",
         "保存到资料库",
         "归档文件",
@@ -58,7 +62,7 @@ pub(super) fn register(app: &mut App) {
     .register(app);
     app.add_open_tool(
         NAME,
-        "Only when explicitly asked to archive a Workspace file in this Bot's Library. Use mode snapshot and a relative path. Each approved save copies the file once under its filename, without attaching it to the reply or tracking future changes.",
+        "Only when explicitly asked to save a Workspace file in this Bot's Library. Use a relative path. Default to mode snapshot for a one-time private copy without tracking changes or attaching it to the reply. Only for an explicit request to keep following changes or reconnect a Workspace Link, use mode workspace_link. This always requires separate human approval for ongoing reads.",
         ToolOptions::default(),
         called,
     );
@@ -82,14 +86,14 @@ fn called(
     };
     let source = scopes.approval_source(called.call, called.agent, turn.bot, turn.source);
     match called.args.mode {
-        Mode::Snapshot => {
+        Mode::Snapshot | Mode::WorkspaceLink => {
             let Some(workspace) = workspace.filter(|_| {
                 access
                     .get(called.agent)
                     .is_ok_and(|tools| tools.allows(READ))
             }) else {
                 call.insert(Outcome::refused(
-                    "Snapshots require Daemon-host Workspace reads.",
+                    "Library saves require Daemon-host Workspace reads.",
                 ));
                 return;
             };
@@ -101,8 +105,9 @@ fn called(
             call.insert(spawn_tool_answer(
                 &runtime,
                 &wake,
-                snapshot(
+                save_workspace(
                     journal.store.clone(),
+                    called.args.mode,
                     host.0,
                     turn.bot,
                     source,
@@ -121,8 +126,9 @@ fn called(
     }
 }
 
-async fn snapshot(
+async fn save_workspace(
     store: Store,
+    mode: Mode,
     host: Uuid,
     bot: Uuid,
     source: Option<Source>,
@@ -142,21 +148,42 @@ async fn snapshot(
     .await
     .map_err(|_| MOVED)?
     .map_err(|_| MOVED)?;
+    let link = matches!(mode, Mode::WorkspaceLink);
     let proposal = Proposal {
         display: None,
         bot,
         source,
         target: approvals::Target::daemon_host(host),
         tool: NAME.into(),
-        operation: format!(
-            "Read Agent Workspace file {path:?} once and save a private snapshot in this Bot's Library."
-        ),
-        arguments: ReviewArguments::WorkspaceSnapshot { path: path.clone() },
+        operation: if link {
+            format!(
+                "Allow ongoing reads of Agent Workspace file {path:?}, including future replacements at this path, to keep a Workspace Link in this Bot's Library up to date until you disconnect or remove it."
+            )
+        } else {
+            format!(
+                "Read Agent Workspace file {path:?} once and save a private snapshot in this Bot's Library."
+            )
+        },
+        arguments: if link {
+            ReviewArguments::WorkspaceLink
+        } else {
+            ReviewArguments::WorkspaceSnapshot { path: path.clone() }
+        },
     };
     let authorization = authorize_attempt(&store, proposal, check.clone())
         .await
-        .map_err(|_| "The Daemon could not authorize the Library snapshot.")?
-        .ok_or("Library snapshot denied or its approval expired.")?;
+        .map_err(|_| "The Daemon could not authorize the Library save.")?
+        .ok_or("Library save denied or its approval expired.")?;
+    if link {
+        let (id, title) = store
+            .knowledge_index(bot)
+            .link_workspace(root, path.clone(), authorization)
+            .await
+            .map_err(|error| workspace_file_error(&path, &error))?;
+        return Ok(ToolOutput::json(
+            json!({"document_id":id,"title":title,"mode":"workspace_link"}),
+        ));
+    }
     let file = store
         .knowledge_index(bot)
         .stage_workspace_file(root, path.clone())

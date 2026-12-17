@@ -76,7 +76,7 @@ impl BotLibrary {
             None
         };
         self.store
-            .with_library(bot, move |db, _, _| {
+            .with_verified_library(bot, None, move |db, _, _, _| {
                 let mut ranking = Ranking::default();
                 if let Some(fts) = fts {
                     ranking.lexical(db, bot, media, &fts, &results)?;

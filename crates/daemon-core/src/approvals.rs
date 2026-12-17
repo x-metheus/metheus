@@ -310,6 +310,7 @@ pub enum ReviewArguments {
     PublicWeb(Value),
     BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
+    WorkspaceLink,
     WorkspaceSnapshot {
         path: String,
     },
@@ -427,6 +428,12 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if matches!(proposal.arguments, ReviewArguments::WorkspaceLink) {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "Confirm ongoing access to this Workspace file until disconnected or removed.",
+            ));
+        }
         if matches!(proposal.arguments, ReviewArguments::WorkspaceAttach) {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalRequestUnverified,

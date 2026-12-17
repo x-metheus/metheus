@@ -19,6 +19,7 @@ use crate::instance::{LIBRARY_ASSETS, prepare_library_assets};
 // Bot admission by using `Store::run` directly.
 pub(super) struct Library {
     knowledge: Connection,
+    pub(super) workspace: Option<super::knowledge::links::Workspace>,
     home: Option<Dir>,
     jobs: HashMap<Uuid, watch::Sender<()>>,
 }
@@ -27,6 +28,7 @@ impl Library {
     pub(super) fn new(knowledge: Connection) -> Self {
         Self {
             knowledge,
+            workspace: None,
             home: None,
             jobs: HashMap::new(),
         }
