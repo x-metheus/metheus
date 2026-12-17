@@ -1198,6 +1198,66 @@ async fn reply_snapshots_recover_after_interrupted_publication_and_stay_bounded_
 }
 
 #[tokio::test]
+async fn restart_sweeps_only_uncommitted_stages_and_same_keys_recover_without_duplicate_sends()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db = directory
+        .path()
+        .join("conversation/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let mut provider = Provider::start().await;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let token = super::host_tools::pair(&daemon, &client, "Restart").await;
+    let key = Uuid::new_v4();
+    let request = Uuid::new_v4();
+    let stage = async |daemon: &Daemon| -> anyhow::Result<Value> {
+        Ok(upload(
+            &client,
+            &format!("{}/bots/{bot}", daemon.url),
+            &token,
+            "chat",
+            key,
+            "notes.txt",
+        )
+        .body(TEXT)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+    };
+    let submit = async |daemon: &Daemon, asset: &Value| {
+        send(daemon, &client, bot, json!({"requestId":request, "text":"Read notes", "attachments":[{"type":"reference", "id":asset["asset_id"]}]})).await
+    };
+    let old = stage(&daemon).await?;
+    assert_eq!(stage(&daemon).await?, old);
+    daemon.stop().await;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    let stale = submit(&daemon, &old).await;
+    assert_eq!(stale.status(), StatusCode::NOT_FOUND);
+    assert_eq!(stale.json::<Value>().await?["code"], "attachment_not_found");
+    let fresh = stage(&daemon).await?;
+    assert_ne!(old["asset_id"], fresh["asset_id"]);
+    let mut stream = ReplyStream::new(submit(&daemon, &fresh).await);
+    chat_reply(provider.next().await, &mut stream, "Received").await;
+    // Simulate a lost acknowledgment after commit and another reconnect.
+    daemon.stop().await;
+    let daemon = start(&db, &provider, VISION_MODEL).await;
+    assert!(submit(&daemon, &fresh).await.status().is_success());
+    assert_eq!(
+        daemon.read(&client, bot).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
