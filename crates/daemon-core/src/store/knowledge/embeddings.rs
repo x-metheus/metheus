@@ -116,7 +116,7 @@ impl Store {
 impl BotLibrary {
     async fn requeue_embeddings(&self, provider: Arc<dyn EmbeddingProvider>) -> Result<()> {
         let bot = self.bot;
-        self.store.with_library_write(bot, move |db, _, commit| {
+        self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let changed = tx.execute(&format!(
                 "UPDATE documents SET embed_status = 'pending'

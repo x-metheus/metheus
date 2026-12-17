@@ -222,7 +222,7 @@ impl KnowledgeIndex for BotLibrary {
     async fn add(&self, document: NewDocument) -> Result<i64> {
         let bot = self.bot;
         self.store
-            .with_library_write(bot, move |db, _, commit| {
+            .with_library_write(bot, move |_, db, _, commit| {
                 let tx = db.transaction()?;
                 insert_document(&tx, bot, document)?;
                 commit(tx)
@@ -238,7 +238,7 @@ impl KnowledgeIndex for BotLibrary {
         source_uri: Option<String>,
     ) -> Result<Option<i64>> {
         let bot = self.bot;
-        self.store.with_library_write(bot, move |db, _, commit| {
+        self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let row_id = tx.query_row(
                 "UPDATE documents SET title = ?3, caption = ?4, source_uri = ?5, updated_at = ?6
@@ -260,7 +260,7 @@ impl KnowledgeIndex for BotLibrary {
     ) -> Result<Option<i64>> {
         ensure!(!parser_version.is_empty(), "missing parser version");
         let bot = self.bot;
-        self.store.with_library_write(bot, move |db, _, commit| {
+        self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let changed = tx.execute(
                 "UPDATE documents SET document_revision = document_revision + 1, parser_version = ?3,
@@ -279,22 +279,33 @@ impl KnowledgeIndex for BotLibrary {
     async fn remove(&self, id: Uuid) -> Result<Option<i64>> {
         let bot = self.bot;
         self.store
-            .with_library_write(bot, move |db, _, commit| {
+            .with_library_write(bot, move |main, db, directory, commit| {
                 let tx = db.transaction()?;
-                let row_id: Option<i64> = tx
+                let removed = tx
                     .query_row(
                         "UPDATE documents SET removed_from_library = 1, updated_at = ?3
-                 WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0 RETURNING id",
+                     WHERE bot_id = ?1 AND document_id = ?2 AND removed_from_library = 0
+                     RETURNING id, asset_id",
                         params![bot.as_bytes(), id.as_bytes(), Utc::now().timestamp_millis()],
-                        |row| row.get(0),
+                        |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<_>>(1)?.map(Uuid::from_bytes),
+                            ))
+                        },
                     )
                     .optional()?;
-                let Some(row_id) = row_id else {
+                let Some((row_id, asset)) = removed else {
                     return Ok(None);
                 };
                 clear_chunks(&tx, id)?;
                 tx.execute("DELETE FROM documents_fts WHERE rowid = ?1", [row_id])?;
-                commit(tx).map(Some)
+                let retired = assets::retire_original(main, &tx, bot, asset, directory)?;
+                let revision = commit(tx)?;
+                if let Some((dir, asset)) = retired {
+                    assets::unlink(&dir, asset)?;
+                }
+                Ok(Some(revision))
             })
             .await
     }
@@ -453,6 +464,7 @@ impl Store {
         &self,
         bot: Uuid,
         operation: impl FnOnce(
+            &Connection,
             &mut Connection,
             &dyn Fn() -> std::io::Result<cap_std::fs::Dir>,
             &dyn Fn(Transaction<'_>) -> Result<i64>,
@@ -461,8 +473,8 @@ impl Store {
         + 'static,
     ) -> Result<T> {
         let events = self.library_events.clone();
-        self.with_library(bot, move |db, assets, _| {
-            operation(db, assets, &|tx| commit(tx, bot, &events))
+        self.with_library_state(bot, move |main, db, assets, _| {
+            operation(main, db, assets, &|tx| commit(tx, bot, &events))
         })
         .await
     }

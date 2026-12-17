@@ -62,15 +62,25 @@ async fn library_metadata_matches_visible_items_only_in_the_owning_bot() -> anyh
         .json::<Value>()
         .await?;
     assert_eq!(page["items"], json!([item]));
+    let delete = |bot| {
+        fixture
+            .client
+            .delete(format!("{}/bots/{bot}/library/{id}", fixture.remote))
+            .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+            .bearer_auth(device["token"].as_str().unwrap())
+            .send()
+    };
     for (bot, code) in [
         (other, "library_document_not_found"),
         (Uuid::nil(), "bot_not_found"),
     ] {
-        let response = get(bot, format!("/{id}")).await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(response.json::<Value>().await?["code"], code);
+        for response in [get(bot, format!("/{id}")).await?, delete(bot).await?] {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.json::<Value>().await?["code"], code);
+        }
     }
-    index.remove(id).await?;
+    assert_eq!(delete(fixture.bot).await?.status(), StatusCode::NO_CONTENT);
+    assert_eq!(delete(fixture.bot).await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         get(fixture.bot, format!("/{id}")).await?.status(),
         StatusCode::NOT_FOUND

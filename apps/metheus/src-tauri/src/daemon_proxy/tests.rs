@@ -941,6 +941,35 @@ fn library_queries_use_the_authenticated_json_proxy() {
 }
 
 #[test]
+fn library_removal_allows_only_a_single_document_through_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = "ab193370-7814-45b9-9f33-6af3cf97818b";
+    let id = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
+    let path = format!("/bots/{bot}/library/{id}");
+    for request in [
+        json!({"method":"DELETE", "path":format!("/bots/abc/library/{id}")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library/search")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library")}),
+        json!({"method":"DELETE", "path":format!("{path}/content")}),
+        json!({"method":"DELETE", "path":format!("{path}?force=true")}),
+        json!({"method":"DELETE", "path":path, "body":"{}"}),
+    ] {
+        let error = json_request(&window, &fixture.origin, request).unwrap_err();
+        assert_eq!(error["code"], "shell_daemon_request_denied");
+    }
+    let server = fixture.reply("DELETE /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1", "204 No Content", "");
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"DELETE", "path":path}),
+    )
+    .unwrap();
+    assert_eq!(response["status"], 204);
+    server.join().unwrap();
+}
+
+#[test]
 fn message_search_uses_the_authenticated_json_proxy() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();

@@ -24,7 +24,7 @@ impl Store {
     /// permanent deletions and before admitting workers or serving requests.
     pub async fn recover_library_jobs(&self) -> Result<()> {
         for bot in self.library_bots().await? {
-            self.with_library_write(bot, move |db, _, commit| {
+            self.with_library_write(bot, move |_, db, _, commit| {
                 let tx = db.transaction()?;
                 let recovered = tx.execute(
                     "UPDATE documents SET
@@ -180,7 +180,7 @@ impl BotLibrary {
     ) -> Result<Option<Document>> {
         let bot = self.bot;
         let target = self.job_document;
-        self.store.with_library_write(bot, move |db, _, commit| {
+        self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let row_id: Option<i64> = tx.query_row(
                 &format!("UPDATE documents SET {} = 'running', updated_at = ?3
@@ -201,7 +201,7 @@ impl BotLibrary {
     async fn finish(&self, claim: Claim, output: IndexResult) -> Result<JobProgress> {
         let bot = self.bot;
         let wake = claim.stage != Stage::Embed && matches!(output, IndexResult::Prepared(_));
-        let progress = self.store.with_library_write(bot, move |db, _, commit| {
+        let progress = self.store.with_library_write(bot, move |_, db, _, commit| {
             let tx = db.transaction()?;
             let column = claim.stage.column();
             let status = match (claim.stage, &output) {
