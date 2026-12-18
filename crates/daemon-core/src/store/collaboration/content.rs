@@ -10,31 +10,102 @@ static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
         # Explicit roots and dot segments. A bare leading slash begins a
         # path at a prose boundary, including Unicode quotes and punctuation.
         | :/ | ~/ | \.{1,2}/ | (?:^|[^\pL\pM\pN])(?:/\S|www\.)
-        # A file component after a slash, including dotfiles. Require a
-        # letter in the stem or suffix so dates and decimal ratios survive.
-        | / [\pL\pM\pN_.+~-]* (?: \. \pL | \pL [\pL\pM\pN_.+~-]* \. \pN )
+        # A numeric suffix needs a letter in the same token, so decimal
+        # ratios and dates are not mistaken for filenames.
+        | / [^/\s]* \pL [^/\s]* \. \pN
         | \b(?:bearer|base64)\s+[a-z0-9/+_-]+=* | \b(?:file|asset|attachment)-[a-z0-9_]{8,}
         | \b(?:https?|data|file|blob|asset|attachment|download|source|cite|sandbox|metheus|javascript|mailto)\s*:
         | \b(?:download|asset|file|attachment|access|api|bearer|token|handle|signature)(?:[_-]?(?:id|url|token|key|handle))?\s*[=:]
-        | [a-z0-9_+-]{32,} | [a-z0-9_-]+\.[a-z]{2,}[/\?]
+        | [a-z0-9_+-]{32,}
+        # A dotted name can end a question. Require a path or query data
+        # for a scheme-less link, even when the query has no equals sign.
+        | [a-z0-9_-]+\.[a-z]{2,} (?: / | \? \S* [\pL\pN_~%=/&+\#-] )
         | (?:[a-z0-9+/]{4}\s*){12,}={0,2}
-        # Seven consecutive numeric cells. In verbose mode a literal space
-        # disappears even inside a character class. Match Unicode whitespace.
-        | (?: [+−-]? [.,]? \pN+ (?:[.,]\pN+)* [%％]?
-              (?: \s* [,;，；] \s* | \s+ )
-          ){6,} [+−-]? [.,]? \pN
     ").expect("valid transfer pattern")
 });
 
-pub(in crate::store) fn safe_label(text: &str) -> bool {
-    !text.trim().is_empty() && text.chars().count() <= 255 && !TRANSFER.is_match(text)
+/// Workspace filenames can contain spaces and punctuation. Look for a
+/// suffix in the component after each slash, including dotfiles. A separate
+/// mention of the selected title after prose such as “yes/no vote in” does
+/// not turn the choice into a directory.
+fn relative_file(text: &str, title: Option<&str>) -> bool {
+    static FILE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"/(?:[^/\s][^/]*?)?\.\pL[\pL\pM\pN_-]*").expect("valid filename pattern")
+    });
+    static QUOTE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\p{Quotation_Mark}").expect("valid quotation mark"));
+    FILE.find_iter(text).any(|file| {
+        let Some(before) = title.and_then(|name| file.as_str().strip_suffix(name)) else {
+            return true;
+        };
+        // A closing quote encloses the whole path unless the opening quote
+        // introduces just the title. For plain text require intervening prose.
+        if QUOTE.is_match(&text[file.end()..]) {
+            return !before
+                .rsplit_once(char::is_whitespace)
+                .is_some_and(|(_, last)| last.chars().count() == 1 && QUOTE.is_match(last));
+        }
+        !before.ends_with(char::is_whitespace) || !before.trim_end().contains(char::is_whitespace)
+    })
 }
 
-pub(super) fn concise(text: &str) -> bool {
+/// Seven consecutive values form a column even if formatting varies. A
+/// repeated unit between numbers (on either side of the cell) is decoration,
+/// while intervening prose breaks the run. Do not join parts of a date or ratio.
+fn numeric_column(text: &str) -> bool {
+    const BULK: usize = 7;
+    static VALUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\pN+(?:[.,]\pN+)*").expect("valid numeric value"));
+    let mut end = 0;
+    let mut run = 0;
+    let mut plain = 0;
+    let mut unit = "";
+    for value in VALUE.find_iter(text) {
+        let gap = &text[end..value.start()];
+        let joined = gap.contains('/') || matches!(gap, "-" | ":");
+        // A comma can be a decimal or grouping mark in a formatted amount,
+        // but also a delimiter in an unadorned CSV row such as 1,2,3,4,5,6,7.
+        if joined
+            || !gap
+                .chars()
+                .all(|c| c.is_whitespace() || ",;，；+−-%％".contains(c))
+        {
+            plain = 0;
+        }
+        plain += 1 + value.as_str().matches(',').count();
+
+        let between = gap.trim_matches(|c: char| !c.is_alphabetic());
+        run = if end == 0 || joined {
+            1
+        } else if between == unit {
+            run + 1
+        } else {
+            // The previous value and this one start a new pair.
+            2
+        };
+        if run >= BULK || plain >= BULK {
+            return true;
+        }
+        end = value.end();
+        unit = between;
+    }
+    false
+}
+
+fn prose(text: &str, limit: usize, title: Option<&str>) -> bool {
     !text.trim().is_empty()
-        && text.chars().count() <= MAX_TASK_CHARS
+        && text.chars().count() <= limit
         && !TRANSFER.is_match(text)
-        && text.matches([',', '，', ';', '；']).count() < 16
+        && !relative_file(text, title)
+        && !numeric_column(text)
+}
+
+pub(in crate::store) fn safe_label(text: &str) -> bool {
+    prose(text, 255, None)
+}
+
+pub(super) fn concise(text: &str, title: Option<&str>) -> bool {
+    prose(text, MAX_TASK_CHARS, title) && text.matches([',', '，', ';', '；']).count() < 16
 }
 
 /// Catch copied blocks even when whitespace and punctuation have changed.
@@ -70,7 +141,7 @@ impl Answer {
         scope: &Scope,
         title: Option<&str>,
     ) -> Result<bool> {
-        if !concise(&self.text) {
+        if !concise(&self.text, title) {
             return Ok(false);
         }
         let Some(source) = scope.source else {

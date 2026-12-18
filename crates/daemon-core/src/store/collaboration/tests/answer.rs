@@ -393,7 +393,7 @@ async fn trusted_extraction_follows_citation_order_in_cards_and_events() -> Resu
 async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receipt() -> Result<()> {
     for fault in [
         "empty", "missing", "blank", "surplus", "method", "unknown", "owner", "locator",
-        "revision", "column",
+        "revision", "column", "amounts",
     ] {
         let case = Minutes::open().await?;
         let doc = upload_and_parse(&case.owner, "vote.md", MINUTES.into()).await?;
@@ -408,9 +408,13 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
         let mut progress = serde_json::to_value(&accepted.progress)?;
         let answer = &mut progress["answer"]["answer"];
         match fault {
-            "column" => {
+            "column" | "amounts" => {
                 // Preserve the citation offset so only the text can invalidate delivery.
-                let column = "10 11 12 13 14 15 16 17";
+                let column = if fault == "column" {
+                    "10 11 12 13 14 15 16 17"
+                } else {
+                    "$1 $2 $3 $4 $5 $6 $7 $8"
+                };
                 assert_eq!(answer["text"].as_str().unwrap().len(), column.len());
                 answer["text"] = json!(column);
             }
@@ -468,7 +472,9 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
                 .events_after(case.sender, 0)
                 .await?
                 .iter()
-                .all(|event| !event.data.contains("Friday") && !event.data.contains("10 11 12"))
+                .all(|event| ["Friday", "10 11 12", "$1 $2"]
+                    .iter()
+                    .all(|s| !event.data.contains(s)))
         );
         case.session.close().await;
     }
@@ -534,19 +540,93 @@ async fn a_csv_answer_can_report_totals_but_cannot_return_a_numeric_column() -> 
 }
 
 #[tokio::test]
+async fn amounts_across_csv_passages_can_be_compared_but_not_returned_as_a_column() -> Result<()> {
+    let case = Minutes::open().await?;
+    let mut csv = String::from("district,amount\n");
+    let mut cells = Vec::new();
+    for n in 10..40 {
+        csv.push_str(&format!("area{n},(${n})\n"));
+        cells.push(format!("(${n})"));
+    }
+    let doc = upload_and_parse(&case.owner, "votes by area.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "What is the total amount?", Output::Answer)
+        .await?;
+    let store = &case.session.store;
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    let supplied: Value = serde_json::from_str(turn.input())?;
+    let passages = supplied["evidence"].as_array().unwrap();
+    assert_eq!(passages.len(), 2);
+    assert!(cells.iter().all(|cell| {
+        passages
+            .iter()
+            .any(|p| p["text"].as_str().unwrap().contains(cell))
+    }));
+    let response = |answer: &str| json!({"answer":answer, "references":[1,2]}).to_string();
+    assert!(matches!(
+        turn.finish(&response(&cells.join(" "))),
+        Command::Fail(_, Reason::Failed)
+    ));
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    let summary = "The loss totals $735 across 30 districts, ranging from $10 to $39.";
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    store
+        .apply_collaboration(turn.finish(&response(summary)))
+        .await?
+        .0
+        .unwrap();
+    let delivered = case
+        .session
+        .apply(Command::Deliver(attempt.request))
+        .await
+        .unwrap();
+    let answer = delivered.progress.answer.unwrap().answer;
+    assert_eq!(answer.text, summary);
+    assert_eq!(answer.citations.len(), 2);
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()> {
     let (case, work) = Minutes::open().await?.delivered().await?;
     let report = attempt(case.session.apply(Command::Claim(work)).await.unwrap());
-    let turn = case
-        .session
-        .store
-        .collaboration_report(report)
-        .await?
-        .unwrap();
-    assert!(matches!(
-        turn.finish("10\u{a0}11\u{a0}12\u{a0}13\u{a0}14\u{a0}15\u{a0}16"),
-        Command::Fail(_, Reason::Failed)
-    ));
+    for column in [
+        "10\u{a0}11\u{a0}12\u{a0}13\u{a0}14\u{a0}15\u{a0}16",
+        "Amounts: USD 10 USD 11 USD 12 USD 13 USD 14 USD 15 USD 16.",
+        "10€ 11€ 12€ 13€ 14€ 15€ 16€",
+        "£1,020.25 £1,050.40 £1,090.70 £1,130.00 £1,190.50 £1,210.10 £1,310.05",
+        "−1.3 kg; 2 kg; 3 kg; 4 kg; 5 kg; 6 kg; 7 kg",
+    ] {
+        let turn = case
+            .session
+            .store
+            .collaboration_report(report)
+            .await?
+            .unwrap();
+        assert!(
+            matches!(turn.finish(column), Command::Fail(_, Reason::Failed)),
+            "{column}"
+        );
+    }
+    for comparison in [
+        "USD 10 USD 11 USD 12 USD 13 USD 14 USD 15",
+        "Compare £1,020.25, £1,050.40, £1,090.70, £1,130.00 with last year.",
+        "2026/05/20 的结果是 2/3，合计 735 元，范围 10 至 39 元。",
+        "Meeting dates: 2026-05-20, 2026-05-27, 2026-06-03.",
+        "The yes/no result in vote-private.md? It passed by 2/3.",
+    ] {
+        let turn = case
+            .session
+            .store
+            .collaboration_report(report)
+            .await?
+            .unwrap();
+        assert!(
+            matches!(turn.finish(comparison), Command::Publish(_)),
+            "{comparison}"
+        );
+    }
     case.session.close().await;
     Ok(())
 }
@@ -554,15 +634,17 @@ async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()
 #[tokio::test]
 async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Result<()> {
     let case = Minutes::open().await?;
-    let text = "# Election\nVoting remains open until Friday at noon and attending shareholders must submit one signed ballot per share. Any dispute goes to the chair.";
+    let text = "# What changed in vote.md?\nVoting remains open until Friday at noon and attending shareholders must submit one signed ballot per share. Any dispute goes to the chair.";
     let doc = upload_and_parse(&case.owner, "vote.md", text.into()).await?;
     let attempt = case
-        .claim(doc.id, "When do ballots close?", Output::Answer)
+        .claim(doc.id, "When do ballots close in vote.md?", Output::Answer)
         .await?;
     for response in [
         serde_json::json!({"answer":"VOTING remains open until Friday, at noon and attending shareholders must submit one signed ballot per share.", "references":[1]}),
         serde_json::json!({"answer":"See “/home/reader/vote.md”.","references":[1]}),
         serde_json::json!({"answer":"See “board/vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"See “board/annual general vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"See agenda/draft minutes (v2).pdf.","references":[1]}),
         serde_json::json!({"answer":"详见（../vote.md）。","references":[1]}),
         serde_json::json!({"answer":"Friday.","references":[1,1]}),
         serde_json::json!({"answer":"Friday.","references":[{"id":1,"page":5}]}),
@@ -575,11 +657,39 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
             .collaboration_answer(attempt)
             .await?
             .unwrap();
-        assert!(matches!(
-            turn.finish(&response.to_string()),
-            Command::Fail(_, Reason::Failed)
-        ));
+        assert!(
+            matches!(
+                turn.finish(&response.to_string()),
+                Command::Fail(_, Reason::Failed)
+            ),
+            "{response}"
+        );
     }
+    let turn = case
+        .session
+        .store
+        .collaboration_answer(attempt)
+        .await?
+        .unwrap();
+    let prose = json!({"answer":"The yes/no vote in vote.md? It closes Friday.", "references":[1]});
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    case.session
+        .store
+        .apply_collaboration(turn.finish(&prose.to_string()))
+        .await?
+        .0
+        .unwrap();
+    let delivered = case
+        .session
+        .apply(Command::Deliver(attempt.request))
+        .await
+        .unwrap();
+    let answer = delivered.progress.answer.unwrap().answer;
+    assert_eq!(answer.text, prose["answer"]);
+    assert_eq!(
+        answer.citations[0].locator.section_path.as_deref(),
+        Some("What changed in vote.md?")
+    );
     case.session.close().await;
     Ok(())
 }
