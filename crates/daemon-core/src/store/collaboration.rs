@@ -171,6 +171,13 @@ pub enum State {
     Stopped(Reason),
 }
 
+impl State {
+    // Delivery preserves the answer, but its follow-up can still be stopped.
+    fn is_settled(self) -> bool {
+        matches!(self, Self::Reported { .. } | Self::Stopped(_))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub request: Uuid,

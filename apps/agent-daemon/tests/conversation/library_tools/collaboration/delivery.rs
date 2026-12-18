@@ -84,6 +84,80 @@ async fn cancelling_or_losing_a_reserved_report_preserves_delivery_without_resen
 }
 
 #[tokio::test]
+async fn either_card_can_stop_a_group_including_the_running_follow_up() -> anyhow::Result<()> {
+    for initiator in [0, 1] {
+        let dir = tempfile::tempdir()?;
+        let mut provider = Provider::start().await;
+        let (daemon, _) =
+            host_tools::start_for_model(dir.path(), &provider, FULL_CONTEXT_MODEL).await;
+        let client = http_client();
+        let first = host_tools::pair(&daemon, &client, "First").await;
+        let second = host_tools::pair(&daemon, &client, "Second").await;
+        let origin = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+        let a = bot_id(&origin);
+        let mut chat = ReplyStream::new(
+            daemon
+                .send_as(&client, a, "Compare ballot options.", &first)
+                .await,
+        );
+        let mut root = provider.next().await;
+        for name in ["Birch", "Cedar"] {
+            let bot = daemon.create_with(&client, json!({"name":name})).await;
+            root.tools(&[(name, "ask_bot", json!({"recipient":bot_id(&bot), "task":"Explain ballot options", "output":"answer"}))]).await;
+            let review = provider.next().await;
+            assert_eq!(review_input(&review)["recipient"]["id"], bot_id(&bot));
+            review.text(&assessment("proposal").to_string()).await;
+            root = provider.next().await;
+        }
+        chat_reply(root, &mut chat, "Please review both requests.").await;
+        let proposals = cards(&daemon, a).await;
+        assert_eq!(proposals.len(), 2);
+        decide(&daemon, &proposals[0], &first, "approve").await?;
+        let answer = provider.next().await;
+        isolated_input(&answer, 1536);
+        answer
+            .text(r#"{"answer":"Use a paper ballot.","references":[]}"#)
+            .await;
+        let report = provider.next().await;
+        assert_eq!(
+            isolated_input(&report, 768)["answer"],
+            "Use a paper ballot."
+        );
+        decide(&daemon, &proposals[1], &second, "approve").await?;
+        let sibling = provider.next().await;
+        isolated_input(&sibling, 1536);
+        let active = cards(&daemon, a).await;
+        assert_eq!(active[0]["progress"]["report"]["status"], "running");
+        let card = &active[initiator];
+        decide(&daemon, card, &first, "cancel_group").await?;
+        decide(&daemon, card, &second, "cancel_group").await?;
+        let stopped = cards(&daemon, a).await;
+        assert_eq!(stopped[0]["progress"]["status"], "completed");
+        assert_eq!(stopped[0]["progress"]["text"], "Use a paper ballot.");
+        let cancelled = json!({"status":"stopped", "reason":"cancelled"});
+        assert_eq!(stopped[0]["progress"]["report"], cancelled);
+        assert_eq!(stopped[1]["progress"], cancelled);
+        for (old, new) in active.iter().zip(&stopped) {
+            assert_eq!(new["version"], old["version"].as_i64().unwrap() + 1);
+        }
+        report.cancelled().await;
+        sibling.cancelled().await;
+        daemon.stop().await;
+        let daemon = Daemon::start_with_model(
+            &dir.path().join("conversation/.metheus/metheus.sqlite3"),
+            &provider,
+            FULL_CONTEXT_MODEL,
+        )
+        .await;
+        decide(&daemon, card, &second, "cancel_group").await?;
+        assert_eq!(cards(&daemon, a).await, stopped);
+        daemon.stop().await;
+        assert!(provider.calls.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn three_targets_keep_independent_outcomes_and_one_report_across_restart()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

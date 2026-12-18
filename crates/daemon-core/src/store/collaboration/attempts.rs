@@ -55,7 +55,7 @@ pub(super) fn invalidate(tx: &Transaction<'_>, invalidation: Stop) -> Result<Out
         return Ok(Err(Rejection::Stale));
     };
     let progress = &request.progress;
-    if matches!(progress.state, State::Stopped(_) | State::Reported { .. })
+    if progress.state.is_settled()
         || (invalidation.reason == Reason::Declined && progress.state != State::Proposed)
         || (invalidation.reason == Reason::TimedOut
             && !progress.expired(chrono::Utc::now().timestamp_millis()))
