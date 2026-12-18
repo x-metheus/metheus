@@ -3,6 +3,7 @@ pub(crate) mod upload;
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
@@ -216,7 +217,7 @@ pub(super) async fn open_with<R: Runtime>(
 
 async fn save_file<R: Runtime, F: Send + 'static, T: Send + 'static>(
     webview: &Webview<R>,
-    proxy: &std::sync::Arc<Proxy>,
+    proxy: &Arc<Proxy>,
     scope: &ConnectionScope,
     path: &str,
     cancellation_id: Option<CancellationId>,
@@ -231,18 +232,24 @@ async fn save_file<R: Runtime, F: Send + 'static, T: Send + 'static>(
         Transfer::Read(path),
         |response, token| async move {
             let file = stage_file(response, &token, prepare).await?;
+            // Dropping the request must unlink the stage even if the worker is still queued.
+            let staged = Arc::new(Mutex::new(Some(file)));
+            let pending = Arc::downgrade(&staged);
             let proxy = proxy.clone();
             let scope = scope.clone();
             tokio::task::spawn_blocking(move || {
-                // Reserve the irreversible handoff against retirement/cancellation
-                // on the worker, after any queue delay. Never hold the registry during I/O.
-                {
+                // Claim the stage after any queue delay, then release the registry before I/O.
+                let file = {
                     let _requests = proxy.requests();
                     proxy.paired_connection(&scope)?;
                     if token.is_cancelled() {
                         return Err(request_cancelled());
                     }
-                }
+                    pending
+                        .upgrade()
+                        .and_then(|stage| stage.lock().expect("staged file lock poisoned").take())
+                        .ok_or_else(request_cancelled)?
+                };
                 publish(file)
             })
             .await

@@ -612,6 +612,54 @@ fn downloads_stage_outside_the_requests_lock_and_cancel_before_publication() {
 }
 
 #[test]
+fn cancelling_a_queued_download_removes_the_stage_before_the_worker_runs() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().to_owned();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "");
+    });
+    let handle: CancellationHandle = serde_json::from_value(json!({
+        "expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4(),
+    })).unwrap();
+    let proxy = window.state::<CurrentProxy>().get();
+    proxy.register(handle.clone()).unwrap();
+    let request =
+        serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": "report.txt"})).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, wait) = mpsc::channel();
+    let error = runtime
+        .block_on(attachments::download_to(
+            window.as_ref(),
+            handle.scope.clone(),
+            request,
+            Some(handle.cancellation_id),
+            move || {
+                // An empty body needs no blocking writes. Queue publication behind the
+                // only worker and cancel on the runtime's next turn.
+                tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(5)));
+                tokio::spawn(async move { proxy.cancel(&handle) });
+                Ok(path)
+            },
+        ))
+        .expect_err("cancel the queued download");
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_daemon_request_cancelled"
+    );
+    assert!(directory.path().read_dir().unwrap().next().is_none());
+    release.send(()).expect("publication is still queued");
+    drop(runtime);
+    server.join().unwrap();
+    assert!(!directory.path().join("report.txt").exists());
+}
+
+#[test]
 fn json_request_debug_omits_request_body() {
     let request: JsonRequest = serde_json::from_value(json!({
         "method": "POST", "path": "/settings", "body": "private-key",
