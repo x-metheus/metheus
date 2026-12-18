@@ -29,7 +29,8 @@ impl From<Reason> for CollaborationReason {
 
 impl Answer {
     pub(super) fn provenance(&self) -> Vec<CollaborationExtraction> {
-        (0..self.citations.len())
+        // Revocation erases locators but keeps extraction uncertainty.
+        (0..self.citations.len().max(self.extraction_methods.len()))
             .map(
                 |index| match self.extraction_methods.get(index).map(String::as_str) {
                     Some("parser") => CollaborationExtraction::Parser,
@@ -175,8 +176,14 @@ pub(in crate::store) fn retire_participant(tx: &Transaction<'_>, deleted: Uuid) 
         let reason = CollaborationReason::SourceUnavailable;
         match &mut item.progress {
             CollaborationProgress::Completed {
-                citations, report, ..
+                citations,
+                extraction_methods,
+                report,
+                ..
             } => {
+                if extraction_methods.is_empty() {
+                    extraction_methods.resize(citations.len(), CollaborationExtraction::Unknown);
+                }
                 citations.clear();
                 if matches!(
                     report,

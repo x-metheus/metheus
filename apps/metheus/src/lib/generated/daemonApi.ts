@@ -255,7 +255,10 @@ export type CollaborationOutput = "answer" | "summary";
 
 /**  The follow-up can fail independently of successful delivery. */
 export type CollaborationProgress = { status: "reviewing" } | { status: "awaiting_approval" } | { status: "queued" } | { status: "running" } | { status: "pending_delivery" } | { status: "completed"; text: string; citations: LibraryCitation[];
-/**  Parallel to citations. Older events may omit this field. */
+/**
+ *  In citation order. Retained for uncertainty warnings when references
+ *  become unavailable and citations are erased. Older events may omit it.
+ */
 extraction_methods: CollaborationExtraction[]; report: CollaborationReport } | { status: "stopped"; reason: CollaborationReason };
 
 /**  Safe outcomes without provider, model or credential details. */

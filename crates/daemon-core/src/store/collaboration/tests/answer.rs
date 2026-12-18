@@ -174,6 +174,10 @@ async fn lost_authority_or_revision_interrupts_reporting_and_disables_history_on
             assert_eq!(progress["status"], "completed");
             assert_eq!(progress["text"], "Friday is the deadline.");
             assert_eq!(progress["citations"], serde_json::json!([]));
+            assert_eq!(
+                progress["extraction_methods"],
+                serde_json::json!(["parser"])
+            );
             if cause == "after_report" {
                 assert_eq!(progress["report"]["status"], "reported");
             } else {
@@ -244,6 +248,10 @@ async fn deletion_preserves_delivery_and_actual_report_outcome_without_private_r
             assert_eq!(card["referencesUnavailable"], true);
             assert!(card["source"].is_null());
             assert_eq!(card["progress"]["citations"], serde_json::json!([]));
+            assert_eq!(
+                card["progress"]["extraction_methods"],
+                serde_json::json!(["parser"])
+            );
             assert!(
                 store
                     .collaboration_destination(survivor, work.request)

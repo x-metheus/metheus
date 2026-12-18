@@ -75,6 +75,12 @@ impl Progress {
         self.source_title = None;
         if let Some(receipt) = &mut self.answer {
             // Retain displayed text and extraction uncertainty, never the locator.
+            if receipt.answer.extraction_methods.is_empty() {
+                receipt
+                    .answer
+                    .extraction_methods
+                    .resize(receipt.answer.citations.len(), "unknown".into());
+            }
             receipt.answer.citations.clear();
         }
     }

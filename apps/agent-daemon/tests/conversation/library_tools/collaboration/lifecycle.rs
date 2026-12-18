@@ -40,6 +40,58 @@ async fn check_logs(mut daemon: Daemon) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn deleting_during_review_closes_the_provider_without_dispatching_a_proposal()
+-> anyhow::Result<()> {
+    for delete_sender in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut provider = Provider::start().await;
+        let (daemon, _) =
+            host_tools::start_for_model(dir.path(), &provider, FULL_CONTEXT_MODEL).await;
+        let client = http_client();
+        let token = host_tools::pair(&daemon, &client, "Reviewer").await;
+        let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+        let b = daemon.create(&client).await;
+        let (a, b) = (bot_id(&a), bot_id(&b));
+        let mut chat =
+            ReplyStream::new(daemon.send_as(&client, a, "Explain voting.", &token).await);
+        provider
+            .next()
+            .await
+            .tools(&[(
+                "ask",
+                "ask_bot",
+                json!({"recipient":b,"task":TASK,"output":"answer"}),
+            )])
+            .await;
+        let review = provider.next().await;
+        assert_eq!(review_input(&review)["task"], TASK);
+        let deleted = if delete_sender { a } else { b };
+        client
+            .delete(format!("{}/bots/{deleted}", daemon.url))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?;
+        review.cancelled().await;
+        if delete_sender {
+            assert!(cards(&daemon, b).await.is_empty());
+        } else {
+            let call = provider.next().await;
+            assert!(!output(&call, "ask").contains("accepted"));
+            chat_reply(call, &mut chat, "Could not send.").await;
+            assert_eq!(
+                cards(&daemon, a).await[0]["progress"]["reason"],
+                "source_unavailable"
+            );
+            assert!(!replay(&daemon, a, &token).await?.to_string().contains(TASK));
+        }
+        check_logs(daemon).await?;
+        assert!(provider.calls.try_recv().is_err());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
     Proposed,

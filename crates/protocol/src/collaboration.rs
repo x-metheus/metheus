@@ -104,7 +104,8 @@ pub enum CollaborationProgress {
     Completed {
         text: String,
         citations: Vec<LibraryCitation>,
-        /// Parallel to citations. Older events may omit this field.
+        /// In citation order. Retained for uncertainty warnings when references
+        /// become unavailable and citations are erased. Older events may omit it.
         #[serde(default)]
         extraction_methods: Vec<CollaborationExtraction>,
         report: CollaborationReport,
