@@ -11,7 +11,7 @@ use super::{Store, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
 mod answer;
-pub use answer::{TurnContext, TurnContext as AnswerContext};
+pub use answer::TurnContext;
 mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
@@ -272,7 +272,7 @@ pub struct Work {
 }
 
 #[derive(Clone, Copy)]
-pub enum Intake {
+enum Intake {
     #[cfg(test)]
     Proposal,
     Review,
@@ -299,19 +299,12 @@ pub struct Decision {
     authority: Authority,
 }
 
-/// Authenticated cancellation, decline or Daemon invalidation.
-pub struct Stop {
-    pub(crate) request: Uuid,
-    pub(crate) reason: Reason,
-}
-
 /// Only a completed, in-scope review may create a human proposal.
 pub struct Proposal(Attempt);
 
 pub enum Command {
     Act(PairedAction),
     Assess(Box<Assessed>),
-    Stop(Stop),
     // Store fixtures exercise transitions before reservation or pairing.
     #[cfg(test)]
     Submit(Submission),
@@ -320,7 +313,6 @@ pub enum Command {
     Claim(Work),
     /// Only a successful reservation permits the caller to send this call.
     Reserve(Attempt),
-    Release(Attempt),
     Fail(Attempt, Reason),
     /// The worker exited without observing a committed settlement.
     Abandon(Attempt),
@@ -396,7 +388,6 @@ impl Store {
                     Command::Act(input) => {
                         actions::apply(&tx, &mut db.library, &db.settings, input, &deadlines)?
                     }
-                    Command::Stop(stop) => attempts::invalidate(&tx, stop, &deadlines)?,
                     #[cfg(test)]
                     Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
                     #[cfg(test)]

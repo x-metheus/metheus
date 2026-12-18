@@ -224,32 +224,51 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
         evidence: evidence.clone(),
         link,
     };
-    let select = |reader, target, document, selection| {
-        store.collaboration_source(reader, target, Some(document), selection)
-    };
-    let observed = select(reader, owner.bot, doc.id, live()).await?.unwrap();
+    let observed = store
+        .collaboration_source(reader, owner.bot, live())
+        .await?
+        .unwrap();
+    assert_eq!(observed.document_id(), doc.id);
     assert_eq!(observed.revision(), doc.document_revision);
     assert_eq!(observed.title(), "records.md");
     assert!(observed.has_alternatives());
-    assert!(select(foreign, owner.bot, doc.id, live()).await?.is_none());
-    assert!(select(reader, foreign, doc.id, live()).await?.is_none());
     assert!(
-        select(reader, owner.bot, Uuid::new_v4(), live())
+        store
+            .collaboration_source(foreign, owner.bot, live())
             .await?
             .is_none()
     );
     assert!(
-        select(
-            reader,
-            owner.bot,
-            doc.id,
-            SourceSelection::Live {
-                evidence: LibraryEvidence::default(),
-                link
-            }
-        )
-        .await?
-        .is_none()
+        store
+            .collaboration_source(reader, foreign, live())
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .collaboration_source(
+                reader,
+                owner.bot,
+                SourceSelection::Live {
+                    evidence: evidence.clone(),
+                    link: Uuid::new_v4(),
+                }
+            )
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .collaboration_source(
+                reader,
+                owner.bot,
+                SourceSelection::Live {
+                    evidence: LibraryEvidence::default(),
+                    link
+                }
+            )
+            .await?
+            .is_none()
     );
     let mut reply = crate::store::Reply::from(format!("See the record.{marker}"));
     reply.parts.evidence = evidence.clone();
@@ -294,20 +313,26 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
     let saved = || SourceSelection::Published { message, link };
     // The published Phase 2 SourceLink itself has no document ID.
     let bound = store
-        .collaboration_source(reader, owner.bot, None, saved())
+        .collaboration_source(reader, owner.bot, saved())
         .await?
         .unwrap();
     assert_eq!(
         (bound.document_id(), bound.revision()),
         (doc.id, doc.document_revision)
     );
-    assert!(select(foreign, owner.bot, doc.id, saved()).await?.is_none());
+    assert!(
+        store
+            .collaboration_source(foreign, owner.bot, saved())
+            .await?
+            .is_none()
+    );
     owner
         .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
         .await?;
     for selection in [live(), saved()] {
         assert!(
-            select(reader, owner.bot, doc.id, selection)
+            store
+                .collaboration_source(reader, owner.bot, selection)
                 .await?
                 .is_none()
         );

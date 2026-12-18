@@ -361,7 +361,7 @@ impl Ask {
         };
         let source = if let Some(selection) = selection {
             let Some(doc) = store
-                .collaboration_source(reader, bot.id, None, selection)
+                .collaboration_source(reader, bot.id, selection)
                 .await?
             else {
                 return Ok(None);

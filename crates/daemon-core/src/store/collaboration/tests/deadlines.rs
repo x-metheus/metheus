@@ -146,7 +146,14 @@ async fn publication_checks_expiry_after_policy_and_preserves_delivered_text() -
 
 #[tokio::test]
 async fn answer_expiry_cannot_acquire_work_spend_or_settle_a_late_result() -> Result<()> {
-    for stage in ["claim", "reserve", "accept", "fail", "abandon", "release"] {
+    for stage in [
+        "claim",
+        "reserve",
+        "accept",
+        "fail",
+        "abandon",
+        "abandon_before_reservation",
+    ] {
         let file = tempfile::NamedTempFile::new()?;
         let session = Session::open(file.path()).await?;
         let request = queued(&session).await?;
@@ -157,7 +164,7 @@ async fn answer_expiry_cannot_acquire_work_spend_or_settle_a_late_result() -> Re
             let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
             match stage {
                 "reserve" => Command::Reserve(current),
-                "release" => Command::Release(current),
+                "abandon_before_reservation" => Command::Abandon(current),
                 _ => {
                     let context = session.store.collaboration_answer(current).await?.unwrap();
                     session.apply(Command::Reserve(current)).await.unwrap();

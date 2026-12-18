@@ -811,7 +811,7 @@ async fn crash_reclaims_only_unreserved_attempts_and_fences_stale_workers() -> R
         Err(Rejection::Stale)
     );
     assert_eq!(
-        session.apply(Command::Release(next)).await,
+        session.apply(Command::Claim(work)).await,
         Err(Rejection::Stale)
     );
     session.close().await;
@@ -899,7 +899,8 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
     let request = queued(&session).await?;
     let work = session.store.collaboration_queue().await?[0];
     let stale = attempt(session.apply(Command::Claim(work)).await.unwrap());
-    session.apply(Command::Release(stale)).await.unwrap();
+    session.close().await;
+    let session = Session::open(file.path()).await?;
     let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
     session.apply(Command::Reserve(current)).await.unwrap();
     let accept = |attempt| {
@@ -1049,11 +1050,18 @@ async fn busy_recipient_keeps_order_and_cancel_invalidates_a_paid_attempt() -> R
         .await?;
     let claimed = attempt(session.apply(Command::Claim(work)).await.unwrap());
     let paid = session.apply(Command::Reserve(claimed)).await.unwrap();
-    let stop = Command::Stop(Stop {
-        request: queued.id,
-        reason: Reason::Cancelled,
-    });
-    let cancelled = session.apply(stop).await.unwrap();
+    let cancelled = session
+        .writer
+        .collaboration_action(
+            queued.scope.policy.devices[0],
+            sender,
+            queued.id,
+            paid.version,
+            Action::Cancel,
+        )
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(cancelled.progress.state, State::Stopped(Reason::Cancelled));
     assert_eq!(cancelled.progress.calls, paid.progress.calls);
     let late = Command::Accept(ValidatedAnswer {
@@ -1129,13 +1137,9 @@ async fn observed_vote(
     )?;
     input.source = session
         .store
-        .collaboration_source(
-            sender,
-            recipient,
-            Some(document),
-            SourceSelection::Live { evidence, link },
-        )
+        .collaboration_source(sender, recipient, SourceSelection::Live { evidence, link })
         .await?;
+    assert_eq!(input.source.as_ref().unwrap().document_id(), document);
     Ok(input)
 }
 

@@ -3,7 +3,7 @@
 use super::content::{concise, copied};
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
-use metheus_protocol::library::LibraryCitation;
+use metheus_protocol::{Object, library::LibraryCitation};
 use serde_json::json;
 
 const EVIDENCE_BYTES: usize = 12 * 1024;
@@ -104,7 +104,7 @@ impl Store {
         .await
     }
 
-    pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<AnswerContext>> {
+    pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<TurnContext>> {
         let Some((scope, model, duties)) = self
             .run(move |db| {
                 let Some(request) = claimed(db, attempt, Phase::Answer)? else {
@@ -187,7 +187,7 @@ impl Store {
             "evidence": evidence, "additional_content_omitted": more,
         })
         .to_string();
-        Ok(Some(AnswerContext {
+        Ok(Some(TurnContext {
             attempt,
             model,
             duties,
@@ -242,12 +242,7 @@ impl TurnContext {
     }
 
     fn validate(&self, text: &str) -> Option<Answer> {
-        // Serde also accepts positional arrays for a struct. Require named
-        // fields so a malformed completion cannot become a valid receipt.
-        if !text.trim_start().starts_with('{') {
-            return None;
-        }
-        let response: Response = serde_json::from_str(text).ok()?;
+        let Object(response) = serde_json::from_str::<Object<Response>>(text).ok()?;
         let answer = response.answer.trim();
         if !concise(answer)
             || response.references.is_empty() != self.passages.is_empty()
