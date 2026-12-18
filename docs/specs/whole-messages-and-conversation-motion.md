@@ -1,8 +1,8 @@
 # Spec: Whole Bot messages and Conversation motion
 
-[Metheus glossary](../../GLOSSARY.md#language) · [ADR 0040](../agents/adr/0040-send-bot-messages-whole.md) · [ADR 0041](../agents/adr/0041-derive-activity-status-from-bot-steps.md) · [ADR 0043](../agents/adr/0043-detach-and-steer-mid-turn-messages.md) · [ADR 0028](../agents/adr/0028-exclude-tool-activity-from-conversation-timeline.md) · [ADR 0032](../agents/adr/0032-native-questions-and-a2ui-bot-cards.md) · [ADR 0029](../agents/adr/0029-minimum-protocol-version.md)
+[Metheus glossary](../../GLOSSARY.md#language) · [ADR 0040](../agents/adr/0040-send-bot-messages-whole.md) · [ADR 0041](../agents/adr/0041-derive-activity-status-from-bot-steps.md) · [ADR 0044](../agents/adr/0044-detach-and-steer-mid-turn-messages.md) · [ADR 0028](../agents/adr/0028-exclude-tool-activity-from-conversation-timeline.md) · [ADR 0032](../agents/adr/0032-native-questions-and-a2ui-bot-cards.md) · [ADR 0029](../agents/adr/0029-minimum-protocol-version.md)
 
-Revised after two independent reviews by codex/gpt-6.3-astra. Upstream provider transport, hang timeouts, and fake-provider streaming fixture ownership are superseded by [the Bot Steer specification](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport) and [ADR 0043](../agents/adr/0043-detach-and-steer-mid-turn-messages.md); client-visible whole messages, **Interim Replies**, **Activity Status**, motion, and compatibility contracts below remain in force.
+Revised after two independent reviews by codex/gpt-6.3-astra. Upstream provider transport, hang timeouts, and fake-provider streaming fixture ownership are superseded by [the Bot Steer specification](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport) and [ADR 0044](../agents/adr/0044-detach-and-steer-mid-turn-messages.md); client-visible whole messages, **Interim Replies**, **Activity Status**, motion, and compatibility contracts below remain in force.
 
 ## Problem Statement
 

@@ -1,7 +1,7 @@
 # 研究笔记：对话式 Agent 的中途转向（Steer）、打断（Interrupt）与消息排队机制
 
 - 日期：2026-12-16
-- 本文为历史调研与源码证据记录，聚焦主流 AI Agent 项目、模型提供方 API 与本仓库现状在 **bot steer / 打断 / 排队 / 取消** 方面的工程边界。已采纳的架构取舍见 [ADR 0043](../adr/0043-detach-and-steer-mid-turn-messages.md)，唯一权威的 Phase 1 产品规范、Protocol 19 契约与交付顺序见 [Bot Steer 规范](../../specs/bot-steer-interruption.md)。
+- 本文为历史调研与源码证据记录，聚焦主流 AI Agent 项目、模型提供方 API 与本仓库现状在 **bot steer / 打断 / 排队 / 取消** 方面的工程边界。已采纳的架构取舍见 [ADR 0044](../adr/0044-detach-and-steer-mid-turn-messages.md)，唯一权威的 Phase 1 产品规范、Protocol 19 契约与交付顺序见 [Bot Steer 规范](../../specs/bot-steer-interruption.md)。
 - 标记约定：**[API]** 表示模型提供方 API 的能力与协议约束，**[Protocol]** 表示客户端/服务端或跨进程协议契约，**[Harness]** 表示某个 Agent 运行时、CLI 或 Daemon 的实际实现，**[Metheus]** 表示本仓库（基线 `cb941fa6`）及锁定版本 Rig 0.47.1 现状，**[推断]** 表示由一手证据推出的设计推论，**[待测]** 表示需在具体产品与负载下实测验证的问题。
 
 ## 0. 摘要
@@ -334,5 +334,5 @@ flowchart LR
 ### 6.2 权威决策与规范入口
 
 本文不再重复维护最终产品规范、协议定义或交付顺序。请直接查阅：
-- 架构取舍与拒绝方案：[ADR 0043](../adr/0043-detach-and-steer-mid-turn-messages.md)（同时修订 [ADR 0032](../adr/0032-native-questions-and-a2ui-bot-cards.md) 与 [ADR 0040](../adr/0040-send-bot-messages-whole.md)）。
+- 架构取舍与拒绝方案：[ADR 0044](../adr/0044-detach-and-steer-mid-turn-messages.md)（同时修订 [ADR 0032](../adr/0032-native-questions-and-a2ui-bot-cards.md) 与 [ADR 0040](../adr/0040-send-bot-messages-whole.md)）。
 - Phase 1 唯一权威规范、Protocol 19 `ChatWait` 契约、21 票 Delivery Order、L1 验收门槛与既有 Issue 处置：[docs/specs/bot-steer-interruption.md](../../specs/bot-steer-interruption.md)。

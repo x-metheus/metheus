@@ -13,7 +13,7 @@ Apply the relevant section when using a skill or delegating that step. Pass the 
 
 For multi-ticket `implement-spec` work that crosses handoffs, initialize a [private task record](../../tools/agent-workflow/README.md) with the merge base and complete ticket map. Update decisions, pending work and resource ownership at handoff. Record verification and CI with the revision each actually ran against. On resume, read `status` and reconcile outstanding resources with the workspace before repeating an operation.
 
-For mixed changes preview [focused checks](../../tools/verify-daemon/README.md) with `mise run check-changed -- --base origin/main --dry-run`. Add tests for indirect dependencies the selector cannot see. Use `test-stress` to diagnose intermittent failures, retaining the first failure and the complete series.
+For mixed changes preview [focused checks](../../tools/verify-daemon/README.md) with `mise run check-changed -- --base origin/main --dry-run`. Add tests for indirect dependencies the selector cannot see. Use `test-stress` to diagnose intermittent failures, retaining the first failure and the complete series. Distinguish infrastructure errors from concurrency defects and record the diagnosis and disposition before proceeding, even when a retry passes.
 
 - Share the baseline revision, paths, design decisions and completed checks once. Before starting a dependent ticket, inspect what landed on the integration branch and narrow the remaining work. If another ticket already solved it, verify the acceptance criteria and skip the duplicate implementation.
 - Run the smallest relevant test while editing. For host/device dispatch, scheduling, transfer or recovery changes, use `mise run test-execution-targets` before integration. Skip that extra run if the full workspace suite will run on the same inputs. Keep the worktree's build outputs through the last check.
@@ -31,6 +31,7 @@ For independent dual review on any PR, [record both axes](../../tools/agent-work
 
 After fixes, merges or rebases, refresh the target ref and run `impact standards` and `impact spec`. Each reviewer retraces affected requirements, implementations and callers, checks proposed reuse against the final diff and submits a fresh report. An unclassified path requires full review on that axis. Repeat until `status` shows `both_reviews_clear` for the final merge base and head, then run the selected final checks.
 
+- When successive fixes invalidate accepted examples or reveal an undefined authorization decision, revisit the design and resolve that boundary before the next fix.
 - Standards review follows [Coding Standards](../../CODING_STANDARDS.md), including the production call trace for shared behavior.
 - Spec review follows each replacement or consolidation through every production entry point. Identify surviving old paths and check whether the spec requires them.
 - Distinguish reproduced failures, reachable defects with a complete call path, and hypotheses with missing preconditions. For historical data, identify a prior writer that could persist the record. Investigate hypotheses before adding workarounds.

@@ -60,7 +60,7 @@ def matrix_profile():
     profile.update(mode="diagnostic", repeats=1, arms=profile["arms"][:1], differences=[], counterexample=None,
                    question="Which sources and facts reach dispatch across context and policy controls?")
     profile["controls"]["memory"] = "notebook-matrix"
-    profile["limits"].update(task_turns=200, task_tool_calls=200, task_seconds=300)
+    profile["limits"].update(task_turns=200, task_tool_calls=200, task_seconds=480)
     return profile
 
 

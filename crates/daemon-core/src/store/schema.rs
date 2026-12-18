@@ -45,6 +45,30 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         apply: |tx| {
             tx.execute_batch(
+                "CREATE VIRTUAL TABLE recall_fts USING fts5(
+                    tokens,
+                    tokenize = 'unicode61 remove_diacritics 2 tokenchars ''_'''
+                );",
+            )?;
+            let mut select =
+                tx.prepare("SELECT id, text FROM conversation_messages ORDER BY id")?;
+            let rows: Vec<(i64, String)> = select
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            drop(select);
+            let mut insert =
+                tx.prepare("INSERT INTO recall_fts (rowid, tokens) VALUES (?1, ?2)")?;
+            for (id, text) in rows {
+                let tokens = crate::lexical::tokenize_for_fts(&text);
+                insert.execute(rusqlite::params![id, tokens])?;
+            }
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(
                 "ALTER TABLE conversation_work
              ADD COLUMN awaiting_first_dispatch INTEGER NOT NULL DEFAULT 0
              CHECK (awaiting_first_dispatch IN (0, 1));

@@ -1024,14 +1024,59 @@ async fn recall_is_unavailable_without_model_artifacts_and_chat_still_commits() 
     );
     let call = provider.next().await;
     let call = tool_discovery_search::load_native(&mut provider, call, "recall").await;
-    call.tools(&[("history", "recall", json!({"query":"greeting"}))])
-        .await;
+    call.tools(&[
+        ("history", "recall", json!({"query":"greeting"})),
+        ("lexical", "recall", json!({"query":"hello"})),
+    ])
+    .await;
     let call = provider.next().await;
+    let messages = call.body["messages"].as_array().unwrap();
+    let history_out: Value = serde_json::from_str(
+        messages
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == "history")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(history_out["mode"], "lexical_only");
     assert!(
-        call.last_message()
-            .to_string()
+        history_out["note"]
+            .as_str()
+            .unwrap()
             .contains("Recall model is unavailable")
     );
+    assert!(history_out["messages"].as_array().unwrap().is_empty());
+
+    let lexical_out: Value = serde_json::from_str(
+        messages
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == "lexical")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(lexical_out["mode"], "lexical_only");
+    let first_id = lexical_out["messages"][0]["message_id"].as_i64().unwrap();
+    call.tools(&[(
+        "expand",
+        "recall",
+        json!({"message_id": first_id, "context_window": 1}),
+    )])
+    .await;
+    let call = provider.next().await;
+    let expand_out: Value =
+        serde_json::from_str(call.last_message()["content"].as_str().unwrap()).unwrap();
+    let expanded = expand_out["messages"].as_array().unwrap();
+    assert_eq!(
+        expanded.len(),
+        2,
+        "context_window expands adjacent turn: {expanded:?}"
+    );
+    assert!(expanded.iter().any(|m| m["text"] == "Say hello"));
+    assert!(expanded.iter().any(|m| m["text"] == "Hello"));
     chat_reply(call, &mut stream, "We exchanged greetings.").await;
     daemon.stop().await;
 }

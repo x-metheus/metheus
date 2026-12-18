@@ -21,8 +21,8 @@ use metheus_agent::runtime::{self, RuntimeConfig};
 use metheus_daemon_core::cards;
 use metheus_daemon_core::{
     approvals, attachments, config, conversation_writer, credential_requests, desktop_tools,
-    host_tools, instance, logging, mcp, network, recall, recall_assets, runtime_port, settings,
-    shutdown, store,
+    embedder, host_tools, instance, logging, mcp, network, recall, recall_assets, runtime_port,
+    settings, shutdown, store,
 };
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
@@ -270,7 +270,8 @@ fn serve(
     let settings_token = token_digest(&instance.token);
     drop(instance.token);
     let model = recall_assets::location(&home);
-    let recall = recall::Recall::start(runtime.handle(), model, store.clone());
+    let embedder = embedder::Embedder::start(runtime.handle(), model);
+    let recall = recall::Recall::with_embedder(runtime.handle(), embedder, store.clone());
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (conversations, commands) = conversation_writer::channel();
     let desktops = desktop_tools::TargetDevices::new(store.clone());

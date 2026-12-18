@@ -271,6 +271,7 @@ class Meter:
 
         status, outcome = "released", "disconnected"
         sent_headers = False
+        error_code = None
         client = HTTPConnection("127.0.0.1", port)
         try:
             client.timeout = _remaining(deadline)
@@ -326,10 +327,9 @@ class Meter:
                     handler.wfile.write(data)
         except Refused:
             canceled.set()
-            handler.send_error(403)
+            error_code = 403
         except (HTTPException, OSError):
-            if not sent_headers:
-                handler.send_error(504 if time.monotonic_ns() >= deadline else 502)
+            error_code = 504 if time.monotonic_ns() >= deadline else 502
         finally:
             done.set()
             if timer:
@@ -363,6 +363,10 @@ class Meter:
                 self.ledger.note_evidence(attempt, saved=False)
             else:
                 self.ledger.note_evidence(attempt, saved=True)
+        # A client can submit a distinct request as soon as it sees the error.
+        # Commit admission closure and the hold's disposition before replying.
+        if error_code is not None and not sent_headers:
+            handler.send_error(error_code)
 
 
 def simulated_text(endpoint, prompt, reply, record):

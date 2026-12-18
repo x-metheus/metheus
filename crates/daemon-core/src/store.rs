@@ -792,6 +792,13 @@ impl Store {
         self.run(move |db| {
             let tx = db.connection.transaction()?;
             let key = bot.as_bytes();
+            // Purge FTS5 rows and rebuild the index before deleting messages so SQLite
+            // secure_delete overwrites every tombstoned term in the FTS shadow tables.
+            tx.execute(
+                "DELETE FROM recall_fts WHERE rowid IN (SELECT id FROM messages WHERE bot_id = ?1)",
+                [key],
+            )?;
+            tx.execute("INSERT INTO recall_fts(recall_fts) VALUES('rebuild')", [])?;
             // Existing databases require an explicit message delete before removing the Bot.
             tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
             let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;

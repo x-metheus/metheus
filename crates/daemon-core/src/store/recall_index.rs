@@ -1,17 +1,30 @@
+use std::collections::HashMap;
+
 use anyhow::{Result, ensure};
 use rusqlite::params;
 use uuid::Uuid;
 
 use super::{Role, Store};
-use crate::recall::{DIMENSIONS, Hit, LookupScope, RecallScope, identifiers, passages};
+use crate::lexical;
+use crate::recall::{ContextMessage, DIMENSIONS, Hit, LookupScope, RecallScope, passages};
 
 // Bump when any artifact, encoding rule, or vector layout changes. The next
 // backfill replaces derived rows from the original Message History.
 const INDEX_VERSION: &str = "multilingual-e5-small-xenova-int8-v1";
 const RESULT_LIMIT: usize = 5;
 const SOURCE_RESULT_LIMIT: usize = 3;
-// shortcut: E5 cosine cutoff for source discovery, recalibrate when the model changes
-const SOURCE_MIN_SIMILARITY: f32 = 0.8;
+const LEXICAL_CANDIDATE_LIMIT: usize = 50;
+const VECTOR_CANDIDATE_LIMIT: usize = 50;
+// Calibrated for multilingual-e5-small in source_bot mode:
+// E5 has an anisotropic same-language baseline (~0.80-0.86 even for unrelated pairs).
+// - Hybrid candidates backed by lexical overlap admit down to SOURCE_HYBRID_MIN_SIMILARITY.
+// - Pure vector candidates (zero lexical overlap, e.g. cross-lingual paraphrases) require
+//   either very high absolute similarity (>= SOURCE_VECTOR_STRONG_SIMILARITY) or both
+//   >= SOURCE_VECTOR_MIN_SIMILARITY and a clear margin over the background distribution.
+const SOURCE_HYBRID_MIN_SIMILARITY: f32 = 0.74;
+const SOURCE_VECTOR_MIN_SIMILARITY: f32 = 0.80;
+const SOURCE_VECTOR_STRONG_SIMILARITY: f32 = 0.87;
+const SOURCE_VECTOR_MIN_MARGIN: f32 = 0.04;
 const VECTOR_BYTES: usize = DIMENSIONS * size_of::<f32>();
 // Bound the number of embeddings copied during one lock hold.
 const CANDIDATE_BATCH_SIZE: usize = 32;
@@ -24,6 +37,29 @@ struct RecallCandidate {
     embedding: Vec<u8>,
     bot_id: Uuid,
     bot_name: Option<String>,
+}
+
+struct LexicalCandidate {
+    id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    role: Role,
+    text: String,
+    bot_id: Uuid,
+    bot_name: Option<String>,
+    rank: usize,
+}
+
+struct VectorCandidate {
+    id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    role: Role,
+    text: String,
+    bot_id: Uuid,
+    bot_name: Option<String>,
+    similarity: f32,
+    best_span: (usize, usize),
+    best_code_hits: usize,
+    best_lexical_overlap: usize,
 }
 
 pub(crate) struct PendingMessage {
@@ -95,10 +131,118 @@ impl Store {
         scope: RecallScope,
         lookup: LookupScope,
         query: String,
-        vector: [f32; DIMENSIONS],
+        vector: Option<[f32; DIMENSIONS]>,
     ) -> Result<Vec<Hit>> {
         self.search_recall_with(scope, lookup, query, vector, || {})
             .await
+    }
+
+    pub(crate) async fn recall_message_context(
+        &self,
+        scope: RecallScope,
+        lookup: LookupScope,
+        message_id: i64,
+        window: usize,
+    ) -> Result<Vec<ContextMessage>> {
+        let zone = self.message_time_zone();
+        self.run(move |db| {
+            let target: Option<(Uuid, Option<String>)> = match lookup {
+                LookupScope::CurrentBot => {
+                    let mut stmt = db.connection.prepare_cached(
+                        "SELECT m.bot_id, NULL FROM conversation_messages AS m
+                         WHERE m.id = ?1 AND m.bot_id = ?2 AND m.id <= ?3",
+                    )?;
+                    stmt.query_row(
+                        params![
+                            message_id,
+                            scope.bot_id.as_bytes().as_slice(),
+                            scope.through
+                        ],
+                        |row| Ok((Uuid::from_bytes(row.get(0)?), row.get(1)?)),
+                    )
+                    .optional()?
+                }
+                LookupScope::SourceBot => {
+                    let mut stmt = db.connection.prepare_cached(
+                        "SELECT m.bot_id, source.name FROM conversation_messages AS m
+                         JOIN bots AS source ON source.id = m.bot_id
+                         JOIN bots AS caller ON caller.id = ?2
+                         WHERE m.id = ?1 AND m.bot_id <> ?2 AND m.id <= ?3",
+                    )?;
+                    stmt.query_row(
+                        params![
+                            message_id,
+                            scope.bot_id.as_bytes().as_slice(),
+                            scope.through
+                        ],
+                        |row| Ok((Uuid::from_bytes(row.get(0)?), row.get(1)?)),
+                    )
+                    .optional()?
+                }
+            };
+            let Some((owner_bot_id, bot_name)) = target else {
+                return Ok(Vec::new());
+            };
+            let window_i64 = i64::try_from(window).unwrap_or(2);
+            let mut before_stmt = db.connection.prepare_cached(
+                "SELECT id, role, text, created_at FROM conversation_messages
+                 WHERE bot_id = ?1 AND id < ?2 AND id <= ?3
+                 ORDER BY id DESC LIMIT ?4",
+            )?;
+            let mut before: Vec<ContextMessage> = before_stmt
+                .query_map(
+                    params![
+                        owner_bot_id.as_bytes().as_slice(),
+                        message_id,
+                        scope.through,
+                        window_i64,
+                    ],
+                    |row| {
+                        Ok(ContextMessage {
+                            bot_id: owner_bot_id,
+                            message_id: row.get(0)?,
+                            role: row.get(1)?,
+                            text: row.get(2)?,
+                            created_at: super::local_time(super::message_time(row, 3)?, zone),
+                            bot_name: bot_name.clone(),
+                            focus: false,
+                        })
+                    },
+                )?
+                .collect::<rusqlite::Result<_>>()?;
+            before.reverse();
+
+            let mut after_stmt = db.connection.prepare_cached(
+                "SELECT id, role, text, created_at FROM conversation_messages
+                 WHERE bot_id = ?1 AND id >= ?2 AND id <= ?3
+                 ORDER BY id ASC LIMIT ?4",
+            )?;
+            let after: Vec<ContextMessage> = after_stmt
+                .query_map(
+                    params![
+                        owner_bot_id.as_bytes().as_slice(),
+                        message_id,
+                        scope.through,
+                        window_i64 + 1,
+                    ],
+                    |row| {
+                        let id: i64 = row.get(0)?;
+                        Ok(ContextMessage {
+                            bot_id: owner_bot_id,
+                            message_id: id,
+                            role: row.get(1)?,
+                            text: row.get(2)?,
+                            created_at: super::local_time(super::message_time(row, 3)?, zone),
+                            bot_name: bot_name.clone(),
+                            focus: id == message_id,
+                        })
+                    },
+                )?
+                .collect::<rusqlite::Result<_>>()?;
+            before.extend(after);
+            Ok(before)
+        })
+        .await
     }
 
     async fn search_recall_with(
@@ -106,55 +250,184 @@ impl Store {
         scope: RecallScope,
         lookup: LookupScope,
         query: String,
-        vector: [f32; DIMENSIONS],
+        vector: Option<[f32; DIMENSIONS]>,
         before_ranking: impl FnOnce() + Send + 'static,
     ) -> Result<Vec<Hit>> {
-        let (sql, limit) = match lookup {
-            LookupScope::CurrentBot => (
-                "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, NULL, m.created_at
-                 FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
-                 WHERE m.bot_id = ?1 AND m.id <= ?2 AND r.revision = ?3 AND m.id > ?4
-                 ORDER BY m.id LIMIT ?5",
-                RESULT_LIMIT,
-            ),
-            LookupScope::SourceBot => (
-                // The loopback daemon serves one owner. Resolve live Bots within this store.
-                "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, source.name, m.created_at
-                 FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
-                 JOIN bots AS source ON source.id = m.bot_id
-                 JOIN bots AS caller ON caller.id = ?1
-                 WHERE m.bot_id <> ?1 AND m.id <= ?2 AND r.revision = ?3 AND m.id > ?4
-                 ORDER BY m.id LIMIT ?5",
-                SOURCE_RESULT_LIMIT,
-            ),
+        let limit = match lookup {
+            LookupScope::CurrentBot => RESULT_LIMIT,
+            LookupScope::SourceBot => SOURCE_RESULT_LIMIT,
         };
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut candidates = store.recall_candidates(sql, scope, 0)?;
-            before_ranking();
-            let query_ids: Vec<_> = identifiers(&query).collect();
-            let zone = store.message_time_zone();
-            let mut ranked = Vec::with_capacity(limit);
-            while let Some(last) = candidates.last() {
-                let after = last.id;
-                let final_batch = candidates.len() < CANDIDATE_BATCH_SIZE;
-                rank_candidates(
-                    candidates,
-                    lookup,
-                    &query_ids,
-                    &vector,
-                    limit,
-                    zone,
-                    &mut ranked,
-                )?;
-                if final_batch {
-                    break;
+            store.sync_recall_fts(scope, lookup)?;
+            let lexical_hits = store.lexical_candidates(scope, lookup, &query)?;
+            let vector_sql = match lookup {
+                LookupScope::CurrentBot => {
+                    "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, NULL, m.created_at
+                     FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
+                     WHERE m.bot_id = ?1 AND m.id <= ?2 AND r.revision = ?3 AND m.id > ?4
+                     ORDER BY m.id LIMIT ?5"
                 }
-                candidates = store.recall_candidates(sql, scope, after)?;
+                LookupScope::SourceBot => {
+                    // The loopback daemon serves one owner. Resolve live Bots within this store.
+                    "SELECT m.id, m.role, m.text, r.embedding, m.bot_id, source.name, m.created_at
+                     FROM conversation_messages AS m JOIN recall_vectors AS r ON r.message_id = m.id
+                     JOIN bots AS source ON source.id = m.bot_id
+                     JOIN bots AS caller ON caller.id = ?1
+                     WHERE m.bot_id <> ?1 AND m.id <= ?2 AND r.revision = ?3 AND m.id > ?4
+                     ORDER BY m.id LIMIT ?5"
+                }
+            };
+            let mut first_batch = if vector.is_some() {
+                store.recall_candidates(vector_sql, scope, 0)?
+            } else {
+                Vec::new()
+            };
+            before_ranking();
+
+            let query_codes: Vec<&str> = lexical::codes(&query).collect();
+            let pure_code_query = lexical::is_pure_code_query(&query);
+            let q_tokens = lexical::query_tokens(&query);
+            let zone = store.message_time_zone();
+
+            let mut vector_ranked: Vec<VectorCandidate> = Vec::new();
+            if let Some(vector) = vector {
+                let mut candidates = std::mem::take(&mut first_batch);
+                while let Some(last) = candidates.last() {
+                    let after = last.id;
+                    let final_batch = candidates.len() < CANDIDATE_BATCH_SIZE;
+                    collect_vector_candidates(
+                        candidates,
+                        &query_codes,
+                        &q_tokens,
+                        &vector,
+                        &mut vector_ranked,
+                    )?;
+                    if final_batch {
+                        break;
+                    }
+                    candidates = store.recall_candidates(vector_sql, scope, after)?;
+                }
             }
-            Ok(ranked.into_iter().map(|(_, _, _, hit)| hit).collect())
+
+            let hits = fuse_candidates(
+                lexical_hits,
+                vector_ranked,
+                lookup,
+                &query_codes,
+                pure_code_query,
+                &q_tokens,
+                vector.is_some(),
+                limit,
+                zone,
+            );
+            Ok(hits)
         })
         .await?
+    }
+
+    fn sync_recall_fts(&self, scope: RecallScope, lookup: LookupScope) -> Result<()> {
+        let same_bot = matches!(lookup, LookupScope::CurrentBot);
+        let db = self.db.checkout()?;
+        let mut pending_stmt = db.connection.prepare_cached(
+            "SELECT m.id, m.text FROM conversation_messages AS m
+             WHERE m.id <= ?1 AND (m.bot_id = ?2) = ?3
+               AND NOT EXISTS (SELECT 1 FROM recall_fts WHERE rowid = m.id)
+             ORDER BY m.id",
+        )?;
+        let pending: Vec<(i64, String)> = pending_stmt
+            .query_map(
+                params![scope.through, scope.bot_id.as_bytes().as_slice(), same_bot],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(pending_stmt);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let tokenized: Vec<(i64, String)> = pending
+            .into_iter()
+            .map(|(id, text)| (id, lexical::tokenize_for_fts(&text)))
+            .collect();
+        let tx = db.connection.unchecked_transaction()?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR REPLACE INTO recall_fts (rowid, tokens) VALUES (?1, ?2)",
+            )?;
+            for (id, tokens) in tokenized {
+                insert.execute(params![id, tokens])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn lexical_candidates(
+        &self,
+        scope: RecallScope,
+        lookup: LookupScope,
+        query: &str,
+    ) -> Result<Vec<LexicalCandidate>> {
+        let Some(fts_query) = lexical::build_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let sql = match lookup {
+            LookupScope::CurrentBot => {
+                "SELECT m.id, m.role, m.text, m.bot_id, NULL, m.created_at
+                 FROM recall_fts AS f
+                 JOIN conversation_messages AS m ON m.id = f.rowid
+                 WHERE f.tokens MATCH ?1 AND m.bot_id = ?2 AND m.id <= ?3
+                 ORDER BY bm25(recall_fts) ASC, m.id DESC
+                 LIMIT ?4"
+            }
+            LookupScope::SourceBot => {
+                "SELECT m.id, m.role, m.text, m.bot_id, source.name, m.created_at
+                 FROM recall_fts AS f
+                 JOIN conversation_messages AS m ON m.id = f.rowid
+                 JOIN bots AS source ON source.id = m.bot_id
+                 JOIN bots AS caller ON caller.id = ?2
+                 WHERE f.tokens MATCH ?1 AND m.bot_id <> ?2 AND m.id <= ?3
+                 ORDER BY bm25(recall_fts) ASC, m.id DESC
+                 LIMIT ?4"
+            }
+        };
+        let db = self.db.checkout()?;
+        let mut statement = db.connection.prepare_cached(sql)?;
+        let rows = statement
+            .query_map(
+                params![
+                    fts_query,
+                    scope.bot_id.as_bytes().as_slice(),
+                    scope.through,
+                    i64::try_from(LEXICAL_CANDIDATE_LIMIT).unwrap_or(50),
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Role>(1)?,
+                        row.get::<_, String>(2)?,
+                        Uuid::from_bytes(row.get(3)?),
+                        row.get::<_, Option<String>>(4)?,
+                        super::message_time(row, 5)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .enumerate()
+            .map(
+                |(rank, (id, role, text, bot_id, bot_name, created_at))| LexicalCandidate {
+                    id,
+                    created_at,
+                    role,
+                    text,
+                    bot_id,
+                    bot_name,
+                    rank,
+                },
+            )
+            .collect())
     }
 
     fn recall_candidates(
@@ -191,14 +464,14 @@ impl Store {
     }
 }
 
-fn rank_candidates(
+use rusqlite::OptionalExtension;
+
+fn collect_vector_candidates(
     candidates: Vec<RecallCandidate>,
-    lookup: LookupScope,
-    query_ids: &[&str],
+    query_codes: &[&str],
+    q_tokens: &[String],
     vector: &[f32; DIMENSIONS],
-    limit: usize,
-    zone: Option<chrono_tz::Tz>,
-    ranked: &mut Vec<(usize, f32, i64, Hit)>,
+    ranked: &mut Vec<VectorCandidate>,
 ) -> Result<()> {
     for RecallCandidate {
         id,
@@ -220,69 +493,227 @@ fn rank_candidates(
             .zip(chunks)
             .map(|((start, end), bytes)| {
                 let span = &text[start..end];
-                let exact = query_ids
-                    .iter()
-                    .filter(|query_id| {
-                        identifiers(span).any(|id| id.eq_ignore_ascii_case(query_id))
-                    })
-                    .count();
-                let similarity = bytes
-                    .chunks_exact(size_of::<f32>())
-                    .zip(vector.iter())
-                    .map(|(bytes, query)| {
-                        f32::from_le_bytes(bytes.try_into().expect("four bytes per vector value"))
-                            * query
-                    })
-                    .sum::<f32>();
-                (exact, similarity, start, end)
+                let code_hits = count_code_hits(query_codes, span);
+                let lex_overlap = lexical::passage_lexical_overlap(q_tokens, span);
+                let similarity = dot_product(bytes, vector);
+                (code_hits, lex_overlap, similarity, start, end)
             })
             .max_by(|left, right| {
                 left.0
                     .cmp(&right.0)
-                    .then_with(|| left.1.total_cmp(&right.1))
+                    .then_with(|| left.1.cmp(&right.1))
+                    .then_with(|| left.2.total_cmp(&right.2))
             });
-        let Some((exact, similarity, start, end)) = best else {
+        let Some((best_code_hits, best_lexical_overlap, similarity, start, end)) = best else {
             continue;
         };
-        if matches!(lookup, LookupScope::SourceBot)
-            && !(exact > 0 || query_ids.is_empty() && similarity >= SOURCE_MIN_SIMILARITY)
-        {
-            continue;
-        }
-        let index = ranked.partition_point(|previous| {
-            previous
-                .0
-                .cmp(&exact)
-                .then_with(|| previous.1.total_cmp(&similarity))
-                .then_with(|| previous.2.cmp(&id))
+        let index = ranked.partition_point(|prev| {
+            prev.similarity
+                .total_cmp(&similarity)
+                .then_with(|| prev.id.cmp(&id))
                 .is_gt()
         });
-        if index == limit {
+        if index == VECTOR_CANDIDATE_LIMIT {
             continue;
         }
-        if ranked.len() == limit {
+        if ranked.len() == VECTOR_CANDIDATE_LIMIT {
             ranked.pop();
         }
         ranked.insert(
             index,
-            (
-                exact,
-                similarity,
+            VectorCandidate {
                 id,
-                Hit {
-                    bot_id,
-                    message_id: id,
-                    created_at: super::local_time(created_at, zone),
-                    bot_name,
-                    role,
-                    text: text[start..end].to_owned(),
-                    start_byte: start,
-                    end_byte: end,
-                },
-            ),
+                created_at,
+                role,
+                text,
+                bot_id,
+                bot_name,
+                similarity,
+                best_span: (start, end),
+                best_code_hits,
+                best_lexical_overlap,
+            },
         );
     }
     Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal fusion step keeping every scoring input explicit without extra wrapper structs"
+)]
+fn fuse_candidates(
+    lexical_hits: Vec<LexicalCandidate>,
+    vector_hits: Vec<VectorCandidate>,
+    lookup: LookupScope,
+    query_codes: &[&str],
+    pure_code_query: bool,
+    q_tokens: &[String],
+    has_vector: bool,
+    limit: usize,
+    zone: Option<chrono_tz::Tz>,
+) -> Vec<Hit> {
+    struct Merged {
+        id: i64,
+        created_at: chrono::DateTime<chrono::Utc>,
+        role: Role,
+        text: String,
+        bot_id: Uuid,
+        bot_name: Option<String>,
+        lexical_rank: Option<usize>,
+        vector_rank: Option<usize>,
+        similarity: Option<f32>,
+        best_span: (usize, usize),
+        code_hits: usize,
+        lexical_overlap: usize,
+    }
+
+    let background_sim = if vector_hits.len() >= 4 {
+        let tail = &vector_hits[3..vector_hits.len().min(10)];
+        tail.iter().map(|c| c.similarity).sum::<f32>() / tail.len() as f32
+    } else {
+        0.0
+    };
+
+    let mut by_id: HashMap<i64, Merged> = HashMap::new();
+    for (v_rank, candidate) in vector_hits.into_iter().enumerate() {
+        by_id.insert(
+            candidate.id,
+            Merged {
+                id: candidate.id,
+                created_at: candidate.created_at,
+                role: candidate.role,
+                text: candidate.text,
+                bot_id: candidate.bot_id,
+                bot_name: candidate.bot_name,
+                lexical_rank: None,
+                vector_rank: Some(v_rank),
+                similarity: Some(candidate.similarity),
+                best_span: candidate.best_span,
+                code_hits: candidate.best_code_hits,
+                lexical_overlap: candidate.best_lexical_overlap,
+            },
+        );
+    }
+    for candidate in lexical_hits {
+        if let Some(existing) = by_id.get_mut(&candidate.id) {
+            existing.lexical_rank = Some(candidate.rank);
+        } else {
+            let (code_hits, lexical_overlap, span) =
+                best_lexical_span(&candidate.text, query_codes, q_tokens);
+            by_id.insert(
+                candidate.id,
+                Merged {
+                    id: candidate.id,
+                    created_at: candidate.created_at,
+                    role: candidate.role,
+                    text: candidate.text,
+                    bot_id: candidate.bot_id,
+                    bot_name: candidate.bot_name,
+                    lexical_rank: Some(candidate.rank),
+                    vector_rank: None,
+                    similarity: None,
+                    best_span: span,
+                    code_hits,
+                    lexical_overlap,
+                },
+            );
+        }
+    }
+
+    let mut scored: Vec<(f32, i64, Hit)> = Vec::new();
+    for item in by_id.into_values() {
+        if matches!(lookup, LookupScope::SourceBot) {
+            if pure_code_query && item.code_hits == 0 {
+                continue;
+            }
+            if !pure_code_query && item.code_hits == 0 {
+                if has_vector {
+                    let sim = item.similarity.unwrap_or(0.0);
+                    let hybrid_pass = item.lexical_rank.is_some()
+                        && (sim >= SOURCE_HYBRID_MIN_SIMILARITY || item.lexical_overlap >= 2);
+                    let vector_pass = sim >= SOURCE_VECTOR_STRONG_SIMILARITY
+                        || (sim >= SOURCE_VECTOR_MIN_SIMILARITY
+                            && background_sim > 0.0
+                            && (sim - background_sim) >= SOURCE_VECTOR_MIN_MARGIN);
+                    if !(hybrid_pass || vector_pass) {
+                        continue;
+                    }
+                } else if item.lexical_rank.is_none() {
+                    continue;
+                }
+            }
+        }
+        // In hybrid mode, combine RRF with a small tie-breaking boost from dense similarity
+        // so high-confidence cross-lingual semantic hits are not displaced by weak single-term
+        // lexical matches, while genuine lexical/code hits still break E5 language-cluster ties.
+        let base_rrf = lexical::rrf_score(item.lexical_rank, item.vector_rank, item.code_hits);
+        let semantic_tie = if has_vector {
+            item.similarity.unwrap_or(0.0) * 0.025
+        } else {
+            0.0
+        };
+        let score = base_rrf + semantic_tie;
+        let (start, end) = item.best_span;
+        let truncated = start > 0 || end < item.text.len();
+        scored.push((
+            score,
+            item.id,
+            Hit {
+                bot_id: item.bot_id,
+                message_id: item.id,
+                created_at: super::local_time(item.created_at, zone),
+                bot_name: item.bot_name,
+                role: item.role,
+                text: item.text[start..end].to_owned(),
+                start_byte: start,
+                end_byte: end,
+                truncated,
+            },
+        ));
+    }
+
+    scored.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| right.1.cmp(&left.1))
+    });
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, _, hit)| hit).collect()
+}
+
+fn best_lexical_span(
+    text: &str,
+    query_codes: &[&str],
+    q_tokens: &[String],
+) -> (usize, usize, (usize, usize)) {
+    passages(text)
+        .map(|(start, end)| {
+            let span = &text[start..end];
+            let code_hits = count_code_hits(query_codes, span);
+            let lex_overlap = lexical::passage_lexical_overlap(q_tokens, span);
+            (code_hits, lex_overlap, (start, end))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)))
+        .unwrap_or((0, 0, (0, 0)))
+}
+
+fn count_code_hits(query_codes: &[&str], span: &str) -> usize {
+    query_codes
+        .iter()
+        .filter(|query_code| lexical::codes(span).any(|code| code.eq_ignore_ascii_case(query_code)))
+        .count()
+}
+
+fn dot_product(bytes: &[u8], vector: &[f32; DIMENSIONS]) -> f32 {
+    bytes
+        .chunks_exact(size_of::<f32>())
+        .zip(vector.iter())
+        .map(|(bytes, query)| {
+            f32::from_le_bytes(bytes.try_into().expect("four bytes per vector value")) * query
+        })
+        .sum::<f32>()
 }
 
 #[cfg(test)]
@@ -335,7 +766,7 @@ mod tests {
                     },
                     lookup,
                     "A17".into(),
-                    [0.0; DIMENSIONS],
+                    Some([0.0; DIMENSIONS]),
                 )
                 .await?;
             let messages = serde_json::to_value(hits)?;
@@ -344,6 +775,130 @@ mod tests {
             assert_eq!(messages[1]["message_id"], 1);
             assert_eq!(messages[1]["created_at"], "2024-07-01T08:00:00-04:00");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lexical_recall_matches_cjk_adjacent_codes_and_short_chinese_words_without_model()
+    -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot_a = store.create_bot("Orders".into()).await?.id;
+        let bot_b = store.create_bot("Assistant".into()).await?.id;
+        let (_, m1) = store
+            .commit_reply(
+                bot_a,
+                Uuid::new_v4(),
+                "订单LP-832-A已发货，预计周五送达。".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        let (_, m2) = store
+            .commit_reply(
+                bot_a,
+                Uuid::new_v4(),
+                "订单LP-832-B还在备货中。".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        let (_, m3) = store
+            .commit_reply(
+                bot_a,
+                Uuid::new_v4(),
+                "备用钥匙放在玄关柜的第二个抽屉里。".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        let (_, m4) = store
+            .commit_reply(
+                bot_a,
+                Uuid::new_v4(),
+                "上周讨论了3个迁移方案，最终选了SQLite方案。".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        let through = m4;
+
+        // CJK-adjacent order code lookup without spaces
+        let hits = store
+            .search_recall(
+                RecallScope {
+                    bot_id: bot_a,
+                    through,
+                },
+                LookupScope::CurrentBot,
+                "查一下订单LP-832-A的进度".into(),
+                None,
+            )
+            .await?;
+        assert_eq!(hits[0].message_id, m1);
+
+        // Short 2-char Chinese word lookup without model
+        let key_hits = store
+            .search_recall(
+                RecallScope {
+                    bot_id: bot_a,
+                    through,
+                },
+                LookupScope::CurrentBot,
+                "钥匙".into(),
+                None,
+            )
+            .await?;
+        assert_eq!(key_hits[0].message_id, m3);
+
+        // source_bot query with plain Chinese number ("上周3个方案") must NOT be rejected
+        let plan_hits = store
+            .search_recall(
+                RecallScope {
+                    bot_id: bot_b,
+                    through,
+                },
+                LookupScope::SourceBot,
+                "上周3个方案".into(),
+                None,
+            )
+            .await?;
+        assert_eq!(plan_hits[0].message_id, m4);
+        assert_eq!(plan_hits[0].bot_name.as_deref(), Some("Orders"));
+
+        // Pure absent code in source_bot returns empty
+        let absent = store
+            .search_recall(
+                RecallScope {
+                    bot_id: bot_b,
+                    through,
+                },
+                LookupScope::SourceBot,
+                "LP-832-Z".into(),
+                None,
+            )
+            .await?;
+        assert!(absent.is_empty(), "{absent:?}");
+
+        // Context expansion returns surrounding messages within scope.through
+        let context = store
+            .recall_message_context(
+                RecallScope {
+                    bot_id: bot_a,
+                    through: m3,
+                },
+                LookupScope::CurrentBot,
+                m2,
+                1,
+            )
+            .await?;
+        assert_eq!(context.len(), 3);
+        assert_eq!(context[0].message_id, m1);
+        assert!(!context[0].focus);
+        assert_eq!(context[1].message_id, m2);
+        assert!(context[1].focus);
+        assert_eq!(context[2].message_id, m3);
+        assert!(!context[2].focus);
         Ok(())
     }
 
@@ -380,7 +935,7 @@ mod tests {
                     RecallScope { bot_id, through },
                     LookupScope::CurrentBot,
                     "order".into(),
-                    [0.0; DIMENSIONS],
+                    Some([0.0; DIMENSIONS]),
                     move || {
                         ranking_started
                             .send(())

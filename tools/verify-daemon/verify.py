@@ -46,10 +46,18 @@ def checks(plan):
             if not (ROOT / path / "node_modules").is_dir():
                 yield f"{name}-install", ["bun", f"--cwd={path}", "install", "--frozen-lockfile"]
         yield from tasks("test-rig-acl", "check-invariants", "check-rust")
-        yield "test-workspace", ["cargo", "test", "--workspace", "--locked"]
+        # Cargo can exclude a package, but not a single integration target.
+        executor = "metheus-bot-screen-executor"
+        yield "test-workspace", (
+            ["cargo", "test", "--workspace", "--locked", "--exclude", executor],
+            ["cargo", "test", "--locked", "-p", executor, "--bins"],
+        )
         yield "generated-diff", [
             "git", "diff", "--exit-code", "HEAD", "--", "apps/metheus/src/lib/generated",
             "apps/metheus/tests/helpers/conversation-snapshot-wire.ts",
+        ]
+        yield "test-bot-screen-graphical", [
+            "cargo", "test", "--locked", "-p", executor, "--test", "graphical", "--", "--test-threads=1",
         ]
         yield from tasks("test-daemon-recovery")
         yield "build-eval-daemon", ["cargo", "build", "--locked", "-p", "metheus-agent-daemon",
@@ -70,6 +78,11 @@ def checks(plan):
         "cargo", "doc", "--locked", "--no-deps",
         "-p", "metheus-agent", "-p", "metheus-agent-daemon", "-p", "metheus-daemon-core",
     ]
+
+
+def counts_tests(name):
+    return (name.startswith("test-daemon-") or name.endswith("-tests")
+            or name in {"test-workspace", "test-bot-screen-graphical", "test-execution-targets", "eval-check"})
 
 
 def test_counts(lines, name):
@@ -213,11 +226,15 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
     if name == "test-workspace":
         # The workspace already includes both snapshot generators.
         env.update(UPDATE_TAURI_BINDINGS="1", UPDATE_DAEMON_API="1")
+    commands = command if isinstance(command, tuple) else (command,)
     with log.open("w", encoding="utf-8") as output:
         try:
-            code = subprocess.run(
-                command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT,
-            ).returncode
+            for step in commands:
+                code = subprocess.run(
+                    step, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT,
+                ).returncode
+                if code:
+                    break
         except OSError as error:
             print(error, file=output)
             code = 1
@@ -244,8 +261,7 @@ def run_check(name, command, directory, *, artifact=None, evidence_dir=None):
             result.update(status="failed", reason=reason)
         if code:
             result.setdefault("reason", "Offline runner exited unsuccessfully")
-    if (name.startswith("test-daemon-") or name.endswith("-tests")
-            or name in {"test-workspace", "test-execution-targets", "eval-check"}):
+    if counts_tests(name):
         result.update(log_counts(log, name))
         if not result["passed"]:
             result.setdefault("reason", "No passing tests found in the log")
@@ -317,6 +333,15 @@ def save_report(report, summary):
     temporary.replace(report)
 
 
+PR_CI = {
+    "test-daemon-recovery": "rust-daemon",
+    "test-bot-screen-graphical": "bot-screen-executor",
+    "build-eval-daemon": "eval-offline",
+    "eval-check": "eval-offline",
+    "eval-offline": "eval-offline",
+}
+
+
 PR_DEPENDENCIES = {
     "generated-diff": "test-workspace", "eval-offline": "build-eval-daemon", "eval-check": "build-eval-daemon",
     **{f"{package}-{step}": f"{package}-install" for package in ("desktop", "release")
@@ -352,8 +377,7 @@ def run_plan(directory, revision, dirty, plan, passed, evidence_dir, host):
         save_report(report, summary)
         dependency = PR_DEPENDENCIES.get(name)
         if name in unavailable:
-            ci = 'rust-daemon' if name == 'test-daemon-recovery' else 'eval-offline'
-            result = {'status': 'unavailable', 'reason': unavailable[name], 'ci': ci}
+            result = {'status': 'unavailable', 'reason': unavailable[name], 'ci': PR_CI[name]}
         elif plan == "pr" and dependency in results and results[dependency]["status"] != "passed":
             result = {"status": "blocked", "reason": f"Requires {dependency}"}
         elif passed and name in passed:
