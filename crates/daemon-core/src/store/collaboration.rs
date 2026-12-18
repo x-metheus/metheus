@@ -382,6 +382,23 @@ impl Store {
     }
 }
 
+/// A new authored chat supersedes the input generation checked by `decide`.
+/// Retire its old controls in the same transaction, even on offline desktops.
+pub(super) fn supersede_proposals(tx: &Transaction<'_>, sender: Uuid) -> Result<()> {
+    let ids = tx
+        .prepare_cached(
+            "SELECT id FROM collaboration_requests
+             WHERE sender=?1 AND json_extract(progress, '$.state.kind')='proposed'",
+        )?
+        .query_map([sender.as_bytes()], |row| row.get(0).map(Uuid::from_bytes))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let mut request = load(tx, id)?.ok_or_else(|| anyhow::anyhow!("missing proposal"))?;
+        attempts::stop(tx, &mut request, Reason::Cancelled)?;
+    }
+    Ok(())
+}
+
 fn load(db: &Connection, id: Uuid) -> Result<Option<Request>> {
     let row: Option<(String, String, i64)> = db
         .query_row(

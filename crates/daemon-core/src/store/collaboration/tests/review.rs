@@ -203,6 +203,9 @@ async fn withdrawals_before_during_and_after_review_fence_dispatch() -> Result<(
         .await
         .unwrap();
     chat(&session, sender, second, "Don't ask").await?;
+    let stopped = session.store.collaboration(proposed.id).await?.unwrap();
+    assert_eq!(stopped.progress.state, State::Stopped(Reason::Cancelled));
+    assert_eq!(stopped.version, proposed.version + 1);
     assert_eq!(
         session
             .writer
@@ -215,10 +218,58 @@ async fn withdrawals_before_during_and_after_review_fence_dispatch() -> Result<(
             )
             .await
             .unwrap(),
-        Err(Rejection::Stopped(Reason::Cancelled))
+        Err(Rejection::Stale)
     );
     assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_chat_settles_only_that_senders_obsolete_proposal_before_reconnect() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let store = &session.store;
+    let sender = store.create_bot("A".into()).await?.id;
+    let recipient = store.create_bot("B".into()).await?.id;
+    let other = store.create_bot("C".into()).await?.id;
+    let desktop = pair(store).await?;
+    let proposal = reviewed_proposal(&session, sender, recipient).await?;
+    let other_proposal = reviewed_proposal(&session, other, recipient).await?;
+    let pending = native_item(store, sender).await?;
+    chat(&session, sender, desktop, "What day is it?").await?;
+    let stopped = native_item(store, sender).await?;
+    assert_eq!(stopped["position"], pending["position"]);
+    assert_eq!(stopped["settled"], true);
+    assert_eq!(stopped["collaboration"]["version"], proposal.version + 1);
+    assert_eq!(stopped["collaboration"]["progress"]["status"], "stopped");
+    assert_eq!(
+        store.collaboration(other_proposal.id).await?.as_ref(),
+        Some(&other_proposal)
+    );
+    session.close().await;
+
+    let reopened = Session::open(file.path()).await?;
+    assert_eq!(native_item(&reopened.store, sender).await?, stopped);
+    assert!(reopened.store.collaboration_queue().await?.is_empty());
+    let pending = native_item(&reopened.store, other).await?;
+    let sent = reopened
+        .writer
+        .collaboration_action(
+            desktop,
+            other,
+            other_proposal.id,
+            other_proposal.version,
+            Action::Approve,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.version, other_proposal.version + 1);
+    assert_eq!(pending["collaboration"]["version"], other_proposal.version);
+    chat(&reopened, other, desktop, "What's next?").await?;
+    assert_eq!(reopened.store.collaboration(sent.id).await?, Some(sent));
+    reopened.close().await;
     Ok(())
 }
 
