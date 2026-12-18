@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::evidence::Competition;
 use super::{LibraryEvidence, ReplyReference, Store, VISIBLE_DOCUMENTS, media_filter};
 use crate::recall::RecallScope;
 use crate::store::library::Library;
@@ -58,6 +59,7 @@ struct Provenance {
     created_at: i64,
     revision: i64,
     messages: Vec<(i64, i64)>,
+    competition: Competition,
 }
 
 impl Store {
@@ -72,19 +74,26 @@ impl Store {
     ) -> Result<Value> {
         let query = query.trim().to_lowercase();
         let time = self.library_local_time();
-        let matches = self.run(move |db| {
+        let evidence = evidence.clone();
+        self.run(move |db| {
             let main = &db.connection;
             if query.is_empty() || !Library::is_live(main, scope.bot_id)? {
-                return Ok(Vec::new());
+                return Ok(json!({"hits": []}));
             }
+            // Group identical names so even an owner with no ranked hits
+            // participates without retaining an unbounded set of candidates.
             let mut owners = main.prepare(
                 "SELECT id, name FROM bots WHERE id <> ?1 AND NOT EXISTS
-                 (SELECT 1 FROM pending_library_deletions WHERE bot_id = bots.id)",
+                 (SELECT 1 FROM pending_library_deletions WHERE bot_id = bots.id)
+                 ORDER BY name COLLATE BINARY",
             )?;
+            let mut last_matching_name = None;
             let mut ranked = Vec::new();
             let mut rows = owners.query([scope.bot_id.as_bytes()])?;
             while let Some(row) = rows.next()? {
                 let owner = Uuid::from_bytes(row.get(0)?);
+                let name = row.get::<_, String>(1)?;
+                let mut eligible = 0;
                 db.library.access(main, owner, |library, _, _| {
                     let mut documents = library.prepare_cached(&format!(
                         "SELECT d.document_id, d.title, substr(d.kind, 1, 32), d.created_at,
@@ -101,24 +110,50 @@ impl Store {
                         let Some((matched, exact)) = matched_title(&query, &title, upload.as_deref()) else {
                             continue;
                         };
-                        let locator = matched.chars().take(80).collect();
                         let document = Uuid::from_bytes(doc.get(0)?);
                         let created_at = doc.get(3)?;
                         let rank = (exact, exact && matched == title, created_at, document);
                         let pos = ranked.partition_point(|(key, _, _)| *key > rank);
+                        // Two eligible documents already rule out live selection
+                        // for this owner. Only ranked hits still need send dates.
+                        if pos >= HIT_LIMIT && eligible >= 2 {
+                            continue;
+                        }
+                        let requires_send = doc.get::<_, bool>(4)?;
+                        let messages = if pos < HIT_LIMIT || requires_send {
+                            source_messages(main, library, owner, document, scope.through)?
+                        } else {
+                            Vec::new()
+                        };
+                        if messages.is_empty() && requires_send {
+                            continue;
+                        }
+                        let revision = doc.get(5)?;
+                        eligible += 1;
+                        if eligible <= 2 {
+                            evidence.observe_source(owner, &name, document, revision);
+                        }
                         if pos >= HIT_LIMIT {
                             continue;
                         }
-                        let messages = source_messages(main, library, owner, document, scope.through)?;
-                        if messages.is_empty() && doc.get::<_, bool>(4)? {
-                            continue;
-                        }
-                        let hit = Provenance { owner, document, title, locator, kind: doc.get(2)?, created_at, revision: doc.get(5)?, messages };
-                        ranked.insert(pos, (rank, hit, row.get::<_, String>(1)?));
+                        let locator = matched.chars().take(80).collect();
+                        let hit = Provenance { owner, document, title, locator, kind: doc.get(2)?, created_at, revision, messages, competition: Competition::Unique };
+                        ranked.insert(pos, (rank, hit, name.clone()));
                         ranked.truncate(HIT_LIMIT);
                     }
                     Ok(())
                 })?;
+                if eligible == 0 {
+                    continue;
+                }
+                for (_, hit, bot_name) in &mut ranked {
+                    if hit.owner == owner && eligible > 1 {
+                        hit.competition = Competition::SameOwner;
+                    } else if *bot_name == name && last_matching_name.as_ref() == Some(&name) {
+                        hit.competition = hit.competition.max(Competition::SameName);
+                    }
+                }
+                last_matching_name = Some(name);
             }
             let mut hits = Vec::new();
             if Library::is_live(main, scope.bot_id)? {
@@ -128,32 +163,42 @@ impl Store {
                     }
                 }
             }
-            Ok(hits)
-        }).await?;
-        let mut hits = Vec::new();
-        for (hit, name) in matches {
-            let mut ids = Vec::new();
-            let mut dates = Vec::new();
-            for (id, at) in hit.messages {
-                ids.push(id);
-                dates.push(time(at)?);
-            }
-            let link = SourceLink {
-                id: Uuid::new_v4(),
-                bot_id: hit.owner,
-                bot_name: name.clone(),
-                message_id: ids.first().copied(),
-            };
-            hits.push(json!({
-                "source_link": evidence.issue_source(scope.bot_id, hit.document, hit.revision, link),
+            // Issue under the same Store lease as observation and selection.
+            // A concurrent search cannot interleave half a batch of markers.
+            provenance_hits(hits, scope.bot_id, &evidence, time)
+        }).await
+    }
+}
+
+fn provenance_hits(
+    matches: Vec<(Provenance, String)>,
+    reader: Uuid,
+    evidence: &LibraryEvidence,
+    time: impl Fn(i64) -> Result<String>,
+) -> Result<Value> {
+    let mut hits = Vec::new();
+    for (hit, name) in matches {
+        let mut ids = Vec::new();
+        let mut dates = Vec::new();
+        for (id, at) in hit.messages {
+            ids.push(id);
+            dates.push(time(at)?);
+        }
+        let link = SourceLink {
+            id: Uuid::new_v4(),
+            bot_id: hit.owner,
+            bot_name: name.clone(),
+            message_id: ids.first().copied(),
+        };
+        hits.push(json!({
+                "source_link": evidence.issue_source(reader, hit.document, hit.revision, link, hit.competition),
                 "bot_id": hit.owner, "bot_name": name, "document_id": hit.document,
                 "title": hit.title, "kind": hit.kind, "created_at": time(hit.created_at)?,
                 "locator": hit.locator,
                 "source_message_ids": ids, "source_message_created_at": dates,
             }));
-        }
-        Ok(json!({"hits": hits}))
     }
+    Ok(json!({"hits": hits}))
 }
 
 pub(in crate::store) fn visible_revision(

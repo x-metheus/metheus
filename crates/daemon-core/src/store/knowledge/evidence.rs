@@ -31,11 +31,52 @@ pub(in crate::store) enum ReplyReference {
     },
 }
 
+/// Only live selection needs competition data. Published links keep their
+/// existing wire and storage shape and identify the exact saved observation.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Competition {
+    #[default]
+    Unique,
+    SameName,
+    SameOwner,
+}
+
+struct Retrieved {
+    reference: ReplyReference,
+    competition: Competition,
+}
+
+impl Retrieved {
+    /// Repeated observations of one revision retain any previously seen tie.
+    fn competition_with(&self, owner: Uuid, name: &str, id: Uuid, rev: i64) -> Competition {
+        let ReplyReference::Source {
+            link,
+            document,
+            revision,
+            ..
+        } = &self.reference
+        else {
+            return Competition::Unique;
+        };
+        if link.bot_id == owner {
+            if (*document, *revision) == (id, rev) {
+                self.competition
+            } else {
+                Competition::SameOwner
+            }
+        } else if link.bot_name == name {
+            Competition::SameName
+        } else {
+            Competition::Unique
+        }
+    }
+}
+
 /// Clones share the retrieved passages of one root turn, including concurrent
 /// tool calls. No bodies or credentials are retained in this registry.
 #[derive(Clone, Default)]
 pub struct LibraryEvidence {
-    retrieved: Arc<Mutex<HashMap<Uuid, ReplyReference>>>,
+    retrieved: Arc<Mutex<HashMap<Uuid, Retrieved>>>,
     pub(in crate::store) bound: Vec<ReplyReference>,
 }
 
@@ -245,6 +286,20 @@ impl LibraryEvidence {
         })
     }
 
+    /// A later search can reveal a competitor for an earlier marker even if
+    /// no more markers fit. Compare at most two observations per matching
+    /// owner. A second distinct document settles every same-owner conflict.
+    pub(super) fn observe_source(&self, owner: Uuid, name: &str, document: Uuid, revision: i64) {
+        let Ok(mut items) = self.retrieved.lock() else {
+            return;
+        };
+        for item in items.values_mut() {
+            item.competition = item
+                .competition
+                .max(item.competition_with(owner, name, document, revision));
+        }
+    }
+
     /// All hits for the observed name compete unless the user identified the
     /// owner. Even then the marker cannot choose between documents or revisions.
     pub(super) fn unique_source(
@@ -259,33 +314,23 @@ impl LibraryEvidence {
             document,
             revision,
             ..
-        } = selected
+        } = &selected.reference
         else {
             return None;
         };
-        for item in items.values() {
-            let ReplyReference::Source {
-                link: other,
-                document: id,
-                revision: rev,
-                ..
-            } = item
-            else {
-                continue;
-            };
-            if other.bot_id == link.bot_id {
-                if (id, rev) != (document, revision) {
-                    return None;
-                }
-            } else if other.bot_name == link.bot_name && authored_owner != Some(link.bot_id) {
-                return None;
-            }
+        let competition = items
+            .values()
+            .map(|item| item.competition_with(link.bot_id, &link.bot_name, *document, *revision))
+            .max()?;
+        match competition {
+            Competition::SameOwner => None,
+            Competition::SameName if authored_owner != Some(link.bot_id) => None,
+            _ => Some(selected.reference.clone()),
         }
-        Some(selected.clone())
     }
 
     fn lookup(&self, id: Uuid) -> Option<ReplyReference> {
-        self.retrieved.lock().ok()?.get(&id).cloned()
+        Some(self.retrieved.lock().ok()?.get(&id)?.reference.clone())
     }
 
     fn describe(&self, item: &mut Value, bot: Uuid, doc: &Document, chunk: &ChunkHit) {
@@ -314,7 +359,10 @@ impl LibraryEvidence {
         doc: &Document,
         locator: LibraryLocator,
     ) -> Option<String> {
-        self.register(ReplyReference::Citation(citation(bot_id, doc, locator)))
+        self.register(
+            ReplyReference::Citation(citation(bot_id, doc, locator)),
+            Competition::Unique,
+        )
     }
 
     pub(super) fn issue_source(
@@ -323,16 +371,20 @@ impl LibraryEvidence {
         document: Uuid,
         revision: i64,
         link: SourceLink,
+        competition: Competition,
     ) -> Option<String> {
-        self.register(ReplyReference::Source {
-            link,
-            reader,
-            document,
-            revision,
-        })
+        self.register(
+            ReplyReference::Source {
+                link,
+                reader,
+                document,
+                revision,
+            },
+            competition,
+        )
     }
 
-    fn register(&self, reference: ReplyReference) -> Option<String> {
+    fn register(&self, reference: ReplyReference, competition: Competition) -> Option<String> {
         let (marker, key) = match &reference {
             ReplyReference::Citation(_) => (MARKER, Uuid::new_v4()),
             ReplyReference::Source { link, .. } => (SOURCE, link.id),
@@ -341,7 +393,13 @@ impl LibraryEvidence {
         if registry.len() >= MAX_EVIDENCE {
             return None;
         }
-        registry.insert(key, reference);
+        registry.insert(
+            key,
+            Retrieved {
+                reference,
+                competition,
+            },
+        );
         Some(format!("{marker}{key}]]"))
     }
 
