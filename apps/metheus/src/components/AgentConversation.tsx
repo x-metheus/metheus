@@ -335,6 +335,7 @@ function chatWaitLabel(wait: ChatWait, bot: AgentBot, rows: ReturnType<typeof us
       if (row.help.status === "pending") return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";
       continue;
     }
+    if (row.kind === "collaboration") continue;
     const request = row.kind === "approval" ? row.approval : row.request;
     if (request.bot === bot.id && request.status === "pending" && isBlocker(row.kind, request.id)) {
       return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";

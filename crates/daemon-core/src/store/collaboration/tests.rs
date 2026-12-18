@@ -305,6 +305,52 @@ async fn cancelling_remaining_targets_from_a_finished_card_is_idempotent() -> Re
 }
 
 #[tokio::test]
+async fn collaboration_navigation_resolves_only_sent_requests_between_live_participants()
+-> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let store = &session.store;
+    let sender = store.create_bot("Same".into()).await?.id;
+    let recipient = store.create_bot("Same".into()).await?.id;
+    let other = store.create_bot("Other".into()).await?.id;
+    let input = session.origin(sender, recipient).await?;
+    let proposal = session.apply(Command::Submit(input)).await.unwrap();
+    for bot in [sender, recipient] {
+        assert!(
+            store
+                .collaboration_destination(bot, proposal.id)
+                .await?
+                .is_none()
+        );
+    }
+    let sent = session.apply(approve(&proposal)).await.unwrap();
+    for (bot, expected) in [(sender, recipient), (recipient, sender)] {
+        let link = store
+            .collaboration_destination(bot, sent.id)
+            .await?
+            .unwrap();
+        assert_eq!(
+            (link.id, link.bot_id, link.message_id),
+            (sent.id, expected, None)
+        );
+    }
+    assert!(
+        store
+            .collaboration_destination(other, sent.id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .collaboration_destination(sender, Uuid::new_v4())
+            .await?
+            .is_none()
+    );
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn even_trusted_submissions_respect_limits_and_current_pairing() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let session = Session::open(file.path()).await?;
@@ -358,6 +404,329 @@ async fn even_trusted_submissions_respect_limits_and_current_pairing() -> Result
     }));
     assert!(session.apply(forged).await.is_err());
     assert!(session.store.collaboration_queue().await?.is_empty());
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn paired_decisions_update_the_same_cards_across_desktops_and_group_cancellation()
+-> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let store = &session.store;
+    let sender = store.create_bot("Writer".into()).await?.id;
+    let first = store.create_bot("Reader".into()).await?.id;
+    let second = store.create_bot("Reader".into()).await?.id;
+    let local = pair(store).await?;
+    let remote = pair(store).await?;
+    let input = session.origin(sender, first).await?;
+    let pending = session.apply(Command::Submit(input.clone())).await.unwrap();
+    let sibling = session
+        .apply(Command::Submit(Submission {
+            recipient: second,
+            ..input
+        }))
+        .await
+        .unwrap();
+    let act = async |device, bot, version, action| {
+        session
+            .writer
+            .collaboration_action(device, bot, pending.id, version, action)
+            .await
+            .unwrap()
+    };
+    assert!(act(local, second, 1, Action::Approve).await.is_err());
+    assert!(act(local, sender, 2, Action::Approve).await.is_err());
+    assert!(store.collaboration_queue().await?.is_empty());
+    let sent = act(local, sender, 1, Action::Approve).await.unwrap();
+    assert!(act(remote, sender, 1, Action::Decline).await.is_err());
+    assert!(act(remote, sender, 1, Action::CancelGroup).await.is_err());
+    assert_eq!(store.collaboration_queue().await?.len(), 1);
+    store.revoke_device(local, 3).await?;
+    assert!(
+        act(local, sender, sent.version, Action::Cancel)
+            .await
+            .is_err()
+    );
+    let changes = store.watch_events();
+    act(remote, sender, sent.version, Action::CancelGroup)
+        .await
+        .unwrap();
+    assert!(changes.has_changed()?);
+    assert!(store.collaboration_queue().await?.is_empty());
+    let snapshot = store.conversation_snapshot(sender).await?.unwrap();
+    let items = serde_json::to_value(snapshot.page.items)?;
+    for (id, version) in [(sent.id, 3), (sibling.id, 2)] {
+        let item = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["collaboration"]["id"] == id.to_string())
+            .unwrap();
+        assert_eq!(item["settled"], true);
+        assert_eq!(item["collaboration"]["version"], version);
+        assert_eq!(item["collaboration"]["progress"]["reason"], "cancelled");
+    }
+    assert_eq!(native_item(store, first).await?["settled"], true);
+    assert!(
+        store
+            .conversation_snapshot(second)
+            .await?
+            .unwrap()
+            .page
+            .items
+            .is_empty()
+    );
+    session.close().await;
+    Ok(())
+}
+
+async fn native_item(store: &Store, bot: Uuid) -> Result<serde_json::Value> {
+    let snapshot = store.conversation_snapshot(bot).await?.unwrap();
+    let items = serde_json::to_value(snapshot.page.items)?;
+    let cards = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "collaboration")
+        .collect::<Vec<_>>();
+    assert_eq!(cards.len(), 1);
+    Ok(cards[0].clone())
+}
+
+async fn reviewed_proposal(session: &Session, sender: Uuid, recipient: Uuid) -> Result<Request> {
+    use crate::approvals::{LaterInstruction, RuleMatch};
+
+    let store = &session.store;
+    let input = session.origin(sender, recipient).await?;
+    let action = UserMessageSource {
+        bot: sender,
+        message_id: input.action,
+    };
+    let begin = async || {
+        session
+            .writer
+            .begin_collaboration(
+                Root {
+                    turn: input.turn,
+                    action,
+                    authored: vec![action],
+                },
+                Question {
+                    recipient,
+                    task: input.task.clone(),
+                    output: input.output,
+                    source: None,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let mut changes = store.watch_events();
+    let Start::Review(review) = begin().await else {
+        anyhow::bail!("missing review")
+    };
+    assert!(changes.has_changed()?);
+    changes.borrow_and_update();
+    let reviewing = native_item(store, sender).await?;
+    assert_eq!(review.request().version, 2);
+    assert_eq!(reviewing["collaboration"]["version"], 2);
+    assert_eq!(
+        reviewing["collaboration"]["progress"]["status"],
+        "reviewing"
+    );
+    let Start::Existing(existing) = begin().await else {
+        anyhow::bail!("duplicate review")
+    };
+    assert_eq!(*existing, *review.request());
+    assert!(!changes.has_changed()?);
+    let proposal = session
+        .apply(review.finish(Assessment {
+            intent: Intent::Proposal,
+            later_instruction: LaterInstruction::NoConflict,
+            always_ask: RuleMatch::NoMatch,
+        }))
+        .await
+        .unwrap();
+    assert!(changes.has_changed()?);
+    let proposed = native_item(store, sender).await?;
+    assert_eq!(proposal.version, 3);
+    assert_eq!(proposed["collaboration"]["version"], 3);
+    assert_eq!(
+        proposed["collaboration"]["progress"]["status"],
+        "awaiting_approval"
+    );
+    assert!(
+        store
+            .conversation_snapshot(recipient)
+            .await?
+            .unwrap()
+            .page
+            .items
+            .is_empty()
+    );
+    Ok(proposal)
+}
+
+#[tokio::test]
+async fn paired_stops_settle_reviewed_proposals_without_publishing_to_the_recipient() -> Result<()>
+{
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let store = &session.store;
+    let desktop = pair(store).await?;
+    let recipient = store.create_bot("Reader".into()).await?.id;
+    for (action, reason) in [
+        (Action::Decline, "declined"),
+        (Action::Cancel, "cancelled"),
+        (Action::CancelGroup, "cancelled"),
+    ] {
+        let sender = store.create_bot("Writer".into()).await?.id;
+        let proposal = reviewed_proposal(&session, sender, recipient).await?;
+        let stopped = session
+            .writer
+            .collaboration_action(desktop, sender, proposal.id, proposal.version, action)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.version, 4);
+        let item = native_item(store, sender).await?;
+        assert_eq!(item["settled"], true);
+        assert_eq!(item["collaboration"]["version"], 4);
+        assert_eq!(item["collaboration"]["progress"]["reason"], reason);
+    }
+    assert!(store.collaboration_queue().await?.is_empty());
+    assert!(
+        store
+            .conversation_snapshot(recipient)
+            .await?
+            .unwrap()
+            .page
+            .items
+            .is_empty()
+    );
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_proposal_and_paired_approval_publish_each_version_once() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let store = &session.store;
+    let sender = store.create_bot("Writer".into()).await?.id;
+    let recipient = store.create_bot("Reader".into()).await?.id;
+    let desktop = pair(store).await?;
+    let proposal = reviewed_proposal(&session, sender, recipient).await?;
+    let mut changes = store.watch_events();
+    let approve = async |version| {
+        session
+            .writer
+            .collaboration_action(desktop, sender, proposal.id, version, Action::Approve)
+            .await
+            .unwrap()
+    };
+    assert_eq!(approve(2).await, Err(Rejection::Stale));
+    assert!(!changes.has_changed()?);
+    let sent = approve(3).await.unwrap();
+    assert!(changes.has_changed()?);
+    assert_eq!(sent.version, 4);
+    assert_eq!(sent.progress.authority, Some(Authority::Paired { desktop }));
+    changes.borrow_and_update();
+    assert_eq!(approve(3).await, Ok(sent));
+    assert!(!changes.has_changed()?);
+    for (bot, versions) in [(sender, &[1, 2, 3, 4][..]), (recipient, &[4][..])] {
+        let item = native_item(store, bot).await?;
+        assert_eq!(item["collaboration"]["version"], 4);
+        assert_eq!(item["collaboration"]["progress"]["status"], "queued");
+        let mut published = vec![];
+        for event in store.events_after(bot, 0).await? {
+            if event.name == "item" {
+                let data: serde_json::Value = serde_json::from_str(&event.data)?;
+                if data["kind"] == "collaboration" {
+                    assert_eq!(data["position"], item["position"]);
+                    published.push(data["collaboration"]["version"].as_i64().unwrap());
+                }
+            }
+        }
+        assert_eq!(published, versions);
+    }
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_collaboration_replays_in_place_only_after_dispatch_to_the_recipient() -> Result<()>
+{
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let store = &session.store;
+    let sender = store.create_bot("Same".into()).await?.id;
+    let recipient = store.create_bot("Same".into()).await?.id;
+    let input = session.origin(sender, recipient).await?;
+    let proposal = session.apply(Command::Submit(input.clone())).await.unwrap();
+    let item = native_item(store, sender).await?;
+    let card = &item["collaboration"];
+    assert_eq!(card["version"], 1);
+    assert_eq!(card["sender"], sender.to_string());
+    assert_eq!(card["recipient"], recipient.to_string());
+    assert_eq!(card["direction"], "outgoing");
+    assert_eq!(card["task"], input.task);
+    assert_eq!(card["output"], "summary");
+    assert_eq!(card["progress"]["status"], "awaiting_approval");
+    assert_eq!(
+        card["budget"]["answer"],
+        serde_json::json!({"calls":1,"outputTokens":1536})
+    );
+    assert!(card.get("model").is_none());
+    assert!(!item.as_object().unwrap().contains_key("message"));
+    assert!(
+        store
+            .conversation_snapshot(recipient)
+            .await?
+            .unwrap()
+            .page
+            .items
+            .is_empty()
+    );
+    assert!(
+        store
+            .events_after(recipient, 0)
+            .await?
+            .iter()
+            .all(|event| !event.data.contains(&input.task))
+    );
+    let after = store
+        .conversation_snapshot(sender)
+        .await?
+        .unwrap()
+        .cursor
+        .parse()?;
+    session.apply(Command::Submit(input)).await.unwrap();
+    assert!(store.events_after(sender, after).await?.is_empty());
+    let changes = store.watch_events();
+    session.apply(approve(&proposal)).await.unwrap();
+    assert!(changes.has_changed()?);
+    let sent = native_item(store, sender).await?;
+    assert_eq!(sent["position"], item["position"]);
+    assert_eq!(sent["collaboration"]["version"], 2);
+    assert_eq!(sent["collaboration"]["progress"]["status"], "queued");
+    assert!(sent["collaboration"].get("authority").is_none());
+    let received = native_item(store, recipient).await?;
+    assert_eq!(received["collaboration"]["direction"], "incoming");
+    for (bot, cursor, expected) in [(sender, after, sent), (recipient, 0, received)] {
+        let events = store.events_after(bot, cursor).await?;
+        let items = events
+            .iter()
+            .filter(|event| event.name == "item")
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&items[0].data)?,
+            expected
+        );
+    }
     session.close().await;
     Ok(())
 }
@@ -420,6 +789,12 @@ async fn crash_reclaims_only_unreserved_attempts_and_fences_stale_workers() -> R
     let stopped = session.store.collaboration(request.id).await?.unwrap();
     assert_eq!(stopped.progress.state, State::Stopped(Reason::Uncertain));
     assert_eq!(stopped.progress.calls, reserved.progress.calls);
+    assert_eq!(stopped.version, reserved.version + 1);
+    for bot in [request.scope.sender, request.scope.recipient] {
+        let item = native_item(&session.store, bot).await?;
+        assert_eq!(item["collaboration"]["version"], stopped.version);
+        assert_eq!(item["collaboration"]["progress"]["reason"], "uncertain");
+    }
     assert_eq!(
         session.apply(Command::Claim(work)).await,
         Err(Rejection::Stale)
@@ -507,6 +882,22 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
     assert_eq!(session.apply(accept(stale)).await, Err(Rejection::Stale));
     let accepted = session.apply(accept(current)).await.unwrap();
     assert_eq!(accepted.progress.state, State::PendingDelivery);
+    for bot in [request.scope.sender, request.scope.recipient] {
+        let item = native_item(&session.store, bot).await?;
+        assert_eq!(
+            item["collaboration"]["progress"],
+            serde_json::json!({"status":"pending_delivery"})
+        );
+        assert_eq!(item["settled"], false);
+        assert!(
+            session
+                .store
+                .events_after(bot, 0)
+                .await?
+                .iter()
+                .all(|event| !event.data.contains("two-thirds"))
+        );
+    }
     assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;
 
@@ -565,6 +956,17 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
     assert_eq!(recovered.progress.answer, accepted.progress.answer);
     assert_eq!(recovered.progress.calls.len(), 2);
     assert_eq!(recovered.progress.state, State::Stopped(Reason::Uncertain));
+    for bot in [request.scope.sender, request.scope.recipient] {
+        let item = native_item(&session.store, bot).await?;
+        assert_eq!(item["settled"], true);
+        assert_eq!(
+            item["collaboration"]["progress"],
+            serde_json::json!({
+                "status":"completed", "text":"A two-thirds vote is required.", "citations":[],
+                "report":{"status":"stopped", "reason":"uncertain"}
+            })
+        );
+    }
     assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;
     Ok(())
@@ -716,9 +1118,17 @@ async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope(
     owner
         .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
         .await?;
+    let changes = session.store.watch_events();
     assert_eq!(
         session.apply(approve(&proposal)).await,
         Err(Rejection::Stopped(Reason::SourceUnavailable))
+    );
+    assert!(changes.has_changed()?);
+    let item = native_item(&session.store, sender).await?;
+    assert_eq!(item["collaboration"]["version"], 2);
+    assert_eq!(
+        item["collaboration"]["progress"]["reason"],
+        "source_unavailable"
     );
     assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;

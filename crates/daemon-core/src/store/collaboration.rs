@@ -12,6 +12,7 @@ use crate::settings::{ModelTransport, Settings};
 mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
+mod projection;
 pub(super) use attempts::restart;
 mod review;
 pub use review::{Assessed, Assessment, Intent, Question, Review, Root, Start};
@@ -334,24 +335,39 @@ impl Store {
     }
 
     pub(crate) async fn apply_collaboration(&self, command: Command) -> Result<Outcome> {
-        self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let result = match command {
-                Command::Assess(input) => {
-                    review::finish(&tx, &mut db.library, &db.settings, *input)?
+        let (outcome, changed) = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let before = tx.total_changes();
+                let result = match command {
+                    Command::Assess(input) => {
+                        review::finish(&tx, &mut db.library, &db.settings, *input)?
+                    }
+                    Command::Act(input) => {
+                        actions::apply(&tx, &mut db.library, &db.settings, input)?
+                    }
+                    Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
+                    Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
+                    Command::Decide(decision) => {
+                        decide(&tx, &mut db.library, &db.settings, *decision)?
+                    }
+                    command => attempts::transition(&tx, &mut db.library, &db.settings, command)?,
+                };
+                if result.is_ok() || matches!(result, Err(Rejection::Stopped(_))) {
+                    // Replays return a receipt without writing. Group closure can
+                    // change siblings while leaving the returned receipt intact.
+                    let changed = tx.total_changes() != before;
+                    tx.commit()?;
+                    Ok((result, changed))
+                } else {
+                    Ok((result, false))
                 }
-                Command::Act(input) => actions::apply(&tx, &mut db.library, &db.settings, input)?,
-                Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
-                Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
-                Command::Decide(decision) => decide(&tx, &mut db.library, &db.settings, *decision)?,
-                command => attempts::transition(&tx, &mut db.library, &db.settings, command)?,
-            };
-            if result.is_ok() || matches!(result, Err(Rejection::Stopped(_))) {
-                tx.commit()?;
-            }
-            Ok(result)
-        })
-        .await
+            })
+            .await?;
+        if changed {
+            self.events_changed();
+        }
+        Ok(outcome)
     }
 }
 
@@ -515,12 +531,14 @@ fn submit(
             serde_json::to_string(&progress)?
         ],
     )?;
-    Ok(Ok(Request {
+    let request = Request {
         id,
         version: 1,
         scope,
         progress,
-    }))
+    };
+    request.publish(tx)?;
+    Ok(Ok(request))
 }
 
 fn decide(
@@ -584,5 +602,5 @@ fn save(tx: &Transaction<'_>, request: &mut Request) -> Result<()> {
         ],
         |row| row.get(0),
     )?;
-    Ok(())
+    request.publish(tx)
 }

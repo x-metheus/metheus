@@ -28,6 +28,32 @@ const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
 const attachmentPath = `/bots/${botId}/attachments/${attachmentId}`;
 
+test("collaboration submits only the displayed decision once and ignores a replaced connection", async () => {
+  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
+  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+  const id = "6f9f3eef-4333-409b-8ce1-b9adda24637a";
+  const path = `/bots/${botId}/collaborations/${id}`;
+  const request = spyOn(commands, "daemonJsonRequest").mockImplementation(async (_, { method }) => {
+    if (method === "POST") return { status: "ok", data: { connectionGeneration: "12", status: 409,
+      outcome: { kind: "problem", problem: { code: "collaboration_stale", message: "Changed" } } } };
+    return { status: "ok", data: { connectionGeneration: "11", status: 200,
+      outcome: { kind: "json", body: { id, botId: "other", botName: "Other", messageId: null } } } };
+  });
+  try {
+    await expect(agentDaemon.collaborationAction(botId, id, 7, "approve", scope)).rejects.toMatchObject({ status: 409 });
+    await expect(agentDaemon.collaborationDestination(botId, id, new AbortController().signal, scope))
+      .rejects.toMatchObject({ code: "desktop_connection_changed" });
+    expect(request.mock.calls.map(call => call.slice(0, 2))).toEqual([
+      [scope, { method: "POST", path, body: JSON.stringify({ version: 7, action: "approve" }) }],
+      [scope, { method: "GET", path: `${path}/destination`, body: null }],
+    ]);
+  } finally {
+    request.mockRestore();
+    register.mockRestore();
+    bootstrap.mockRestore();
+  }
+});
+
 test("Library transcription uses paired JSON, never replays an interrupted approval and rejects stale cancellation", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
