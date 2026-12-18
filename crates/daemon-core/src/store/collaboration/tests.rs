@@ -1,4 +1,5 @@
 use super::*;
+mod answer;
 mod review;
 use crate::conversation_writer::{self, ConversationWriter};
 use crate::recall::Recall;
@@ -1053,22 +1054,14 @@ async fn failed_receipt_write_rolls_back_the_enqueued_work() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope() -> Result<()> {
-    use crate::store::knowledge::{
-        KnowledgeIndex, LibraryEvidence, SourceSelection, TEXT_PARSER_VERSION,
-        tests::upload_and_parse,
-    };
+async fn observed_vote(
+    session: &Session,
+    sender: Uuid,
+    recipient: Uuid,
+    document: Uuid,
+) -> Result<Submission> {
+    use crate::store::knowledge::{LibraryEvidence, SourceSelection};
     use metheus_protocol::library::LibraryFilter;
-    let directory = tempfile::tempdir()?;
-    let home = metheus_daemon_instance::DaemonHome::at(directory.path())?.lock()?;
-    let file = tempfile::NamedTempFile::new_in(directory.path())?;
-    let session = Session::open(file.path()).await?;
-    session.store.recover_library_deletions(&home).await?;
-    let sender = session.store.create_bot("Sender".into()).await?.id;
-    let recipient = session.store.create_bot("Reader".into()).await?.id;
-    let owner = session.store.knowledge_index(recipient);
-    let doc = upload_and_parse(&owner, "vote.md", b"Private".to_vec()).await?;
     let mut input = session.origin(sender, recipient).await?;
     let evidence = LibraryEvidence::default();
     let found = session
@@ -1094,10 +1087,26 @@ async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope(
         .collaboration_source(
             sender,
             recipient,
-            Some(doc.id),
+            Some(document),
             SourceSelection::Live { evidence, link },
         )
         .await?;
+    Ok(input)
+}
+
+#[tokio::test]
+async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope() -> Result<()> {
+    use crate::store::knowledge::{KnowledgeIndex, TEXT_PARSER_VERSION, tests::upload_and_parse};
+    let directory = tempfile::tempdir()?;
+    let home = metheus_daemon_instance::DaemonHome::at(directory.path())?.lock()?;
+    let file = tempfile::NamedTempFile::new_in(directory.path())?;
+    let session = Session::open(file.path()).await?;
+    session.store.recover_library_deletions(&home).await?;
+    let sender = session.store.create_bot("Sender".into()).await?.id;
+    let recipient = session.store.create_bot("Reader".into()).await?.id;
+    let owner = session.store.knowledge_index(recipient);
+    let doc = upload_and_parse(&owner, "vote.md", b"Private".to_vec()).await?;
+    let mut input = observed_vote(&session, sender, recipient, doc.id).await?;
     let proposal = session.apply(Command::Submit(input.clone())).await.unwrap();
     assert_eq!(
         proposal.scope.source,
