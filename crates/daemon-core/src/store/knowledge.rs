@@ -24,6 +24,8 @@ pub(super) mod links;
 pub(super) mod ocr;
 mod pdf;
 mod provenance;
+pub(super) use provenance::current_source;
+pub use provenance::{ObservedDocument, SourceSelection};
 mod read;
 mod search;
 pub mod transcription;
@@ -37,7 +39,7 @@ pub use search::{LibraryHit, SearchHits};
 pub(super) const WORKER_LIMIT: usize = 2;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The owning Bot is absent or has entered Permanent Deletion.
 #[derive(Debug)]

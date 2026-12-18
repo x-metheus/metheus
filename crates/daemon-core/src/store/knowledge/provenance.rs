@@ -156,6 +156,29 @@ impl Store {
     }
 }
 
+fn visible_revision(db: &Connection, owner: Uuid, document: Uuid, revision: i64) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM documents WHERE bot_id = ?1 AND document_id = ?2 AND document_revision = ?3
+         AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0)",
+        params![owner.as_bytes(), document.as_bytes(), revision], |row| row.get(0))?)
+}
+
+pub(in crate::store) fn current_source(
+    main: &Connection,
+    library: &mut Library,
+    owner: Uuid,
+    document: Uuid,
+    revision: i64,
+) -> Result<bool> {
+    let workspace = library.workspace.clone();
+    library.access(main, owner, |db, _, _| {
+        if let Some(workspace) = workspace {
+            workspace.check(db, owner, Some(document))?;
+        }
+        visible_revision(db, owner, document, revision)
+    })
+}
+
 impl ReplyReference {
     pub(super) fn verified_source(
         &self,
@@ -181,12 +204,15 @@ impl ReplyReference {
             return Ok(None);
         }
         library.access(main, owner, |db, _, _| {
-            let visible: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM documents WHERE bot_id = ?1 AND document_id = ?2 AND document_revision = ?3
-                 AND removed_from_library = 0 AND source_status = 'available' AND authorization_revoked = 0)",
-                params![owner.as_bytes(), document.as_bytes(), revision], |row| row.get(0))?;
-            if !visible { return Ok(None); }
-            if let Some(message) = link.message_id && source_messages(main, db, owner, *document, message)?.first().map(|entry| entry.0) != Some(message) {
+            if !visible_revision(db, owner, *document, *revision)? {
+                return Ok(None);
+            }
+            if let Some(message) = link.message_id
+                && source_messages(main, db, owner, *document, message)?
+                    .first()
+                    .map(|entry| entry.0)
+                    != Some(message)
+            {
                 return Ok(None);
             }
             Ok(Some(link.clone()))
@@ -194,7 +220,113 @@ impl ReplyReference {
     }
 }
 
+/// Require one exact issued marker. Titles and bare document IDs can match
+/// multiple observations and cannot select a revision.
+pub enum SourceSelection {
+    Live {
+        evidence: LibraryEvidence,
+        link: Uuid,
+    },
+    Published {
+        message: i64,
+        link: Uuid,
+    },
+}
+
+/// Evidence of discovery only. Cannot be constructed from model or wire data.
+#[derive(Clone)]
+pub struct ObservedDocument {
+    pub(in crate::store) reader: Uuid,
+    pub(in crate::store) owner: Uuid,
+    pub(in crate::store) document: Uuid,
+    revision: i64,
+}
+
+impl ObservedDocument {
+    pub fn document_id(&self) -> Uuid {
+        self.document
+    }
+
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+}
+
+fn published_source(
+    main: &Connection,
+    bot: Uuid,
+    message: i64,
+    id: Uuid,
+) -> Result<Option<ReplyReference>> {
+    let saved: Option<String> = main.query_row(
+        "SELECT c.citations FROM message_citations c JOIN conversation_messages m ON m.id = c.message_id
+         WHERE m.bot_id = ?1 AND m.id = ?2", params![bot.as_bytes(), message], |row| row.get(0)).optional()?;
+    let Some(saved) = saved else {
+        return Ok(None);
+    };
+    let mut sources = serde_json::from_str::<Vec<ReplyReference>>(&saved)?
+        .into_iter()
+        .filter(
+            |reference| matches!(reference, ReplyReference::Source { link, .. } if link.id == id),
+        );
+    let reference = sources.next();
+    Ok(if sources.next().is_none() {
+        reference
+    } else {
+        None
+    })
+}
+
 impl Store {
+    /// Verify a live or published observation under one Store lease. No document
+    /// content or permission to open it crosses this interface.
+    pub async fn collaboration_source(
+        &self,
+        reader: Uuid,
+        owner: Uuid,
+        expected_document: Option<Uuid>,
+        selection: SourceSelection,
+    ) -> Result<Option<ObservedDocument>> {
+        self.run(move |db| {
+            let main = &db.connection;
+            let reference = match selection {
+                SourceSelection::Live { evidence, link } => evidence.lookup(link),
+                SourceSelection::Published { message, link } => {
+                    published_source(main, reader, message, link)?
+                }
+            };
+            let Some(reference) = reference else {
+                return Ok(None);
+            };
+            let ReplyReference::Source {
+                link,
+                document,
+                revision,
+                ..
+            } = &reference
+            else {
+                return Ok(None);
+            };
+            let document = *document;
+            if link.bot_id != owner
+                || expected_document.is_some_and(|id| id != document)
+                || reference
+                    .verified_source(reader, main, &mut db.library)?
+                    .is_none()
+                || !current_source(main, &mut db.library, owner, document, *revision)?
+            {
+                return Ok(None);
+            }
+            Ok(Some(ObservedDocument {
+                reader,
+                owner,
+                document,
+                revision: *revision,
+            }))
+        })
+        .await
+    }
+
     /// Resolve only a link issued in this visible reply. Never return a foreign document or its body.
     pub async fn resolve_source_link(
         &self,
@@ -204,17 +336,12 @@ impl Store {
     ) -> Result<Option<SourceLink>> {
         self.run(move |db| {
             let main = &db.connection;
-            let saved: Option<String> = main.query_row(
-                "SELECT c.citations FROM message_citations c JOIN conversation_messages m ON m.id = c.message_id
-                 WHERE m.bot_id = ?1 AND m.id = ?2", params![bot.as_bytes(), message], |row| row.get(0)).optional()?;
-            let Some(saved) = saved else { return Ok(None); };
-            for reference in serde_json::from_str::<Vec<ReplyReference>>(&saved)? {
-                if let ReplyReference::Source { link, .. } = &reference && link.id == id {
-                    return reference.verified_source(bot, main, &mut db.library);
-                }
-            }
-            Ok(None)
-        }).await
+            let Some(reference) = published_source(main, bot, message, id)? else {
+                return Ok(None);
+            };
+            reference.verified_source(bot, main, &mut db.library)
+        })
+        .await
     }
 }
 

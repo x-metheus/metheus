@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::collaboration::{Phase, Work};
 use super::recovery::{self, ReceiptOwner};
 use super::{Admission, ConversationEvent, Store, events, notifications, restore_conversation};
 use crate::activity_problems::INCOMPLETE_CONTEXT;
@@ -287,8 +288,59 @@ pub(super) fn pending_dispatch(db: &Connection, bot: Uuid) -> Result<Option<Pend
         .optional()?)
 }
 
+/// Only Message can enter generic recovery, steering and chat batching.
+#[derive(Debug, Clone, Copy)]
+pub enum QueuedWork {
+    Message(UserMessageSource),
+    Collaboration(Work),
+}
+
+fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedWork> {
+    let phase = match row.get_ref(2)?.as_str()? {
+        "message" => return Ok(QueuedWork::Message(read_source(row)?)),
+        "answer" => Phase::Answer,
+        "report" => Phase::Report,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(QueuedWork::Collaboration(Work {
+        bot: Uuid::from_bytes(row.get(0)?),
+        phase,
+        order: row.get(3)?,
+        request: Uuid::from_bytes(row.get(4)?),
+    }))
+}
+
+/// A wake can be duplicated or arrive out of order. The writer checks the
+/// persisted order including ordinary chat again when acquiring the slot.
+pub(super) fn claimable(db: &Connection, work: Work) -> Result<bool> {
+    let next = db
+        .query_row(
+            "SELECT w.work_id, w.request_id, w.kind FROM conversation_work w
+         LEFT JOIN messages m ON m.id=w.message_id
+         LEFT JOIN collaboration_requests r ON r.id=w.request_id
+         WHERE w.status IN ('queued','running') AND CASE w.kind
+             WHEN 'answer' THEN r.recipient WHEN 'report' THEN r.sender ELSE m.bot_id END = ?1
+         ORDER BY w.status='running' DESC, w.work_id LIMIT 1",
+            [work.bot.as_bytes()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<[u8; 16]>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(next.is_some_and(|(order, request, kind)| {
+        order == work.order
+            && request == Some(*work.request.as_bytes())
+            && kind == work.phase.kind()
+    }))
+}
+
 pub(super) fn restart(db: &mut Connection, configured: bool) -> Result<()> {
     let tx = db.transaction()?;
+    super::collaboration::restart(&tx)?;
     let select = |condition| -> Result<Vec<UserMessageSource>> {
         let mut query = tx.prepare_cached(
             "SELECT m.bot_id, w.message_id FROM conversation_work w
@@ -393,19 +445,32 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) async fn recovery_queue(&self) -> Result<Vec<UserMessageSource>> {
+    /// Restore both kinds of foreground work in one order without giving
+    /// internal work a Message identity or synthesizing an authored input.
+    pub async fn ordered_queue(&self) -> Result<Vec<QueuedWork>> {
         self.run(|db| {
             let mut query = db.connection.prepare_cached(
-                "SELECT m.bot_id, w.message_id FROM conversation_work w
-                 JOIN messages m ON m.id = w.message_id
+                "SELECT CASE w.kind WHEN 'answer' THEN r.recipient WHEN 'report' THEN r.sender ELSE m.bot_id END,
+                        w.message_id, w.kind, w.work_id, w.request_id
+                 FROM conversation_work w LEFT JOIN messages m ON m.id = w.message_id
+                 LEFT JOIN collaboration_requests r ON r.id = w.request_id
                  WHERE w.status = 'queued' AND (w.retry_leader IS NULL OR w.retry_leader = w.message_id)
-                 ORDER BY w.message_id",
+                 ORDER BY w.work_id",
             )?;
-            Ok(query
-                .query_map([], read_source)?
-                .collect::<rusqlite::Result<_>>()?)
-        })
-        .await
+            Ok(query.query_map([], read_queued)?.collect::<rusqlite::Result<_>>()?)
+        }).await
+    }
+
+    pub(crate) async fn recovery_queue(&self) -> Result<Vec<UserMessageSource>> {
+        Ok(self
+            .ordered_queue()
+            .await?
+            .into_iter()
+            .filter_map(|work| match work {
+                QueuedWork::Message(source) => Some(source),
+                QueuedWork::Collaboration(_) => None,
+            })
+            .collect())
     }
 
     pub fn load_queued(
