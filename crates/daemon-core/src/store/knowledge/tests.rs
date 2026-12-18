@@ -646,11 +646,125 @@ async fn removing_a_private_pdf_reclaims_its_original_and_derived_data() -> Resu
             Ok(())
         })
         .await?;
-    // A crash between the tombstone commit and unlink must leave no orphan on recovery.
-    std::fs::write(&original, b"interrupted unlink")?;
+    // A completed tombstone no longer owns a file later created at this path.
+    std::fs::write(&original, b"replacement")?;
     owner.store.recover_uploads().await?;
-    assert!(!original.try_exists()?);
+    assert_eq!(std::fs::read(&original)?, b"replacement");
     assert!(owner.document(doc.id).await?.is_none());
+    Ok(())
+}
+
+// A directory at the original's name makes remove_file fail even as root.
+fn block_unlink(dir: &tempfile::TempDir, bot: Uuid, asset: Uuid) -> Result<std::path::PathBuf> {
+    let path = dir
+        .path()
+        .join(crate::instance::LIBRARY_ASSETS)
+        .join(bot.to_string())
+        .join(format!("{asset}.original"));
+    std::fs::rename(&path, path.with_extension("held"))?;
+    std::fs::create_dir(&path)?;
+    Ok(path)
+}
+
+fn unblock_unlink(path: &std::path::Path) -> Result<()> {
+    std::fs::remove_dir(path)?;
+    std::fs::rename(path.with_extension("held"), path)?;
+    Ok(())
+}
+
+async fn release_and_wait_for_retry(path: &std::path::Path) -> Result<()> {
+    tokio::time::pause();
+    // Keep the obstruction through the first retry, then allow a later one to succeed.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    unblock_unlink(path)?;
+    timeout(Duration::from_secs(30), async {
+        while path.try_exists()? {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        std::io::Result::Ok(())
+    })
+    .await??;
+    tokio::time::resume();
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocked_unlink_commits_once_and_holds_quota_until_service_retry() -> Result<()> {
+    use assets::UploadError;
+
+    let (dir, _home, mut owner) = private_library().await?;
+    owner.store.recover_uploads().await?;
+    let content = b"Confidential";
+    owner.store.library_quota = content.len() as u64;
+    let upload = |key| {
+        let mut upload = stage("notes.txt");
+        upload.key = key;
+        upload.target = metheus_protocol::library::UploadTarget::Library;
+        owner.upload(upload, futures::stream::iter([Ok::<_, ()>(content)]))
+    };
+    let key = Uuid::new_v4();
+    let receipt = upload(key).await?;
+    let id = receipt.document_id.unwrap();
+    wait_for_parse(&owner, id).await?;
+    let original = block_unlink(&dir, owner.bot, receipt.asset_id)?;
+    let mut changes = owner.store.subscribe_library_changes();
+    let revision = owner.remove(id).await?.unwrap();
+    assert_eq!(changes.try_recv()?.library_revision, revision);
+    assert_eq!(owner.remove(id).await?, None);
+    assert!(owner.asset(receipt.asset_id).await?.is_none());
+    assert!(owner.search_chunks("Confidential", 1).await?.is_empty());
+    assert!(matches!(
+        upload(Uuid::new_v4()).await.unwrap_err().downcast_ref(),
+        Some(UploadError::Quota)
+    ));
+    assert!(matches!(
+        upload(key).await.unwrap_err().downcast_ref(),
+        Some(UploadError::KeyConflict)
+    ));
+
+    release_and_wait_for_retry(&original).await?;
+    assert!(changes.is_empty());
+    assert!(matches!(
+        upload(key).await.unwrap_err().downcast_ref(),
+        Some(UploadError::KeyConflict)
+    ));
+    assert_ne!(upload(Uuid::new_v4()).await?.asset_id, receipt.asset_id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_reclaims_missing_and_ready_originals_and_retries_locked_ones() -> Result<()> {
+    let (dir, mut home, owner) = private_library().await?;
+    let bot = owner.bot;
+    let remove = async |name: &str| -> Result<_> {
+        let doc = upload_and_parse(&owner, name, b"private".to_vec()).await?;
+        let path = block_unlink(&dir, bot, doc.asset_id.unwrap())?;
+        assert!(owner.remove(doc.id).await?.is_some());
+        Ok(path)
+    };
+    let ready = remove("ready.txt").await?;
+    let missing = remove("missing.txt").await?;
+    let locked = remove("locked.txt").await?;
+    drop(owner);
+    // Crash before unlink, after unlink but before releasing quota, and with
+    // a third original still locked until after startup.
+    unblock_unlink(&ready)?;
+    unblock_unlink(&missing)?;
+    std::fs::remove_file(missing)?;
+    let store = open_private_store(&mut home).await?.with_library_quota(7);
+    store.recover_uploads().await?;
+    let owner = store.knowledge_index(bot);
+    assert!(!ready.try_exists()?);
+    assert!(owner.search("private", 3).await?.documents.is_empty());
+    assert!(matches!(
+        upload_and_parse(&owner, "new.txt", b"private".to_vec())
+            .await
+            .unwrap_err()
+            .downcast_ref(),
+        Some(assets::UploadError::Quota)
+    ));
+    release_and_wait_for_retry(&locked).await?;
+    upload_and_parse(&owner, "new.txt", b"private".to_vec()).await?;
     Ok(())
 }
 

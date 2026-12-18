@@ -336,6 +336,7 @@ impl KnowledgeIndex for BotLibrary {
 
     async fn remove(&self, id: Uuid) -> Result<Option<i64>> {
         let bot = self.bot;
+        let index = self.clone();
         self.store
             .with_library_write(bot, move |main, db, directory, commit| {
                 let tx = db.transaction()?;
@@ -358,10 +359,9 @@ impl KnowledgeIndex for BotLibrary {
                 };
                 clear_chunks(&tx, id)?;
                 tx.execute("DELETE FROM documents_fts WHERE rowid = ?1", [row_id])?;
-                let retired = assets::retire_original(main, &tx, bot, asset, directory)?;
                 let revision = commit(tx)?;
-                if let Some((dir, asset)) = retired {
-                    assets::unlink(&dir, asset)?;
+                if let Some(asset) = asset {
+                    index.retire_original(main, db, directory, asset);
                 }
                 Ok(Some(revision))
             })

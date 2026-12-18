@@ -441,6 +441,7 @@ pub struct Store {
     library_ocr: Option<knowledge::ocr::HostOcr>,
     library_vision: Arc<knowledge::transcription::Requests>,
     library_changes: Arc<tokio::sync::Notify>,
+    library_cleanup: Arc<tokio::sync::Notify>,
     library_events: broadcast::Sender<LibraryChanged>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
@@ -519,6 +520,7 @@ impl Store {
             library_ocr: knowledge::ocr::detect(),
             library_vision: Arc::new(knowledge::transcription::Requests::from_env()?),
             library_changes: Arc::new(tokio::sync::Notify::new()),
+            library_cleanup: Arc::new(tokio::sync::Notify::new()),
             library_events,
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
