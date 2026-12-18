@@ -519,6 +519,32 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertEqual(hold["status"], "unresolved")
         self.assertEqual(self.ledger.snapshot()["reserved_nanos"], hold["spend_nanos"])
 
+    def test_drop_closes_admission_before_a_distinct_request_can_follow_the_502(self):
+        self.start(concurrency=2)
+        meter = metering.Meter(self.ledger, self.trial, fault="drop")
+        exposed, release = threading.Event(), threading.Event()
+        with meter.serve(self.respond, self.record) as provider:
+            handler = provider.RequestHandlerClass
+            send_error = handler.send_error
+
+            def pause_after_response(request, code):
+                send_error(request, code)
+                if code == 502 and not exposed.is_set():
+                    exposed.set()
+                    release.wait(timeout=10)
+
+            with patch.object(handler, "send_error", pause_after_response):
+                try:
+                    self.assertEqual(send(provider), (502, []))
+                    self.assertTrue(exposed.wait(timeout=2))
+                    self.assertEqual(send(provider, dict(REQUEST, instructions="different task")), (403, []))
+                    state = self.ledger.snapshot()
+                    self.assertEqual(state["stop"]["reason"], "disconnect")
+                    hold, = state["attempts"]
+                    self.assertEqual(hold["status"], "unresolved")
+                finally:
+                    release.set()
+
     def test_capped_route_refuses_bypass_unknown_models_and_unbounded_actions(self):
         meter = self.start()
         with meter.serve(self.respond, self.record) as provider:

@@ -63,7 +63,7 @@ def verify_stages(directory, revision, *, loopback):
         log = directory / result['log']
         if not log.is_file() or ('log_sha256' in result and digest(log) != result['log_sha256']):
             raise ValueError(f'Missing or altered log: {name}')
-        if name in ('test-workspace', 'test-daemon-recovery', 'eval-check') or name.endswith('-tests'):
+        if verify.counts_tests(name):
             counts = verify.log_counts(log, name)
             if (not counts['passed'] or counts['failed'] or counts.get('reason')
                     or any(result[key] != value for key, value in counts.items())):
