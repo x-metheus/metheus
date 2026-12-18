@@ -154,7 +154,7 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
     method: progress.extraction_methods?.[index] ?? "unknown",
   })) : [], [available, progress]);
   // Revocation removes citations, but the extraction history still describes the answer.
-  const uncertain = progress.status === "completed" && (!progress.extraction_methods?.length ||
+  const uncertain = progress.status === "completed" && (!progress.extraction_methods ||
     progress.extraction_methods.length < progress.citations.length || progress.extraction_methods.some(method => method !== "parser"));
   const selected = requested && !outgoing && available
     ? references.findIndex(({ citation }) => authorizedReference(citation) && replaceEqualDeep(citation, requested) === citation) : -1;
