@@ -21,11 +21,6 @@ static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
         # for a scheme-less link, even when the query has no equals sign.
         | [a-z0-9_-]+\.[a-z]{2,} (?: / | \? \S* [\pL\pN_~%=/&+\#-] )
         | (?:[a-z0-9+/]{4}\s*){12,}={0,2}
-        # Seven consecutive numeric cells. In verbose mode a literal space
-        # disappears even inside a character class. Match Unicode whitespace.
-        | (?: [+−-]? [.,]? \pN+ (?:[.,]\pN+)* [%％]?
-              (?: \s* [,;，；] \s* | \s+ )
-          ){6,} [+−-]? [.,]? \pN
     ").expect("valid transfer pattern")
 });
 
@@ -54,11 +49,55 @@ fn relative_file(text: &str, title: Option<&str>) -> bool {
     })
 }
 
+/// Seven consecutive values form a column even if formatting varies. A
+/// repeated unit between numbers (on either side of the cell) is decoration,
+/// while intervening prose breaks the run. Do not join parts of a date or ratio.
+fn numeric_column(text: &str) -> bool {
+    const BULK: usize = 7;
+    static VALUE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\pN+(?:[.,]\pN+)*").expect("valid numeric value"));
+    let mut end = 0;
+    let mut run = 0;
+    let mut plain = 0;
+    let mut unit = "";
+    for value in VALUE.find_iter(text) {
+        let gap = &text[end..value.start()];
+        let joined = gap.contains('/') || matches!(gap, "-" | ":");
+        // A comma can be a decimal or grouping mark in a formatted amount,
+        // but also a delimiter in an unadorned CSV row such as 1,2,3,4,5,6,7.
+        if joined
+            || !gap
+                .chars()
+                .all(|c| c.is_whitespace() || ",;，；+−-%％".contains(c))
+        {
+            plain = 0;
+        }
+        plain += 1 + value.as_str().matches(',').count();
+
+        let between = gap.trim_matches(|c: char| !c.is_alphabetic());
+        run = if end == 0 || joined {
+            1
+        } else if between == unit {
+            run + 1
+        } else {
+            // The previous value and this one start a new pair.
+            2
+        };
+        if run >= BULK || plain >= BULK {
+            return true;
+        }
+        end = value.end();
+        unit = between;
+    }
+    false
+}
+
 fn prose(text: &str, limit: usize, title: Option<&str>) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= limit
         && !TRANSFER.is_match(text)
         && !relative_file(text, title)
+        && !numeric_column(text)
 }
 
 pub(in crate::store) fn safe_label(text: &str) -> bool {
