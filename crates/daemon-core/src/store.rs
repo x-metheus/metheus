@@ -1040,6 +1040,7 @@ impl Store {
                     }
                 } else {
                     timeline::skip_cards(&transaction, bot)?;
+                    collaboration::supersede_proposals(&transaction, bot)?;
                     None
                 };
                 work::admit(&transaction, UserMessageSource { bot, message_id })?;
