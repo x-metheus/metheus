@@ -133,6 +133,40 @@ class StudyBudget(unittest.TestCase):
             with ledger.dispatch():
                 self.fail("dispatch after cancellation")
 
+    def test_blocked_cancellation_stops_a_reopened_process_and_preserves_the_first_cause(self):
+        ledger = self.start()
+        self.reserve(ledger, "ticket", 4)
+        worker = budget.Ledger(self.path, self.manifest)
+        started = ledger.snapshot()["started_ns"]
+        sibling = budget.Ledger.create(self.path.with_name("other.db"), self.manifest, clock_ns=lambda: started)
+        with ledger.dispatch():
+            with self.assertRaises(budget.WriterTimeout):
+                worker.cancel("disconnect")
+            child = subprocess.run([sys.executable, "-B", "-c", """
+import budget, json, sys
+ledger = budget.Ledger(sys.argv[1], json.load(sys.stdin))
+print(ledger.active(sys.argv[2]))
+try:
+    ledger.cancel("operator")
+except budget.WriterTimeout:
+    pass
+""", self.path, self.trial], cwd=Path(__file__).parent, input=json.dumps(self.manifest),
+                                   text=True, capture_output=True, timeout=5)
+            self.assertEqual(child.returncode, 0, child.stderr)
+            self.assertEqual(child.stdout.strip(), "False")
+        with self.assertRaisesRegex(budget.Refused, "stopped"), worker.dispatch("ticket"):
+            self.fail("existing ticket reached the peer")
+        with self.assertRaisesRegex(budget.Refused, "stopped"), ledger.session(self.trial):
+            self.fail("started a new session")
+        with self.assertRaisesRegex(budget.Refused, "stopped"):
+            self.reserve(worker, "new", 1)
+        ledger.settle("ticket", receipt("ticket", 2))
+        state = ledger.recover()
+        self.assertEqual(state["stop"]["reason"], "disconnect")
+        self.assertEqual(state["stop"]["pending"], ["ticket"])
+        self.assertEqual((state["settled_nanos"], state["reserved_nanos"]), (2, 0))
+        self.assertTrue(sibling.active(self.trial))
+
     def test_operator_can_commit_cancellation_while_monitor_reads(self):
         operator = self.start()
         now = operator.snapshot()["started_ns"]
