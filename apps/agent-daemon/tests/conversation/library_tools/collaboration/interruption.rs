@@ -28,7 +28,7 @@ async fn an_answer_cannot_delegate_through_a_subagent_or_scheduled_work() -> any
     Ok(())
 }
 
-async fn paired_card(daemon: &Daemon, bot: &str, token: &str) -> anyhow::Result<Value> {
+pub(super) async fn paired_card(daemon: &Daemon, bot: &str, token: &str) -> anyhow::Result<Value> {
     let snapshot: Value = http_client()
         .get(format!("{}/bots/{bot}", daemon.url))
         .bearer_auth(token)

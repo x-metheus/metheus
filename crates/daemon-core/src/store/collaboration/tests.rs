@@ -1137,7 +1137,15 @@ async fn observed_vote(
     )?;
     input.source = session
         .store
-        .collaboration_source(sender, recipient, SourceSelection::Live { evidence, link })
+        .collaboration_source(
+            sender,
+            recipient,
+            SourceSelection::Live {
+                evidence,
+                link,
+                authored_owner: None,
+            },
+        )
         .await?;
     assert_eq!(input.source.as_ref().unwrap().document_id(), document);
     Ok(input)

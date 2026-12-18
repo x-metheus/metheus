@@ -235,6 +235,8 @@ pub enum SourceSelection {
     Live {
         evidence: LibraryEvidence,
         link: Uuid,
+        /// ID present in the originating user action, independent of the marker.
+        authored_owner: Option<Uuid>,
     },
     Published {
         message: i64,
@@ -247,20 +249,15 @@ pub enum SourceSelection {
 pub struct ObservedDocument {
     pub(in crate::store) reader: Uuid,
     pub(in crate::store) owner: Uuid,
-    pub(in crate::store) document: Uuid,
+    document: Uuid,
     revision: i64,
     title: String,
-    alternatives: bool,
 }
 
 impl ObservedDocument {
     /// Same path-stripped public metadata used for provenance discovery.
     pub fn title(&self) -> &str {
         &self.title
-    }
-
-    pub fn has_alternatives(&self) -> bool {
-        self.alternatives
     }
 
     pub fn document_id(&self) -> Uuid {
@@ -395,11 +392,8 @@ impl Store {
     ) -> Result<Option<ObservedDocument>> {
         self.run(move |db| {
             let main = &db.connection;
-            let mut alternatives = false;
             let reference = match selection {
-                SourceSelection::Live { evidence, link } => evidence.lookup(link).inspect(|item| {
-                    alternatives = evidence.has_alternatives(item);
-                }),
+                SourceSelection::Live { evidence, link, authored_owner } => evidence.unique_source(link, authored_owner),
                 SourceSelection::Published { message, link } => {
                     published_source(main, reader, message, link)?
                 }
@@ -440,7 +434,6 @@ impl Store {
             };
             Ok(Some(ObservedDocument {
                 title,
-                alternatives,
                 reader,
                 owner,
                 document,

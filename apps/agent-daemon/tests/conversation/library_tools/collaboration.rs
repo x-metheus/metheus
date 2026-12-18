@@ -10,6 +10,10 @@ mod lifecycle;
 mod messages;
 #[path = "collaboration/ordering.rs"]
 mod ordering;
+#[path = "collaboration/selection.rs"]
+mod selection;
+#[path = "collaboration/startup.rs"]
+mod startup;
 #[path = "collaboration/storage.rs"]
 mod storage;
 

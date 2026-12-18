@@ -245,9 +245,15 @@ impl LibraryEvidence {
         })
     }
 
-    /// A model-selected marker does not prove that the user picked one of
-    /// several documents. Repeated hits for the same revision count once.
-    pub(super) fn has_alternatives(&self, selected: &ReplyReference) -> bool {
+    /// All hits for the observed name compete unless the user identified the
+    /// owner. Even then the marker cannot choose between documents or revisions.
+    pub(super) fn unique_source(
+        &self,
+        marker: Uuid,
+        authored_owner: Option<Uuid>,
+    ) -> Option<ReplyReference> {
+        let items = self.retrieved.lock().ok()?;
+        let selected = items.get(&marker)?;
         let ReplyReference::Source {
             link,
             document,
@@ -255,17 +261,30 @@ impl LibraryEvidence {
             ..
         } = selected
         else {
-            return true;
+            return None;
         };
-        self.retrieved.lock().map_or(true, |items| {
-            items.values().any(|item| {
-            matches!(item, ReplyReference::Source { link: other, document: id, revision: rev, .. }
-                if other.bot_id == link.bot_id && (id, rev) != (document, revision))
-        })
-        })
+        for item in items.values() {
+            let ReplyReference::Source {
+                link: other,
+                document: id,
+                revision: rev,
+                ..
+            } = item
+            else {
+                continue;
+            };
+            if other.bot_id == link.bot_id {
+                if (id, rev) != (document, revision) {
+                    return None;
+                }
+            } else if other.bot_name == link.bot_name && authored_owner != Some(link.bot_id) {
+                return None;
+            }
+        }
+        Some(selected.clone())
     }
 
-    pub(super) fn lookup(&self, id: Uuid) -> Option<ReplyReference> {
+    fn lookup(&self, id: Uuid) -> Option<ReplyReference> {
         self.retrieved.lock().ok()?.get(&id).cloned()
     }
 

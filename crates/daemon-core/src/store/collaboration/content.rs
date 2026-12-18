@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ix)
         [\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]{}<>`|\\]
-        | :/ | (?:^|[\s('])(?:/|~/|\.\./|www\.)
+        # Explicit roots and dot segments. A bare leading slash begins a
+        # path at a prose boundary, including Unicode quotes and punctuation.
+        | :/ | ~/ | \.{1,2}/ | (?:^|[^\pL\pM\pN])(?:/\S|www\.)
         | \b(?:bearer|base64)\s+[a-z0-9/+_-]+=* | \b(?:file|asset|attachment)-[a-z0-9_]{8,}
         | \b(?:https?|data|file|blob|asset|attachment|download|source|cite|sandbox|metheus|javascript|mailto)\s*:
         | \b(?:download|asset|file|attachment|access|api|bearer|token|handle|signature)(?:[_-]?(?:id|url|token|key|handle))?\s*[=:]

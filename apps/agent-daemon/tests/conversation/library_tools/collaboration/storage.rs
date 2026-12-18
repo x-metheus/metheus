@@ -1,7 +1,6 @@
 //! Exercise the worker that owns the claim, including its next Conversation turn.
 use super::super::super::{DEADLINE, FULL_CONTEXT_MODEL};
 use super::*;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fault {
@@ -186,7 +185,9 @@ async fn exercise(fault: Fault) -> anyhow::Result<()> {
         assert_eq!(isolated_input(&report, 768)["answer"], answer_text);
         report.text("The moon causes tides.").await;
     }
-    let settled = tokio::time::timeout(Duration::from_secs(4), async {
+    // Chat can leave the failed write on its longest backoff before the
+    // trigger is removed. Bound the actual terminal event by the harness deadline.
+    let settled = tokio::time::timeout(DEADLINE, async {
         loop {
             let event = events.until("item").await;
             let progress = &event["collaboration"]["progress"];
