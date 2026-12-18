@@ -10,6 +10,7 @@ use super::{Store, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
 mod attempts;
+mod projection;
 pub(super) use attempts::restart;
 #[cfg(test)]
 mod tests;
@@ -296,20 +297,27 @@ impl Store {
     }
 
     pub(crate) async fn apply_collaboration(&self, command: Command) -> Result<Outcome> {
-        self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let result = match command {
-                Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
-                Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
-                Command::Decide(decision) => decide(&tx, &mut db.library, &db.settings, *decision)?,
-                command => attempts::transition(&tx, &mut db.library, &db.settings, command)?,
-            };
-            if result.is_ok() || matches!(result, Err(Rejection::Stopped(_))) {
-                tx.commit()?;
-            }
-            Ok(result)
-        })
-        .await
+        let outcome = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let result = match command {
+                    Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
+                    Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
+                    Command::Decide(decision) => {
+                        decide(&tx, &mut db.library, &db.settings, *decision)?
+                    }
+                    command => attempts::transition(&tx, &mut db.library, &db.settings, command)?,
+                };
+                if result.is_ok() || matches!(result, Err(Rejection::Stopped(_))) {
+                    tx.commit()?;
+                }
+                Ok(result)
+            })
+            .await?;
+        if outcome.is_ok() || matches!(outcome, Err(Rejection::Stopped(_))) {
+            self.events_changed();
+        }
+        Ok(outcome)
     }
 }
 
@@ -432,11 +440,13 @@ fn submit(
             serde_json::to_string(&progress)?
         ],
     )?;
-    Ok(Ok(Request {
+    let request = Request {
         id,
         scope,
         progress,
-    }))
+    };
+    request.publish(tx)?;
+    Ok(Ok(request))
 }
 
 fn decide(
@@ -492,5 +502,5 @@ fn save(tx: &Transaction<'_>, request: &Request) -> Result<()> {
             serde_json::to_string(&request.progress)?
         ],
     )?;
-    Ok(())
+    request.publish(tx)
 }

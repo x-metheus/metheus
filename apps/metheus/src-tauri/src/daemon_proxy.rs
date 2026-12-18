@@ -417,6 +417,15 @@ impl JsonRequest {
                 .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
             _ => segments.iter().all(|segment| valid_segment(segment)),
         };
+        if matches!(segments.as_slice(), ["bots", _, "collaborations", _]) {
+            use metheus_protocol::collaboration::CollaborationDecision;
+            if !self.body.as_deref().is_some_and(|body| {
+                serde_json::from_str::<CollaborationDecision>(body)
+                    .is_ok_and(|input| input.version > 0)
+            }) {
+                return Err(request_denied("body"));
+            }
+        }
         if !valid_path || !allowed_route(&method, &segments, query) {
             return Err(request_denied("path"));
         }
@@ -449,6 +458,10 @@ fn valid_segment(segment: &str) -> bool {
 
 fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
     match (method.as_str(), path, query) {
+        ("POST", ["bots", bot, "collaborations", id], None)
+        | ("GET", ["bots", bot, "collaborations", id, "destination"], None) => {
+            uuid::Uuid::parse_str(bot).is_ok() && uuid::Uuid::parse_str(id).is_ok()
+        }
         ("GET" | "POST", ["bots" | "spaces"], None)
         | ("GET", ["bot-deletions"], None)
         | ("POST", ["bot-deletions", _, "retry"], None)

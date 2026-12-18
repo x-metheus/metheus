@@ -193,6 +193,7 @@ export const enProblems = problemMessages({
   approval_approved_in_chat: "Approved in Conversation.",
   approval_denied_in_chat: "Denied in Conversation.",
   approval_stale: "This approval is no longer pending. Check Conversation activity.",
+  collaboration_stale: "This Collaboration Request has changed or is no longer available. Check the Conversation for updates.",
   precheck_definition_invalid: "The Precheck configuration is invalid. Check the Scheduled Task’s setup.",
   precheck_workspace_unavailable: "The Precheck could not access the workspace. Check that the workspace is available.",
   precheck_read_denied: "The Precheck did not have approval to read its input.",

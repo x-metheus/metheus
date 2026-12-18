@@ -35,7 +35,7 @@ class Chat(Conversation):
         # Re-read the idempotent receipt without waiting for the original response stream to settle.
         url = self.base + self.path + '/messages'
         req = Request(url, json.dumps(payload).encode(), headers={'Authorization': 'Bearer ' + (key or self.key),
-                      'Content-Type': 'application/json', 'x-metheus-protocol-version': '20'})
+                      'Content-Type': 'application/json', 'x-metheus-protocol-version': '21'})
         with self.api.HTTP.open(req, timeout=10):
             pass
         with self.api.HTTP.open(req, timeout=10) as response:
@@ -45,7 +45,7 @@ class Chat(Conversation):
 
     def page(self):
         req = Request(self.base + self.path, headers={'Authorization': 'Bearer ' + self.key,
-                                                    'x-metheus-protocol-version': '20'})
+                                                    'x-metheus-protocol-version': '21'})
         with self.api.HTTP.open(req, timeout=10) as response:
             return json.load(response)
 

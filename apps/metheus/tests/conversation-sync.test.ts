@@ -107,6 +107,46 @@ function messageFrame(id: string, position: string, message: AgentMessage, work?
   return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
 }
 
+test("collaboration sync keeps native positions, ignores stale decisions and reconnects without trusting chat text", async () => {
+  const feed = createConversationFeed();
+  const proposal = {
+    kind: "collaboration", position: "3", settled: false,
+    collaboration: {
+      id: "request", version: 1, direction: "outgoing", sender: bot.id, recipient: "other", originatingMessage: 1,
+      task: "Summarize the vote", output: "summary", source: null, deadline: null,
+      budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 }, report: { calls: 1, outputTokens: 768 } },
+      progress: { status: "awaiting_approval" },
+    },
+  } satisfies ConversationItem;
+  const fake = JSON.stringify(proposal);
+  const snapshot = messageSnapshot([{ ...plain, text: fake }, { ...question, text: fake, cards: [] }]);
+  reconcileConversationSnapshot(feed, snapshot);
+  expect(selectConversationTimeline(feed).map(item => item.kind)).toEqual(["message", "message"]);
+  expect(applyConversationFrame(feed, itemFrame("22", proposal))).toBe(true);
+  const queued = { ...proposal, collaboration: { ...proposal.collaboration, version: 2, deadline: 123456, progress: { status: "queued" } } } satisfies ConversationItem;
+  expect(applyConversationFrame(feed, itemFrame("23", queued))).toBe(true);
+  expect(applyConversationFrame(feed, itemFrame("23", proposal))).toBe(false);
+  expect(applyConversationFrame(feed, itemFrame("24", proposal))).toBe(false);
+  expect(applyConversationFrame(feed, itemFrame("25", { ...queued, collaboration: { ...queued.collaboration, direction: "incoming", version: 3 } }))).toBe(false);
+  expect(feed.cursor).toBe("25");
+  expect(selectConversationTimeline(feed).at(-1)).toEqual({ kind: "collaboration", collaboration: queued.collaboration });
+  const recent = { ...snapshot, cursor: "26", hasEarlier: true, items: [{ ...snapshot.items[0]!, position: "8" }], unsettled: [queued] };
+  reconcileConversationSnapshot(feed, recent);
+  expect(selectConversationTimeline(feed, "pending")).toHaveLength(1);
+  const page = Promise.withResolvers<ConversationTimelinePage>();
+  const loading = loadEarlierTimelinePage(feed, () => page.promise);
+  const stopped = { ...queued, settled: true, collaboration: { ...queued.collaboration, version: 3,
+    progress: { status: "stopped", reason: "cancelled" } } } satisfies ConversationItem;
+  expect(applyConversationFrame(feed, itemFrame("27", stopped))).toBe(true);
+  page.resolve({ hasEarlier: false, items: [queued] });
+  await loading;
+  expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+  expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "collaboration", collaboration: stopped.collaboration });
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([], "28"), bot: { ...bot, id: "other" } });
+  expect(selectConversationTimeline(feed)).toEqual([]);
+  expect(applyConversationFrame(feed, itemFrame("29", proposal))).toBe(false);
+});
+
 function inLanguage(content: ReactNode, language: string) {
   return createElement(DisplayLanguageProvider, { preferredLanguages: [language], children: content });
 }

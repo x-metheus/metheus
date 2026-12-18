@@ -194,6 +194,7 @@ export const zhHansProblems = problemMessages({
   approval_approved_in_chat: "已在对话中批准。",
   approval_denied_in_chat: "已在对话中拒绝。",
   approval_stale: "此审批请求已结束。请查看对话动态。",
+  collaboration_stale: "此协作请求已更改或不再可用。请查看对话中的最新状态。",
   precheck_definition_invalid: "预检查配置无效。请检查定时任务的设置。",
   precheck_workspace_unavailable: "预检查无法访问工作区。请确认工作区可用。",
   precheck_read_denied: "预检查未获准读取输入。",

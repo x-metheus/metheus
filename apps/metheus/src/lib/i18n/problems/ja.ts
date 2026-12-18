@@ -194,6 +194,7 @@ export const jaProblems = problemMessages({
   approval_approved_in_chat: "会話で承認されました。",
   approval_denied_in_chat: "会話で拒否されました。",
   approval_stale: "この承認リクエストは終了しました。会話のアクティビティを確認してください。",
+  collaboration_stale: "この連携リクエストは変更されたか、利用できなくなりました。会話で最新の状態を確認してください。",
   precheck_definition_invalid: "事前チェックの設定が無効です。スケジュールタスクの設定を確認してください。",
   precheck_workspace_unavailable: "事前チェックが作業フォルダーにアクセスできませんでした。フォルダーを利用できるか確認してください。",
   precheck_read_denied: "事前チェックの入力の読み取りが承認されませんでした。",

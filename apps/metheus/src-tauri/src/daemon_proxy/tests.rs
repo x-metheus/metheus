@@ -1045,6 +1045,55 @@ fn library_queries_use_the_authenticated_json_proxy() {
 }
 
 #[test]
+fn collaboration_only_proxies_versioned_actions_and_scoped_navigation() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = uuid::Uuid::new_v4();
+    let request = uuid::Uuid::new_v4();
+    let path = format!("/bots/{bot}/collaborations/{request}");
+    let body = r#"{"version":1,"action":"approve"}"#;
+    for denied in [
+        json!({"method":"GET", "path":path}),
+        json!({"method":"POST", "path":path}),
+        json!({"method":"POST", "path":path, "body":r#"{"version":1,"action":"approve","desktop":"spoof"}"#}),
+        json!({"method":"POST", "path":path, "body":r#"{"version":0,"action":"cancel"}"#}),
+        json!({"method":"POST", "path":path, "body":r#"{"version":1,"action":"read"}"#}),
+        json!({"method":"POST", "path":path.replace(&bot.to_string(), "other"), "body":body}),
+        json!({"method":"POST", "path":path.replace(&request.to_string(), "other"), "body":body}),
+        json!({"method":"POST", "path":format!("{path}?force=true"), "body":body}),
+        json!({"method":"POST", "path":format!("{path}/destination"), "body":body}),
+        json!({"method":"GET", "path":format!("{path}/destination?text=true")}),
+    ] {
+        assert_eq!(
+            json_request(&window, &fixture.origin, denied).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.reply(format!("POST {path} HTTP/1.1"), "202 Accepted", "");
+    assert_eq!(
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":"POST", "path":path, "body":body})
+        )
+        .unwrap()["status"],
+        202
+    );
+    server.join().unwrap();
+    let server = fixture.reply(format!("GET {path}/destination HTTP/1.1"), "200 OK", "{}");
+    assert_eq!(
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":"GET", "path":format!("{path}/destination")})
+        )
+        .unwrap()["status"],
+        200
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn source_navigation_requires_an_exact_saved_reply_and_issued_id() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();

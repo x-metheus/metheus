@@ -1,3 +1,4 @@
+mod collaboration;
 mod library;
 mod updates;
 
@@ -359,6 +360,7 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
         paired(),
         paired().header(PROTOCOL_VERSION_HEADER, "invalid"),
         paired().header(PROTOCOL_VERSION_HEADER, 9),
+        paired().header(PROTOCOL_VERSION_HEADER, 20),
         paired()
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION),

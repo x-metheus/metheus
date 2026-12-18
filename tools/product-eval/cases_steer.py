@@ -37,7 +37,7 @@ def two_devices(c):
             with c.api.post(c.base + '/api/pairing/exchange', {'code': code}, c.key) as response:
                 token = json.load(response)['token']
             req = Request(c.base + '/api/desktop-tools', headers={'Authorization': 'Bearer ' + token,
-                                                                  'x-metheus-protocol-version': '20'})
+                                                                  'x-metheus-protocol-version': '21'})
             stream = stack.enter_context(c.api.HTTP.open(req, timeout=10))
             events = frames(stream)
             _, kind, ready = next(events)
@@ -71,7 +71,7 @@ def two_devices(c):
                                          request_authorization='authorized', later_instruction='no_conflict')))
             request = next(data for _, kind, data in events if kind == 'request')
             endpoint = f"{c.base}/api/desktop-tools/{ready['session']}/{request['id']}"
-            headers = {'Authorization': 'Bearer ' + token, 'x-metheus-protocol-version': '20',
+            headers = {'Authorization': 'Bearer ' + token, 'x-metheus-protocol-version': '21',
                        'Content-Type': 'application/json'}
             with c.api.HTTP.open(Request(endpoint + '/authorize', b'', headers), timeout=5):
                 pass

@@ -1,6 +1,7 @@
 mod approvals;
 mod card_errors;
 mod card_functions;
+mod collaboration;
 mod computer;
 mod credential_requests;
 mod desktop;
@@ -198,6 +199,16 @@ impl Api {
             Conversation,
             "/bots/{bot}/approvals/{id}",
             post(approvals::respond),
+        );
+        routes.both(
+            Shared::Device,
+            "/bots/{bot}/collaborations/{id}",
+            post(collaboration::respond),
+        );
+        routes.both(
+            Shared::Device,
+            "/bots/{bot}/collaborations/{id}/destination",
+            get(collaboration::destination),
         );
         routes.both(Conversation, "/bots/{bot}/events", get(events::read));
         routes.both(Conversation, "/conversations/events", get(events::sync));
