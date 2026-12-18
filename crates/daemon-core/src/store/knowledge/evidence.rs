@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use super::markdown::ExtractionMethod;
 use anyhow::Result;
+use metheus_protocol::collaboration::CollaborationExtraction;
 use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator, SourceLink};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -165,6 +167,16 @@ fn metadata(doc: &Document) -> Value {
     item
 }
 
+impl From<ExtractionMethod> for CollaborationExtraction {
+    fn from(method: ExtractionMethod) -> Self {
+        match method {
+            ExtractionMethod::Parser => Self::Parser,
+            ExtractionMethod::OsOcr => Self::OsOcr,
+            ExtractionMethod::Vlm => Self::Vlm,
+        }
+    }
+}
+
 impl ChunkHit {
     pub(in crate::store) fn citation(&self, bot: Uuid, doc: &Document) -> LibraryCitation {
         citation(bot, doc, self.locator(doc))
@@ -202,9 +214,12 @@ impl LibraryEvidence {
         id: Uuid,
         revision: i64,
         citations: &[LibraryCitation],
-        methods: &[String],
+        methods: &[CollaborationExtraction],
     ) -> Result<bool> {
         use super::read::{CHUNK_COLUMNS, read_chunk};
+        if citations.len() != methods.len() {
+            return Ok(false);
+        }
         library.access(main, owner, |db, _, _| {
             let Some(document) = readable_document(db, owner, id, Some(revision))? else {
                 return Ok(false);
@@ -213,7 +228,7 @@ impl LibraryEvidence {
                 "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id=?1 AND chunk_index=?2"
             ))?;
             let mut seen = std::collections::HashSet::new();
-            for (position, citation) in citations.iter().enumerate() {
+            for (citation, method) in citations.iter().zip(methods) {
                 let Some(index) = citation.locator.chunk_index else { return Ok(false) };
                 if citation.bot_id != owner || citation.document_id != id
                     || citation.document_revision != revision || !seen.insert(index) {
@@ -222,7 +237,7 @@ impl LibraryEvidence {
                 let Some(chunk) = statement.query_row(params![id.as_bytes(), index],
                     |row| read_chunk(row, id, 0.0)).optional()? else { return Ok(false) };
                 if chunk.locator(&document) != citation.locator
-                    || methods.get(position).is_some_and(|method| method != chunk.extraction_method.as_str()) {
+                    || *method != CollaborationExtraction::from(chunk.extraction_method) {
                     return Ok(false);
                 }
             }

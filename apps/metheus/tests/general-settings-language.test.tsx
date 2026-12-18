@@ -1718,7 +1718,7 @@ test.each([
   const sections = ["Terms", "Schedule", "Voting", "Changes", "Appendix".repeat(20)];
   const response: Collaboration = { ...delivered, progress: { ...delivered.progress,
     citations: sections.map((sectionPath, chunkIndex) => ({ ...deliveredCitation, locator: { ...passage, sectionPath, chunkIndex } })),
-    extraction_methods: ["os_ocr", "parser", "unknown", "vlm"],
+    extraction_methods: ["os_ocr", "parser", "unknown", "vlm", "unknown"],
   } };
   await withCollaboration([response], {
     [destinationPath]: destination,
@@ -1762,10 +1762,10 @@ test("collaboration answers without a document have no extraction warning", asyn
   });
 });
 
-test.each(["os_ocr", "vlm", "unknown", "missing", "parser"] as const)("collaboration distinguishes %s evidence from a failed request", async method => {
+test.each(["os_ocr", "vlm", "unknown", "parser"] as const)("collaboration distinguishes %s evidence from a failed request", async method => {
   if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
   const response: Collaboration = { ...delivered, progress: { ...delivered.progress,
-    extraction_methods: method === "missing" ? [] : [method],
+    extraction_methods: [method],
   } };
   const other = { ...partner, id: "other" };
   await withCollaboration([response, { ...dispatched, id: "failed", recipient: other.id, progress: { status: "stopped", reason: "failed" } }], {
@@ -1779,7 +1779,7 @@ test.each(["os_ocr", "vlm", "unknown", "missing", "parser"] as const)("collabora
     expect(failed.textContent).not.toContain("View response");
     expect(failed.textContent).not.toContain("Check critical figures");
     await act(async () => buttonText(browser, "View response").click());
-    if (method === "missing") expect(card.textContent).toContain("Unknown extraction method");
+    if (method === "unknown") expect(card.textContent).toContain("Unknown extraction method");
   });
 });
 
@@ -2152,12 +2152,14 @@ test("incoming collaboration hides unsent proposals and permits only individual 
 
 test("a collaboration citation missing from the recipient's current view is unavailable even after successful navigation", async () => {
   if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
-  const redacted = { ...delivered, direction: "incoming", source: null, progress: { ...delivered.progress, citations: [] } };
+  const differentPassage = { ...delivered, direction: "incoming", progress: { ...delivered.progress,
+    citations: delivered.progress.citations.map(citation => ({ ...citation, locator: { ...passage, chunkIndex: 4 } })),
+  } };
   let reads = 0;
   await withCollaboration([delivered], {
     [destinationPath]: destination,
     "/bots/partner": { ...partnerSnapshot, hasEarlier: false, items: [
-      { kind: "collaboration", position: "1", settled: true, collaboration: redacted },
+      { kind: "collaboration", position: "1", settled: true, collaboration: differentPassage },
     ] },
     "/bots/partner/library/doc": () => { reads++; return { bot_id: "partner", item: libraryFile }; },
   }, async browser => {

@@ -19,8 +19,26 @@ pub struct TurnContext {
 
 struct Passage {
     citation: LibraryCitation,
-    method: String,
+    method: CollaborationExtraction,
     text: String,
+}
+
+// A malformed private receipt is unusable. Let Deliver stop the request just
+// as for an absent receipt, instead of indefinitely retrying a decoding error.
+// The loader requires a valid receipt for any already delivered answer.
+pub(super) fn read_receipt<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AnswerReceipt>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Valid(AnswerReceipt),
+        Unusable(serde::de::IgnoredAny),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Valid(receipt) => Some(receipt),
+        Stored::Unusable(_) => None,
+    })
 }
 
 /// Check a fresh, unspent claim on the lease that supplies the model input.
@@ -71,7 +89,7 @@ impl Store {
             let input = json!({
                 "recipient": request.scope.recipient, "task": request.scope.task,
                 "output": request.scope.output, "answer": receipt.answer.text,
-                "extraction_methods": receipt.answer.provenance(),
+                "extraction_methods": receipt.answer.extraction_methods,
             })
             .to_string();
             Ok(Some(TurnContext {
@@ -142,7 +160,7 @@ impl Store {
             let mut remaining = EVIDENCE_BYTES;
             for chunk in page.chunks {
                 let citation = chunk.citation(scope.recipient, &page.document);
-                let method = chunk.extraction_method.as_str().to_owned();
+                let method = CollaborationExtraction::from(chunk.extraction_method);
                 let mut text = chunk.text;
                 if text.len() > remaining {
                     text.truncate(text.floor_char_boundary(remaining));
@@ -247,7 +265,7 @@ impl TurnContext {
                 return None;
             }
             citations.push(citation);
-            extraction_methods.push(passage.method.clone());
+            extraction_methods.push(passage.method);
         }
         Some(Answer {
             text: answer.to_owned(),

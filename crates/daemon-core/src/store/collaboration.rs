@@ -2,6 +2,7 @@
 //! transition. A receipt describes committed state, never a runtime notification.
 
 use anyhow::Result;
+use metheus_protocol::collaboration::CollaborationExtraction;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -216,8 +217,7 @@ pub struct Answer {
     pub text: String,
     pub citations: Vec<metheus_protocol::library::LibraryCitation>,
     /// In citation order. Keep extraction provenance through pending delivery.
-    #[serde(default)]
-    pub extraction_methods: Vec<String>,
+    pub extraction_methods: Vec<CollaborationExtraction>,
 }
 
 /// The response validator owns construction. Receipt storage cannot validate
@@ -248,10 +248,9 @@ pub struct Progress {
     pub deadline: Option<i64>,
     pub calls: Vec<Call>,
     /// Frozen public display metadata, outside the immutable authorization key.
-    #[serde(default)]
     pub source_title: Option<String>,
-    #[serde(default)]
     pub references_unavailable: bool,
+    #[serde(deserialize_with = "answer::read_receipt")]
     pub answer: Option<AnswerReceipt>,
     pub delivered_at: Option<i64>,
 }
@@ -475,11 +474,16 @@ fn load(db: &Connection, id: Uuid) -> Result<Option<Request>> {
         )
         .optional()?;
     row.map(|(scope, progress, version)| {
+        let progress: Progress = serde_json::from_str(&progress)?;
+        anyhow::ensure!(
+            progress.delivered_at.is_none() || progress.answer.is_some(),
+            "invalid delivered answer"
+        );
         Ok(Request {
             id,
             version,
             scope: serde_json::from_str(&scope)?,
-            progress: serde_json::from_str(&progress)?,
+            progress,
         })
     })
     .transpose()

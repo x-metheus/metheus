@@ -2,15 +2,15 @@
 
 use anyhow::Result;
 use metheus_protocol::collaboration::{
-    Collaboration, CollaborationBudget, CollaborationDirection, CollaborationExtraction,
-    CollaborationLimit, CollaborationOutput, CollaborationProgress, CollaborationReason,
-    CollaborationReport, CollaborationSource,
+    Collaboration, CollaborationBudget, CollaborationDirection, CollaborationLimit,
+    CollaborationOutput, CollaborationProgress, CollaborationReason, CollaborationReport,
+    CollaborationSource,
 };
 use metheus_protocol::library::SourceLink;
 use rusqlite::Transaction;
 use uuid::Uuid;
 
-use super::{Answer, Output, Phase, Reason, Request, State, Store, load};
+use super::{Output, Phase, Reason, Request, State, Store, load};
 use crate::store::timeline;
 
 impl From<Reason> for CollaborationReason {
@@ -24,22 +24,6 @@ impl From<Reason> for CollaborationReason {
             Reason::Uncertain => Self::Uncertain,
             Reason::Failed => Self::Failed,
         }
-    }
-}
-
-impl Answer {
-    pub(super) fn provenance(&self) -> Vec<CollaborationExtraction> {
-        // Revocation erases locators but keeps extraction uncertainty.
-        (0..self.citations.len().max(self.extraction_methods.len()))
-            .map(
-                |index| match self.extraction_methods.get(index).map(String::as_str) {
-                    Some("parser") => CollaborationExtraction::Parser,
-                    Some("os_ocr") => CollaborationExtraction::OsOcr,
-                    Some("vlm") => CollaborationExtraction::Vlm,
-                    _ => CollaborationExtraction::Unknown,
-                },
-            )
-            .collect()
     }
 }
 
@@ -67,7 +51,7 @@ impl Request {
             return Ok(CollaborationProgress::Completed {
                 text: receipt.answer.text.clone(),
                 citations: receipt.answer.citations.clone(),
-                extraction_methods: receipt.answer.provenance(),
+                extraction_methods: receipt.answer.extraction_methods.clone(),
                 report,
             });
         }
@@ -173,14 +157,8 @@ pub(in crate::store) fn retire_participant(tx: &Transaction<'_>, deleted: Uuid) 
         let reason = CollaborationReason::SourceUnavailable;
         match &mut item.progress {
             CollaborationProgress::Completed {
-                citations,
-                extraction_methods,
-                report,
-                ..
+                citations, report, ..
             } => {
-                if extraction_methods.is_empty() {
-                    extraction_methods.resize(citations.len(), CollaborationExtraction::Unknown);
-                }
                 citations.clear();
                 if matches!(
                     report,

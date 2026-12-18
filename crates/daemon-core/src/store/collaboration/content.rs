@@ -53,8 +53,7 @@ pub(super) fn copied(answer: &str, passage: &str) -> bool {
 }
 
 impl Answer {
-    /// Apply the same bounds on settlement and delivery, including receipts
-    /// recovered from before public display metadata was recorded.
+    /// Apply the same bounds on settlement and delivery, including after restart.
     pub(super) fn verify(
         &mut self,
         tx: &Transaction<'_>,
@@ -62,14 +61,11 @@ impl Answer {
         scope: &Scope,
         title: Option<&str>,
     ) -> Result<bool> {
-        if !concise(&self.text)
-            || (!self.extraction_methods.is_empty()
-                && self.extraction_methods.len() != self.citations.len())
-        {
+        if !concise(&self.text) {
             return Ok(false);
         }
         let Some(source) = scope.source else {
-            return Ok(self.citations.is_empty());
+            return Ok(self.citations.is_empty() && self.extraction_methods.is_empty());
         };
         if self.citations.is_empty() {
             return Ok(false);

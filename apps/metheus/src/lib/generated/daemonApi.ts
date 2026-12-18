@@ -241,7 +241,7 @@ export type CollaborationDecision = {
 /**  Relative to the current Conversation. */
 export type CollaborationDirection = "outgoing" | "incoming";
 
-/**  How the cited passage was obtained. Missing provenance requires caution. */
+/**  How the cited passage was obtained. Unknown must be stated explicitly. */
 export type CollaborationExtraction = "parser" | "os_ocr" | "vlm" | "unknown";
 
 /**  Maximum calls and requested output per call. */
@@ -257,7 +257,7 @@ export type CollaborationOutput = "answer" | "summary";
 export type CollaborationProgress = { status: "reviewing" } | { status: "awaiting_approval" } | { status: "queued" } | { status: "running" } | { status: "pending_delivery" } | { status: "completed"; text: string; citations: LibraryCitation[];
 /**
  *  In citation order. Retained for uncertainty warnings when references
- *  become unavailable and citations are erased. Older events may omit it.
+ *  become unavailable and citations are erased.
  */
 extraction_methods: CollaborationExtraction[]; report: CollaborationReport } | { status: "stopped"; reason: CollaborationReason };
 

@@ -279,6 +279,16 @@ export function getWorkNoticeProblem(work: AgentWork): DisplayProblem | undefine
   } else if (work.status === "interrupted") return { code: "turn_daemon_interrupted" };
 }
 
+function validProvenance({ progress, source, referencesUnavailable }: Collaboration) {
+  if (progress.status !== "completed") return true;
+  const { citations, extraction_methods: methods } = progress;
+  if (!Array.isArray(citations) || !Array.isArray(methods) ||
+    !methods.every(method => ["parser", "os_ocr", "vlm", "unknown"].includes(method))) return false;
+  // Retirement keeps the original uncertainty even after all locators are erased.
+  if (referencesUnavailable) return citations.length === 0;
+  return citations.length === methods.length && (source ? citations.length > 0 : citations.length === 0);
+}
+
 function decodeTimelineItem(wire: WireTimelineItem, feed: ConversationFeed, source: "live" | "page" = "page"): ConversationItem | undefined {
   const item = wire as ConversationItem;
   switch (item.kind) {
@@ -291,7 +301,7 @@ function decodeTimelineItem(wire: WireTimelineItem, feed: ConversationFeed, sour
       const card = item.collaboration;
       if (!card || !feed.bot || !Number.isSafeInteger(card.version) || card.version < 1 || card.sender === card.recipient) return;
       const bot = card.direction === "outgoing" ? card.sender : card.direction === "incoming" ? card.recipient : undefined;
-      if (bot !== feed.bot.id || (card.direction === "incoming" && (card.deadline === null ||
+      if (bot !== feed.bot.id || !validProvenance(card) || (card.direction === "incoming" && (card.deadline === null ||
         card.progress.status === "awaiting_approval" || card.progress.status === "reviewing"))) return;
       const previous = feed.collaborations.get(card.id);
       if (!previous) return item;
