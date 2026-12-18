@@ -1052,6 +1052,14 @@ fn collaboration_only_proxies_versioned_actions_and_scoped_navigation() {
     let request = uuid::Uuid::new_v4();
     let path = format!("/bots/{bot}/collaborations/{request}");
     let body = r#"{"version":1,"action":"approve"}"#;
+    for action in ["approve", "decline", "cancel", "cancel_group"] {
+        let malformed = json!({"version":1,"action":{(action):null}}).to_string();
+        let request = json!({"method":"POST", "path":path, "body":malformed});
+        assert_eq!(
+            json_request(&window, &fixture.origin, request).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
     for denied in [
         json!({"method":"GET", "path":path}),
         json!({"method":"POST", "path":path}),

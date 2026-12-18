@@ -37,6 +37,11 @@ fn paired_decisions_bind_only_an_action_and_the_displayed_version() {
             from_value(json!({"version":7, "action":name})).unwrap();
         assert_eq!(decision.action, action);
         assert_eq!(decision.version, 7);
+        let object_action = json!({"version":7,"action":{(name):null}});
+        assert!(
+            from_value::<CollaborationDecision>(object_action).is_err(),
+            "{name}"
+        );
     }
     for invalid in [
         json!([7, "approve"]),

@@ -355,6 +355,10 @@ async fn run_all_still_waits_for_a_real_paired_decision_and_cancellation_aborts_
             let version = &proposal["version"];
             for body in [
                 json!([version, "approve"]).to_string(),
+                json!({"version":version,"action":{"approve":null}}).to_string(),
+                json!({"version":version,"action":{"decline":null}}).to_string(),
+                json!({"version":version,"action":{"cancel":null}}).to_string(),
+                json!({"version":version,"action":{"cancel_group":null}}).to_string(),
                 json!({"version":version,"action":"approve","sender":a}).to_string(),
                 format!(r#"{{"version":{version},"action":"approve","action":"approve"}}"#),
             ] {

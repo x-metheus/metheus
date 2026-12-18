@@ -15,7 +15,7 @@ mod object;
 pub mod operation;
 pub mod target_device;
 
-pub use object::Object;
+pub use object::{Object, string_enum};
 
 /// Retrieval used for a Recall or Library query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
