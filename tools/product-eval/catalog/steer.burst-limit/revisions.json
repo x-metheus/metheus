@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.burst-limit",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "53de98d08730e4c30b7e23f92cbc0e3ab9af12f81c5cb06b621c9f3917fab870"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "0715ec78026fbc57189c60aac608b8a2a0115e1a17b3f4f70441dd9319f92998"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "6bc13efe0e1408311690058d081f8b191770001496c9faee07f81fb85d376fc0"
+      }
+    }
+  ]
+}

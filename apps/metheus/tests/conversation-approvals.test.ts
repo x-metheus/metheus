@@ -52,6 +52,20 @@ test.each([
   }
 });
 
+test("host shell approvals localize only the structured timeout and preserve historical operations", () => {
+  const approval = {
+    id: "run", bot: "bot", botName: "Editor", target: "host", tool: "shell",
+    operation: '"/work"\necho "(timeout 60s)"', status: "pending", reason: "Confirm",
+  } as const;
+  for (const [locale, label] of [["en", "Timeout"], ["zh-Hans", "超时"], ["zh-Hant", "逾時"], ["ja", "タイムアウト"]] as const) {
+    const text = approvalOperation(locale, { ...approval, display: { kind: "host_shell", timeoutSecs: 7200 } });
+    expect(text).toContain(label);
+    expect(text).toContain((7200).toLocaleString(locale));
+    expect(text).toContain(approval.operation);
+    expect(approvalOperation(locale, approval)).toBe(approval.operation);
+  }
+});
+
 test("historical Bot Computer operations retain localized details in every catalog", () => {
   const approval = {
     id: "historical", bot: "bot", botName: "Editor", target: "bot_computer", tool: "bot_computer_write",

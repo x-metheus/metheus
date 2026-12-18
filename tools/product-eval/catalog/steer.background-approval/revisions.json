@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.background-approval",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "1439de10c9785c056b1183a97c642fd7e17dbd78b07bffccacb7903134359d2b"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "269882054973c0e38f9245508760684a819c76c116e3a86618331d021b8e0b85"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "b8fce84065edf7af3e6ce4a86832834f75fe7265d1e527696965f65abbd1c459"
+      }
+    }
+  ]
+}

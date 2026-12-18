@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::super::approvals::authorize_attempt;
+use super::super::approvals::{RootCalls, authorize_attempt};
 use super::super::execution_permissions::ExecutionScopes;
 use super::super::host_approval::Host;
 use super::super::host_tools::{WorkspaceRoot, workspace_file_error};
@@ -84,7 +84,7 @@ fn called(
     called: On<ToolCalled<Save>>,
     turns: LibraryTurns,
     access: Query<&ToolAccess>,
-    scopes: ExecutionScopes,
+    (scopes, roots): (ExecutionScopes, RootCalls),
     (host, workspace, journal): (Res<Host>, Option<Res<WorkspaceRoot>>, Res<Journal>),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -111,7 +111,10 @@ fn called(
             call.insert(spawn_tool_answer(
                 &runtime,
                 &wake,
-                web_fetch::save_snapshot(journal.store.clone(), turn.bot, source, url.clone()),
+                roots.scope(
+                    called.call,
+                    web_fetch::save_snapshot(journal.store.clone(), turn.bot, source, url.clone()),
+                ),
                 move |result| answer(result, mode),
             ));
         }
@@ -134,14 +137,17 @@ fn called(
             call.insert(spawn_tool_answer(
                 &runtime,
                 &wake,
-                save_workspace(
-                    journal.store.clone(),
-                    mode,
-                    host.0,
-                    turn.bot,
-                    source,
-                    workspace.0.clone(),
-                    path.clone(),
+                roots.scope(
+                    called.call,
+                    save_workspace(
+                        journal.store.clone(),
+                        mode,
+                        host.0,
+                        turn.bot,
+                        source,
+                        workspace.0.clone(),
+                        path.clone(),
+                    ),
                 ),
                 move |result| answer(result, mode),
             ));

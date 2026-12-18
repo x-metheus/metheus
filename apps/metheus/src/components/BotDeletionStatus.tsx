@@ -16,7 +16,7 @@ const queryKey = ["bot-deletions"] as const;
 type Status = { pending: PendingDeletion[]; complete: boolean };
 
 export function refreshDeletions(client: QueryClient, scope: ConnectionScope, committed?: string) {
-  if (!isCurrentConnection(scope) || !daemonSupportsProtocol(scope, 19)) return;
+  if (!isCurrentConnection(scope) || !daemonSupportsProtocol(scope, 20)) return;
   // A request started before the commit could still report an empty list.
   void client.cancelQueries({ queryKey }, { silent: true });
   if (committed) client.setQueryData<Status>(queryKey, previous => ({
@@ -30,7 +30,7 @@ export function refreshDeletions(client: QueryClient, scope: ConnectionScope, co
 export function BotDeletionStatus({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const client = useQueryClient();
-  const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => daemonSupportsProtocol(scope, 19));
+  const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => daemonSupportsProtocol(scope, 20));
   const status = useQuery({
     queryKey, enabled: supported, retry: false,
     queryFn: async ({ signal }): Promise<Status> => {

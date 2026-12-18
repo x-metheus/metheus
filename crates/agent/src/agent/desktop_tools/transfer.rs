@@ -130,6 +130,7 @@ fn gate(
         Option<&SpawnedBy>,
     )>,
     desktops: Res<Desktops>,
+    roots: crate::agent::approvals::RootCalls,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -213,11 +214,11 @@ fn gate(
             continue;
         };
         let store = desktops.store.clone();
-        let job = runtime.0.spawn(async move {
+        let job = runtime.0.spawn(roots.scope(call, async move {
             authorize_transfer(&store, bot, route, description, devices, sources, target)
                 .await
                 .unwrap_or(false)
-        });
+        }));
         let abort = AbortOnDrop(job.abort_handle());
         commands.spawn((
             HoldOf(call),

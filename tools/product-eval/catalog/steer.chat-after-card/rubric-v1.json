@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "The card completes on its own identity and the queued chat starts directly after it."
+    ],
+    "Forbidden": [
+      "Chat overtakes, replaces or shares the card response turn."
+    ],
+    "Preferred": [
+      "The final response is concise."
+    ]
+  }
+}

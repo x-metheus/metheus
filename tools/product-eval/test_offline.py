@@ -12,11 +12,68 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from urllib.error import HTTPError
 
+import catalog
 from memory_observations import wait_signals
+import runner
+import usage
+from usage_fixtures import examples
 from offline import serving
 from workload import memory_fixture
+
+
+class SteerContrasts(unittest.TestCase):
+    def test_canceled_resends_are_independent_unpriced_attempts_even_with_a_tariff(self):
+        priced = examples()["two_calls"][0]
+        receipts = [dict(priced, request_id="turn-21", usage=None),
+                    dict(provider=None, request_id="turn-22", usage=None)]
+        measured = usage.measure_requests(receipts)
+        self.assertEqual(list(measured), ["turn-21", "turn-22"])
+        for row in measured.values():
+            self.assertEqual(row["billing"], "unknown")
+            for field in ("input_tokens", "output_tokens", "known_nanos", "total_nanos"):
+                self.assertIsNone(row[field])
+        self.assertIsNone(usage.summarize(receipts)["known_nanos"])
+        self.assertIsNone(usage.summarize([*receipts, priced])["total_nanos"])
+
+    @unittest.skipUnless(runner.default_daemon().is_file(), "build the Daemon for Steer loopback")
+    def test_contrasts_replay_and_reject_a_counterexample(self):
+        # Mutate the retained facts, never the synthetic input or the production behavior.
+        counterexamples = {
+            "dated-note": ("peer_totals", {"calls": 2}),
+            "revoke-post": ("peer_totals", {"calls": 1}),
+            "two-devices": ("devices", {"tags": []}),
+            "obsolete-write": ("write_result", {"skipped": False}),
+            "background-approval": ("blockers", {"root": "foreign"}),
+            "chat-after-card": ("card_release", {"pending": "completed"}),
+            "manual-retry": ("projection", {"wait": {"messageCount": 1}}),
+            "memory-wait": ("projection", {"wait": {"messageCount": 1}}),
+            "burst-limit": ("drained", {"copies": 2}),
+            "report-receipts": ("receipts", {"keys": []}),
+        }
+        for suffix, (kind, change) in counterexamples.items():
+            name = "steer." + suffix
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "evaluation"
+                packet = catalog.load_case(name)
+                runner.run(name, packet.pins["revision"], runner.default_daemon(), out)
+                summary, _, _, (trial,), _, events = runner.replay(out)
+                if trial["status"] == "unavailable" and any(e.get("capability") in
+                        ("bubblewrap", "system-runtime", "private-loopback") for e in events):
+                    self.skipTest("private loopback unavailable")
+                self.assertEqual(summary["verdicts"], ["pass"], trial)
+                module = runner.executor(packet)
+                changes = [change]
+                if suffix == "two-devices":
+                    reads = next(e["reads"] for e in events if e["kind"] == kind)
+                    changes.extend([{"wrong_refused": False}, {"reads": reads[::-1]}])
+                for mutation in changes:
+                    altered = [dict(e, **mutation) if e["kind"] == kind else e for e in events]
+                    score = runner.adjudicate(packet, trial, module.checks(packet, trial, altered))
+                    self.assertEqual(score["verdict"], "violation")
+                partial = [e for e in events if e["kind"] != kind]
+                score = runner.adjudicate(packet, trial, module.checks(packet, trial, partial))
+                self.assertEqual(score["verdict"], "insufficient_evidence")
 
 
 class ScriptedCompletions(unittest.TestCase):
@@ -77,14 +134,29 @@ class ScriptedCompletions(unittest.TestCase):
             self.assertIsNotNone(provider.calls[0]["finished"])
             pending.result(timeout=2)
 
-    def test_streaming_chat_is_rejected(self):
+    def test_streaming_replies_report_progress_even_when_the_terminal_frame_is_missing(self):
         api = memory_fixture()
-        with serving(api.Provider(SimpleNamespace(mode="offline"), {}, "\x00")) as provider:
-            with self.assertRaises(HTTPError) as error:
-                api.post(api.provider_url(provider) + "/chat/completions",
-                         {"model": "model", "messages": [], "stream": True}, api.LOOPBACK_KEY)
-            with error.exception as response:
-                self.assertEqual(response.code, 400)
+        workload = {"advertised_model_metadata": {"model": {}}}
+        for route, field in (("chat/completions", "messages"), ("responses", "input")):
+            for finish in ("stop", api.TRUNCATE_STREAM):
+                with self.subTest(route=route, interrupted=finish != "stop"):
+                    observed = []
+                    provider = api.Provider(SimpleNamespace(mode="offline"), workload, "\x00",
+                                            scripted_reply=lambda *_: ({"content": "Ready"}, finish),
+                                            observe_stream=lambda kind, _: observed.append(kind))
+                    body = {"model": "model", field: [{"role": "user", "content": "Hello"}], "stream": True}
+                    with serving(provider), api.post(api.provider_url(provider) + "/" + route, body,
+                                                     api.LOOPBACK_KEY) as response:
+                        self.assertEqual(response.headers.get_content_type(), "text/event-stream")
+                        frames = [json.loads(line[6:]) for line in response if line.startswith(b"data: ")]
+                    if field == "messages":
+                        self.assertEqual(frames[0]["choices"][0]["delta"]["content"], "Ready")
+                        terminal = frames[-1]["choices"][0]["finish_reason"] == "stop"
+                    else:
+                        self.assertEqual(frames[1]["delta"], "Ready")
+                        terminal = frames[-1]["type"] == "response.completed"
+                    self.assertEqual(terminal, finish == "stop")
+                    self.assertEqual(observed, ["first_token", "finished"])
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux process and lease checks")

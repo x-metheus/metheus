@@ -16,8 +16,8 @@ use reqwest::StatusCode;
 use rig_core::catalog::{Catalog, ModelSpec};
 use rig_core::completion::{Accepts, ReplayTarget, UnsupportedOption};
 use rig_core::driver::{DynModel, Model};
-use rig_core::effect::{EffectKind, HandlerDescriptor};
-use rig_core::error::ProviderError;
+use rig_core::effect::{Answered, EffectKind, HandlerDescriptor};
+use rig_core::error::{ErrorKind, ErrorReport, ProviderError};
 use rig_core::http_client::{
     self, Bytes, HttpClientExt, LazyBody, Method, MultipartForm, Request, Response,
     StreamingResponse,
@@ -27,13 +27,17 @@ use rig_core::operation::Completion;
 use rig_core::providers::anthropic::AnthropicConfig;
 use rig_core::providers::openai::{OpenAI, OpenAIConfig, wire::Auth};
 use rig_core::providers::registry::ProviderId;
-use rig_core::serve::{Dispatch, ErasedHandler, Reply, Serve, adapters::ModelAdapter};
+use rig_core::serve::{
+    Dispatch, ErasedHandler, Reply, Serve, adapters::ModelAdapter, stream_truncated,
+};
+use rig_core::streaming::{Item, Relayed, StreamEvent};
 use rig_ecs::{effects::Handler, model::Connection as RigConnection};
 #[cfg(not(any(windows, target_os = "macos")))]
 use rig_reqwest::ReqwestClient;
 #[cfg(any(windows, target_os = "macos"))]
 use rig_reqwest::ReqwestMiddlewareClient as ReqwestClient;
 use serde_json::{Map, Value};
+use tokio::time::Instant as TokioInstant;
 use uuid::Uuid;
 
 use self::responses::ResponsesHandler;
@@ -467,7 +471,7 @@ fn builtin_with_http(
         model_id,
         accepts,
         limits,
-        |label| ModelAdapter::<Completion>::new(label, model),
+        |label| WholeCompletions::new(ModelAdapter::<Completion>::new(label, model)),
     ))
 }
 
@@ -500,28 +504,105 @@ fn model_connection<H: Serve + 'static>(
     let handler = handler(spec.reference());
     RigConnection {
         spec: spec.into(),
-        handler: Handler(ErasedHandler::new(WholeCompletions(handler))),
+        handler: Handler(ErasedHandler::new(handler)),
     }
 }
 
-// Rig's ECS always requests a stream, but accepts a complete Outcome for that dispatch.
-struct WholeCompletions<H>(H);
+// Rig folds native history, usage and stop reasons into Done. Keep all earlier frames
+// inside this call so cancellation or a retry can never publish a draft or run a tool.
+struct WholeCompletions<H> {
+    inner: H,
+    first_content: Duration,
+    idle: Duration,
+    hard_cap: Duration,
+}
+
+impl<H> WholeCompletions<H> {
+    fn new(inner: H) -> Self {
+        Self {
+            inner,
+            first_content: Duration::from_secs(300),
+            idle: Duration::from_secs(120),
+            hard_cap: Duration::from_secs(60 * 60),
+        }
+    }
+}
+
+// ECS polls on Bevy's I/O pool, outside Tokio. Use the caller's clock when
+// available (including paused time), otherwise Rig's executor-independent timer.
+async fn sleep_until(deadline: TokioInstant) {
+    if deadline <= TokioInstant::now() {
+        return;
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::time::sleep_until(deadline).await;
+    } else {
+        rig_core::wasm_compat::sleep(deadline.saturating_duration_since(TokioInstant::now())).await;
+    }
+}
+
+fn content_progress(frame: &Relayed) -> bool {
+    matches!(frame, Relayed::Item(Item::Event(
+        StreamEvent::Text { text, .. }
+        | StreamEvent::Reasoning { text, .. }
+        | StreamEvent::Arguments { json: text, .. },
+    )) if !text.is_empty())
+}
+
+fn transport_timeout() -> Reply {
+    Reply::Outcome(Err(ErrorReport::new(
+        ErrorKind::Timeout,
+        "model stream deadline exceeded",
+    )
+    .with_retryable(true)))
+}
 
 impl<H: Serve> Serve for WholeCompletions<H> {
     type Family = H::Family;
 
     fn descriptor(&self) -> HandlerDescriptor {
-        self.0.descriptor()
+        self.inner.descriptor()
     }
 
     fn check(&self, kind: &EffectKind) -> Vec<UnsupportedOption> {
-        self.0.check(kind)
+        self.inner.check(kind)
     }
 
     async fn serve(&self, mut kind: EffectKind, dispatch: Dispatch) -> Reply {
-        if let EffectKind::Completion { stream, .. } = &mut kind {
-            *stream = false;
+        let EffectKind::Completion { stream, .. } = &mut kind else {
+            return self.inner.serve(kind, dispatch).await;
+        };
+        *stream = true;
+        let start = TokioInstant::now();
+        let hard_stop = start + self.hard_cap;
+        let mut deadline = hard_stop.min(start + self.first_content);
+        let mut events = tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => return transport_timeout(),
+            reply = self.inner.serve(kind, dispatch) => match reply {
+                Reply::Outcome(_) => return reply,
+                Reply::Stream(events) => events,
+            },
+        };
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = sleep_until(deadline) => return transport_timeout(),
+                frame = events.next() => frame,
+            };
+            match frame {
+                None => return Reply::Outcome(Err(stream_truncated())),
+                Some(Err(error)) => return Reply::Outcome(Err(error)),
+                Some(Ok(Relayed::Done(response))) => {
+                    return Reply::Outcome(Ok(Answered::Completion(response)));
+                }
+                Some(Ok(frame)) if content_progress(&frame) => {
+                    deadline = hard_stop.min(TokioInstant::now() + self.idle);
+                    #[cfg(test)]
+                    let _ = tests::CONTENT_PROGRESS.try_with(|progress| progress.send(()));
+                }
+                _ => {}
+            }
         }
-        self.0.serve(kind, dispatch).await
     }
 }

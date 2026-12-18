@@ -326,6 +326,7 @@ impl LibraryTurns<'_, '_> {
 fn called<A: Lookup>(
     called: On<ToolCalled<A>>,
     turns: LibraryTurns,
+    roots: super::approvals::RootCalls,
     journal: Res<Journal>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
@@ -340,10 +341,13 @@ fn called<A: Lookup>(
     commands.entity(called.call).insert(spawn_tool_answer(
         &runtime,
         &wake,
-        called
-            .args
-            .clone()
-            .execute(journal.store.clone(), scope, turn.reply.evidence.clone()),
+        roots.scope(
+            called.call,
+            called
+                .args
+                .clone()
+                .execute(journal.store.clone(), scope, turn.reply.evidence.clone()),
+        ),
         |result| match result {
             Some(Ok(Some(output))) => ToolResult::success(ToolOutput::json(output)),
             Some(Ok(None)) => ToolResult::failed(ToolExecutionError::invalid_args(

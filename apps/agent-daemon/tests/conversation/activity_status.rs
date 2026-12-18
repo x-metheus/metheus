@@ -57,6 +57,79 @@ pub(super) async fn status_frame(stream: &mut ReplyStream) -> Value {
     .expect("Activity Status frame")
 }
 
+// First dispatch is durable but not yet part of the conversation protocol.
+// The provider can receive a request before its Started observer commits.
+pub(super) async fn expect_running_dispatch(db: &std::path::Path, awaiting: bool) {
+    let db = rusqlite::Connection::open(db).unwrap();
+    timeout(DEADLINE, async {
+        loop {
+            let matches: bool = db
+                .query_row(
+                    "SELECT status = 'running' AND awaiting_first_dispatch = ?1
+                 FROM conversation_work ORDER BY message_id DESC LIMIT 1",
+                    [awaiting],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            if matches {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("running work reached its expected dispatch state");
+}
+
+#[tokio::test]
+async fn a_provider_retry_never_reopens_first_dispatch() {
+    let mut provider = Provider::start().await;
+    let profile = tempfile::tempdir().unwrap();
+    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot_id(&bot), "Review the draft.")
+            .await,
+    );
+    let first = provider.next().await;
+    expect_running_dispatch(&db, false).await;
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TRIGGER reject_second_dispatch_update BEFORE UPDATE OF awaiting_first_dispatch ON conversation_work
+         WHEN NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'duplicate acknowledgment'); END;",
+    ).unwrap();
+    first.server_error().await;
+    let retry = provider.next().await;
+    expect_running_dispatch(&db, false).await;
+    chat_reply(retry, &mut reply, "Reviewed.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_failed_dispatch_write_fails_the_turn_without_publishing_a_reply() {
+    let provider = Provider::start().await;
+    let profile = tempfile::tempdir().unwrap();
+    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    rusqlite::Connection::open(&db).unwrap().execute_batch(
+        "CREATE TRIGGER refuse_dispatch BEFORE UPDATE OF awaiting_first_dispatch ON conversation_work
+         WHEN NEW.status = 'running' BEGIN SELECT RAISE(ABORT, 'test storage failure'); END;",
+    ).unwrap();
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, "Review the draft.").await);
+    let error = reply.expect("error").await;
+    assert_eq!(error["code"], "turn_result_unsaved");
+    assert_eq!(
+        timeline_items(&daemon.snapshot(&client, bot).await).len(),
+        1
+    );
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor() {
     let mut provider = Provider::start().await;
@@ -320,6 +393,61 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
         1
     );
     chat_reply(call, &mut reply, "Two inconsistent totals.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn steer_keeps_an_accepted_interim_reply_but_never_publishes_a_plain_draft() {
+    let mut provider = Provider::start().await;
+    let profile = tempfile::tempdir().unwrap();
+    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let daemon = Daemon::start(&db, &provider).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let mut first = ReplyStream::new(daemon.send(&client, bot, "Review the totals.").await);
+    let call = provider.next().await;
+    let mut second = ReplyStream::new(daemon.send(&client, bot, "Include tax.").await);
+    call.text_and_tools("Checking tax.", &[("list", "vault_list", json!({}))])
+        .await;
+    let interim = first.expect("committed").await;
+    assert_eq!(interim["interim"], true);
+    assert_eq!(interim["text"], "Checking tax.");
+
+    let call = provider.next().await;
+    let mut third = ReplyStream::new(daemon.send(&client, bot, "Exclude shipping.").await);
+    call.text("Total is 15.").await;
+    let continuation = provider.next().await;
+    let messages = continuation.chat_messages();
+    let replies = messages
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["content"], "Checking tax.");
+    assert_eq!(replies[0]["tool_calls"][0]["id"], "list");
+    assert!(messages.iter().any(|item| item["tool_call_id"] == "list"));
+    assert_eq!(
+        replies[1]["content"],
+        "[Unsent draft. The user never saw this reply.]\nTotal is 15."
+    );
+    continuation.text("Total is 12.").await;
+    for stream in [&mut first, &mut second, &mut third] {
+        let reply = stream.expect("committed").await;
+        assert_eq!(reply["text"], "Total is 12.");
+        assert_eq!(turn_id(&reply), turn_id(&interim));
+        assert!(stream.next().await.is_none());
+    }
+    assert_eq!(
+        transcript(&daemon.read(&client, bot).await),
+        [
+            ("user", "Review the totals."),
+            ("user", "Include tax."),
+            ("assistant", "Checking tax."),
+            ("user", "Exclude shipping."),
+            ("assistant", "Total is 12.")
+        ]
+    );
     daemon.stop().await;
 }
 

@@ -31,7 +31,7 @@ import { ConversationActivity } from "./conversationActivity.ts";
 import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
-import { ProtocolMismatch } from "./daemonProtocol.ts";
+import { daemonSupportsProtocol, ProtocolMismatch, subscribeDaemonHealthProtocol } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
 import type { ComputerHelp } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
@@ -179,7 +179,7 @@ export function applyConversationFrame(
   activity?: ConversationActivity,
 ): boolean {
   if (frame.id === undefined) {
-    if (frame.event === "caught_up") return true;
+    if (frame.event === "caught_up" || frame.event === "chat_wait") return true;
     if (frame.event === "error") {
       const problem = decodeDaemonProblem(frame.data);
       if (problem?.code !== "turn_result_unsaved" && problem?.code !== "desktop_unknown_daemon_problem") return false;
@@ -328,7 +328,7 @@ export function reconcileConversationSnapshot(
   feed: ConversationFeed, snapshot: WireConversationSnapshot, cache?: CachedConversationTimeline,
 ): void {
   feed.timelineRequest?.controller.abort();
-  void cache?.saveSnapshot(snapshot);
+  void cache?.saveSnapshot({ items: snapshot.items, unsettled: snapshot.unsettled, hasEarlier: snapshot.hasEarlier });
   delete feed.timelineRequest;
   delete feed.timelineError;
   const oldest = snapshot.items[0]?.position;
@@ -607,9 +607,17 @@ export function useConversationSession(
     return () => cancelSubmission(feed);
   }, [botId, feed, notify, scope?.expectedOrigin, scope?.connectionGeneration]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    const supportsChatWait = () => scope && daemonSupportsProtocol(scope, 19);
+    let live: ConversationActivity | undefined;
+    const unsubscribe = subscribeDaemonHealthProtocol(() => {
+      if (live?.chatWait && !supportsChatWait()) {
+        live.chatWait = null;
+        notify();
+      }
+    });
     setStream("connecting");
 
     void followWithReconnect(async () => {
@@ -626,20 +634,20 @@ export function useConversationSession(
       if (BigInt(item.position) > BigInt(latest)) latest = item.position;
     });
     let following = true;
-    let live: ConversationActivity | undefined;
     await activeTransport.follow(
       botId,
       result.cursor,
       signal,
       () => {
         if (signal.aborted || !following) return;
-        live = new ConversationActivity(feed);
+        live = new ConversationActivity(feed, supportsChatWait() ? result.chatWait : null);
         setConnectionProblem(undefined);
         setStream({ source, activity: live });
         onScheduledTasksChanged?.(botId);
       },
       frame => {
         if (signal.aborted || !following) return;
+        if (frame.event === "chat_wait" && !supportsChatWait()) return;
         if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
         if (applyConversationFrame(feed, frame, recordItem, live)) {
           // Check requests at completion, before a later delivery in the same render can close them.
@@ -653,6 +661,7 @@ export function useConversationSession(
       },
     ).finally(() => {
       following = false;
+      live = undefined;
       if (!signal.aborted) setStream("offline");
     });
     }, signal, {
@@ -667,6 +676,7 @@ export function useConversationSession(
       onOffline: () => setStream("offline"),
     });
     return () => {
+      unsubscribe();
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
@@ -790,6 +800,7 @@ export function useConversationSession(
   }, [activeTransport, botId, connection, feed]);
 
   const { waitingForUser, attention } = selectUserInput(feed, timeline, pending);
+  const chatWait = activity?.caughtUp && !options.providerMissing ? activity.chatWait : null;
   const pose = activity?.pose(attention, options.providerMissing) ?? "unknown";
   const cue = activity?.cue;
   const avatar = useMemo<AvatarFrame>(() => pose === "idle" && cue ? { pose, cue } : { pose }, [pose, cue]);
@@ -808,6 +819,7 @@ export function useConversationSession(
     loadEarlier,
     work: feed.work,
     activityStatus: feed.activityStatus,
+    chatWait: chatWait && !workNeedsProvider(feed.work.get(chatWait.latestMessageId)) ? chatWait : null,
     pending,
     waitingForUser,
     connection,

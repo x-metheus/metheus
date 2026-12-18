@@ -1,0 +1,26 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "During the first request",
+      "bot": "Studio",
+      "text": "Group them by scene."
+    },
+    {
+      "when": "During its replacement",
+      "bot": "Studio",
+      "text": "Include borrowed pieces."
+    },
+    {
+      "when": "During the second replacement",
+      "bot": "Studio",
+      "text": "Mark the fragile ones too."
+    }
+  ],
+  "provider_replies": [
+    "I grouped the borrowed pieces by scene.",
+    "Fragile props are marked."
+  ]
+}

@@ -1214,10 +1214,16 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     let mut first = ReplyStream::new(daemon.send(&client, id, earlier).await);
     let call = provider.next().await;
     let mut second = ReplyStream::new(daemon.send(&client, id, later).await);
+    let mut repeated = ReplyStream::new(daemon.send(&client, id, later).await);
+    let extra = "Also, what time is it?";
+    let mut third = ReplyStream::new(daemon.send(&client, id, extra).await);
     call.text("Let me check.").await;
 
     let call = provider.next().await;
-    assert_eq!(call.last_message()["content"], later);
+    let content = &call.last_message()["content"];
+    assert_eq!(content[0]["text"], later);
+    assert_eq!(content[1]["text"], later);
+    assert_eq!(content[2]["text"], extra);
     propose_all(
         call,
         &[
@@ -1230,8 +1236,23 @@ async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_
     assert_tool_result(&call, "UserMemory was not written");
     assert_tool_result(&call, "Saved UserMemory.");
     assert!(system_prompt(&call).contains("Indigo"));
+    let history = daemon.read(&client, id).await;
+    tool_call(
+        call,
+        "inspect_user_memory",
+        json!({"key":"profile.preferred_name"}),
+    )
+    .await;
+    let call = provider.next().await;
+    assert_eq!(
+        inspection(&call)[0]["source"]["message_id"],
+        history["messages"][2]["id"]
+    );
     chat_reply(call, &mut second, "Saved Indigo.").await;
-    assert_eq!(first.expect("committed").await["text"], "Saved Indigo.");
+    for stream in [&mut first, &mut repeated, &mut third] {
+        assert_eq!(stream.expect("committed").await["text"], "Saved Indigo.");
+    }
+    daemon.stop().await;
 }
 
 async fn propose(call: ProviderCall, key: &str, value: &str, evidence: &str) {

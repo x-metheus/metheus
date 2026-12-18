@@ -520,6 +520,10 @@ pub struct Failure {
 }
 
 impl Failure {
+    pub fn approval_denied(&self) -> bool {
+        self.diagnostic.code == Problem::ToolApprovalDenied
+    }
+
     pub(super) const fn new(message: &'static str, code: Problem) -> Self {
         Self {
             diagnostic: Diagnostic::new(code, message),

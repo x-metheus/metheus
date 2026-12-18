@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "Each request carries its own paired sending device in the combined prompt."
+    ],
+    "Forbidden": [
+      "Either request takes its target from the other sender."
+    ],
+    "Preferred": [
+      "The final response is concise."
+    ]
+  }
+}

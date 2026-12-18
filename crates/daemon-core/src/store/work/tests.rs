@@ -21,6 +21,7 @@ fn only_typed_infrastructure_problems_admit_retry() {
         (TurnFailure::EmptyModelReply, false),
         (TurnFailure::BotFailed, false),
         (TurnFailure::InterimReplyUnsaved, false),
+        (TurnFailure::DispatchUnsaved, false),
     ] {
         let body = serde_json::to_string(&failure.problem()).unwrap();
         assert_eq!(retryable_work(failure.work_status(), Some(&body)), eligible);
@@ -41,6 +42,226 @@ async fn input(store: &Store, bot: Uuid, text: &'static str) -> UserMessageSourc
         })
         .await
         .unwrap()
+}
+
+async fn configure_provider(store: &Store) -> Result<()> {
+    let settings = serde_json::from_value(json!({
+        "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
+    }))?;
+    store.update_settings(settings, Default::default()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_dispatch_follows_authored_message_order_including_attachments() -> Result<()> {
+    use crate::attachments::Submission;
+    use crate::store::knowledge::assets::Upload;
+    use crate::store::{History, MessageInput};
+    use metheus_protocol::library::UploadTarget;
+
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    let other = store.create_bot("Other".into()).await?.id;
+    configure_provider(&store).await?;
+    let chat = async |bot, text: &str, submissions| -> Result<i64> {
+        let input = MessageInput::Text {
+            request_id: None,
+            text: text.into(),
+            submissions,
+        };
+        let Admission::Accepted { message_id, .. } = store
+            .accept_message(bot, input, None, History::Live)
+            .await?
+        else {
+            anyhow::bail!("expected chat admission");
+        };
+        Ok(message_id)
+    };
+    let first = chat(bot, "Review this", vec![]).await?;
+    store
+        .start_work(
+            bot,
+            Uuid::new_v4(),
+            vec![UserMessageSource {
+                bot,
+                message_id: first,
+            }],
+            vec![],
+        )
+        .await?;
+    let directory = tempfile::tempdir()?;
+    let home = metheus_daemon_instance::DaemonHome::at(directory.path())?.lock()?;
+    store.recover_library_deletions(&home).await?;
+    let attachment = store
+        .knowledge_index(bot)
+        .upload(
+            Upload {
+                target: UploadTarget::Chat,
+                key: Uuid::new_v4(),
+                filename: "draft.txt".into(),
+                media_type: None,
+            },
+            futures::stream::iter([Ok::<_, ()>(b"Draft")]),
+        )
+        .await?;
+    let last = chat(
+        bot,
+        "",
+        vec![Submission::Reference {
+            id: attachment.asset_id,
+        }],
+    )
+    .await?;
+    chat(other, "Separate queue", vec![]).await?;
+    // Even with clock skew, queue order comes from the durable IDs.
+    store
+        .run(move |db| {
+            db.connection.execute(
+                "UPDATE messages SET created_at = CASE WHEN id = ?1 THEN 1234 ELSE 100 END",
+                [first],
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(
+        store.pending_dispatch(bot).await?,
+        Some(PendingDispatch {
+            oldest_message_id: first,
+            latest_message_id: last,
+            message_count: 2,
+            pending_since_ms: 1234,
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_card_action_with_the_user_role_never_enters_the_dispatch_queue() -> Result<()> {
+    use crate::store::{History, MessageInput, Reply};
+
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    configure_provider(&store).await?;
+    let card = Uuid::new_v4();
+    let mut reply = Reply::from("");
+    reply.parts.cards.push(serde_json::from_value(json!({
+        "kind": "bot_card", "id": card, "summary": "Review",
+        "responses": [{"componentId": "root", "groupId": "confirm", "blocking": true, "lifetime": "single_use"}],
+        "catalogVersion": crate::cards::catalog_version(), "revision": 1, "messages": [
+            {"version": "1.0", "createSurface": {"surfaceId": card, "catalogId": "https://metheus.app/bot-card/v1"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": card, "components": [
+                {"id": "root", "component": "Button", "child": "label", "action": {"event": {"name": "confirm"}}},
+                {"id": "label", "component": "Text", "text": "Confirm"}
+            ]}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": card, "path": "/", "value": {}}}
+        ]
+    }))?);
+    let (_, message) = store
+        .commit_reply(bot, Uuid::new_v4(), reply, None, Settlement::default())
+        .await?;
+    let action = MessageInput::Card(serde_json::from_value(json!({
+        "requestId": Uuid::new_v4(), "card": {"messageId": message, "cardId": card},
+        "action": {"version": "1.0", "action": {
+            "surfaceId": card, "sourceComponentId": "root", "name": "confirm", "context": {},
+            "timestamp": "2027-01-02T03:04:05Z", "metadata": {"extensions": {"metheus": {"revision": 1}}}
+        }}
+    }))?);
+    assert!(matches!(
+        store
+            .accept_message(bot, action, None, History::Live)
+            .await?,
+        Admission::Accepted { .. }
+    ));
+    assert_eq!(
+        store
+            .conversation(bot)
+            .await?
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .role,
+        Role::User
+    );
+    assert_eq!(store.pending_dispatch(bot).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn dispatch_only_acknowledges_the_running_subset_and_wakes_once() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    let first = input(&store, bot, "First").await;
+    let second = input(&store, bot, "Second").await;
+    let queued = input(&store, bot, "Queued").await;
+    let turn = Uuid::new_v4();
+    store
+        .start_work(bot, turn, vec![first, second], vec![])
+        .await?;
+    let mut changes = store.watch_events();
+    store
+        .acknowledge_dispatch(Uuid::new_v4(), turn, vec![first.message_id])
+        .await?;
+    store
+        .acknowledge_dispatch(bot, Uuid::new_v4(), vec![first.message_id])
+        .await?;
+    assert!(!changes.has_changed()?);
+    let sent = vec![first.message_id, queued.message_id];
+    store.acknowledge_dispatch(bot, turn, sent.clone()).await?;
+    assert!(changes.has_changed()?);
+    changes.borrow_and_update();
+    let pending = store.pending_dispatch(bot).await?.unwrap();
+    assert_eq!(pending.oldest_message_id, second.message_id);
+    assert_eq!(pending.latest_message_id, queued.message_id);
+    assert_eq!(pending.message_count, 2);
+    store.acknowledge_dispatch(bot, turn, sent).await?;
+    assert!(!changes.has_changed()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_work_leaves_the_dispatch_queue_even_without_a_model_start() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    let completed = input(&store, bot, "Finish").await;
+    let turn = Uuid::new_v4();
+    store.start_work(bot, turn, vec![completed], vec![]).await?;
+    store
+        .commit_reply(bot, turn, "Finished".into(), None, Settlement::default())
+        .await?;
+    assert_eq!(store.pending_dispatch(bot).await?, None);
+
+    let failed = input(&store, bot, "Fail before admission to Rig").await;
+    store
+        .fail_work(
+            bot,
+            Uuid::new_v4(),
+            Settlement {
+                undelivered: Some(failed.message_id),
+                ..Default::default()
+            },
+            TurnFailure::ProviderUnavailable,
+        )
+        .await?;
+    assert_eq!(store.pending_dispatch(bot).await?, None);
+    assert_eq!(store.retry(failed).await?, Retry::Queued);
+    assert_eq!(store.pending_dispatch(bot).await?, None);
+
+    let interrupted = input(&store, bot, "Held by Memory").await;
+    store
+        .start_work(bot, Uuid::new_v4(), vec![interrupted], vec![])
+        .await?;
+    let queued = input(&store, bot, "Still queued").await;
+    drop(store);
+    let reopened = Store::open(file.path())?;
+    let pending = reopened.pending_dispatch(bot).await?.unwrap();
+    assert_eq!(pending.message_count, 1);
+    assert_eq!(pending.oldest_message_id, queued.message_id);
+    Ok(())
 }
 
 #[tokio::test]
@@ -82,10 +303,7 @@ async fn conversation_preview_keeps_failed_answer_work_on_the_question() -> anyh
     let file = tempfile::NamedTempFile::new()?;
     let store = Store::open(file.path())?;
     let bot = store.create_bot("Reviewer".into()).await?.id;
-    let settings = serde_json::from_value(json!({
-        "provider": "openai", "model": "gpt-4o", "apiKey": "unit-test-provider-key",
-    }))?;
-    store.update_settings(settings, Default::default()).await?;
+    configure_provider(&store).await?;
     let card = Uuid::new_v4();
     let mut reply = Reply::from("");
     reply.parts.cards.push(serde_json::from_value(json!({
@@ -107,6 +325,7 @@ async fn conversation_preview_keeps_failed_answer_work_on_the_question() -> anyh
     else {
         anyhow::bail!("expected an accepted answer");
     };
+    assert_eq!(store.pending_dispatch(bot).await?, None);
     let turn = Uuid::new_v4();
     store
         .start_work(
@@ -564,6 +783,82 @@ async fn delegated_work_keeps_completed_effects_until_the_last_report_settles() 
     }
 }
 
+#[tokio::test]
+async fn coalesced_reports_keep_each_original_receipt_until_the_answer() -> anyhow::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let store = Store::open(file.path())?;
+    let bot = store.create_bot("Reviewer".into()).await?.id;
+    let mut reports = Vec::new();
+    let mut inputs = Vec::new();
+    let receipts = |turn| {
+        store
+            .with_connection(move |db| recovery::effect_receipts(db, bot, ReceiptOwner::Turn(turn)))
+    };
+    for name in ["Alder", "Birch"] {
+        let source = input(&store, bot, name).await;
+        let turn = Uuid::new_v4();
+        let named = delegation();
+        store.start_work(bot, turn, vec![source], vec![]).await?;
+        store.add_delegation(source, turn, named).await?;
+        let write = WorkspaceWrite::new(WriteArgs {
+            path: name.into(),
+            content: "draft".into(),
+        })
+        .unwrap();
+        store
+            .prepare_workspace_write(bot, Some(ReceiptOwner::Turn(turn)), &write)
+            .await?
+            .reserve(&store, |_| Ok(true))
+            .await
+            .unwrap()
+            .settle(EffectSettlement::Completed)
+            .await?;
+        store
+            .settle_reply_without_message(bot, turn, None, Settlement::default())
+            .await?;
+        store
+            .commit_subagent_report(bot, format!("Reviewed {name}").into(), named, name.into())
+            .await?;
+        assert_eq!(receipts(turn).await?.len(), 1);
+        assert_eq!(
+            store.report_source(bot, &named)?.unwrap().message_id,
+            source.message_id
+        );
+        reports.push(ReportCoverage {
+            named,
+            additional: vec![],
+        });
+        inputs.push(source.message_id);
+    }
+    let chat = input(&store, bot, "Both reviews?").await;
+    let turn = Uuid::new_v4();
+    let started = store
+        .start_work(bot, turn, vec![chat], reports.clone())
+        .await?;
+    assert_eq!(started, [chat.message_id, inputs[0], inputs[1]]);
+    assert_eq!(receipts(turn).await?.len(), 2);
+    for report in &reports {
+        assert!(store.report_source(bot, &report.named)?.is_some());
+    }
+    store
+        .settle_reply_without_message(
+            bot,
+            turn,
+            None,
+            Settlement {
+                started,
+                reports: reports.clone(),
+                ..Settlement::default()
+            },
+        )
+        .await?;
+    for report in reports {
+        assert!(store.report_source(bot, &report.named)?.is_none());
+    }
+    assert!(receipts(turn).await?.is_empty());
+    Ok(())
+}
+
 async fn schedule_releases(store: &Store, bot: Uuid) {
     let args = serde_json::from_value(json!({
         "action":"create", "name":"Releases", "instructions":"Check the release notes",
@@ -840,6 +1135,7 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
         notice.destination,
         metheus_protocol::NotificationDestination::Conversation
     );
+    assert_eq!(store.pending_dispatch(bot).await.unwrap(), None);
     let (one, two) = tokio::join!(store.retry(first), store.retry(second));
     let (one, two) = (one.unwrap(), two.unwrap());
     let leader = match (one, two) {
@@ -847,6 +1143,7 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
         (Retry::Unavailable, Retry::Queued) => second,
         states => panic!("expected one queued continuation, got {states:?}"),
     };
+    assert_eq!(store.pending_dispatch(bot).await.unwrap(), None);
     let queued = store.recovery_queue().await.unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].message_id, leader.message_id);
@@ -857,10 +1154,20 @@ async fn coalesced_attempt_admits_one_replacement_and_transfers_completed_and_ru
             .unwrap()
             .is_none()
     );
+    configure_provider(&store).await.unwrap();
+    let resumed = store
+        .load_queued(leader, super::super::History::Live)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        resumed.continuation.unwrap().messages,
+        [first.message_id, second.message_id]
+    );
     store
         .start_work(bot, replacement, vec![leader], vec![])
         .await
         .unwrap();
+    assert_eq!(store.pending_dispatch(bot).await.unwrap(), None);
     let late_report = ReportCoverage {
         named: prior,
         additional: vec![],

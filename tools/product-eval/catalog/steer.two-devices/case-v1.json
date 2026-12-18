@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.two-devices",
+  "source": "synthetic-604-two-devices",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "devices"
+  ],
+  "visible_request": "Find the set list on this computer.",
+  "private_intent": "Two paired senders refer to their own computers",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Device tags paired with message text in the replacement request",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

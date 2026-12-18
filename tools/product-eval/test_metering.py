@@ -21,6 +21,7 @@ import metering
 import offline
 import plan
 import runner
+import usage
 
 HERE = Path(__file__).resolve().parent
 DAEMON = Path(os.environ.get("METHEUS_EVAL_DAEMON", HERE.parents[1] / "target/debug/metheus-agent-daemon"))
@@ -93,7 +94,7 @@ class Metering(unittest.TestCase):
             self.assertTrue(second["input"][-2].pop("id").startswith("fc_"))
             self.assertIn("memory", second["input"][-1]["output"])
             for wire in wires:
-                self.assertIs(wire.get("stream", False), False)
+                self.assertIs(wire.get("stream"), True)
                 self.assertEqual(wire["model"], "synthetic")
                 self.assertEqual(wire["max_output_tokens"], 256)
                 # Every new Bot has a distinct prefix key and runtime context.
@@ -107,8 +108,8 @@ class Metering(unittest.TestCase):
         self.assertEqual(meter.received_ids, [a["attempt_id"] for a in holds])
         self.assertEqual([a["status"] for a in holds], ["settled", "settled"])
         self.assertTrue(all(a["actual_output_tokens"] > 0 for a in holds))
-        self.assertFalse(any(e["kind"] == "provider_first_token" for e in self.events))
-        self.assertTrue(all(e["first_frame_ns"] is None for e in self.events if e["kind"] == "attempt"))
+        self.assertEqual(sum(e["kind"] == "provider_first_token" for e in self.events), 1)
+        self.assertTrue(all(e["first_frame_ns"] is not None for e in self.events if e["kind"] == "attempt"))
         self.assertEqual([e["usage"] for e in self.events if e["kind"] == "direct"],
                          [e["receipt"]["usage"] for e in self.events if e["kind"] == "attempt"])
 
@@ -327,7 +328,19 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertCountEqual([a["role"] for a in state["attempts"]], ["main", "observation"])
         self.assertEqual(state["unresolved_nanos"], state["reserved_nanos"])
         self.assertGreater(state["reserved_nanos"], 0)
-        self.assertEqual([e["outcome"] for e in self.events if e["kind"] == "attempt"], ["canceled"] * 2)
+        attempts = [e for e in self.events if e["kind"] == "attempt"]
+        self.assertEqual([e["outcome"] for e in attempts], ["canceled"] * 2)
+        normalized = usage.measure_requests([e["receipt"] for e in attempts])
+        self.assertCountEqual(normalized, meter.received_ids)
+        for event in attempts:
+            attempt = event["attempt_id"]
+            self.assertEqual(event["receipt"]["request_id"], attempt)
+            self.assertIsNone(event["receipt"]["usage"])
+            for row in (event, normalized[attempt]):
+                self.assertEqual(row["billing"], "unknown")
+                for field in ("input_tokens", "output_tokens", "known_nanos"):
+                    self.assertIsNone(row[field])
+            self.assertIsNone(normalized[attempt]["total_nanos"])
 
     @contextmanager
     def after_reservation(self, meter):

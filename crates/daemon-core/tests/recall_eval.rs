@@ -1,3 +1,5 @@
+#![cfg(feature = "test-util")]
+
 #[path = "recall_eval/library.rs"]
 mod library;
 

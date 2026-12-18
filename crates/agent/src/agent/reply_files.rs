@@ -12,7 +12,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
-use super::approvals::authorize_attempt;
+use super::approvals::{RootCalls, authorize_attempt};
 use super::conversation::{BotAgent, UserMessageOrigin, owning_bot};
 use super::execution_permissions::ExecutionScopes;
 use super::host_approval::Host;
@@ -114,7 +114,7 @@ fn attach(
     (calls, turns, staged): FileCalls,
     access: FileAccess,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
-    scopes: ExecutionScopes,
+    (scopes, roots): (ExecutionScopes, RootCalls),
     (host, workspace, journal, runtime, wake): FileReads,
     mut commands: Commands,
 ) {
@@ -155,14 +155,15 @@ fn attach(
         call_commands.insert(refuse(error));
         return;
     }
-    let job = runtime.0.spawn(load_files(
+    let read = load_files(
         journal.store.clone(),
         host.0,
         bot,
         scopes.approval_source(call, agent, bot, source),
         workspace.0.clone(),
         paths.clone(),
-    ));
+    );
+    let job = runtime.0.spawn(roots.scope(call, read));
     let abort = AbortOnDrop(job.abort_handle());
     call_commands.insert(Running::spawn(
         AsyncComputeTaskPool::get(),

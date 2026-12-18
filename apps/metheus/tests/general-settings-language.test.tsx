@@ -1129,7 +1129,7 @@ test.each([
     expect(text()).not.toContain(request);
     expect(text()).not.toContain("unconfigured");
     expect(requests).toEqual([]);
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 test("a held Library request uses the live approval plan and refreshes the published title and badge after failed local OCR", async () => {
@@ -1186,7 +1186,7 @@ test("a held Library request uses the live approval plan and refreshes the publi
     expect(drawer.querySelector('[role="listitem"] [data-slot="badge"]')?.textContent).toBe("Ready");
     await waitForText(() => dialog.textContent, "Send 0 page images");
     expect(started).toBe(1);
-  }, workspace(), 19).finally(() => { request.resolve(status()); closeBotDetails(); });
+  }, workspace(), 20).finally(() => { request.resolve(status()); closeBotDetails(); });
 });
 
 test("the drawer reuses one pending Conversation approval and can stop a paired desktop’s request", async () => {
@@ -1230,7 +1230,7 @@ test("the drawer reuses one pending Conversation approval and can stop a paired 
     await waitForText(text, "2 of 27 pages");
     expect(active).toBe(false);
     expect(dialog.textContent).not.toContain("Cancel request");
-  }, workspace(), 19).finally(() => closeBotDetails());
+  }, workspace(), 20).finally(() => closeBotDetails());
 });
 
 test.each([
@@ -1292,7 +1292,7 @@ test.each([
       expect(active).toBe(false);
       await waitForText(text, "This source has changed");
       expect(text()).not.toContain("Request approval");
-    }, <BotLibrary scope={scope} botId="planner" />, 19);
+    }, <BotLibrary scope={scope} botId="planner" />, 20);
   } finally { request.resolve(new Response(null, { status: 409 })); preview.mockRestore(); }
 });
 
@@ -1322,7 +1322,7 @@ test("paired removal revokes both the open preview and its transcription control
       expect(text()).not.toContain("Cancel request");
       expect(text()).not.toContain("Request approval");
       expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
-    }, <BotLibrary scope={scope} botId="planner" />, 19);
+    }, <BotLibrary scope={scope} botId="planner" />, 20);
   } finally { preview.mockRestore(); }
 });
 
@@ -1375,7 +1375,7 @@ test("only eligible Library actions plan remote pages, enforce one approval and 
     await act(async () => { await refreshBotLibraries(client, scope); });
     await waitForText(text, "This source has changed");
     expect(text()).not.toContain("Request approval");
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 test.each([["image/png", "image"], ["application/pdf", "pages/1"]])("a linked %s uses a verified visual route and rejects disconnect during rendering", async (media_type, suffix) => {
@@ -1398,7 +1398,7 @@ test.each([["image/png", "image"], ["application/pdf", "pages/1"]])("a linked %s
       expect(preview).toHaveBeenCalledWith(scope, `/bots/planner/library/doc/revisions/1/${suffix}`, expect.any(String));
       expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
       expect(browser.document.body.textContent).not.toContain("Transcribe");
-    }, <BotLibrary scope={scope} botId="planner" />, 19);
+    }, <BotLibrary scope={scope} botId="planner" />, 20);
   } finally { preview.mockRestore(); }
 });
 
@@ -1424,7 +1424,7 @@ test("disconnecting a Workspace Link revokes access and keeps its row for remova
     expect(browser.document.querySelector(selector)).toBeNull();
     expect(browser.document.body.textContent).toContain("notes.txt");
     expect(browser.document.querySelector('button[aria-label*="Remove notes.txt"]')).not.toBeNull();
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 test("Library validates files, uploads directly and refreshes indexing without submitting a message", async () => {
@@ -1472,7 +1472,7 @@ test("Library validates files, uploads directly and refreshes indexing without s
     } finally {
       upload.mockRestore();
     }
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 test("a cancelled Library upload cannot refresh the list and the next upload has a fresh native handle", async () => {
@@ -1510,7 +1510,7 @@ test("a cancelled Library upload cannot refresh the list and the next upload has
       upload.mockRestore();
       cancel.mockRestore();
     }
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 const passage = { chunkIndex: 3, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null,
@@ -1561,7 +1561,7 @@ test("transcription starts from the validated citation page and only sends a new
       await act(async () => buttonText(browser, "Request approval").click());
       await waitForText(text, "3 of 27 pages");
       expect(requests).toEqual([{ document_revision: 1, selection: { kind: "pages", value: [2, 3] }, max_tokens: 5000 }]);
-    }, citedReply({ ...passage, pageNumber: 7 }), 19);
+    }, citedReply({ ...passage, pageNumber: 7 }), 20);
   } finally {
     preview.mockRestore();
   }
@@ -1588,7 +1588,7 @@ test("a clicked claim opens its cited physical page, then loses access after pai
       await waitForText(() => browser.document.body.textContent, "This source has changed");
       expect(browser.document.querySelector("img")).toBeNull();
       expect(preview).toHaveBeenCalledTimes(1);
-    }, citedReply({ ...passage, pageNumber: 7 }), 19);
+    }, citedReply({ ...passage, pageNumber: 7 }), 20);
   } finally {
     preview.mockRestore();
   }
@@ -1623,7 +1623,7 @@ test.each([
     await waitForText(() => browser.document.body.textContent, "This source has changed");
     expect(browser.document.body.textContent).not.toContain("superseded passage");
     expect(requests).toEqual([{ documentRevision: 1, locator }]);
-  }, citedReply(locator), 19);
+  }, citedReply(locator), 20);
 });
 
 test("a cited passage displays only after rechecking permissions and is revalidated on reconnect", async () => {
@@ -1647,7 +1647,7 @@ test("a cited passage displays only after rechecking permissions and is revalida
     await act(async () => { await refreshBotLibraries(client, scope); });
     await waitForText(text, "This source has changed");
     expect(text()).not.toContain("Verified terms");
-  }, citedReply(passage), 19);
+  }, citedReply(passage), 20);
 });
 
 test.each([true, false])("a saved source link navigates only to a verified owner and message (visible %s)", async visible => {
@@ -1680,7 +1680,7 @@ test.each([true, false])("a saved source link navigates only to a verified owner
     expect(resolutions).toBe(1);
     expect(opens).toBe(visible ? 1 : 0);
     if (visible) expect(browser.document.activeElement?.id).toBe("27");
-  }, workspace(), 19);
+  }, workspace(), 20);
 });
 
 async function withSourceNavigation(run: (fixture: {
@@ -1705,7 +1705,7 @@ async function withSourceNavigation(run: (fixture: {
       message: { id, role: "user", text: `Original ${bot.name}` } }] };
   }
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 19 }, "/settings": configuredSettings, "/bot-deletions": [],
+    "/health": { ...daemonHealth, protocolVersion: 20 }, "/settings": configuredSettings, "/bot-deletions": [],
     "/spaces": [{ id: "work", name: "Work" }],
     "/bots": async () => {
       if (!holdList) return [planner, anna, bob];
@@ -1753,7 +1753,7 @@ async function withSourceNavigation(run: (fixture: {
     } finally {
       await act(async () => switchSpace(baseUrl, undefined));
     }
-  }, workspace(), 19).finally(() => { one.resolve(first); two.resolve(second); list.resolve(); });
+  }, workspace(), 20).finally(() => { one.resolve(first); two.resolve(second); list.resolve(); });
 }
 
 test.each([
@@ -1877,7 +1877,7 @@ test("a foreign Bot citation cannot request metadata or a body", async () => {
     await act(async () => button.click());
     await waitForText(() => browser.document.body.textContent, "This source has changed");
     expect(reads).toBe(0);
-  }, citedReply(passage, "other"), 19);
+  }, citedReply(passage, "other"), 20);
 });
 
 test.each([
@@ -1897,7 +1897,7 @@ test.each([
       await act(async () => [...browser.document.querySelectorAll("button")].find(b => b.textContent === "Save submitted content")!.click());
       expect(save).toHaveBeenCalledWith(scope, { path: "/bots/planner/attachments/retained", filename: name }, null);
     }, <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
-      message={{ id: 1, role: "user", text: "Read this.", attachments: [{ id: "retained", name, mediaType, available: true }] }} />, 19);
+      message={{ id: 1, role: "user", text: "Read this.", attachments: [{ id: "retained", name, mediaType, available: true }] }} />, 20);
   } finally {
     save.mockRestore();
   }
@@ -1942,7 +1942,7 @@ for (const surface of ["Library", "Conversation"]) {
         <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
           message={{ id: 1, role: "user", text: "Read this.", attachments: [
             { id: "asset", name: "notes.txt", mediaType: "text/plain", available: true },
-          ] }} />, 19);
+          ] }} />, 20);
     } finally {
       preview.mockRestore();
     }
@@ -1981,7 +1981,7 @@ test("Library keeps an original transfer across unrelated refreshes and cancels 
       await act(async () => { await refreshBotLibraries(client, scope); });
       await waitForText(text, "This source has changed");
       expect(cancel.mock.calls.some(([request]) => request.cancellationId === id)).toBe(true);
-    }, <BotLibrary scope={scope} botId="planner" />, 19);
+    }, <BotLibrary scope={scope} botId="planner" />, 20);
   } finally {
     pending.resolve(); save.mockRestore(); cancel.mockRestore(); preview.mockRestore();
   }
@@ -2024,7 +2024,7 @@ test("Library previews the native original and checks the document again before 
       await waitForText(text, "This source has changed");
       expect(text()).not.toContain("Paired contents");
       expect(open).toHaveBeenCalledTimes(1);
-    }, <BotLibrary scope={scope} botId="planner" />, 19);
+    }, <BotLibrary scope={scope} botId="planner" />, 20);
   } finally {
     preview.mockRestore(); save.mockRestore(); open.mockRestore();
   }
@@ -2055,7 +2055,7 @@ test("Library cancels native reads when navigating away and discards late origin
       } finally {
         cancel.mockRestore();
       }
-    }, null, 19);
+    }, null, 20);
   } finally {
     preview.mockRestore();
   }
@@ -2093,7 +2093,7 @@ test("Library confirms a single removal, restores a rejected item and reconciles
     await waitForText(text, "Removed from Library.");
     expect(deletes).toBe(2);
     expect(browser.document.querySelector('[data-slot="item-title"]')).toBeNull();
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 test("Library browses by calendar day, filters, retries and keeps ranked search order across pages", async () => {
@@ -2148,7 +2148,7 @@ test("Library browses by calendar day, filters, retries and keeps ranked search 
     expect(labels("h2")).toEqual([]);
     expect(labels('[data-slot="item-title"]')).toEqual([older.title, today.title, recent.title]);
     expect(searches).toEqual([{ query: "quarterly", filter: "files" }, { query: "quarterly", filter: "files", cursor: "next" }]);
-  }, <BotLibrary scope={scope} botId="planner" />, 19);
+  }, <BotLibrary scope={scope} botId="planner" />, 20);
 });
 
 test("Library thumbnails use the native asset route and discard a late response after switching Bots", async () => {
@@ -2176,7 +2176,7 @@ test("Library thumbnails use the native asset route and discard a late response 
       expect(browser.document.body.textContent).not.toContain("first.png");
       expect(image.getAttribute("src")).toBe(url);
       expect(preview).toHaveBeenCalledTimes(2);
-    }, null, 19);
+    }, null, 20);
   } finally {
     late.resolve();
     preview.mockRestore();
@@ -2297,7 +2297,7 @@ test("a failed delete keeps the Bot, then a lost DELETE response reconciles clea
   let committed = false;
   let attempts = 0;
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 19 },
+    "/health": { ...daemonHealth, protocolVersion: 20 },
     "/settings": configuredSettings, "/spaces": [], "/bots": () => committed ? [other] : [bot, other],
     "/bots/removed": snapshot(bot), "/bots/other": snapshot(other),
     "/bot-deletions": () => committed ? [{ bot: bot.id, state: "cleaning" }] : [],
@@ -2329,7 +2329,7 @@ test("a failed delete keeps the Bot, then a lost DELETE response reconciles clea
     } finally {
       await act(async () => setBotAction(undefined));
     }
-  }, workspace(), 19);
+  }, workspace(), 20);
 });
 
 test.each([["same connection", false], ["changed connection", true]] as const)("a 204 requires fresh cleanup evidence (%s)", async (_, switched) => {
@@ -2339,7 +2339,7 @@ test.each([["same connection", false], ["changed connection", true]] as const)("
   let committed = false;
   let checks = 0;
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 19 },
+    "/health": { ...daemonHealth, protocolVersion: 20 },
     "/settings": configuredSettings, "/spaces": [], "/bots": () => committed ? [] : [bot],
     "/bots/drafts": { bot, cursor: "0", unsettled: [], work: [], provisional: [], items: [] },
     "/bot-deletions": () => {
@@ -2377,13 +2377,13 @@ test.each([["same connection", false], ["changed connection", true]] as const)("
       initializeConnection(bootstrap);
       await act(async () => setBotAction(undefined));
     }
-  }, workspace(), 19);
+  }, workspace(), 20);
 });
 
 test("a reconnected desktop can retry a failed deletion even with no Bots left", async () => {
   let pending = true;
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 19 },
+    "/health": { ...daemonHealth, protocolVersion: 20 },
     "/settings": configuredSettings, "/spaces": [], "/bots": [],
     "/bot-deletions": () => pending ? [{ bot: "gone", state: "failed" }] : [],
     "POST /bot-deletions/gone/retry": () => {
@@ -2399,7 +2399,7 @@ test("a reconnected desktop can retry a failed deletion even with no Bots left",
     const done = await waitForSettingsElement(browser, 'main [role="status"] button[aria-label="Close"]');
     expect(done.closest('[role="status"]')?.textContent).toContain("Permanent deletion complete");
     expect(pending).toBeFalse();
-  }, workspace(), 19);
+  }, workspace(), 20);
 });
 
 test("actionable notification destinations select the correct Bot and drawer", async () => {

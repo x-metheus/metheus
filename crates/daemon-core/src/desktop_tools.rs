@@ -23,7 +23,10 @@ use crate::store::vault::{ProtectionError, VaultStore};
 use crate::stream_event::StreamEvent;
 
 #[derive(Clone, Debug, Default)]
-pub struct DesktopApproval(Arc<Mutex<ApprovalState>>);
+pub struct DesktopApproval {
+    state: Arc<Mutex<ApprovalState>>,
+    author: Option<Uuid>,
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum ApprovalState {
@@ -34,17 +37,27 @@ enum ApprovalState {
 }
 
 impl DesktopApproval {
+    /// Bind the sending pairing to this call through native release.
+    pub fn with_author(mut self, author: Uuid) -> Self {
+        self.author = Some(author);
+        self
+    }
+
+    pub fn pairings(&self, destination: Uuid) -> impl Iterator<Item = Uuid> + use<> {
+        std::iter::once(destination).chain(self.author.filter(|id| *id != destination))
+    }
+
     fn is_pending(&self) -> bool {
-        *self.0.lock().expect("desktop approval poisoned") == ApprovalState::Pending
+        *self.state.lock().expect("desktop approval poisoned") == ApprovalState::Pending
     }
 
     fn approved(&self) -> bool {
-        *self.0.lock().expect("desktop approval poisoned") == ApprovalState::Approved
+        *self.state.lock().expect("desktop approval poisoned") == ApprovalState::Approved
     }
 
     /// Close the approval gate and report whether the desktop could have executed.
     pub fn cancel(&self) -> bool {
-        let mut state = self.0.lock().expect("desktop approval poisoned");
+        let mut state = self.state.lock().expect("desktop approval poisoned");
         std::mem::replace(&mut *state, ApprovalState::Cancelled) == ApprovalState::Approved
     }
 }
@@ -226,7 +239,7 @@ impl TargetDevices {
         id: Uuid,
         native_approved: bool,
     ) -> Result<Option<CredentialPayload>, AuthorizeError> {
-        let (consent, effect) = {
+        let (consent, effect, pairings) = {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
             let peer = sessions
                 .get_mut(&device)
@@ -243,7 +256,11 @@ impl TargetDevices {
                 return Err(AuthorizeError::Unavailable);
             }
             let consent = pending.consent.take().ok_or(AuthorizeError::Unavailable)?;
-            (consent, pending.effect.take())
+            (
+                consent,
+                pending.effect.take(),
+                pending.approval.pairings(device),
+            )
         };
         let revision = consent
             .authorization()
@@ -285,13 +302,19 @@ impl TargetDevices {
             .store
             .with_connection(move |db| {
                 let tx = db.transaction()?;
-                let active: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
-                [device.as_bytes()],
-                |row| row.get(0),
-            )?;
-                if !active {
-                    return Ok(Err(DispatchFailure::Interrupted));
+                for pairing in pairings {
+                    let active: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+                        [pairing.as_bytes()],
+                        |row| row.get(0),
+                    )?;
+                    if !active {
+                        return Ok(Err(if pairing == device {
+                            DispatchFailure::Interrupted
+                        } else {
+                            DispatchFailure::Guard(DispatchError::Stale)
+                        }));
+                    }
                 }
                 if let Some(revision) = revision
                     && crate::store::approval_revision(&tx)? != revision
@@ -327,7 +350,7 @@ impl TargetDevices {
                 };
                 let mut approval = pending
                     .approval
-                    .0
+                    .state
                     .lock()
                     .expect("desktop approval poisoned");
                 if *approval != ApprovalState::Pending {
@@ -410,6 +433,14 @@ impl TargetDevices {
         let needs_consent;
         {
             let mut sessions = self.sessions.lock().expect("desktop registry poisoned");
+            let devices = self.store.desktop_device_snapshot();
+            if !target
+                .approval
+                .pairings(target.device)
+                .all(|id| devices.iter().any(|d| d.id == id && d.revoked_at.is_none()))
+            {
+                return Err(DispatchFailure::Guard(DispatchError::Stale));
+            }
             let Some(connected) = sessions
                 .get_mut(&target.device)
                 .filter(|peer| peer.id == session && !peer.events.is_closed())

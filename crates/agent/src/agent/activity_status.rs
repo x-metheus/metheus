@@ -15,7 +15,10 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::conversation::{BotAgent, ReplyTurn};
+use super::conversation::{
+    BotAgent, ReplyTurn,
+    first_dispatch::{ActiveRootModels, LiveTurn},
+};
 use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
@@ -73,28 +76,15 @@ fn bare(kind: ActivityKind) -> Activity {
     }
 }
 
-type LiveTurn = (Without<Settled>, Without<TurnOutcome>);
 type EndedTurn = Or<(With<Settled>, With<TurnOutcome>)>;
-type RootModel = (With<TurnCall>, With<ModelRequest>, Without<SupersededBy>);
 
-fn thinking(
-    started: On<Add<Started>>,
-    calls: Query<(&CallOf, &ForAgent, &Effect), RootModel>,
-    turns: Query<(&TurnOf, &ReplyTurn), LiveTurn>,
-    roots: Query<&BotAgent>,
-    scopes: ExecutionScopes,
-    journal: Res<Journal>,
-) {
-    if let Ok((&CallOf(turn), &ForAgent(agent), effect)) = calls.get(started.entity)
-        && let Ok((&TurnOf(owner), reply)) = turns.get(turn)
-        && owner == agent
-        && reply.model_effect() == Some(effect.id())
-        && let Ok(&BotAgent(bot)) = roots.get(agent)
-        && scopes.for_call(started.entity, agent).is_none()
-    {
-        journal
-            .store
-            .publish_activity_status(bot, reply.id, bare(ActivityKind::Thinking));
+fn thinking(started: On<Add<Started>>, models: ActiveRootModels, journal: Res<Journal>) {
+    if let Some(model) = models.get(started.entity) {
+        journal.store.publish_activity_status(
+            model.bot,
+            model.turn_id,
+            bare(ActivityKind::Thinking),
+        );
     }
 }
 

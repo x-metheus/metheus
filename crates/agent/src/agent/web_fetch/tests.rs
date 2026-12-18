@@ -212,6 +212,74 @@ async fn large_text_responses_are_truncated_at_a_character_boundary() {
 }
 
 #[tokio::test]
+async fn only_a_direct_fetch_blocks_the_root_without_an_authored_message() {
+    use crate::agent::activity_status::WithPurpose;
+    use crate::agent::conversation::{BotAgent, ReplyTurn, tests::steer::RecoveryHome};
+    use metheus_daemon_core::{conversation_writer, store::events::RootBlockerKind};
+    use rig_core::effect::EffectId;
+    use rig_core::message::{CallId, ToolCall, ToolFunction, ToolName};
+    use rig_ecs::spawn::{Origin, spawn, spawn_root};
+    use rig_harness::prelude::{AgentId, AgentSpec, CallOf, Entity, ForAgent, ToolCalled, TurnOf};
+
+    let home = RecoveryHome::new();
+    let store = home.open();
+    let bot = store.create_bot("Reader".into()).await.unwrap().id;
+    let mut app = crate::agent::headless_app(
+        tokio::sync::mpsc::unbounded_channel().1,
+        conversation_writer::channel().0,
+        tokio::runtime::Handle::current(),
+        home.db.parent().unwrap(),
+        &store,
+    );
+    let world = app.world_mut();
+    let tool = world
+        .query::<(Entity, &ToolDef)>()
+        .iter(world)
+        .find(|(_, def)| def.0.name.as_str() == super::NAME)
+        .unwrap()
+        .0;
+    let root = spawn_root(world, BotAgent(bot)).id();
+    let child = spawn(world, Origin::ChildOf(root), AgentSpec::default()).unwrap();
+    let turn = world.spawn(TurnOf(root)).id();
+    let turn_id = world.get::<ReplyTurn>(turn).unwrap().id;
+    let child_turn = world.spawn(TurnOf(child)).id();
+    let mut cursor = 0;
+    for (agent, turn) in [(child, child_turn), (root, turn)] {
+        let call = world.spawn((CallOf(turn), ForAgent(agent))).id();
+        let args = json!({"url": "https://example.org/updates"});
+        world.trigger(ToolCalled {
+            entity: tool,
+            call,
+            agent,
+            agent_id: AgentId(bot.to_string()),
+            effect: EffectId::from_raw(1),
+            parent: None,
+            args: serde_json::from_value::<WithPurpose<super::FetchArgs>>(args.clone()).unwrap(),
+            tool_call: ToolCall::new(
+                CallId::from_wire("fetch"),
+                ToolFunction::new(ToolName::new(super::NAME).unwrap(), args),
+            ),
+        });
+        let (next, approval) = pending_approval(&store, bot, cursor).await;
+        cursor = next;
+        let waits = store.root_waits(bot);
+        assert_eq!(waits.len(), usize::from(agent == root));
+        if let Some((owner, request)) = waits.iter().next() {
+            assert_eq!(owner.turn_id, turn_id);
+            assert_eq!(request.kind, RootBlockerKind::Approval);
+            assert_eq!(request.request_id, approval.id);
+        }
+        assert!(
+            store
+                .resolve_approval(bot, approval.id, Decision::Deny, None)
+                .await
+                .unwrap()
+        );
+        assert!(store.root_waits(bot).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn approval_controls_each_http_request_including_redirects() {
     let database = tempfile::NamedTempFile::new().expect("temporary database");
     let store = Store::open(database.path()).expect("initialized Store");

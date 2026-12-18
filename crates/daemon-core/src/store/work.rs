@@ -24,6 +24,23 @@ pub struct UserMessageSource {
     pub message_id: i64,
 }
 
+/// Authored chat still awaiting its first model dispatch, in message order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingDispatch {
+    pub oldest_message_id: i64,
+    pub latest_message_id: i64,
+    pub message_count: usize,
+    /// Unix milliseconds from the oldest pending message, even across restarts.
+    pub pending_since_ms: i64,
+}
+
+/// Context for an already admitted input, reconstructed when it can run.
+pub struct RecoveredTurn {
+    pub admission: Admission,
+    pub continuation: Option<Continuation>,
+    pub after_interruption: bool,
+}
+
 #[derive(Default)]
 pub struct Settlement {
     pub started: Vec<i64>,
@@ -135,6 +152,7 @@ pub enum TurnFailure {
     EmptyModelReply,
     BotFailed,
     InterimReplyUnsaved,
+    DispatchUnsaved,
 }
 
 impl TurnFailure {
@@ -172,6 +190,10 @@ impl TurnFailure {
             Self::BotFailed => (
                 Problem::TurnBotFailed,
                 "The Bot's Turn failed without an infrastructure fault",
+            ),
+            Self::DispatchUnsaved => (
+                Problem::TurnResultUnsaved,
+                "The Agent Daemon could not store first model dispatch",
             ),
             Self::InterimReplyUnsaved => (
                 Problem::TurnResultUnsaved,
@@ -234,11 +256,35 @@ fn status_event(
 }
 
 pub(super) fn admit(db: &Connection, source: UserMessageSource) -> Result<()> {
+    // Both kinds of Card Response are recorded before admission, including
+    // composed actions that share the user role with ordinary chat.
     db.execute(
-        "INSERT INTO conversation_work (message_id, status) VALUES (?1, 'queued')",
+        "INSERT INTO conversation_work (message_id, status, awaiting_first_dispatch)
+         VALUES (?1, 'queued', NOT EXISTS (SELECT 1 FROM card_responses WHERE message_id = ?1))",
         [source.message_id],
     )?;
     status_event(db, source, "queued", true)
+}
+
+pub(super) fn pending_dispatch(db: &Connection, bot: Uuid) -> Result<Option<PendingDispatch>> {
+    Ok(db
+        .query_row(
+            "SELECT pending.oldest, pending.latest, pending.total, m.created_at
+             FROM (SELECT min(w.message_id) AS oldest, max(w.message_id) AS latest, count(*) AS total
+                   FROM conversation_work w WHERE w.awaiting_first_dispatch = 1
+                   AND EXISTS (SELECT 1 FROM messages WHERE id = w.message_id AND bot_id = ?1)
+             ) pending JOIN messages m ON m.id = pending.oldest",
+            [bot.as_bytes()],
+            |row| {
+                Ok(PendingDispatch {
+                    oldest_message_id: row.get(0)?,
+                    latest_message_id: row.get(1)?,
+                    message_count: row.get(2)?,
+                    pending_since_ms: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 pub(super) fn restart(db: &mut Connection, configured: bool) -> Result<()> {
@@ -256,7 +302,8 @@ pub(super) fn restart(db: &mut Connection, configured: bool) -> Result<()> {
     for status in ["running", "waiting"] {
         for source in select(status)? {
             tx.execute(
-                "UPDATE conversation_work SET status = 'interrupted', problem = ?2 WHERE message_id = ?1",
+                "UPDATE conversation_work SET status = 'interrupted', problem = ?2,
+                 awaiting_first_dispatch = 0 WHERE message_id = ?1",
                 params![source.message_id, interruption],
             )?;
             status_event(&tx, source, "interrupted", configured)?;
@@ -270,6 +317,35 @@ pub(super) fn restart(db: &mut Connection, configured: bool) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Inspect the immediately preceding work for this Bot, including any
+/// intervening card or retry. Neither should inherit an earlier interruption.
+fn follows_interruption(db: &Connection, source: UserMessageSource) -> Result<bool> {
+    let prior = db
+        .query_row(
+            "SELECT w.status = 'interrupted' AND w.retry_leader IS NULL AND r.message_id IS NULL,
+                w.problem
+         FROM messages m JOIN conversation_work w ON w.message_id = m.id
+         LEFT JOIN card_responses r ON r.message_id = m.id
+         WHERE m.bot_id = ?1 AND m.id < ?2 ORDER BY m.id DESC LIMIT 1",
+            params![source.bot.as_bytes(), source.message_id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?;
+    let Some((true, problem)) = prior else {
+        return Ok(false);
+    };
+    // Legacy restart interruptions have no problem body. Context refusals
+    // also use `interrupted`, but do not indicate a daemon restart.
+    Ok(problem.is_none_or(|json| {
+        serde_json::from_str::<ProblemBody>(&json).is_ok_and(|body| {
+            matches!(
+                body.problem,
+                ProblemKind::Daemon(Problem::TurnDaemonInterrupted)
+            )
+        })
+    }))
 }
 
 fn read_source(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserMessageSource> {
@@ -336,7 +412,7 @@ impl Store {
         &self,
         source: UserMessageSource,
         history: super::History,
-    ) -> Result<Option<(Admission, Option<Continuation>)>> {
+    ) -> Result<Option<RecoveredTurn>> {
         let mut lease = self.db.checkout()?;
         let db = &mut *lease;
         let Some(model) = db.settings.admission_snapshot() else {
@@ -369,6 +445,11 @@ impl Store {
                 ))
             },
         )?;
+        // Only the first fresh chat after the interrupted work gets a note. A
+        // retry keeps its old turn ID, even when it has no continuation leader.
+        let after_interruption = previous.is_none()
+            && card_response.is_none()
+            && follows_interruption(&db.connection, source)?;
         let continuation = if let (Some(leader), Some(previous)) = (retry_leader, previous) {
             ensure!(
                 leader == source.message_id,
@@ -403,8 +484,8 @@ impl Store {
         let attachments =
             db.library
                 .prompt_attachments(&db.connection, source.bot, stored_attachments);
-        Ok(Some((
-            Admission::Accepted {
+        Ok(Some(RecoveredTurn {
+            admission: Admission::Accepted {
                 history,
                 message_id: source.message_id,
                 text,
@@ -415,7 +496,8 @@ impl Store {
                 execution: super::ActiveExecution::admit(&db.active_executions),
             },
             continuation,
-        )))
+            after_interruption,
+        }))
     }
 
     pub(crate) async fn retry(&self, source: UserMessageSource) -> Result<Retry> {
@@ -463,7 +545,8 @@ impl Store {
                         [message_id],
                     )?;
                     tx.execute(
-                        "UPDATE conversation_work SET status = 'queued', problem = NULL, retry_leader = ?2 WHERE message_id = ?1",
+                        "UPDATE conversation_work SET status = 'queued', problem = NULL, retry_leader = ?2,
+                         awaiting_first_dispatch = 0 WHERE message_id = ?1",
                         params![message_id, leader],
                     )?;
                     status_event(&tx, UserMessageSource { message_id, ..source }, "queued", configured)?;
@@ -538,6 +621,36 @@ impl Store {
         }).await?;
         self.events_changed();
         Ok(started)
+    }
+
+    pub(crate) async fn acknowledge_dispatch(
+        &self,
+        bot: Uuid,
+        turn: Uuid,
+        message_ids: Vec<i64>,
+    ) -> Result<()> {
+        let changed = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let mut update = tx.prepare_cached(
+                    "UPDATE conversation_work SET awaiting_first_dispatch = 0
+                     WHERE message_id = ?1 AND turn_id = ?2 AND status = 'running'
+                       AND awaiting_first_dispatch = 1
+                       AND EXISTS (SELECT 1 FROM messages WHERE id = ?1 AND bot_id = ?3)",
+                )?;
+                let mut changed = false;
+                for id in message_ids {
+                    changed |= update.execute(params![id, turn.as_bytes(), bot.as_bytes()])? != 0;
+                }
+                drop(update);
+                tx.commit()?;
+                Ok(changed)
+            })
+            .await?;
+        if changed {
+            self.events_changed();
+        }
+        Ok(())
     }
 
     pub(crate) async fn add_delegation(
@@ -755,11 +868,12 @@ fn settle_covered(
     for id in work.started {
         let state: Option<String> = db
             .query_row(
-                "UPDATE conversation_work SET (status, problem) = (
+                "UPDATE conversation_work SET (status, problem, awaiting_first_dispatch) = (
                     SELECT CASE WHEN waiting THEN 'waiting'
                                 WHEN ?2 = 'completed' AND problem IS NOT NULL THEN 'failed'
                                 ELSE ?2 END,
-                           CASE WHEN waiting THEN problem ELSE COALESCE(?3, problem) END
+                           CASE WHEN waiting THEN problem ELSE COALESCE(?3, problem) END,
+                           CASE WHEN waiting THEN awaiting_first_dispatch ELSE 0 END
                     FROM (SELECT (?2 = 'completed' OR ?4) AND EXISTS (
                         SELECT 1 FROM conversation_delegations WHERE message_id = ?1
                     ) AS waiting)
@@ -800,7 +914,7 @@ fn settle_covered(
             "failed"
         };
         let mut update = db.prepare_cached(
-            "UPDATE conversation_work SET status = ?2, problem = ?3
+            "UPDATE conversation_work SET status = ?2, problem = ?3, awaiting_first_dispatch = 0
              WHERE status = 'queued' AND (message_id = ?1 OR retry_leader = ?1) RETURNING message_id, turn_id",
         )?;
         let ids = update

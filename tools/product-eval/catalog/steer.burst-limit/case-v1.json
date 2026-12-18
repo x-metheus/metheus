@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.burst-limit",
+  "source": "synthetic-604-burst-limit",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "replacement"
+  ],
+  "visible_request": "List the props.",
+  "private_intent": "A fourth message after two consecutive replacements",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Request identities, disconnects, pending queue and committed message hashes",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

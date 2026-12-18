@@ -23,6 +23,7 @@ use search::{Candidate, Search, Selection, Source};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::conversation::ToolFreeSummary;
 use super::memory;
 use super::recovery::Journal;
 pub(super) use native::{ConversationTools, Loading, Native};
@@ -390,6 +391,8 @@ impl Visibility {
     }
 }
 
+type DiscoverableTurn = (Without<TurnOutcome>, Without<ToolFreeSummary>);
+
 #[derive(SystemParam)]
 pub(super) struct Discovery<'w, 's> {
     availability: Availability<'w, 's>,
@@ -403,7 +406,7 @@ pub(super) struct Discovery<'w, 's> {
             &'static mut History,
         ),
     >,
-    turns: Query<'w, 's, (&'static TurnOf, &'static mut Visibility), Without<TurnOutcome>>,
+    turns: Query<'w, 's, (&'static TurnOf, &'static mut Visibility), DiscoverableTurn>,
 }
 
 impl Discovery<'_, '_> {

@@ -18,7 +18,7 @@ mod pair_device;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4833;
-const CURRENT_SCHEMA_VERSION: i32 = 2;
+const CURRENT_SCHEMA_VERSION: i32 = 3;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
 
@@ -719,6 +719,7 @@ async fn invalid_database_markers_and_versions_are_refused_before_binding() {
         (0x4D54_4853, 20),
         (0x4D54_4832, 1),
         (0x4D54_4832, 2),
+        (0x4D54_4832, 3),
     ] {
         let profile = tempfile::tempdir().unwrap();
         let home = configured_home(profile.path());

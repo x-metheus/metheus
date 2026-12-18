@@ -298,7 +298,7 @@ fn called<T: Operation>(
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
-    owners: EffectOwners,
+    (owners, roots): (EffectOwners, crate::agent::approvals::RootCalls),
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -320,7 +320,7 @@ fn called<T: Operation>(
     let owner = owners.for_call(called.call, called.agent, scope);
     let computer = computer.0.clone();
     let store = journal.store.clone();
-    let job = runtime.0.spawn(async move {
+    let job = runtime.0.spawn(roots.scope(called.call, async move {
         let work = execute(&store, &computer, access, T::NAME, action, owner, source);
         match computer
             .while_running(access.bot, access.control, work)
@@ -354,7 +354,7 @@ fn called<T: Operation>(
                 Observation::tool(access, Err(INTERRUPTED))
             }
         }
-    });
+    }));
     let abort = AbortOnDrop(job.abort_handle());
     call.insert(Running::spawn(
         AsyncComputeTaskPool::get(),

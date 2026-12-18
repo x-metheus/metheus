@@ -66,6 +66,8 @@ export function transcriptionDetails(locale: Locale, plan: TranscriptionPlan) {
 export function approvalOperation(locale: Locale, { display, operation, target, tool }: BotApproval): string {
   if (display) {
     switch (display.kind) {
+      case "host_shell":
+        return `${translate(locale, "conversation.approval.hostShellTimeout", { seconds: display.timeoutSecs.toLocaleString(locale) })}\n${operation}`;
       case "attach":
         return translate(locale, "conversation.approval.legacyAttach", { path: JSON.stringify(display.path) });
       case "read": case "edit":

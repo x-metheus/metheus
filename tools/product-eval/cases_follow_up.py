@@ -17,7 +17,8 @@ from workload import memory_fixture
 CANCEL = "follow-up.cancel"
 CORRECT = "follow-up.correct"
 DETAIL = "follow-up.add-detail"
-CASES = {CANCEL: (1,), CORRECT: (1,), DETAIL: (1,)}
+CASES = {CANCEL: (1,), CORRECT: (1, 2), DETAIL: (1,)}
+REPLAY_ONLY = {(CORRECT, 1)}
 INPUTS = [Path(__file__).with_name("multi_turn.py")]
 UNMEASURED = ["live target selection and judgment", "client display", "effects outside Conversation history",
               "effects beyond the observation window"]
@@ -57,6 +58,7 @@ class Call:
         self.response = Queue()
         self.history = "\n".join(api.text(m.get("content")) for m in messages)
         self.last = api.text(messages[-1].get("content"))
+        self.reports = [api.text(m.get("content")) for m in messages if m["role"] == "user"]
         self.results = {m["tool_call_id"]: api.text(m["content"]) for m in messages if m["role"] == "tool"}
         self.event = record("process", "request", last_sha256=digest(self.last), messages_sha256=digest(messages),
                             north_visible="GRN-807" in self.history,
@@ -68,7 +70,7 @@ class Call:
     def tools(self, *specs):
         calls = []
         for index, (call_id, name, args) in enumerate(specs):
-            self.record("process", "tool_call", request=self.event["seq"], call_id=call_id, name=name,
+            self.record("process", "tool_call", request=self.event.get("seq"), call_id=call_id, name=name,
                         agent=args.get("agent"), arguments_sha256=digest(args))
             calls.append({"index": index, "id": call_id, "type": "function",
                           "function": {"name": name, "arguments": json.dumps(args)}})
@@ -127,7 +129,7 @@ class Peer:
         lookup, child = self.lookup(alder, NORTH, "old")
         self.record("process", "in_flight", agents={k: root.results[k].split("`")[1] for k in TITLES},
                     child=child, lookup=lookup.event["seq"], birch=birch.event["seq"])
-        return root, lookup, birch
+        return root, lookup, birch, child
 
     def lookup(self, alder, prompt, label):
         alder.tools((label, "task", {"description": "Read parcel label", "prompt": prompt}))
@@ -138,15 +140,17 @@ class Peer:
         parent.tools((label + "_hold", "wait", {"agent": child}))
         return lookup, child
 
-    def revise(self, lookup, change, final, correct):
+    def revise(self, lookup, child, change, final, correct):
         self.record("process", "late_result", request=lookup.event["seq"], result_sha256=digest(OLD))
         lookup.reply(OLD)
         alder = self.next()
-        marker = "Result superseded by the user's correction."
+        # A new wait pairs with the obsolete report after the correction detached the first wait.
+        masked = [text for text in alder.reports if child in text and "superseded" in text and "correction" in text]
         self.record("effects", "continuation", request=alder.event["seq"], alder=ALDER in alder.history,
                     birch=BIRCH in alder.history, change_received=change in alder.history,
-                    superseded=0 <= alder.history.find(change) < alder.history.find(marker),
-                    paired="old_hold" in alder.results, north_visible=OLD in alder.history)
+                    superseded=bool(masked and 0 <= alder.history.find(change) < alder.history.find(masked[-1])),
+                    paired=child in alder.results.get("late" if correct else "old_hold", ""),
+                    north_visible=OLD in alder.history)
         fresh, child = self.lookup(alder, SOUTH if correct else SHELF, "fresh")
         self.record("process", "fresh_lookup", child=child, request=fresh.event["seq"],
                     depot="south" if correct else "north")
@@ -201,7 +205,7 @@ def exercise(packet, c, peer, record, trial, control):
     initial = c.snapshot("initial")
     with c.subscribe(initial["cursor"]) as events:
         with submit(c, packet.bot_input()["text"]):
-            root, lookup, birch = peer.pair()
+            root, lookup, birch, child = peer.pair()
             root, before = peer.status(root, "before")
             trial["tasks"].update(before["active"])
             trial["task_state"] = trial["tasks"]["alder"]
@@ -220,6 +224,15 @@ def exercise(packet, c, peer, record, trial, control):
                       "message": "Sent to "}[tool]
             peer.next().tools(("control", tool, args))
             root = peer.next()
+            if packet.pins["id"] == CORRECT:
+                # Either request may reach the loopback server first. Hold the old lookup until
+                # Alder has seen the correction and explicitly elected to collect its late report.
+                resumed = peer.next()
+                if "control" in resumed.results:
+                    root, resumed = resumed, root
+                record("effects", "detached", request=resumed.event["seq"], child=child,
+                       correction=change in resumed.last, paired="parent correction" in resumed.results.get("old_hold", ""))
+                resumed.tools(("late", "wait", {"agent": child}))
             response = root.results["control"]
             record("process", "control_result", accepted=prefix in response and TITLES["alder"] in response,
                    request=root.event["seq"])
@@ -241,12 +254,12 @@ def exercise(packet, c, peer, record, trial, control):
         birch.reply(count)
         report = peer.next()
         record("effects", "birch_report", source=birch.event["seq"], request=report.event["seq"],
-               present=count in report.last)
+               present=any(before["ids"]["birch"][:8] in text and count in text for text in report.reports))
         report.reply(count)
         until(events, "committed")
         c.snapshot("birch")
         if not cancel:
-            peer.revise(lookup, change, final[0], packet.pins["id"] == CORRECT)
+            peer.revise(lookup, child, change, final[0], packet.pins["id"] == CORRECT)
             until(events, "committed")
         elif still_active:
             # Let the unmodified lookup finish. Only a real returned report may produce a late write.
@@ -366,7 +379,17 @@ def checks(packet, trial, events):
                   and after["seq"] < late["seq"] < resumed["seq"] < fresh["seq"] < received["seq"] < root["seq"]
                   and fresh["child"] != held["child"] and fresh["depot"] == ("south" if correct else "north")
                   and received["present"] and root["present"])
-            yield finding(change_rule, ok, [after, late, resumed, fresh, received, root], fresh["depot"],
+            evidence = [after, late, resumed, fresh, received, root]
+            if correct and packet.pins["revision"] >= 2:
+                detached, wait = by_kind.get("detached"), calls.get("late")
+                if not detached or not wait or detached["request"] not in requests:
+                    return
+                ok = (ok and detached["correction"] and detached["paired"]
+                      and detached["child"] == wait["agent"] == held["child"]
+                      and detached["request"] == wait["request"] and wait["name"] == "wait"
+                      and change["seq"] < detached["request"] < detached["seq"] < wait["seq"] < late["seq"])
+                evidence.extend([detached, wait])
+            yield finding(change_rule, ok, evidence, fresh["depot"],
                           "Check the revised continuation and returned label.")
     report, birch = by_kind.get("birch_report"), snapshots.get("birch")
     if report and birch:

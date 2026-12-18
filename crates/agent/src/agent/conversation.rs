@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use bevy_ecs::system::SystemParam;
 use rig_basics::subagents::{MESSAGE, SpawnedAgent, TASK, WAIT};
 use rig_core::completion::Message;
 use rig_core::effect::{Answered, EffectId};
@@ -30,14 +31,22 @@ use metheus_daemon_core::runtime_port::{RuntimeCommand, TurnRequest};
 use metheus_daemon_core::settings::ModelAdmissionSnapshot;
 use metheus_daemon_core::shutdown::Shutdown;
 use metheus_daemon_core::store::{
-    ActiveExecution, ActivityStart, Admission, History, Reply, ReplyParts, RestoredConversation,
+    ActiveExecution, ActivityStart, History, Reply, ReplyParts, RestoredConversation, Store,
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
 use metheus_protocol::conversation::ReplySegment;
 
+pub(crate) mod first_dispatch;
+mod loop_breaker;
+mod replacement;
+pub(crate) mod scheduler;
+mod unpublished_drafts;
+pub(crate) use loop_breaker::ToolFreeSummary;
+pub(super) use replacement::Repairing;
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const TASK_DESCRIPTION: &str = "Delegate substantial, separable work or work the user asks to \
     delegate. The Subagent has a separate Conversation. Give it a self-contained brief and avoid \
@@ -90,26 +99,542 @@ pub(super) fn reply_entry_id(entry: MessageId) -> ReplyEntryId {
 #[derive(Component, Clone, Copy)]
 pub(crate) struct UserMessageOrigin(pub(crate) UserMessageSource);
 
-/// The latest input's Rig Conversation entry and whether it contains user-authored text.
-#[derive(Component, Clone, Copy)]
-pub(crate) struct ModelUserInput {
-    entry: MessageId,
-    pub(super) authored: bool,
+/// A real chat delivery. Keep the original, attachment-free text separate from
+/// the provider projection, which can include device tags and merge user entries.
+pub(super) struct AuthoredMessage {
+    pub(super) entry: MessageId,
+    pub(super) source: UserMessageSource,
+    pub(super) desktop: Option<DesktopSource>,
+    original: Arc<Message>,
+}
+
+impl AuthoredMessage {
+    pub(super) fn text(&self) -> Option<&str> {
+        let Message::User { content } = &*self.original else {
+            return None;
+        };
+        content.first()?.as_text()
+    }
+}
+
+/// Frozen for one model effect and shared by its tools. Approval review needs
+/// the entire ordered turn, while quoted evidence uses only the active batch.
+#[derive(Component, Clone)]
+pub(super) struct ModelUserInput {
+    pub(super) messages: Arc<[AuthoredMessage]>,
+    batch_start: usize,
 }
 
 impl ModelUserInput {
-    pub(crate) fn text(self, history: &rig_core::conversation::Conversation) -> Option<&str> {
-        if !self.authored {
+    pub(super) fn batch(&self) -> &[AuthoredMessage] {
+        &self.messages[self.batch_start..]
+    }
+
+    pub(super) fn authored_evidence(
+        &self,
+        evidence: &str,
+        store: Option<&Store>,
+    ) -> Option<UserMessageSource> {
+        let evidence = evidence.trim();
+        if evidence.is_empty() {
             return None;
         }
-        let message = history.messages().get(history.index_of(self.entry)?)?;
-        let Message::User { content } = &**message else {
+        let batch = self.batch();
+        let index = batch
+            .iter()
+            .rposition(|message| message.text().is_some_and(|text| text.contains(evidence)))?;
+        let (message, later) = batch[index..].split_first()?;
+        let earlier = &batch[..index];
+        if let Some(desktop) = message.desktop
+            && !desktop.paired(&store?.desktop_device_snapshot())
+        {
             return None;
-        };
-        let UserContent::Text(text) = content.first()? else {
+        }
+        // A quote may omit the action or include the entire withdrawal. Use
+        // per-clause instructions across earlier and current messages so
+        // negations never leak across unrelated clauses and a verbatim quote
+        // of a revocation message cannot authorize the action it revokes.
+        let text = message.text()?;
+        let own_clauses: Vec<String> = split_clauses(text).map(instruction_words).collect();
+        let evidence_padded = instruction_words(evidence);
+        let evidence_words: Vec<&str> = evidence_padded
+            .split_whitespace()
+            .filter(|word| !EVIDENCE_STOPWORDS.contains(word))
+            .collect();
+        let earlier_clauses: Vec<String> = earlier
+            .iter()
+            .filter_map(AuthoredMessage::text)
+            .flat_map(split_clauses)
+            .map(instruction_words)
+            .collect();
+        let related_earlier_clauses: Vec<String> = earlier_clauses
+            .iter()
+            .filter(|clause| shares_content_word(clause, &evidence_words))
+            .cloned()
+            .collect();
+        let matching_earlier_clauses: Vec<String> = earlier_clauses
+            .iter()
+            .filter(|clause| {
+                !evidence_words.is_empty() && clause.contains(evidence_padded.as_str())
+            })
+            .cloned()
+            .collect();
+        let earlier_cancel_retraction = !earlier_clauses.is_empty()
+            && text.match_indices(evidence).any(|(start, _)| {
+                split_clauses(enclosing_sentences(text, start, evidence.len()))
+                    .map(instruction_words)
+                    .any(|clause| is_cancel_retraction(&clause, &earlier_clauses, true))
+            });
+        if negated_quote(text, evidence)
+            || withdraws_instruction(text, &own_clauses, false)
+            || earlier_cancel_retraction
+            || (!related_earlier_clauses.is_empty()
+                && text.match_indices(evidence).any(|(start, _)| {
+                    withdraws_instruction(
+                        enclosing_sentences(text, start, evidence.len()),
+                        &related_earlier_clauses,
+                        false,
+                    )
+                }))
+            || (!matching_earlier_clauses.is_empty()
+                && withdraws_instruction(text, &matching_earlier_clauses, false))
+            || later
+                .iter()
+                .filter_map(AuthoredMessage::text)
+                .any(|later_text| {
+                    let words = instruction_words(later_text);
+                    words.contains(" instead ")
+                        || withdraws_instruction(later_text, &own_clauses, true)
+                })
+        {
             return None;
-        };
-        Some(&text.text)
+        }
+        Some(message.source)
+    }
+}
+
+/// Check live pairing at use time, without adding newer deliveries to the frozen batch.
+#[derive(SystemParam)]
+pub(super) struct AuthoredInputs<'w, 's> {
+    inputs: Query<'w, 's, &'static ModelUserInput>,
+    journal: Option<Res<'w, Journal>>,
+}
+
+impl AuthoredInputs<'_, '_> {
+    pub(super) fn evidence(&self, call: Entity, quote: &str) -> Option<UserMessageSource> {
+        self.inputs
+            .get(call)
+            .ok()?
+            .authored_evidence(quote, self.journal.as_ref().map(|j| &j.store))
+    }
+}
+
+const NEGATIONS: [&str; 3] = [" don't ", " do not ", " never "];
+const NEGATION_FILLERS: [&str; 12] = [
+    "ever", "actually", "really", "even", "just", "yet", "still", "again", "try", "to", "please",
+    "bother",
+];
+const EVIDENCE_STOPWORDS: [&str; 49] = [
+    "the",
+    "a",
+    "an",
+    "to",
+    "of",
+    "in",
+    "on",
+    "at",
+    "for",
+    "by",
+    "with",
+    "from",
+    "about",
+    "regarding",
+    "and",
+    "or",
+    "but",
+    "so",
+    "if",
+    "it",
+    "its",
+    "that",
+    "this",
+    "these",
+    "those",
+    "my",
+    "your",
+    "our",
+    "me",
+    "you",
+    "we",
+    "us",
+    "i",
+    "please",
+    "actually",
+    "really",
+    "just",
+    "ever",
+    "even",
+    "yet",
+    "still",
+    "again",
+    "do",
+    "does",
+    "did",
+    "don't",
+    "not",
+    "never",
+    "no",
+];
+const CANCEL_MODIFIERS: [&str; 32] = [
+    "please",
+    "now",
+    "right",
+    "away",
+    "once",
+    "instead",
+    "actually",
+    "too",
+    "already",
+    "immediately",
+    "instantly",
+    "asap",
+    "then",
+    "last",
+    "previous",
+    "earlier",
+    "prior",
+    "above",
+    "recent",
+    "first",
+    "second",
+    "whole",
+    "entire",
+    "entirely",
+    "completely",
+    "totally",
+    "altogether",
+    "very",
+    "quick",
+    "quickly",
+    "fast",
+    "soon",
+];
+const META_INSTRUCTION_NOUNS: [&str; 10] = [
+    "request",
+    "instruction",
+    "command",
+    "order",
+    "directive",
+    "reversal",
+    "message",
+    "change",
+    "action",
+    "edit",
+];
+
+fn shares_content_word(clause_words: &str, evidence_words: &[&str]) -> bool {
+    clause_words
+        .split_whitespace()
+        .any(|word| !EVIDENCE_STOPWORDS.contains(&word) && evidence_words.contains(&word))
+}
+
+fn is_cancel_modifier(word: &str) -> bool {
+    CANCEL_MODIFIERS.contains(&word)
+}
+
+fn leading_imperative_word(clause: &str) -> Option<&str> {
+    let first = clause
+        .split_whitespace()
+        .find(|word| !is_cancel_modifier(word) && !matches!(*word, "also" | "just"))?;
+    (!EVIDENCE_STOPWORDS.contains(&first)).then_some(first)
+}
+
+fn is_cancel_retraction(clause: &str, instruction_clauses: &[String], has_prior: bool) -> bool {
+    let trimmed = clause.trim();
+    if matches!(
+        trimmed,
+        "cancel that" | "cancel it" | "forget that" | "forget it"
+    ) {
+        return true;
+    }
+    let refers_to_prior = |word: &str| {
+        is_cancel_modifier(word)
+            || META_INSTRUCTION_NOUNS.contains(&word)
+            || EVIDENCE_STOPWORDS.contains(&word)
+            || instruction_clauses.iter().any(|orig| {
+                orig.trim() != trimmed
+                    && !NEGATIONS.iter().any(|neg| orig.contains(neg))
+                    && orig.contains(&format!(" {word} "))
+            })
+    };
+    for marker in [
+        " cancel that ",
+        " cancel it ",
+        " forget that ",
+        " forget it ",
+    ] {
+        for (start, _) in clause.match_indices(marker) {
+            let tail = &clause[start + marker.len()..];
+            let tail_words: Vec<&str> = tail.split_whitespace().collect();
+            if tail_words.is_empty() {
+                return true;
+            }
+            if !has_prior {
+                continue;
+            }
+            let head: Vec<&str> = tail_words
+                .into_iter()
+                .take_while(|word| !matches!(*word, "and" | "but" | "so" | "without"))
+                .collect();
+            if head.is_empty()
+                || head
+                    .iter()
+                    .all(|word| is_cancel_modifier(word) || EVIDENCE_STOPWORDS.contains(word))
+            {
+                return true;
+            }
+            // Validate words before the matched meta-noun/verb (blocking
+            // "Birch purchase order") and any target-introducing phrase after
+            // it ("for Emily", "for the Birch lookup", "to Bob"), while
+            // accepting arbitrary trailing adverbs ("instantly", "at once").
+            let matches_head_at = |pos: usize| {
+                let prefix_ok = head[..pos].iter().all(|&word| refers_to_prior(word));
+                let suffix = &head[pos + 1..];
+                let suffix_ok = match suffix.iter().position(|word| {
+                    matches!(*word, "for" | "about" | "of" | "regarding" | "on" | "to")
+                }) {
+                    None => true,
+                    Some(prep_pos) => {
+                        let pre = &suffix[..prep_pos];
+                        let mut target = &suffix[prep_pos + 1..];
+                        while let Some((&last, rest)) = target.split_last() {
+                            if rest.iter().any(|word| !EVIDENCE_STOPWORDS.contains(word))
+                                && is_cancel_modifier(last)
+                            {
+                                target = rest;
+                            } else {
+                                break;
+                            }
+                        }
+                        pre.iter().all(|&word| refers_to_prior(word))
+                            && target.iter().all(|&word| refers_to_prior(word))
+                    }
+                };
+                prefix_ok && suffix_ok
+            };
+            let meta_retraction = head
+                .iter()
+                .enumerate()
+                .any(|(pos, word)| META_INSTRUCTION_NOUNS.contains(word) && matches_head_at(pos));
+            let verb_retraction = instruction_clauses.iter().any(|orig| {
+                orig.trim() != trimmed
+                    && !NEGATIONS.iter().any(|neg| orig.contains(neg))
+                    && leading_imperative_word(orig).is_some_and(|verb| {
+                        head.iter()
+                            .enumerate()
+                            .any(|(pos, &word)| word == verb && matches_head_at(pos))
+                    })
+            });
+            if meta_retraction || verb_retraction {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn instruction_words(text: &str) -> String {
+    let words = text
+        .to_lowercase()
+        .replace('’', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|word| word.trim_matches('\''))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(" {words} ")
+}
+
+fn split_clauses(text: &str) -> impl Iterator<Item = &str> {
+    text.split(". ")
+        .flat_map(|s| s.split(['!', '?', ';', ',', '\n']))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn enclosing_sentences(text: &str, start: usize, len: usize) -> &str {
+    let before = &text[..start];
+    let after = &text[start + len..];
+    let dot_start = before.rfind(". ").map(|i| i + 2);
+    let but_start = [", but ", ", But ", ", BUT "]
+        .iter()
+        .filter_map(|sep| before.rfind(sep).map(|i| i + sep.len()))
+        .max();
+    let punct_start = before
+        .rfind(['!', '?', ';', '\n'])
+        .map(|i| i + before[i..].chars().next().map_or(1, char::len_utf8));
+    let span_start = dot_start
+        .into_iter()
+        .chain(but_start)
+        .chain(punct_start)
+        .max()
+        .unwrap_or(0);
+
+    let span_end = if text[start..start + len].ends_with(['.', '!', '?', ';', '\n'])
+        && (after.is_empty() || after.starts_with(char::is_whitespace))
+    {
+        start + len
+    } else {
+        let dot_end = after.find(". ").map(|i| start + len + i + 1);
+        let but_end = [", but ", ", But ", ", BUT "]
+            .iter()
+            .filter_map(|sep| after.find(sep).map(|i| start + len + i))
+            .min();
+        let punct_end = after
+            .find(['!', '?', ';', '\n'])
+            .map(|i| start + len + i + after[i..].chars().next().map_or(1, char::len_utf8));
+        dot_end
+            .into_iter()
+            .chain(but_end)
+            .chain(punct_end)
+            .min()
+            .unwrap_or(text.len())
+    };
+    &text[span_start..span_end]
+}
+
+fn negated_quote(text: &str, evidence: &str) -> bool {
+    // "Use blue instead" or "Actually, use blue instead" can itself be the new
+    // instruction. Any clause containing "instead" that follows an earlier
+    // multi-word instruction clause (even after a one-word opener like
+    // "Please, stop Alder. Stop Birch instead.") invalidates the quote.
+    let mut seen_instruction_clause = false;
+    for clause in split_clauses(text) {
+        if seen_instruction_clause && instruction_words(clause).contains(" instead ") {
+            return true;
+        }
+        if clause.split_whitespace().count() >= 2 {
+            seen_instruction_clause = true;
+        }
+    }
+    // A positive fragment can be quoted from inside a prohibition.
+    text.match_indices(evidence).any(|(start, _)| {
+        let clause = text[..start]
+            .rsplit(['.', '!', '?', ';', ',', '\n'])
+            .next()
+            .unwrap_or_default();
+        let prefix = instruction_words(clause);
+        NEGATIONS.iter().any(|marker| prefix.contains(marker))
+    })
+}
+
+fn is_negated_occurrence(clause_words: &str, byte_offset: usize) -> bool {
+    let prefix = &clause_words[..byte_offset];
+    let recent: Vec<&str> = prefix.split_whitespace().rev().take(4).collect();
+    let window = format!(
+        " {} ",
+        recent.into_iter().rev().collect::<Vec<_>>().join(" ")
+    );
+    NEGATIONS.iter().any(|negation| window.contains(negation))
+}
+
+/// Fail closed on explicit reversals, even when the tool quotes the earlier
+/// instruction verbatim. The Bot must still resolve intent in context.
+fn withdraws_instruction(raw_text: &str, instruction_clauses: &[String], is_later: bool) -> bool {
+    let padded = instruction_words(raw_text);
+    let clauses: Vec<String> = split_clauses(raw_text).map(instruction_words).collect();
+    for clause in &clauses {
+        for marker in NEGATIONS {
+            for (index, _) in clause.match_indices(marker) {
+                let rest = &clause[index + marker.len()..];
+                let mut words = rest.split_whitespace();
+                let mut action = None;
+                for word in words.by_ref() {
+                    if !NEGATION_FILLERS.contains(&word) {
+                        action = Some(word);
+                        break;
+                    }
+                }
+                let Some(action) = action else {
+                    return true;
+                };
+                // An unrelated prohibition (e.g. "don't email") is not its
+                // own reversal. Look for an affirmative occurrence of that
+                // action scoped to its own clause.
+                let pattern = format!(" {action} ");
+                if matches!(action, "do" | "it" | "that" | "proceed" | "continue" | "go")
+                    || instruction_clauses.iter().any(|orig_clause| {
+                        orig_clause
+                            .match_indices(&pattern)
+                            .any(|(i, _)| !is_negated_occurrence(orig_clause, i))
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    // "cancel that" / "cancel it" revokes a prior instruction unless it names a
+    // distinct target command (e.g. standalone/repeated "Cancel that Alder
+    // lookup." or an independent "Cancel that Birch lookup.").
+    let cancel_retraction = clauses.iter().enumerate().any(|(idx, clause)| {
+        is_cancel_retraction(clause, instruction_clauses, is_later || idx > 0)
+    });
+    if cancel_retraction {
+        return true;
+    }
+    [
+        " ignore that ",
+        " ignore the last ",
+        " never mind ",
+        " nevermind ",
+        " scratch that ",
+        " ignore my ",
+        " ignore the previous ",
+        " disregard ",
+        " revoke ",
+        " withdraw ",
+        " rescind ",
+        " retract ",
+        " take that back ",
+        " take it back ",
+        " keep going ",
+        " keep it running ",
+        " let it continue ",
+        " changed my mind ",
+    ]
+    .iter()
+    .any(|phrase| padded.contains(phrase))
+        || [
+            "不要",
+            "取消刚才",
+            "撤回",
+            "撤销",
+            "撤銷",
+            "算了",
+            "取り消",
+            "やめて",
+            "しないで",
+        ]
+        .iter()
+        .any(|phrase| padded.contains(phrase))
+}
+
+struct StepInput {
+    effect: EffectId,
+    // Card responses and continuations have a durable origin but no authored text.
+    origin: UserMessageOrigin,
+    desktop: Option<DesktopSource>,
+    authored: ModelUserInput,
+}
+
+impl StepInput {
+    fn attach(&self, commands: &mut Commands, entity: Entity) {
+        let mut call = commands.entity(entity);
+        call.insert((self.origin, self.authored.clone()));
+        if let Some(desktop) = self.desktop {
+            call.insert(desktop);
+        }
     }
 }
 
@@ -137,17 +662,57 @@ pub(crate) struct TurnDelivery {
     messages: Vec<DeliveredUser>,
     started: usize,
     only_card_responses: bool,
-    source: Option<(
-        EffectId,
-        UserMessageSource,
-        ModelUserInput,
-        Option<DesktopSource>,
-    )>,
+    step: Option<StepInput>,
 }
 
 impl TurnDelivery {
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
+    }
+
+    fn freeze(
+        &self,
+        effect: EffectId,
+        history: &rig_core::conversation::Conversation,
+    ) -> Option<StepInput> {
+        let deliveries: HashMap<_, _> = self.messages.iter().map(|user| (user.id, user)).collect();
+        let mut messages = Vec::new();
+        let mut latest = None;
+        let mut batch_start = 0;
+        let mut after_reply = false;
+        for entry in history.entries() {
+            if matches!(entry.message, Message::Assistant(_)) {
+                after_reply = true;
+            }
+            let Some(&user) = deliveries.get(&entry.id) else {
+                continue;
+            };
+            latest = Some(user);
+            if !user.authored {
+                continue;
+            }
+            // A tool result or report alone leaves the previous batch active.
+            if after_reply {
+                batch_start = messages.len();
+                after_reply = false;
+            }
+            messages.push(AuthoredMessage {
+                entry: entry.id,
+                source: user.source,
+                desktop: user.desktop,
+                original: Arc::clone(&user.original.message),
+            });
+        }
+        let latest = latest?;
+        Some(StepInput {
+            effect,
+            origin: UserMessageOrigin(latest.source),
+            desktop: latest.desktop,
+            authored: ModelUserInput {
+                messages: messages.into(),
+                batch_start,
+            },
+        })
     }
 
     fn admitted_streams(&self, step: ModelStep) -> &[ReplySink] {
@@ -247,6 +812,9 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
             }));
         }
     }
+    first_dispatch::install(app);
+    replacement::install(app);
+    loop_breaker::install(app);
     app.init_resource::<ConversationTools>();
     Native::shared(Loading::Core, TASK, "Delegate work to a Subagent")
         .aliases(&["delegate work", "委派任务", "分派任务"])
@@ -267,10 +835,19 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
     .add_observer(on_delivery)
     .add_observer(on_turn)
     .add_observer(on_model_request)
+    .add_observer(unpublished_drafts::project)
     .add_observer(on_tool_request)
     .add_observer(on_model_call_settled)
     .add_observer(on_settled)
+    .add_systems(
+        AgentPass,
+        super::host_approval::guard_root_shell.in_set(rig_harness::prelude::Stage::Gate),
+    )
     .add_systems(PreUpdate, deliver)
+    .add_systems(
+        AgentPass,
+        scheduler::separate_card_input.in_set(rig_ecs::stage::Stage::Gate),
+    )
     .add_systems(BetweenStages, commit_interim_replies)
     .add_systems(
         AgentPass,
@@ -280,6 +857,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
         PostUpdate,
         (super::tool_observability::settled, finish_turns).chain(),
     );
+    scheduler::install_steer_order(app);
 }
 
 fn delete_bot(
@@ -291,6 +869,10 @@ fn delete_bot(
     if !world.resource::<Writer>().0.delete_bot_data(bot)? {
         return Ok(false);
     }
+    // Release held streams and leases before acknowledging Permanent Deletion.
+    conversations
+        .deferred
+        .retain(|command| command_bot(command) != bot);
     if let Some(root) = conversations.roots.remove(&bot) {
         // Rig's linked entities own Subagents, Inbox entries, and cancellable calls.
         world.despawn(root);
@@ -315,9 +897,9 @@ fn deliver(world: &mut World) {
     }
     let mut stopped = Vec::new();
     let mut event_batches = Vec::new();
-    let mut first = HashSet::new();
     world.resource_scope(|world, mut conversations: Mut<Conversations>| {
         let mut deleted = HashSet::new();
+        let mut blocked = conversations.waiting_chat();
         while let Ok(command) = conversations.pending.try_recv() {
             match command {
                 RuntimeCommand::DeleteBot { bot, reply } => {
@@ -343,22 +925,17 @@ fn deliver(world: &mut World) {
                     event_batches.push((events, observed));
                 }
                 RuntimeCommand::RecheckWork => {}
+                // Includes admissions made while the writer was processing deletion.
+                command if deleted.contains(&command_bot(&command)) => {}
                 command => conversations.deferred.push_back(command),
             }
         }
-        if !deleted.is_empty() {
-            // Includes admissions made while the writer was processing the deletion request.
-            conversations
-                .deferred
-                .retain(|command| !deleted.contains(&command_bot(command)));
-        }
-        let mut blocked = HashSet::new();
         for _ in 0..conversations.deferred.len() {
             let command = conversations
                 .deferred
                 .pop_front()
                 .expect("deferred command");
-            let request = match command {
+            let scheduler::Ready { request, target, inform } = match command {
                 RuntimeCommand::DeleteBot { .. }
                 | RuntimeCommand::ArmScheduled { .. }
                 | RuntimeCommand::DisarmScheduled { .. }
@@ -366,67 +943,10 @@ fn deliver(world: &mut World) {
                 | RuntimeCommand::RecheckWork => {
                     unreachable!("applied before Inbox delivery")
                 }
-                RuntimeCommand::Message(request) => {
-                    if blocked.contains(&request.bot) {
-                        conversations
-                            .deferred
-                            .push_back(RuntimeCommand::Message(request));
-                        continue;
-                    }
-                    request
-                }
-                RuntimeCommand::Recover(source) => {
-                    let root = conversations.roots.get(&source.bot).copied();
-                    if !blocked.insert(source.bot)
-                        || first.contains(&source.bot)
-                        || root.is_some_and(|root| world.get::<ActiveTurn>(root).is_some())
-                    {
-                        conversations
-                            .deferred
-                            .push_back(RuntimeCommand::Recover(source));
-                        continue;
-                    }
-                    let history = if root.is_some() {
-                        History::Live
-                    } else {
-                        History::Restore
-                    };
-                    let queued = agent_wait("load_queued", || {
-                        world
-                            .resource::<Journal>()
-                            .store
-                            .load_queued(source, history)
-                    });
-                    match queued {
-                        Ok(Some((Admission::Accepted {
-                            history,
-                            message_id,
-                            text,
-                            card_response,
-                            attachments,
-                            desktop,
-                            model,
-                            execution,
-                        }, continuation))) => TurnRequest {
-                            bot: source.bot,
-                            history: history.map(|history| *history),
-                            message_id,
-                            text,
-                            card_response: card_response.map(Box::new),
-                            attachments,
-                            desktop,
-                            model_snapshot: model,
-                            stream: None,
-                            execution,
-                            continuation: continuation.map(Box::new),
-                        },
-                        Ok(None) => {
-                            conversations
-                                .deferred
-                                .push_back(RuntimeCommand::Recover(source));
-                            continue;
-                        }
-                        Ok(Some(_)) => unreachable!("queued work was already admitted"),
+                RuntimeCommand::Message(_) | RuntimeCommand::Recover(_) => {
+                    match conversations.schedule(world, command, &mut blocked) {
+                        Ok(Some(ready)) => ready,
+                        Ok(None) => continue,
                         Err(_) => {
                             tracing::error!(
                                 error_code = "queued_work_load_failed",
@@ -451,7 +971,7 @@ fn deliver(world: &mut World) {
                             }
                         }
                     }
-                    conversations.start_scheduled(world, *run, &mut first);
+                    conversations.start_scheduled(world, *run);
                     continue;
                 }
                 RuntimeCommand::ReplyCommitted {
@@ -481,15 +1001,19 @@ fn deliver(world: &mut World) {
                 card_response,
                 attachments,
                 desktop,
-                model_snapshot,
                 stream,
                 execution,
                 continuation,
             } = request;
-            let Some(model) = resolve_model(world, &model_snapshot) else {
-                return;
+            let agent = match target {
+                scheduler::Target::Steer(root) => root,
+                scheduler::Target::Start(snapshot) => {
+                    let Some(model) = resolve_model(world, &snapshot) else {
+                        return;
+                    };
+                    conversations.root(world, bot, history, model)
+                }
             };
-            let agent = conversations.root(world, bot, history, model, &mut first);
             let response_input = card_response.is_some();
             let mut incoming = if let Some(continuation) = &continuation {
                 let mut text = String::from(
@@ -551,6 +1075,12 @@ fn deliver(world: &mut World) {
             if let Some(stream) = stream {
                 delivery.insert(ReplySubscriber(stream));
             }
+            if let Some(note) = inform {
+                world.spawn((
+                    Incoming::new(note, DeliveryMode::Inform).with_author(Author::plugin("metheus-daemon")),
+                    ForAgent(agent),
+                ));
+            }
         }
     });
     if !stopped.is_empty() {
@@ -569,7 +1099,7 @@ fn deliver(world: &mut World) {
                     .0
                     .start_scheduled_event(event, history)
                 {
-                    Ok(Some(run)) => conversations.start_scheduled(world, run, &mut first),
+                    Ok(Some(run)) => conversations.start_scheduled(world, run),
                     Ok(None) => {}
                     Err(_) => {
                         world.write_message(rig_harness::AppExit::error());
@@ -579,8 +1109,8 @@ fn deliver(world: &mut World) {
             }
             let _ = observed.send(());
         }
-        conversations.complete_prechecks(world, &mut first);
-        conversations.start_due(world, &mut first);
+        conversations.complete_prechecks(world);
+        conversations.start_due(world);
     });
 }
 
@@ -588,6 +1118,7 @@ fn deliver_during_shutdown(world: &mut World, shutdown: &Shutdown) {
     let roots = {
         let mut conversations = world.resource_mut::<Conversations>();
         conversations.deferred.clear();
+        conversations.settled.clear();
         std::mem::take(&mut conversations.roots)
     };
     // Dropping the linked Rig entities cancels work without settling it as a user stop.
@@ -627,6 +1158,16 @@ fn resolve_model(world: &mut World, snapshot: &ModelAdmissionSnapshot) -> Option
     }
 }
 
+fn refresh_connection(world: &mut World, agent: Entity, model: Connection) {
+    if world
+        .get::<Connection>(agent)
+        .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
+    {
+        let choice = ModelChoice(model.spec.reference());
+        world.entity_mut(agent).insert((model, choice));
+    }
+}
+
 impl Conversations {
     fn root(
         &mut self,
@@ -634,19 +1175,9 @@ impl Conversations {
         bot: Uuid,
         history: Option<RestoredConversation>,
         model: Connection,
-        first: &mut HashSet<Uuid>,
     ) -> Entity {
         if let Some(&agent) = self.roots.get(&bot) {
-            // Rig can accept several messages into one new Turn in the same frame.
-            if world.get::<ActiveTurn>(agent).is_none()
-                && first.insert(bot)
-                && world
-                    .get::<Connection>(agent)
-                    .is_none_or(|old| !Arc::ptr_eq(&old.spec, &model.spec))
-            {
-                let choice = ModelChoice(model.spec.reference());
-                world.entity_mut(agent).insert((model, choice));
-            }
+            refresh_connection(world, agent, model);
             return agent;
         }
         let profile = history
@@ -677,11 +1208,10 @@ impl Conversations {
         }
         let agent = agent.id();
         self.roots.insert(bot, agent);
-        first.insert(bot);
         agent
     }
 
-    fn start_scheduled(&mut self, world: &mut World, run: Run, first: &mut HashSet<Uuid>) {
+    fn start_scheduled(&mut self, world: &mut World, run: Run) {
         let Run {
             id,
             bot,
@@ -706,7 +1236,11 @@ impl Conversations {
                     let Some(model) = resolve_model(world, &snapshot) else {
                         return;
                     };
-                    let root = self.root(world, bot, action.history, model.clone(), first);
+                    // Runs dispatch to a child and never replace a foreground connection.
+                    let root = match self.roots.get(&bot) {
+                        Some(&root) => root,
+                        None => self.root(world, bot, action.history, model.clone()),
+                    };
                     scheduled_tasks::spawn(
                         world,
                         root,
@@ -723,7 +1257,7 @@ impl Conversations {
         }
     }
 
-    fn complete_prechecks(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+    fn complete_prechecks(&mut self, world: &mut World) {
         for (bot, id, observation) in scheduled_tasks::completed_checks(world) {
             let history = self.scheduled_history(bot);
             match world
@@ -731,7 +1265,7 @@ impl Conversations {
                 .0
                 .complete_precheck(id, observation, history)
             {
-                Ok(Some(run)) => self.start_scheduled(world, run, first),
+                Ok(Some(run)) => self.start_scheduled(world, run),
                 Ok(None) => {
                     world.resource::<Journal>().store.activities.finish(
                         bot,
@@ -767,7 +1301,7 @@ impl Conversations {
         }
     }
 
-    fn start_due(&mut self, world: &mut World, first: &mut HashSet<Uuid>) {
+    fn start_due(&mut self, world: &mut World) {
         let mut alarms = world.query_filtered::<Entity, (With<Alarm>, With<Due>)>();
         let due: Vec<_> = alarms.iter(world).collect();
         for entity in due {
@@ -783,7 +1317,7 @@ impl Conversations {
                 alarm.deadline,
                 history,
             ) {
-                Ok(Some(run)) => self.start_scheduled(world, run, first),
+                Ok(Some(run)) => self.start_scheduled(world, run),
                 Ok(None) => {}
                 Err(_) => {
                     world.write_message(rig_harness::AppExit::error());
@@ -957,27 +1491,12 @@ fn on_model_request(
     let Some(mut delivery) = delivery else {
         return;
     };
-    let source = request.history.as_ref().and_then(|history| {
-        delivery
-            .messages
-            .iter()
-            .rev()
-            .find(|delivered| history.index_of(delivered.id).is_some())
-            .map(|delivered| {
-                let input = ModelUserInput {
-                    entry: delivered.id,
-                    authored: delivered.authored,
-                };
-                (effect.id(), delivered.source, input, delivered.desktop)
-            })
-    });
-    let mut call = commands.entity(built.entity);
-    delivery.source = source;
-    if let Some((_, source, input, desktop)) = delivery.source {
-        call.insert((UserMessageOrigin(source), input));
-        if let Some(desktop) = desktop {
-            call.insert(desktop);
-        }
+    delivery.step = request
+        .history
+        .as_ref()
+        .and_then(|history| delivery.freeze(effect.id(), history));
+    if let Some(step) = &delivery.step {
+        step.attach(&mut commands, built.entity);
     }
 }
 
@@ -996,18 +1515,14 @@ fn on_tool_request(
         return;
     };
     let input = delivery
-        .and_then(|delivery| delivery.source)
-        .filter(|(id, ..)| effect.parent == Some(*id));
-    let mut call = commands.entity(added.entity);
-    if let Some((_, source, input, desktop)) = input {
-        call.insert((UserMessageOrigin(source), input));
-        if let Some(desktop) = desktop {
-            call.insert(desktop);
-        }
+        .and_then(|delivery| delivery.step.as_ref())
+        .filter(|step| effect.parent == Some(step.effect));
+    if let Some(step) = input {
+        step.attach(&mut commands, added.entity);
     }
     if let Ok(bot) = roots.get(agent)
         && let Some(origin) = journal.prepare_delegation(
-            input.map(|(_, source, _, _)| source),
+            input.map(|step| (step.origin.0, &step.authored)),
             reports,
             bot,
             reply.id,
@@ -1015,7 +1530,7 @@ fn on_tool_request(
             place,
         )
     {
-        call.insert(origin);
+        commands.entity(added.entity).insert(origin);
     }
 }
 
@@ -1105,7 +1620,7 @@ fn on_settled(
 }
 
 #[derive(Component)]
-struct InterimReplySaveFailed;
+struct TurnSaveFailed(TurnFailure);
 
 /// Rig adds InReply to the siblings in Commit, after appending their accepted
 /// assistant entry. BetweenStages runs before Admit builds or gates any of those calls.
@@ -1171,9 +1686,10 @@ fn commit_interim_replies(
                             .try_insert_if_new(Outcome::refused(reason));
                     }
                 }
-                commands
-                    .entity(turn_entity)
-                    .insert((InterimReplySaveFailed, TurnOutcome::Failed(reason.into())));
+                commands.entity(turn_entity).insert((
+                    TurnSaveFailed(TurnFailure::InterimReplyUnsaved),
+                    TurnOutcome::Failed(reason.into()),
+                ));
             }
         }
     }
@@ -1286,8 +1802,8 @@ fn finish_turns(world: &mut World) {
                 _ => None,
             };
             let answer = answer.ok_or_else(|| {
-                if settled.contains::<InterimReplySaveFailed>() {
-                    return TurnFailure::InterimReplyUnsaved;
+                if let Some(failure) = settled.get::<TurnSaveFailed>() {
+                    return failure.0;
                 }
                 if let Some(context) = settled.get::<ContextRefusal>() {
                     return match context {
@@ -1327,7 +1843,7 @@ fn finish_turns(world: &mut World) {
                 || undelivered.is_some()
                 || !reports.is_empty()
                 || turn.as_ref().is_some_and(ReplyTurn::has_interim_reply)
-                || settled.contains::<InterimReplySaveFailed>()
+                || settled.contains::<TurnSaveFailed>()
             {
                 world.resource::<Writer>().0.settled(SettledTurn {
                     bot,
@@ -1343,6 +1859,12 @@ fn finish_turns(world: &mut World) {
                     streams,
                     executions,
                 });
+            } else if !conversations.deferred.is_empty()
+                && let Some(wake) = world.get_resource::<Wake>()
+            {
+                // An answerless Turn with no durable work can release the root
+                // without producing a writer callback to wake Rig.
+                wake.wake();
             }
         }
     });

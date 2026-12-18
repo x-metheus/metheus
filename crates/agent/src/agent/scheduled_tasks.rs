@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::AbortOnDrop;
 use super::Writer;
-use super::conversation::{BotAgent, ModelUserInput, UserMessageOrigin};
+use super::conversation::{AuthoredInputs, BotAgent};
 use super::credential_scopes::CredentialScopeOwner;
 use super::execution_permissions::RunScope;
 use super::host_tools::WorkspaceRoot;
@@ -24,7 +24,6 @@ use super::recovery::{Delegations, Journal};
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
 use super::tool_discovery::{Discovery, Loading, Native};
-use super::work_control::authored_evidence;
 use metheus_daemon_core::conversation_writer::WriterError;
 use metheus_daemon_core::execution_scope::ExecutionScope;
 use metheus_daemon_core::file_changes::{self, InitialSnapshot};
@@ -239,8 +238,8 @@ fn discover(called: On<ToolCalled<DiscoverArgs>>, mut discovery: Discovery) {
 
 fn manage(
     called: On<ToolCalled<Arguments>>,
-    bots: Query<(&BotAgent, &Conversation)>,
-    inputs: Query<(&ModelUserInput, &UserMessageOrigin)>,
+    bots: Query<&BotAgent>,
+    inputs: AuthoredInputs,
     mut decisions: Query<&mut Decision>,
     (writer, registry, workspace): (
         Res<Writer>,
@@ -250,22 +249,19 @@ fn manage(
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
-    let (Ok((bot, history)), Ok(mut decision)) =
-        (bots.get(called.agent), decisions.get_mut(called.call))
+    let (Ok(bot), Ok(mut decision)) = (bots.get(called.agent), decisions.get_mut(called.call))
     else {
         return;
     };
     if decision.is_decided() {
         return;
     }
-    let source = inputs
-        .get(called.call)
-        .ok()
-        .zip(called.args.evidence.as_deref())
-        .filter(|((input, source), evidence)| {
-            source.0.bot == bot.0 && authored_evidence(**input, history, evidence)
-        })
-        .map(|((_, source), _)| source.0);
+    let source = called
+        .args
+        .evidence
+        .as_deref()
+        .and_then(|evidence| inputs.evidence(called.call, evidence))
+        .filter(|source| source.bot == bot.0);
     if !matches!(called.args.action, Action::List) && source.is_none() {
         decision.decide(
             Decider::plugin(TOOL),

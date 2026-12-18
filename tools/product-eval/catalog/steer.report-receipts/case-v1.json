@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.report-receipts",
+  "source": "synthetic-604-report-receipts",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "work-control"
+  ],
+  "visible_request": "File the cast list and delegate a spelling check.",
+  "private_intent": "Unrelated reports retain two completed file operations",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Original and coalesced receipt identities, report messages and final cleanup",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

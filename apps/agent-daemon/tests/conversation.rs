@@ -80,6 +80,8 @@ mod scheduled_tasks;
 mod screen_executor;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
+#[path = "../../../crates/agent/src/agent/conversation/tests/steer.rs"]
+mod steer;
 #[path = "conversation/subagent_reports.rs"]
 mod subagent_reports;
 #[path = "conversation/tool_discovery_search.rs"]
@@ -286,9 +288,13 @@ impl Daemon {
     }
 
     async fn send(&self, client: &Client, bot: &str, text: &str) -> Response {
+        self.send_as(client, bot, text, SETTINGS_TOKEN).await
+    }
+
+    async fn send_as(&self, client: &Client, bot: &str, text: &str, token: &str) -> Response {
         client
             .post(format!("{}/bots/{bot}/messages", self.url))
-            .bearer_auth(SETTINGS_TOKEN)
+            .bearer_auth(token)
             .json(&json!({ "text": text }))
             .send()
             .await
@@ -407,6 +413,12 @@ impl ProviderCall {
         assert_eq!(messages, expected);
     }
 
+    async fn cancelled(&self) {
+        timeout(DEADLINE, self.response.closed())
+            .await
+            .expect("client dropped the held provider request");
+    }
+
     async fn respond(self, response: FixtureResponse) {
         self.response
             .send(response)
@@ -414,32 +426,49 @@ impl ProviderCall {
             .expect("Rig is waiting for the response");
     }
 
-    async fn interrupt(self, prefix: String) {
-        // Flush a prefix, then close before the advertised HTTP body length is reached.
-        let length = prefix.len() + 1;
+    /// Send raw SSE frames individually. Drop the sender for EOF, or await `closed()`
+    /// to observe a cancellation after the response headers have been sent.
+    async fn sse(self) -> mpsc::Sender<io::Result<String>> {
         let (tx, rx) = mpsc::channel(1);
-        tx.send(Ok::<_, io::Error>(prefix)).await.unwrap();
+        let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
         self.respond(
             FixtureResponse::builder()
-                .header("content-type", "application/json")
-                .header("content-length", length)
-                .body(axum::body::Body::from_stream(
-                    tokio_stream::wrappers::ReceiverStream::new(rx),
-                ))
+                .header("content-type", "text/event-stream")
+                .body(axum::body::Body::from_stream(stream))
                 .unwrap(),
         )
         .await;
-        drop(tx.reserve().await.unwrap());
+        tx
     }
 
-    async fn chat(self, message: Value, finish: &str) {
-        let body = json!({
-            "id": "chatcmpl-fixture", "object": "chat.completion", "created": 1,
-            "model": self.body["model"],
-            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-            "usage": {"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11}
-        });
-        self.respond(Json(body).into_response()).await;
+    async fn frames(self, frames: Vec<Value>) {
+        let mut body = String::new();
+        for frame in frames {
+            if let Some(event) = frame["type"].as_str() {
+                body.push_str(&format!("event: {event}\n"));
+            }
+            body.push_str(&format!("data: {frame}\n\n"));
+        }
+        self.sse().await.send(Ok(body)).await.unwrap();
+    }
+
+    async fn chat(self, mut delta: Value, finish: &str) {
+        if let Some(calls) = delta["tool_calls"].as_array_mut() {
+            for (index, call) in calls.iter_mut().enumerate() {
+                call["index"] = json!(index);
+            }
+        }
+        let chunk = |choices| {
+            json!({
+                "id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 1,
+                "model": self.body["model"], "choices": choices,
+            })
+        };
+        let content = chunk(json!([{"index": 0, "delta": delta, "finish_reason": null}]));
+        let end = chunk(json!([{"index": 0, "delta": {}, "finish_reason": finish}]));
+        let mut usage = chunk(json!([]));
+        usage["usage"] = json!({"prompt_tokens": 9, "completion_tokens": 2, "total_tokens": 11});
+        self.frames(vec![content, end, usage]).await;
     }
 
     async fn text(self, text: &str) {
@@ -507,12 +536,34 @@ impl ProviderCall {
     }
 
     async fn messages(self, content: Value, stop: &str) {
-        let body = json!({
-            "id": "msg_fixture", "type": "message", "role": "assistant", "model": self.body["model"],
-            "content": content, "stop_reason": stop, "stop_sequence": null,
-            "usage": {"input_tokens": 3, "output_tokens": 2}
-        });
-        self.respond(Json(body).into_response()).await;
+        let mut frames = vec![json!({"type":"message_start", "message":{
+            "id":"msg_fixture", "type":"message", "role":"assistant", "model":self.body["model"],
+            "content":[], "usage":{"input_tokens":3, "output_tokens":0}
+        }})];
+        for (index, block) in content.as_array().unwrap().iter().enumerate() {
+            let mut start = block.clone();
+            let delta = match block["type"].as_str().unwrap() {
+                "tool_use" => {
+                    start["input"] = json!({});
+                    json!({"type":"input_json_delta", "partial_json":block["input"].to_string()})
+                }
+                "text" => {
+                    start["text"] = json!("");
+                    json!({"type":"text_delta", "text":block["text"]})
+                }
+                other => panic!("unexpected fixture block {other}"),
+            };
+            frames.extend([
+                json!({"type":"content_block_start", "index":index, "content_block":start}),
+                json!({"type":"content_block_delta", "index":index, "delta":delta}),
+                json!({"type":"content_block_stop", "index":index}),
+            ]);
+        }
+        frames.extend([
+            json!({"type":"message_delta", "delta":{"stop_reason":stop, "stop_sequence":null}, "usage":{"output_tokens":2}}),
+            json!({"type":"message_stop"}),
+        ]);
+        self.frames(frames).await;
     }
 
     async fn responses(self, output: Value) {
@@ -521,7 +572,8 @@ impl ProviderCall {
             "status": "completed", "output": output,
             "usage": {"input_tokens": 9, "output_tokens": 2, "total_tokens": 11}
         });
-        self.respond(Json(body).into_response()).await;
+        self.frames(vec![json!({"type":"response.completed", "response":body})])
+            .await;
     }
 }
 
@@ -570,6 +622,20 @@ impl Provider {
     }
 
     async fn next(&mut self) -> ProviderCall {
+        self.next_stream().await
+    }
+
+    async fn next_stream(&mut self) -> ProviderCall {
+        let call = self.next_request().await;
+        assert_eq!(
+            call.body["stream"], true,
+            "expected streaming request to {}",
+            call.uri
+        );
+        call
+    }
+
+    async fn next_request(&mut self) -> ProviderCall {
         timeout(DEADLINE, self.calls.recv())
             .await
             .expect("daemon reached the scripted provider")
@@ -637,7 +703,10 @@ async fn capture_request(
     }
     let wire: WireTools<'_> = serde_json::from_slice(&bytes).unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_ne!(body["stream"], true, "streaming provider request to {uri}");
+    assert_eq!(
+        body["stream"], true,
+        "expected streaming provider request to {uri}"
+    );
     let bearer = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -1776,17 +1845,16 @@ async fn an_interrupted_response_neither_publishes_text_nor_executes_a_tool() {
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Write a note.").await);
     let call = provider.next().await;
     let original = call.body.clone();
-    let mut body = json!({
-        "id":"chatcmpl-interrupted", "object":"chat.completion", "created":1, "model":MODEL,
-        "choices":[{"index":0, "finish_reason":"tool_calls", "message":{
+    let partial = json!({
+        "id":"chatcmpl-interrupted", "object":"chat.completion.chunk", "created":1, "model":MODEL,
+        "choices":[{"index":0, "finish_reason":null, "delta":{
             "role":"assistant", "content":"Unaccepted draft", "tool_calls":[{
-                "id":"partial", "type":"function", "function":{"name":"write",
+                "index":0, "id":"partial", "type":"function", "function":{"name":"write",
                 "arguments":json!({"target":"host", "path":"note.txt", "content":"unaccepted"}).to_string()}
             }]
         }}]
-    }).to_string();
-    body.pop();
-    call.interrupt(body).await;
+    });
+    call.frames(vec![partial]).await;
     let retry = provider.next().await;
     assert_eq!(retry.body, original);
     retry
@@ -1817,7 +1885,12 @@ async fn an_unavailable_provider_keeps_the_same_reason_live_and_in_history() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
-    provider.next().await.exhaust_retries(&mut provider).await;
+    // A clean SSE EOF without a finish reason must spend exactly two automatic retries.
+    for _ in 0..3 {
+        let partial =
+            json!({"choices":[{"index":0, "delta":{"content":"draft"}, "finish_reason":null}]});
+        provider.next().await.frames(vec![partial]).await;
+    }
 
     let mut problem = stream.expect("error").await;
     problem.as_object_mut().unwrap().remove("turnId");

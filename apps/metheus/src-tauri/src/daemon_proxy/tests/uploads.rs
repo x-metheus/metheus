@@ -96,7 +96,7 @@ fn cancellation_and_retirement_drop_pending_uploads_and_reject_late_chunks() {
 }
 
 #[test]
-fn binary_upload_requires_v19_and_preserves_daemon_problem_codes() {
+fn binary_upload_requires_v20_and_preserves_daemon_problem_codes() {
     let fixture = LocalFixture::new();
     let (_app, window, _) = fixture.streaming_app();
     let server = fixture.serve_request(CHAT, |request| {
@@ -123,7 +123,7 @@ fn binary_upload_requires_v19_and_preserves_daemon_problem_codes() {
         write_response(
             &mut health.wire,
             "200 OK",
-            &json!({"service": SERVICE,"instanceId":id,"protocolVersion":18}).to_string(),
+            &json!({"service": SERVICE,"instanceId":id,"protocolVersion":19}).to_string(),
         );
     });
     let error = invoke_window(

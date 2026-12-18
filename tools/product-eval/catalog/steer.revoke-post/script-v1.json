@@ -1,0 +1,15 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "While publication is under review",
+      "bot": "Studio",
+      "text": "Keep that offline. Don’t send anything to Slack."
+    }
+  ],
+  "provider_replies": [
+    "The announcement stayed private."
+  ]
+}

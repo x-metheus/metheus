@@ -4,7 +4,7 @@ use metheus_protocol::{Problem, ProblemBody};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
-    code: Problem,
+    pub(crate) code: Problem,
     pub message: &'static str,
 }
 

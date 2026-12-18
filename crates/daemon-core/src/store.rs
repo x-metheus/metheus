@@ -545,6 +545,11 @@ impl Store {
         })
     }
 
+    /// Pin the current selection when the runtime starts a foreground Turn.
+    pub fn foreground_model(&self) -> Result<Option<ModelAdmissionSnapshot>> {
+        Ok(self.db.checkout()?.settings.admission_snapshot())
+    }
+
     /// Serialize detached runtime admission with selection changes.
     pub fn admit_execution(&self) -> ActiveExecution {
         let db = self
@@ -918,6 +923,11 @@ impl Store {
             Ok(receipt)
         })
         .await
+    }
+
+    pub async fn pending_dispatch(&self, bot: Uuid) -> Result<Option<work::PendingDispatch>> {
+        self.run(move |db| work::pending_dispatch(&db.connection, bot))
+            .await
     }
 
     pub async fn accept_message(

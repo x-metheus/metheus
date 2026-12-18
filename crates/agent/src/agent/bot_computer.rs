@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::{
     AbortOnDrop,
-    approvals::authorize_attempt,
+    approvals::{RootCalls, authorize_attempt},
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     recovery::Journal,
@@ -207,6 +207,7 @@ fn called<T: ScreenRead>(
     computer: Res<Computer>,
     journal: Res<Journal>,
     origin: Origin,
+    roots: RootCalls,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -220,7 +221,7 @@ fn called<T: ScreenRead>(
     };
     let computer = computer.0.clone();
     let store = journal.store.clone();
-    let job = runtime.0.spawn(async move {
+    let job = runtime.0.spawn(roots.scope(called.call, async move {
         let attempt = observe::<T>(store, &computer, access, source);
         match computer
             .while_running(access.bot, access.control, attempt)
@@ -232,7 +233,7 @@ fn called<T: ScreenRead>(
                 Err(INTERRUPTED)
             }
         }
-    });
+    }));
     let abort = AbortOnDrop(job.abort_handle());
     call.insert(Running::spawn(
         AsyncComputeTaskPool::get(),

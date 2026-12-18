@@ -224,7 +224,7 @@ impl Script {
             Api::Responses => {
                 assert_eq!(call.uri.path(), "/schedule/responses");
                 assert_eq!(call.body["model"], MODEL);
-                assert_ne!(call.body["stream"], true);
+                assert_eq!(call.body["stream"], true);
             }
         }
         assert!(!call.body.to_string().contains(CREDENTIAL));

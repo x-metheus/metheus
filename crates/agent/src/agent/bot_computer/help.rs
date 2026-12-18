@@ -33,6 +33,7 @@ fn called(
     called: On<ToolCalled<crate::agent::activity_status::WithPurpose<Help>>>,
     computer: Res<Computer>,
     origin: Origin,
+    roots: crate::agent::approvals::RootCalls,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -52,11 +53,11 @@ fn called(
         text: reason.to_owned(),
     };
     let computer = computer.0.clone();
-    let job = runtime.0.spawn(async move {
+    let job = runtime.0.spawn(roots.scope(called.call, async move {
         computer
             .request_help(access.bot, access.control, access.revision, reason)
             .await
-    });
+    }));
     let abort = AbortOnDrop(job.abort_handle());
     call.insert(Running::spawn(
         AsyncComputeTaskPool::get(),

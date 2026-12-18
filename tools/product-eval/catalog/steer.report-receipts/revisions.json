@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.report-receipts",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "d14f8f6eb6b3136c2c2d5ec8358750ab6bebca285131665a1c8053ca41c12848"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "0e44bbe878f3092fa612f6ab43ec74e2250ab1efecea9f3f233ddc92f1ab6430"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "b478b7ad1f8604b7e83a7edce35417bfc65bac1ad6315c85f15509d7fcfd2736"
+      }
+    }
+  ]
+}

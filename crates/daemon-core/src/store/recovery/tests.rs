@@ -887,6 +887,8 @@ async fn equivalent_shell_arguments_share_in_flight_and_unknown_guards_across_re
     }
     for distinct in [
         shell(Some("elsewhere"), None),
+        // Identical display timeouts still have distinct requested arguments.
+        shell(None, Some(WorkspaceShell::DEFAULT_TIMEOUT_SECS)),
         shell(None, Some(1)),
         WorkspaceShell::new(ShellArgs::new("other")).unwrap(),
     ] {

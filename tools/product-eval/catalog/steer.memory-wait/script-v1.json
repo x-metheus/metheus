@@ -1,0 +1,9 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [],
+  "provider_replies": [
+    "The latest cue is dusk."
+  ]
+}

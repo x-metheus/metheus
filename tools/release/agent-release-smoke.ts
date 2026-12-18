@@ -30,7 +30,7 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
     assert.equal(new URL(request.url).pathname, "/v1/chat/completions");
     assert.equal(request.headers.get("authorization"), `Bearer ${settings.apiKey}`);
     const { messages, model, stream } = await request.json();
-    assert.notEqual(stream, true);
+    assert.equal(stream, true);
     assert.equal(model, settings.model);
     const user = [...messages].reverse().find(message => message.role === "user");
     const input = JSON.stringify(user.content);
@@ -60,11 +60,13 @@ const provider = Bun.serve({ hostname: "127.0.0.1", port: app ? 18443 : 0, async
         reply = "The host file contains cobalt.";
       } else tool = { name: "read", arguments: JSON.stringify({ target: "host", path: "sample.txt" }) };
     } else if (input.includes("Read the attachment")) assert.ok(input.includes(readMarker), "provider received the attached text");
-    const message = tool ? { role: "assistant", tool_calls: [{ id: `smoke_${tool.name}`, type: "function", function: tool }] }
+    const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `smoke_${tool.name}`, type: "function", function: tool }] }
       : { role: "assistant", content: reply };
     if (input.includes(marker) && !tool) await Bun.sleep(300);
-    return Response.json({ id: "release-smoke", object: "chat.completion", created: 1, model,
-      choices: [{ index: 0, message, finish_reason: tool ? "tool_calls" : "stop" }] });
+    const chunk = { id: "release-smoke", object: "chat.completion.chunk", created: 1, model,
+      choices: [{ index: 0, delta, finish_reason: tool ? "tool_calls" : "stop" }] };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+      { headers: { "Content-Type": "text/event-stream" } });
   } catch (error) {
     failures.push(String(error));
     return new Response("fixture rejected request", { status: 500 });
@@ -248,7 +250,7 @@ try {
   const health = await ready(origin);
   const instanceId = readFileSync(instanceIdPath, "utf8").trim();
   assert.equal(health.instanceId, instanceId);
-  assert.ok(Number.isInteger(health.protocolVersion) && health.protocolVersion > 0, "Agent Daemon declares a protocol version");
+  assert.ok(Number.isInteger(health.protocolVersion) && health.protocolVersion >= 20, "Agent Daemon supports binary Library uploads");
   const operator = readFileSync(tokenPath, "utf8").trim();
   writeFileSync(path.join(daemonHome, "workspace/sample.txt"), readMarker);
   await recallReady(origin, operator);

@@ -166,11 +166,7 @@ async fn later_pressure_preserves_complete_schemas_on_each_agent_and_model() {
             peer.state.schema_padding.store(1400, Ordering::SeqCst);
             let (daemon, workspace) =
                 host_tools::start_for_model(dir.path(), &provider, model).await;
-            std::fs::write(
-                workspace.join("dense.txt"),
-                format!("{}\n", "🫠".repeat(500)).repeat(16),
-            )
-            .unwrap();
+            let dense = format!("{}\n", "🫠".repeat(500)).repeat(16);
             let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
             let bot = daemon.create(&http_client()).await;
             let (first, mut stream) = agent.start(&daemon, &mut provider, bot_id(&bot)).await;
@@ -178,8 +174,12 @@ async fn later_pressure_preserves_complete_schemas_on_each_agent_and_model() {
                 search(&mut provider, first, "schema", load(&saved, "lookup")).await;
             assert_eq!(schema["status"], "loaded", "{model} {schema}");
             assert_eq!(schema["inputSchema"]["description"], "x".repeat(1400));
-            let reads = ["dense1", "dense2", "dense3", "dense4", "dense5"]
-                .map(|id| (id, "read", json!({"target":"host", "path":"dense.txt"})));
+            // Keep all five results for context pressure without repeating an operation.
+            let reads = ["dense1", "dense2", "dense3", "dense4", "dense5"].map(|id| {
+                let path = format!("{id}.txt");
+                std::fs::write(workspace.join(&path), &dense).unwrap();
+                (id, "read", json!({"target":"host", "path":path}))
+            });
             call.tools(&reads).await;
             let call = provider.next().await;
             assert!(

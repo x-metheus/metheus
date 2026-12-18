@@ -1,20 +1,22 @@
 use rig_harness::prelude::{
-    App, AppToolsExt, CallOf, Component, Conversation, Decider, Decision, On, Query, Res,
-    SystemPrompt, ToolCalled, ToolExecutionError, ToolOptions, ToolResult,
+    App, AppToolsExt, CallOf, Component, Decider, Decision, On, Query, Res, SystemPrompt,
+    ToolCalled, ToolExecutionError, ToolOptions, ToolResult,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{ModelUserInput, UserMessageOrigin};
+use super::conversation::AuthoredInputs;
 use super::recovery::Journal;
 use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::duties::{Change, MAX_DUTIES_BYTES, Update};
 use metheus_daemon_core::logging::agent_wait;
 
 pub(super) const SET_DUTIES: &str = "set_bot_duties";
-const POLICY: &str = "Follow saved duties. For explicit ongoing changes in the latest user text call set_bot_duties once. \
+const POLICY: &str = "Follow saved duties. For explicit ongoing changes in current user messages call set_bot_duties once. \
     Clarify ambiguity. Confirm only on success. Explain if unavailable. \
-    Clicks and one-off requests never set duties or UserMemory defaults.";
+    Clicks and one-off requests never set duties or UserMemory defaults. \
+    Delegate long-running host shell commands to a Subagent. Your limit is 10 minutes. \
+    Ask the Subagent to set timeout_secs explicitly for longer commands, up to 7200 seconds.";
 
 pub(super) fn system_prompt(duties: Option<&str>) -> SystemPrompt {
     SystemPrompt(match duties {
@@ -42,7 +44,7 @@ struct DutyArgs {
     /// Append each new duty on its own line. Replace or remove only exact, unique,
     /// non-overlapping passages of the duties as they were before this call.
     changes: Vec<Change>,
-    /// Exact quote from the latest user text. Include the instruction for any added or
+    /// Exact quote from a current user message. Include the instruction for any added or
     /// replaced duties, as it authorizes later work.
     evidence: String,
 }
@@ -55,8 +57,8 @@ pub(super) struct DutyTurn {
 fn stage_update(
     called: On<ToolCalled<DutyArgs>>,
     mut decisions: Query<&mut Decision>,
-    inputs: Query<(&CallOf, &ModelUserInput, &UserMessageOrigin)>,
-    conversations: Query<&Conversation>,
+    calls: Query<&CallOf>,
+    inputs: AuthoredInputs,
     mut turns: Query<&mut DutyTurn>,
     journal: Res<Journal>,
 ) {
@@ -68,22 +70,14 @@ fn stage_update(
     }
 
     let evidence = called.args.evidence.trim();
-    let input = inputs.get(called.call).ok().and_then(
-        |(&CallOf(turn), &input, &UserMessageOrigin(source))| {
-            Some((
-                turns.get_mut(turn).ok()?,
-                input.text(conversations.get(called.agent).ok()?)?,
-                source,
-            ))
-        },
-    );
+    let input = calls.get(called.call).ok().and_then(|&CallOf(turn)| {
+        Some((
+            turns.get_mut(turn).ok()?,
+            inputs.evidence(called.call, evidence)?,
+        ))
+    });
     let result = match input {
-        Some((mut turn, text, source))
-            if turn.update.is_none()
-                && !evidence.is_empty()
-                && evidence.len() <= MAX_DUTIES_BYTES
-                && text.contains(evidence) =>
-        {
+        Some((mut turn, source)) if turn.update.is_none() && evidence.len() <= MAX_DUTIES_BYTES => {
             let update = Update {
                 changes: called.args.changes.clone(),
                 evidence: evidence.to_owned(),
@@ -101,7 +95,7 @@ fn stage_update(
         }
         _ => ToolResult::failed(ToolExecutionError::refused(
             "Duties require one update per turn and an exact quote of the user's explicit \
-             instruction from the latest message text.",
+             instruction from a current user message.",
         )),
     };
     decision.decide(Decider::plugin(SET_DUTIES), result);

@@ -94,7 +94,7 @@ impl Vision for VisualTranscription {
         }
         let kind = EffectKind::Completion {
             request: request.into(),
-            stream: false,
+            stream: true,
         };
         let reply = connection
             .handler
@@ -147,21 +147,9 @@ fn unbounded() -> http_client::Error {
 impl HttpClientExt for SinglePage {
     fn send(
         &self,
-        request: Request<Bytes>,
+        _: Request<Bytes>,
     ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + Send + 'static {
-        let client = self.clone();
-        async move {
-            let body: Value = serde_json::from_slice(request.body()).map_err(|_| unbounded())?;
-            if request.method() != Method::POST
-                || client.sent.swap(true, Ordering::AcqRel)
-                || !["max_tokens", "max_completion_tokens", "max_output_tokens"]
-                    .iter()
-                    .any(|key| body[*key] == client.output)
-            {
-                return Err(unbounded());
-            }
-            client.client.send(request).await
-        }
+        std::future::ready(Err(unbounded()))
     }
     fn send_multipart(
         &self,
@@ -169,7 +157,19 @@ impl HttpClientExt for SinglePage {
     ) -> impl Future<Output = http_client::Result<Response<LazyBody>>> + Send + 'static {
         std::future::ready(Err(unbounded()))
     }
-    async fn send_streaming(&self, _: Request<Bytes>) -> http_client::Result<StreamingResponse> {
-        Err(unbounded())
+    async fn send_streaming(
+        &self,
+        request: Request<Bytes>,
+    ) -> http_client::Result<StreamingResponse> {
+        let body: Value = serde_json::from_slice(request.body()).map_err(|_| unbounded())?;
+        if request.method() != Method::POST
+            || self.sent.swap(true, Ordering::AcqRel)
+            || !["max_tokens", "max_completion_tokens", "max_output_tokens"]
+                .iter()
+                .any(|key| body[*key] == self.output)
+        {
+            return Err(unbounded());
+        }
+        self.client.send_streaming(request).await
     }
 }
