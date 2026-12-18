@@ -290,7 +290,7 @@ pub(super) fn pending_dispatch(db: &Connection, bot: Uuid) -> Result<Option<Pend
 
 /// Only Message can enter generic recovery, steering and chat batching.
 #[derive(Debug, Clone, Copy)]
-pub enum QueuedWork {
+pub(crate) enum QueuedWork {
     Message(UserMessageSource),
     Collaboration(Work),
 }
@@ -447,7 +447,7 @@ impl Store {
 
     /// Restore both kinds of foreground work in one order without giving
     /// internal work a Message identity or synthesizing an authored input.
-    pub async fn ordered_queue(&self) -> Result<Vec<QueuedWork>> {
+    pub(crate) async fn ordered_queue(&self) -> Result<Vec<QueuedWork>> {
         self.run(|db| {
             let mut query = db.connection.prepare_cached(
                 "SELECT CASE w.kind WHEN 'answer' THEN r.recipient WHEN 'report' THEN r.sender ELSE m.bot_id END,

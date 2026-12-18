@@ -81,7 +81,7 @@ impl Budget {
 }
 
 /// Same question length ceiling as native Bot questions.
-pub const MAX_TASK_CHARS: usize = 1024;
+const MAX_TASK_CHARS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
@@ -340,7 +340,7 @@ impl Store {
         self.run(move |db| load(&db.connection, id)).await
     }
 
-    pub async fn pending_collaboration_deliveries(&self) -> Result<Vec<Uuid>> {
+    pub(crate) async fn pending_collaboration_deliveries(&self) -> Result<Vec<Uuid>> {
         self.run(|db| {
             let mut query = db.connection.prepare_cached(
                 "SELECT id FROM collaboration_requests
@@ -353,6 +353,7 @@ impl Store {
         .await
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn collaboration_queue(&self) -> Result<Vec<Work>> {
         use super::work::QueuedWork;
         Ok(self
