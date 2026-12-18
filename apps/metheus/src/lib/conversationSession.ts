@@ -281,7 +281,8 @@ function decodeTimelineItem(wire: WireTimelineItem, feed: ConversationFeed, sour
       const card = item.collaboration;
       if (!card || !feed.bot || !Number.isSafeInteger(card.version) || card.version < 1 || card.sender === card.recipient) return;
       const bot = card.direction === "outgoing" ? card.sender : card.direction === "incoming" ? card.recipient : undefined;
-      if (bot !== feed.bot.id) return;
+      if (bot !== feed.bot.id || (card.direction === "incoming" && (card.deadline === null ||
+        card.progress.status === "awaiting_approval" || card.progress.status === "reviewing"))) return;
       const previous = feed.collaborations.get(card.id);
       if (!previous) return item;
       if (previous.position !== item.position || previous.collaboration.sender !== card.sender ||
@@ -842,6 +843,8 @@ export function useConversationSession(
     bot: feed.bot,
     timeline,
     targetAnchor,
+    isCurrentCollaboration: (card: Collaboration) => connection === "connected" && feed.bot?.id === botId &&
+      feed.collaborations.get(card.id)?.collaboration === card,
     loadingEarlier: Boolean(timelineRequest),
     loadEarlier,
     work: feed.work,
