@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 import catalog
 import cases_memory
+import collaboration
 import delegation
 from evidence import check_output, save
 import runner
@@ -155,6 +156,8 @@ def verification_failure(out, summary, *, daemon, baseline=None, issue=None):
     if (excluded or not isinstance(summary["cases"], dict) or summary["cases"].keys() != selected.keys()
             or not isinstance(summary.get("delegation"), dict) or len(summary["delegation"]) != 4
             or set(summary["delegation"]) != set(delegation.SCENARIOS)
+            or not isinstance(summary.get("collaboration"), dict) or len(summary["collaboration"]) != 4
+            or summary["collaboration"].keys() != collaboration.SCENARIOS.keys()
             or summary["live"] != {"L2": "unmeasured", "L3": "unmeasured"} or summary["excluded"] != excluded
             or summary["impact"] != impact or summary["planned"] != len(selected)
             or summary["observed"] != len(selected) or summary["failed_checks"] != 0
@@ -186,6 +189,17 @@ def verification_failure(out, summary, *, daemon, baseline=None, issue=None):
         if (not row["matched"] or row != summary["delegation"][scenario]
                 or row["unmeasured"] != delegation.UNMEASURED or row["inputs"] != runner.input_digests(delegation, daemon)):
             return f"Delegation evidence or inputs mismatch for {scenario}"
+    for scenario in collaboration.SCENARIOS:
+        name = "cross.collaboration." + scenario
+        try:
+            row = case_result(out / name)
+        except invalid_bundle:
+            return f"missing or invalid Collaboration evidence for {scenario}"
+        if (row != summary["collaboration"][scenario] or row["case_id"] != name or row["revision"] != 1
+                or not row["complete"] or row["failed"] or row["verdicts"] != ["pass"]
+                or row["unmeasured"] != collaboration.UNMEASURED
+                or row["inputs"] != runner.input_digests(collaboration, daemon)):
+            return f"Collaboration evidence or inputs mismatch for {scenario}"
     for key, value in coverage(summary["cases"]).items():
         if summary.get(key) != value:
             return f"coverage mismatch for {key}"
@@ -208,13 +222,14 @@ def run(args):
         out.mkdir(mode=0o700)
     report = out / "summary.json"
     print(f"Offline report: {report}", file=sys.stderr, flush=True)
-    cases, historical, cross, undispatched = {}, {}, {}, {}
+    cases, historical, cross, contacts, undispatched = {}, {}, {}, {}, {}
     full = args.case is None and args.group is None
     contrasts = historical_cases(selected)
     controls = {"cross.delegation." + s: s for s in delegation.SCENARIOS} if full else {}
+    scenarios = {"cross.collaboration." + s: s for s in collaboration.SCENARIOS} if full else {}
     jobs = {key: (key, version) for key, version in selected.items()}
     jobs.update(contrasts)
-    jobs.update({key: (key, 1) for key in controls})
+    jobs.update({key: (key, 1) for key in (*controls, *scenarios)})
     interrupted = False
     for key, (name, version) in jobs.items():
         if interrupted:
@@ -227,6 +242,9 @@ def run(args):
             scenario = controls[key]
             row = cross[scenario] = delegation_result(directory, scenario)
             message = f"{name} | {row['verdicts']} | matched: {row['matched']}"
+        elif key in scenarios:
+            row = contacts[scenarios[key]] = case_result(directory)
+            message = f"{name} | {row['verdicts']} | {row['checks']} checks"
         elif key in contrasts:
             row = historical[key] = case_result(directory)
             message = f"Historical {key} | {row['verdicts']} | {row['failures']}"
@@ -244,8 +262,11 @@ def run(args):
     complete = (stable and not interrupted and not (args.require_clean and dirty)
                 and all(row["complete"] for row in cases.values())
                 and all(row["complete"] for row in historical.values())
+                and (not full or (len(contacts) == 4 and contacts.keys() == collaboration.SCENARIOS.keys()
+                                  and all(row["complete"] for row in contacts.values())))
                 and (not full or (not excluded and len(cross) == 4 and all(row["complete"] for row in cross.values()))))
     failed = (pending or any(row["failed"] for row in cases.values())
+              or any(row["failed"] for row in contacts.values())
               or any(not row["matched"] and (row["complete"] or row["failed"]) for row in cross.values()))
     if not stable or (args.require_clean and dirty):
         print("Verification requires an unchanged, clean revision", file=sys.stderr)
@@ -254,6 +275,7 @@ def run(args):
                "end_revision": end_revision, "end_dirty": end_dirty, "cases": cases, "excluded": excluded, "impact": impact,
                "live": {"L2": "unmeasured", "L3": "unmeasured"}, "planned": len(selected),
                "complete": complete, "failed": failed, "delegation": cross, "historical": historical,
+               "collaboration": contacts,
                "owner_disposition": "pending" if pending else None, "merge_blocked": failed or not complete,
                "undispatched": undispatched,
                **coverage(cases)}

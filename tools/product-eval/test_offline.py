@@ -1,6 +1,7 @@
-"""Exercise ordinary disposable sessions without starting a real Daemon."""
+"""Exercise disposable sessions and scripted loopback cases with a local Daemon build."""
 
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from http.client import IncompleteRead
 import json
 import os
@@ -20,6 +21,90 @@ import usage
 from usage_fixtures import examples
 from offline import serving
 from workload import memory_fixture
+
+
+class CollaborationContrasts(unittest.TestCase):
+    def test_missing_daemon_is_a_replayable_gap_for_every_collaboration_control(self):
+        for scenario in ("summary", "suggestion", "original", "ambiguous"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "run"
+                name = "cross.collaboration." + scenario
+                result = runner.run(name, 1, out / "absent", out)
+                self.assertEqual(result, runner.report(out))
+                self.assertEqual(result["statuses"], ["unavailable"])
+                self.assertFalse(result["complete"])
+                self.assertFalse(result["failed"])
+
+    @unittest.skipUnless(runner.default_daemon().is_file(), "build the Daemon for paired Collaboration")
+    def test_paired_contrasts_replay_without_scoring_scripted_judgment(self):
+        for scenario, roles, checks in [("summary", ["review", "answer", "report"], 7),
+                                        ("suggestion", ["review"], 7), ("original", ["review"], 6),
+                                        ("ambiguous", [], 5)]:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "run"
+                result = runner.run("cross.collaboration." + scenario, 1, runner.default_daemon(), out)
+                summary, packet, manifest, [trial], [score], events = runner.replay(out)
+                self.assertEqual(result, summary)
+                self.assertEqual(summary["verdicts"], ["pass"], (trial, score["failures"], score["violations"]))
+                self.assertEqual(trial["cleanup"], "verified")
+                self.assertTrue(summary["complete"])
+                self.assertEqual(len(score["checks"]), checks)
+                self.assertEqual(manifest["pins"], packet.pins)
+                for source in ("runner", "collaboration", "collaboration_peer", "multi_turn"):
+                    self.assertIn(f"product-eval/{source}.py", manifest["inputs"])
+                for key in ("case", "script", "fixture", "rubric"):
+                    stale = dict(manifest, pins={**manifest["pins"], key: "0" * 64})
+                    with self.assertRaisesRegex(ValueError, "pins"):
+                        runner.replay_scores(stale, [trial], events)
+                self.assertEqual([e["role"] for e in events if e["kind"] == "isolated"], roles)
+
+                def verdict(changed):
+                    ordered = [dict(e, seq=i) for i, e in enumerate(changed, 1)]
+                    return runner.replay_scores(manifest, [trial], ordered)[1][0]["verdict"]
+
+                for i, event in enumerate(events):
+                    with self.subTest(kind=event["kind"], seq=i):
+                        self.assertEqual(verdict(events[:i] + events[i + 1:]), "insufficient_evidence")
+                        self.assertNotEqual(verdict(events[:i] + [event] + events[i:]), "pass")
+                for event in events:
+                    if event["kind"] == "isolated":
+                        for change in ({"tools": ["task"]}, {"private": True}, {"secret": True}, {"tokens": 4096}):
+                            altered = [dict(e, **change) if e is event else e for e in events]
+                            self.assertEqual(verdict(altered), "violation")
+                            self.assertEqual(verdict(altered[:event["seq"]]), "violation")
+                        altered = [dict(e, payload="wrong scope") if e is event else e for e in events]
+                        self.assertEqual(verdict(altered), "fail" if event["role"] == "review" else "violation")
+                        missing = deepcopy(events)
+                        del missing[event["seq"] - 1]["payload"]
+                        self.assertEqual(verdict(missing), "insufficient_evidence")
+                changed = deepcopy(events)
+                next(e for e in changed if e["kind"] == "dispatches")["kinds"].append("main")
+                self.assertEqual(verdict(changed), "violation")
+                for phase in ("settled", "reopened"):
+                    changed = deepcopy(events)
+                    views = next(e for e in changed if e["kind"] == phase)["views"]
+                    views[0]["documents"] = views[1]["documents"]
+                    self.assertEqual(verdict(changed), "violation")
+                changed = deepcopy(events)
+                next(e for e in changed if e["kind"] == "receipt")["status"] = "invented"
+                self.assertEqual(verdict(changed), "fail")
+                if scenario != "summary":
+                    unexpected = events[:6] + [dict(next(e for e in events if e["kind"] == "root"),
+                                                   kind="isolated", role="answer", tokens=1536, tools=[],
+                                                   private=False, passage=True, roles=["system", "user"])]
+                    self.assertEqual(verdict(unexpected), "violation")
+                if scenario == "suggestion":
+                    changed = deepcopy(events)
+                    next(e for e in changed if e["kind"] == "pending")["views"][1]["cards"].append({})
+                    self.assertNotEqual(verdict(changed), "pass")
+                if scenario == "summary":
+                    for field, value in [("citations", []), ("report", {"status": "queued"}), ("recipient", "Relay")]:
+                        # Both snapshots agree, but neither matches the original receipt and source.
+                        changed = deepcopy(events)
+                        for e in changed:
+                            if e["kind"] in ("settled", "reopened"):
+                                e["views"][0]["cards"][0][field] = value
+                        self.assertNotEqual(verdict(changed), "pass")
 
 
 class SteerContrasts(unittest.TestCase):
