@@ -2,6 +2,8 @@
 
 #[path = "collaboration/delivery.rs"]
 mod delivery;
+#[path = "collaboration/lifecycle.rs"]
+mod lifecycle;
 
 use super::{
     Daemon, Provider, ReplyStream, Value, bot_id, chat_reply, host_tools, http_client, json,
@@ -123,10 +125,8 @@ async fn a_saved_link_survives_restart_and_direct_authority_returns_only_a_recei
     assert_eq!(hit["bot_id"], b);
     call.text(&format!("Lumen.{}", hit["source_link"].as_str().unwrap()))
         .await;
-    assert_eq!(
-        lookup.until("committed").await["sourceLinks"][0]["botId"],
-        b
-    );
+    let linked = lookup.until("committed").await;
+    assert_eq!(linked["sourceLinks"][0]["botId"], b);
     assert!(cards(&daemon, a).await.is_empty());
     daemon.stop().await;
     let daemon = Daemon::start_with_model(
@@ -268,6 +268,24 @@ async fn a_saved_link_survives_restart_and_direct_authority_returns_only_a_recei
     let result = wait_for_report(&daemon, a, &ids[0], "stopped").await;
     assert_eq!(result["text"], untrusted);
     assert!(cards(&daemon, bot_id(&twin)).await.is_empty());
+    client
+        .delete(format!("{}/bots/{b}", daemon.url))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let snapshot = daemon.snapshot(&client, a).await;
+    let replay = lifecycle::replay(&daemon, a, &token).await?;
+    for view in [snapshot.to_string(), replay.to_string()] {
+        assert!(view.contains(untrusted));
+        assert!(!view.contains(linked["sourceLinks"][0]["id"].as_str().unwrap()));
+        assert!(!view.contains(hit["document_id"].as_str().unwrap()));
+        assert!(!view.contains("Private-quorum"));
+    }
+    for card in cards(&daemon, a).await {
+        assert_eq!(card["referencesUnavailable"], true);
+        assert!(card["source"].is_null());
+    }
     assert!(provider.calls.try_recv().is_err());
     daemon.stop().await;
     Ok(())

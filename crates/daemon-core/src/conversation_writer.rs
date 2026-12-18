@@ -401,12 +401,20 @@ impl ConversationWriter {
         self.request_blocking("delete_bot", |committed| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
-                    let result = ctx.store.delete_bot(bot).await.map_err(log_storage_error);
-                    if matches!(result, Ok(true)) {
+                    let result = ctx
+                        .store
+                        .delete_bot_data(bot)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = committed.send(result.map(|schedule| {
+                        let Some(schedule) = schedule else {
+                            return false;
+                        };
                         ctx.live.remove(&bot);
                         ctx.watches.discard_bot(bot);
-                    }
-                    let _ = committed.send(result);
+                        ctx.reconcile_collaboration(schedule);
+                        true
+                    }));
                 })
             })
         })
@@ -791,15 +799,20 @@ impl WriterCtx<'_> {
                     _ => {}
                 }
             }
-            let (new, stopped) = self.wakes.reconcile(schedule);
-            for wake in new {
-                let _ = self.runtime.submit(RuntimeCommand::Collaboration(wake));
-            }
-            if stopped {
-                let _ = self.runtime.submit(RuntimeCommand::RecheckWork);
-            }
+            self.reconcile_collaboration(schedule);
         }
         Ok(outcome)
+    }
+
+    fn reconcile_collaboration(&mut self, schedule: Vec<collaboration::Scheduled>) {
+        let (new, stopped) = self.wakes.reconcile(schedule);
+        for wake in new {
+            let _ = self.runtime.submit(RuntimeCommand::Collaboration(wake));
+        }
+        if stopped {
+            self.deliveries.retain(|id| self.wakes.contains(*id));
+            let _ = self.runtime.submit(RuntimeCommand::RecheckWork);
+        }
     }
 
     fn send_schedule_change(
@@ -858,6 +871,17 @@ pub async fn run(
     recall: Recall,
     startup: ConversationStartup,
 ) {
+    // Subscribe before checking restored work. The Daemon has bound its
+    // Workspace by now, so recovered links can be checked before any wake.
+    let mut policy = store.collaboration_policy_changes.subscribe();
+    let mut library = store.subscribe_library_changes();
+    if let Err(error) = store
+        .revalidate_collaborations(collaboration::Recheck::All)
+        .await
+    {
+        log_storage_error(error);
+        return;
+    }
     let watches = Watches::new(startup.workspace, runtime.clone());
     let mut ctx = WriterCtx {
         store: &store,
@@ -937,9 +961,32 @@ pub async fn run(
     let mut retry_at = None;
     let mut backoff = INITIAL_RETRY;
     let mut deliver_at = tokio::time::Instant::now();
+    let mut recheck_at = None;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
+            change = async {
+                use collaboration::Recheck;
+                if let Some(at) = recheck_at {
+                    tokio::time::sleep_until(at).await;
+                    return Recheck::All;
+                }
+                tokio::select! {
+                    _ = policy.changed() => Recheck::Policy,
+                    event = library.recv() => event.map_or(Recheck::All, |change| Recheck::Library(change.bot_id)),
+                }
+            }, if !stopping => {
+                recheck_at = None;
+                match store.revalidate_collaborations(change).await {
+                    Ok(Some(schedule)) => ctx.reconcile_collaboration(schedule),
+                    Ok(None) => (),
+                    Err(error) => {
+                        log_storage_error(error);
+                        recheck_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                    }
+                }
+                continue;
+            }
             _ = tokio::time::sleep_until(deliver_at), if !stopping && !ctx.deliveries.is_empty() => {
                 if let Some(id) = ctx.deliveries.pop_front()
                     && ctx.transition(collaboration::Command::Deliver(id)).await.is_err()

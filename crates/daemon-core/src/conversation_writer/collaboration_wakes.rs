@@ -63,6 +63,10 @@ impl Wakes {
         (request, alarm.deadline)
     }
 
+    pub fn contains(&self, request: Uuid) -> bool {
+        self.0.contains_key(&request)
+    }
+
     pub fn remove(&mut self, request: Uuid) {
         self.0.remove(&request);
     }

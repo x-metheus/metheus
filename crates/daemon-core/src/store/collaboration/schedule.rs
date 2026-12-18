@@ -10,7 +10,7 @@ pub(crate) struct Scheduled {
     pub queued: bool,
 }
 
-pub(super) fn active(db: &Connection) -> Result<Vec<Scheduled>> {
+pub(in crate::store) fn active(db: &Connection) -> Result<Vec<Scheduled>> {
     let mut query = db.prepare_cached(
         "SELECT CASE w.kind WHEN 'answer' THEN r.recipient ELSE r.sender END,
                 w.message_id, w.kind, w.work_id, r.id, json_extract(r.progress,'$.deadline'), w.status

@@ -210,6 +210,11 @@ export type Collaboration = {
 	task: string,
 	output: CollaborationOutput,
 	source: CollaborationSource | null,
+	/**
+	 *  The participant or authorized source is gone. Disable navigation and
+	 *  show an unavailable reference even when its private details were erased.
+	 */
+	referencesUnavailable?: boolean,
 	budget: CollaborationBudget,
 	/**  Unix milliseconds, absent until dispatch. */
 	deadline: number | null,

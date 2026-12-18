@@ -449,6 +449,7 @@ pub struct Store {
     desktop_devices: watch::Sender<Arc<[Device]>>,
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
+    pub(crate) collaboration_policy_changes: watch::Sender<()>,
     pub(crate) scheduled_pauses: Arc<bot_computer::Pauses>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
@@ -502,9 +503,19 @@ impl Store {
         // conservatively requires a new search. No second SQLite read on Rig.
         let mcp_directory_changes = watch::Sender::new(());
         let changed = mcp_directory_changes.clone();
-        connection.update_hook(Some(move |_, _: &str, table: &str, _| {
+        let collaboration_policy_changes = watch::Sender::new(());
+        let policy = collaboration_policy_changes.clone();
+        connection.update_hook(Some(move |action, _: &str, table: &str, _| {
             if table == "mcp_directory" {
                 changed.send_replace(());
+            }
+            // A hint only. The writer checks committed state on a fresh lease,
+            // including after a rollback. Inserts cannot revoke an existing Bot or pairing.
+            if table == "bot_approval_settings"
+                || (matches!(table, "bots" | "paired_devices")
+                    && action == rusqlite::hooks::Action::SQLITE_UPDATE)
+            {
+                policy.send_replace(());
             }
         }));
         let scheduled_pauses = Arc::new(bot_computer::Pauses::load(&connection)?);
@@ -513,6 +524,7 @@ impl Store {
         Ok(Self {
             scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
+            collaboration_policy_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
             library_workers: Arc::new(tokio::sync::Semaphore::new(knowledge::WORKER_LIMIT)),
             library_transfers: Arc::new(tokio::sync::Semaphore::new(2)),
@@ -844,10 +856,21 @@ impl Store {
         .await
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool> {
+        Ok(self.delete_bot_data(bot).await?.is_some())
+    }
+
+    pub(crate) async fn delete_bot_data(
+        &self,
+        bot: Uuid,
+    ) -> Result<Option<Vec<collaboration::Scheduled>>> {
         let store = self.clone();
         self.run(move |db| {
             let tx = db.connection.transaction()?;
+            if !events::bot_exists(&tx, bot)? {
+                return Ok(None);
+            }
             let key = bot.as_bytes();
             // Purge FTS5 rows and rebuild the index before deleting messages so SQLite
             // secure_delete overwrites every tombstoned term in the FTS shadow tables.
@@ -856,25 +879,30 @@ impl Store {
                 [key],
             )?;
             tx.execute("INSERT INTO recall_fts(recall_fts) VALUES('rebuild')", [])?;
+            // The cascades below remove requests and work but do not own the
+            // other participant's Conversation items or their event copies.
+            collaboration::retire_participant(&tx, bot)?;
+            knowledge::purge_source_links(&tx, bot)?;
             // Existing databases require an explicit message delete before removing the Bot.
             tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
-            let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
-            if deleted {
-                tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
-                tx.execute("INSERT INTO pending_library_deletions VALUES (?1)", [key])?;
-            }
+            anyhow::ensure!(
+                tx.execute("DELETE FROM bots WHERE id = ?1", [key])? == 1,
+                "Bot deletion interrupted"
+            );
+            tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
+            tx.execute("INSERT INTO pending_library_deletions VALUES (?1)", [key])?;
+            let schedule = collaboration::active(&tx)?;
             tx.commit()?;
             store.live.discard_bot(bot);
-            if deleted {
-                // Reserve cleanup until the runtime hands off to the profile worker.
-                // No retry can observe committed markers before this lease ends.
-                db.cleaning.insert(bot);
-                store.activities.discard_bot(bot);
-                store.bot_list_changed();
-                db.library.publish_deletion(bot, &store.library_events);
-                db.finish_library_deletion(bot);
-            }
-            Ok(deleted)
+            // Reserve cleanup until the runtime hands off to the profile worker.
+            // No retry can observe committed markers before this lease ends.
+            db.cleaning.insert(bot);
+            store.activities.discard_bot(bot);
+            store.bot_list_changed();
+            store.events_changed();
+            db.library.publish_deletion(bot, &store.library_events);
+            db.finish_library_deletion(bot);
+            Ok(Some(schedule))
         })
         .await
     }

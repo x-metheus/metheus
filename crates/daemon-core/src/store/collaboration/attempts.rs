@@ -43,6 +43,9 @@ pub(super) fn stop(tx: &Transaction<'_>, request: &mut Request, reason: Reason) 
     if request.progress.delivered_at.is_none() {
         request.progress.answer = None;
     }
+    if reason == Reason::SourceUnavailable {
+        request.progress.retire_references();
+    }
     request.progress.state = State::Stopped(reason);
     save(tx, request)
 }
@@ -95,6 +98,11 @@ pub(super) fn transition(
     let Some(mut request) = load(tx, id)? else {
         return Ok(Err(Rejection::Stale));
     };
+    if request.progress.state == State::Stopped(Reason::SourceUnavailable)
+        && matches!(command, Command::Reserve(_) | Command::Deliver(_))
+    {
+        return Ok(Err(Rejection::Stopped(Reason::SourceUnavailable)));
+    }
     if request.progress.state != expected {
         return Ok(Err(Rejection::Stale));
     }

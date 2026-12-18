@@ -23,21 +23,35 @@ struct Passage {
     text: String,
 }
 
+/// Check a fresh, unspent claim on the lease that supplies the model input.
+fn claimed(
+    db: &mut crate::store::Database,
+    attempt: Attempt,
+    phase: Phase,
+) -> Result<Option<Request>> {
+    let Some(request) = load(&db.connection, attempt.request)? else {
+        return Ok(None);
+    };
+    if attempt.phase != phase
+        || request.progress.state != State::Claimed(attempt)
+        || request.progress.reserved(phase)
+        || invalidated(&db.connection, &mut db.library, &db.settings, &request)?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(request))
+}
+
 impl Store {
     /// Read only the attributed delivery. Never build a chat history or open
     /// the other Bot's document as the sender.
     pub async fn collaboration_report(&self, attempt: Attempt) -> Result<Option<TurnContext>> {
         self.run(move |db| {
-            let main = &db.connection;
-            let Some(request) = load(main, attempt.request)? else {
+            let Some(request) = claimed(db, attempt, Phase::Report)? else {
                 return Ok(None);
             };
-            if attempt.phase != Phase::Report
-                || request.progress.state != State::Claimed(attempt)
-                || request.progress.delivered_at.is_none()
-                || request.progress.reserved(Phase::Report)
-                || invalidated(main, &mut db.library, &db.settings, &request)?.is_some()
-            {
+            let main = &db.connection;
+            if request.progress.delivered_at.is_none() {
                 return Ok(None);
             }
             let Some(model) = db.settings.admission_snapshot() else {
@@ -72,17 +86,10 @@ impl Store {
     pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<AnswerContext>> {
         let Some((scope, model, duties)) = self
             .run(move |db| {
-                let main = &db.connection;
-                let Some(request) = load(main, attempt.request)? else {
+                let Some(request) = claimed(db, attempt, Phase::Answer)? else {
                     return Ok(None);
                 };
-                if attempt.phase != Phase::Answer
-                    || request.progress.state != State::Claimed(attempt)
-                    || request.progress.reserved(Phase::Answer)
-                    || invalidated(main, &mut db.library, &db.settings, &request)?.is_some()
-                {
-                    return Ok(None);
-                }
+                let main = &db.connection;
                 let Some(model) = db.settings.admission_snapshot() else {
                     return Ok(None);
                 };
@@ -102,13 +109,28 @@ impl Store {
         let mut more = false;
         if let Some(source) = scope.source {
             let library = self.knowledge_index(scope.recipient);
-            let Some(page) = library
-                .ranked_passages(
+            let search = library
+                .prepare_passages(
                     source.id,
                     source.revision,
                     &scope.task,
                     scope.output == Output::Summary,
                 )
+                .await?;
+            // Embedding may have yielded while either participant, pairing,
+            // permissions or the exact Workspace Link changed. Recheck under
+            // the lease that actually reads the passages.
+            let Some(page) = self
+                .run(move |db| {
+                    let Some(request) = claimed(db, attempt, Phase::Answer)? else {
+                        return Ok(None);
+                    };
+                    db.library.access(
+                        &db.connection,
+                        request.scope.recipient,
+                        |knowledge, _, _| search(knowledge),
+                    )
+                })
                 .await?
             else {
                 return Ok(None);

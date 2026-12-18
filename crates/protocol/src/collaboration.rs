@@ -25,6 +25,10 @@ pub struct Collaboration {
     pub task: String,
     pub output: CollaborationOutput,
     pub source: Option<CollaborationSource>,
+    /// The participant or authorized source is gone. Disable navigation and
+    /// show an unavailable reference even when its private details were erased.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub references_unavailable: bool,
     pub budget: CollaborationBudget,
     /// Unix milliseconds, absent until dispatch.
     #[specta(type = Option<Number>)]

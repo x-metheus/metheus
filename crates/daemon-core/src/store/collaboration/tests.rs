@@ -1,5 +1,6 @@
 use super::*;
 mod answer;
+mod lifecycle;
 mod reports;
 mod review;
 use crate::conversation_writer::{self, ConversationWriter};
@@ -31,7 +32,10 @@ struct Session {
 
 impl Session {
     async fn open(path: &std::path::Path) -> Result<Self> {
-        let store = Store::open(path)?;
+        Self::start(Store::open(path)?).await
+    }
+
+    async fn start(store: Store) -> Result<Self> {
         if store.foreground_model()?.is_none() {
             store
                 .update_settings(
@@ -148,6 +152,13 @@ async fn paired_decisions_bind_visible_participant_version_and_replay() -> Resul
         act(first, sender, 1, Action::Decline).await?,
         Err(Rejection::Stale)
     );
+    // Keep the approving device paired. Revoking it now retires the work
+    // before a different desktop can cancel the same version.
+    let (first, second) = if sent.progress.authority == Some(Authority::Paired { desktop: first }) {
+        (second, first)
+    } else {
+        (first, second)
+    };
     session.store.revoke_device(first, 4).await?;
     assert!(act(first, sender, 1, Action::Approve).await?.is_err());
     assert!(act(first, sender, 2, Action::Cancel).await?.is_err());
@@ -444,9 +455,10 @@ async fn paired_decisions_update_the_same_cards_across_desktops_and_group_cancel
     assert!(act(remote, sender, 1, Action::Decline).await.is_err());
     assert!(act(remote, sender, 1, Action::CancelGroup).await.is_err());
     assert_eq!(store.collaboration_queue().await?.len(), 1);
-    store.revoke_device(local, 3).await?;
+    let revoked = pair(store).await?;
+    store.revoke_device(revoked, 3).await?;
     assert!(
-        act(local, sender, sent.version, Action::Cancel)
+        act(revoked, sender, sent.version, Action::Cancel)
             .await
             .is_err()
     );
@@ -1145,10 +1157,10 @@ async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope(
         session.apply(approve(&changed)).await,
         Err(Rejection::Conflict)
     );
+    let changes = session.store.watch_events();
     owner
         .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
         .await?;
-    let changes = session.store.watch_events();
     assert_eq!(
         session.apply(approve(&proposal)).await,
         Err(Rejection::Stopped(Reason::SourceUnavailable))
