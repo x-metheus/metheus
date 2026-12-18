@@ -1445,24 +1445,63 @@ async fn failed_expiration_keeps_the_deadline_and_writer_alive() -> Result<()> {
     let RuntimeCommand::Collaboration(mut wake) = session.runtime.recv().await.unwrap() else {
         anyhow::bail!("missing answer wake")
     };
-    let claim = attempt(session.apply(Command::Claim(wake.work)).await.unwrap());
-    let fault = Connection::open(file.path())?;
-    fault.execute_batch(
-        "CREATE TRIGGER refuse_expiration BEFORE UPDATE ON collaboration_requests
-        WHEN json_extract(NEW.progress,'$.state.kind')='stopped'
-        BEGIN SELECT RAISE(ABORT,'temporary expiry failure'); END;",
-    )?;
+    let claimed = session.apply(Command::Claim(wake.work)).await.unwrap();
+    let claim = attempt(claimed.clone());
+    assert_eq!(claimed.progress.deadline, request.progress.deadline);
+    assert!(claimed.progress.deadline.is_some());
+    assert!(claimed.progress.calls.is_empty());
+
+    // Arm after claim on this fixture's writer connection. The only pending
+    // transition is this request's timeout. Signal from SQLite without reentry.
+    let (rolled_back, rollback) = tokio::sync::oneshot::channel();
+    session
+        .store
+        .run(move |db| {
+            db.connection.execute_batch(
+                "CREATE TEMP TRIGGER refuse_expiration BEFORE UPDATE ON collaboration_requests
+                 WHEN json_extract(NEW.progress,'$.state.kind')='stopped'
+                  AND json_extract(NEW.progress,'$.state.value')='TimedOut'
+                 BEGIN SELECT RAISE(ABORT,'temporary expiry failure'); END;",
+            )?;
+            let mut signal = Some(rolled_back);
+            db.connection.rollback_hook(Some(move || {
+                if let Some(signal) = signal.take() {
+                    let _ = signal.send(());
+                }
+            }));
+            Ok(())
+        })
+        .await?;
     tokio::time::pause();
     tokio::time::advance(std::time::Duration::from_secs(601)).await;
     tokio::time::resume();
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(wake.stopped());
-    assert_eq!(
-        session.apply(Command::Reserve(claim)).await,
-        Err(Rejection::Stopped(Reason::TimedOut))
-    );
-    fault.execute_batch("DROP TRIGGER refuse_expiration")?;
-    tokio::time::timeout(std::time::Duration::from_secs(3), wake.cancelled()).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::select! {
+            result = rollback => result?,
+            _ = wake.cancelled() => anyhow::bail!("expiry settled without rollback"),
+        }
+        assert_eq!(
+            session.store.collaboration(request.id).await?.unwrap(),
+            claimed
+        );
+        assert!(wake.stopped());
+        assert_eq!(
+            session.apply(Command::Reserve(claim)).await,
+            Err(Rejection::Stopped(Reason::TimedOut))
+        );
+        session
+            .store
+            .run(|db| {
+                db.connection.rollback_hook(None::<fn()>);
+                db.connection
+                    .execute_batch("DROP TRIGGER refuse_expiration")?;
+                Ok(())
+            })
+            .await?;
+        wake.cancelled().await;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
     let stopped = session.store.collaboration(request.id).await?.unwrap();
     assert_eq!(stopped.progress.state, State::Stopped(Reason::TimedOut));
     assert_eq!(stopped.progress.calls, request.progress.calls);
