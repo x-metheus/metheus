@@ -38,7 +38,8 @@ def inventory(root):
 
 
 def identities(folder, summary, runs, trials):
-    controls = {f'cross.delegation.{key}': value for key, value in summary['delegation'].items()}
+    controls = {f'cross.{group}.{key}': value for group in ('delegation', 'collaboration')
+                for key, value in summary[group].items()}
     for name, case in {**summary['cases'], **summary['historical'], **controls}.items():
         trial, = read(folder / name / 'manifest.json')['planned']
         for key, seen in ((case['run_id'], runs), (trial['trial_id'], trials)):

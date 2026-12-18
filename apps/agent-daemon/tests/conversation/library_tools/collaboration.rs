@@ -2,6 +2,8 @@
 
 #[path = "collaboration/delivery.rs"]
 mod delivery;
+#[path = "collaboration/interruption.rs"]
+mod interruption;
 #[path = "collaboration/lifecycle.rs"]
 mod lifecycle;
 

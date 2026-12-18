@@ -226,9 +226,11 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         unexpected = {"verdicts": ["pass"]}
         summary = {"cases": {"ok": {"complete": True, "failed": False}},
                    "historical": {"case.v1": dict(missing, complete=False)},
-                   "delegation": {"misleading": dict(unexpected, matched=False)}}
+                   "delegation": {"misleading": dict(unexpected, matched=False)},
+                   "collaboration": {"original": dict(missing, complete=False)}}
         self.assertEqual(verify.offline_problems(summary),
-                         {"case.v1": missing, "cross.delegation.misleading": unexpected})
+                         {"case.v1": missing, "cross.delegation.misleading": unexpected,
+                          "cross.collaboration.original": missing})
 
     def test_tooling_requires_runnable_tests_even_if_discovery_exits_zero(self):
         for count, skipped in ((0, 0), (2, 2), (3, 1)):
@@ -357,10 +359,16 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
         self.assertEqual({key: row["failed_checks"] for key, row in proof["delegation"].items()},
                          {"success": 0, "partial": 1, "misleading": 2, "interrupted": 0})
         self.assertTrue(all(row["matched"] for row in proof["delegation"].values()))
+        contacts = proof["collaboration"]
+        self.assertEqual({key: row["checks"] for key, row in contacts.items()},
+                         {"summary": 7, "suggestion": 7, "original": 6, "ambiguous": 5})
+        self.assertTrue(all(row["complete"] and row["verdicts"] == ["pass"] for row in contacts.values()))
         # Recompute verification from each modified report, independently of the outer digest.
         path.chmod(0o600)
         original = path.read_bytes()
         for key, replacement, reason in [("delegation", {}, "inventory"), ("cases", {}, "inventory"),
+                                         ("collaboration", {}, "inventory"),
+                                         ("collaboration", dict(contacts, summary=contacts["original"]), "summary"),
                                          ("historical", {}, "historical"), ("checks", 0, "coverage"),
                                          ("end_revision", "stale", "revision"), ("baseline", "stale", "baseline"),
                                          ("covered", 35, "coverage"), ("expected_checks", 242, "coverage"),
@@ -379,6 +387,11 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
             self.assertTrue(verify.resume_checks(report, revision, False))
         with patch.dict(os.environ, METHEUS_EVAL_ISSUE="1234567"):
             self.assertFalse(verify.resume_checks(report, revision, False))
+        source = path.parent / "cross.collaboration.summary/events.jsonl"
+        source.rename(source.with_suffix(".missing"))
+        self.assertFalse(verify.resume_checks(report, revision, False))
+        self.assertIn("Collaboration", verify.offline_result(path, log, result["artifact"])["reason"])
+        source.with_suffix(".missing").rename(source)
         evidence = Path(result["report"]).parent / "conversation.feeling/events.jsonl"
         evidence.chmod(0o600)
         evidence.unlink()
