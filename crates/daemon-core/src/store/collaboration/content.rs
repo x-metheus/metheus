@@ -10,12 +10,19 @@ static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
         # Explicit roots and dot segments. A bare leading slash begins a
         # path at a prose boundary, including Unicode quotes and punctuation.
         | :/ | ~/ | \.{1,2}/ | (?:^|[^\pL\pM\pN])(?:/\S|www\.)
+        # A file component after a slash, including dotfiles. Require a
+        # letter in the stem or suffix so dates and decimal ratios survive.
+        | / [\pL\pM\pN_.+~-]* (?: \. \pL | \pL [\pL\pM\pN_.+~-]* \. \pN )
         | \b(?:bearer|base64)\s+[a-z0-9/+_-]+=* | \b(?:file|asset|attachment)-[a-z0-9_]{8,}
         | \b(?:https?|data|file|blob|asset|attachment|download|source|cite|sandbox|metheus|javascript|mailto)\s*:
         | \b(?:download|asset|file|attachment|access|api|bearer|token|handle|signature)(?:[_-]?(?:id|url|token|key|handle))?\s*[=:]
         | [a-z0-9_+-]{32,} | [a-z0-9_-]+\.[a-z]{2,}[/\?]
         | (?:[a-z0-9+/]{4}\s*){12,}={0,2}
-        | (?:[\p{N}.,%+-]+\s*[,;，； ]\s*){6,}[\p{N}]
+        # Seven consecutive numeric cells. In verbose mode a literal space
+        # disappears even inside a character class. Match Unicode whitespace.
+        | (?: [+−-]? [.,]? \pN+ (?:[.,]\pN+)* [%％]?
+              (?: \s* [,;，；] \s* | \s+ )
+          ){6,} [+−-]? [.,]? \pN
     ").expect("valid transfer pattern")
 });
 

@@ -392,7 +392,8 @@ async fn trusted_extraction_follows_citation_order_in_cards_and_events() -> Resu
 #[tokio::test]
 async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receipt() -> Result<()> {
     for fault in [
-        "empty", "missing", "blank", "surplus", "method", "unknown", "owner", "locator", "revision",
+        "empty", "missing", "blank", "surplus", "method", "unknown", "owner", "locator",
+        "revision", "column",
     ] {
         let case = Minutes::open().await?;
         let doc = upload_and_parse(&case.owner, "vote.md", MINUTES.into()).await?;
@@ -407,6 +408,12 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
         let mut progress = serde_json::to_value(&accepted.progress)?;
         let answer = &mut progress["answer"]["answer"];
         match fault {
+            "column" => {
+                // Preserve the citation offset so only the text can invalidate delivery.
+                let column = "10 11 12 13 14 15 16 17";
+                assert_eq!(answer["text"].as_str().unwrap().len(), column.len());
+                answer["text"] = json!(column);
+            }
             "empty" => answer["extraction_methods"] = json!([]),
             "missing" => {
                 answer.as_object_mut().unwrap().remove("extraction_methods");
@@ -461,10 +468,86 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
                 .events_after(case.sender, 0)
                 .await?
                 .iter()
-                .all(|event| !event.data.contains("Friday"))
+                .all(|event| !event.data.contains("Friday") && !event.data.contains("10 11 12"))
         );
         case.session.close().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_csv_answer_can_report_totals_but_cannot_return_a_numeric_column() -> Result<()> {
+    let case = Minutes::open().await?;
+    let mut csv = String::from("district,ballots\n");
+    let mut values = Vec::new();
+    for n in 10..40 {
+        csv.push_str(&format!("area{n},{n}\n"));
+        values.push(n.to_string());
+    }
+    let doc = upload_and_parse(&case.owner, "votes 2026-05-20.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "How many ballots were cast?", Output::Answer)
+        .await?;
+    let store = &case.session.store;
+    let context = store.collaboration_answer(attempt).await?.unwrap();
+    let input: Value = serde_json::from_str(context.input())?;
+    let passage = input["evidence"][0]["text"].as_str().unwrap();
+    assert!(values.iter().all(|v| passage.contains(&format!("area{v}"))));
+    for column in [
+        values.join(" "),
+        values.join("\u{2002}"),
+        values.join(","),
+        values.join("；"),
+        "1 2 3 4 5 6 7".into(),
+        "１　２　３　４　５　６　７".into(),
+        "−1 2 −3 4 −5 6 −7".into(),
+    ] {
+        let turn = store.collaboration_answer(attempt).await?.unwrap();
+        let response = json!({"answer":column, "references":[1]});
+        assert!(
+            matches!(
+                turn.finish(&response.to_string()),
+                Command::Fail(_, Reason::Failed)
+            ),
+            "{column}"
+        );
+    }
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    let summary = "On 2026/05/20, district 10 recorded 10 of 735 votes across 30 districts.";
+    let response = json!({"answer":summary, "references":[1]});
+    let accepted = store
+        .apply_collaboration(context.finish(&response.to_string()))
+        .await?
+        .0
+        .unwrap();
+    assert_eq!(accepted.progress.state, State::PendingDelivery);
+    let delivered = case
+        .session
+        .apply(Command::Deliver(attempt.request))
+        .await
+        .unwrap();
+    let answer = delivered.progress.answer.unwrap().answer;
+    assert_eq!(answer.text, summary);
+    assert_eq!(answer.citations[0].title, "votes 2026-05-20.csv");
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()> {
+    let (case, work) = Minutes::open().await?.delivered().await?;
+    let report = attempt(case.session.apply(Command::Claim(work)).await.unwrap());
+    let turn = case
+        .session
+        .store
+        .collaboration_report(report)
+        .await?
+        .unwrap();
+    assert!(matches!(
+        turn.finish("10\u{a0}11\u{a0}12\u{a0}13\u{a0}14\u{a0}15\u{a0}16"),
+        Command::Fail(_, Reason::Failed)
+    ));
+    case.session.close().await;
     Ok(())
 }
 
@@ -479,6 +562,7 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
     for response in [
         serde_json::json!({"answer":"VOTING remains open until Friday, at noon and attending shareholders must submit one signed ballot per share.", "references":[1]}),
         serde_json::json!({"answer":"See “/home/reader/vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"See “board/vote.md”.","references":[1]}),
         serde_json::json!({"answer":"详见（../vote.md）。","references":[1]}),
         serde_json::json!({"answer":"Friday.","references":[1,1]}),
         serde_json::json!({"answer":"Friday.","references":[{"id":1,"page":5}]}),

@@ -188,6 +188,114 @@ async fn citations_and_source_links_share_one_turn_limit() -> Result<()> {
 }
 
 #[tokio::test]
+async fn provenance_ranking_cannot_resolve_competing_collaboration_sources() -> Result<()> {
+    use super::SourceSelection;
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Reader".into()).await?.id;
+    let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
+    let twin = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let doc = upload_and_parse(&owner, "results.md", b"private".to_vec()).await?;
+    for i in 0..5 {
+        upload_and_parse(&other, "results.md", format!("entry {i}").into_bytes()).await?;
+    }
+    let check = async |by_name: bool, by_id: bool| -> Result<()> {
+        let evidence = LibraryEvidence::default();
+        let results = store
+            .search_library_provenance(
+                crate::recall::RecallScope {
+                    bot_id: reader,
+                    through: i64::MAX,
+                },
+                "results.md",
+                LibraryFilter::All,
+                &evidence,
+            )
+            .await?;
+        let hits = results["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 6);
+        assert!(hits.iter().all(|hit| hit["title"] == "results.md"));
+        let hit = hits
+            .iter()
+            .find(|hit| hit["document_id"] == doc.id.to_string())
+            .unwrap();
+        let marker = hit["source_link"].as_str().unwrap();
+        let link = Uuid::parse_str(
+            marker
+                .trim_start_matches("[[source:")
+                .trim_end_matches("]]"),
+        )?;
+        for (authored_owner, selectable) in [(None, by_name), (Some(owner.bot), by_id)] {
+            let selection = SourceSelection::Live {
+                evidence: evidence.clone(),
+                link,
+                authored_owner,
+            };
+            let observed = store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?;
+            assert_eq!(
+                observed.map(|d| d.document_id()),
+                selectable.then_some(doc.id),
+                "{authored_owner:?}"
+            );
+        }
+        Ok(())
+    };
+    check(true, true).await?;
+    let unrelated = upload_and_parse(&other, "old results.md", b"unrelated".to_vec()).await?;
+    check(true, true).await?;
+    other.remove(unrelated.id).await?;
+    let competing = upload_and_parse(&twin, "old results.md", b"other owner".to_vec()).await?;
+    check(false, true).await?;
+    twin.remove(competing.id).await?;
+    upload_and_parse(&owner, "older results.md", b"same owner".to_vec()).await?;
+    check(false, false).await
+}
+
+#[tokio::test]
+async fn the_last_evidence_slot_cannot_hide_an_alternative_from_earlier_markers() -> Result<()> {
+    use super::SourceSelection;
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Reader".into()).await?.id;
+    let scope = crate::recall::RecallScope {
+        bot_id: reader,
+        through: i64::MAX,
+    };
+    upload_and_parse(&owner, "agenda.md", b"first".to_vec()).await?;
+    let evidence = LibraryEvidence::default();
+    let search =
+        || store.search_library_provenance(scope, "agenda.md", LibraryFilter::All, &evidence);
+    let first = search().await?;
+    for _ in 1..255 {
+        assert!(search().await?["hits"][0]["source_link"].is_string());
+    }
+    upload_and_parse(&owner, "old agenda.md", b"second".to_vec()).await?;
+    let last = search().await?;
+    assert!(last["hits"][1]["source_link"].is_null());
+    for result in [last, first] {
+        let marker = result["hits"][0]["source_link"].as_str().unwrap();
+        let selection = SourceSelection::Live {
+            evidence: evidence.clone(),
+            link: Uuid::parse_str(
+                marker
+                    .trim_start_matches("[[source:")
+                    .trim_end_matches("]]"),
+            )?,
+            authored_owner: Some(owner.bot),
+        };
+        assert!(
+            store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn collaboration_source_requires_the_observed_live_or_published_revision() -> Result<()> {
     use super::SourceSelection;
     let (_dir, _home, owner) = private_library().await?;

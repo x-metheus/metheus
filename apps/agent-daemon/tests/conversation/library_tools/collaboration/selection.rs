@@ -68,6 +68,11 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
         ("current", "请总结：./ballot.md。"),
         ("home", "「~/ballot.md」を要約して"),
         ("drive", r"Summarize C:\Work\ballot.md"),
+        ("nested", "Summarize private/board/ballot.md."),
+        ("relative", "Read “board/ballot.md” for me."),
+        ("unicode", "请读一下「组织/会议/表决.md」。"),
+        ("combining", "Résumé de «comité/résultats-2.csv»."),
+        ("hidden", "Look in archive/.notes."),
     ] {
         root.tools(&[(id, "ask_bot", ask(hit, task))]).await;
         root = provider.next().await;
@@ -81,7 +86,7 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
     for bot in [a, b] {
         assert!(cards(&daemon, bot).await.is_empty());
     }
-    let allowed = "Summarize the 2/3 threshold in “ballot.md” on 2026/05/20.";
+    let allowed = "Summarize the yes/no choice and 2/3 threshold in “ballot.md” on 2026/05/20.";
     root.tools(&[("offer", "ask_bot", ask(hit, allowed))]).await;
     let review = provider.next().await;
     assert_eq!(review_input(&review)["task"], allowed);
@@ -94,6 +99,56 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
     chat_reply(receipt, &mut chat, "Please confirm.").await;
     assert_eq!(cards(&daemon, a).await.len(), 1);
     assert!(cards(&daemon, b).await.is_empty());
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hidden_alternative_requires_clarification_before_review() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start_for_model(
+        dir.path(),
+        &provider,
+        super::super::super::FULL_CONTEXT_MODEL,
+    )
+    .await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+    let b = daemon.create(&client).await;
+    let twin = daemon.create(&client).await;
+    let other = daemon.create_with(&client, json!({"name":"Horizon"})).await;
+    let (a, b, twin, other) = (bot_id(&a), bot_id(&b), bot_id(&twin), bot_id(&other));
+    for (owner, file, question) in [
+        (twin, "ballot.md", "Ask Lumen about ballot.md.".to_owned()),
+        (b, "vote.md", format!("Ask Lumen ({b}) about vote.md.")),
+    ] {
+        // Five unrelated hits and the selected one displace the older exact hit.
+        upload(&daemon, &token, owner, file).await?;
+        for _ in 0..5 {
+            upload(&daemon, &token, other, file).await?;
+        }
+        upload(&daemon, &token, b, file).await?;
+        let mut chat = ReplyStream::new(daemon.send_as(&client, a, &question, &token).await);
+        let (root, hits) = search(&mut provider, file).await?;
+        assert_eq!(hits.len(), 6);
+        assert_eq!(hits.iter().filter(|hit| hit["bot_id"] == other).count(), 5);
+        let hit = hits.iter().find(|hit| hit["bot_id"] == b).unwrap();
+        root.tools(&[("ask", "ask_bot", ask(hit, "When does voting close?"))])
+            .await;
+        let response = provider.next().await;
+        assert_ne!(response.body["max_tokens"], 256);
+        assert_eq!(
+            serde_json::from_str::<Value>(&output(&response, "ask"))?["status"],
+            "clarify"
+        );
+        chat_reply(response, &mut chat, "Which source?").await;
+        for bot in [a, b, twin, other] {
+            assert!(cards(&daemon, bot).await.is_empty());
+        }
+    }
     daemon.stop().await;
     assert!(provider.calls.try_recv().is_err());
     Ok(())
