@@ -9,8 +9,12 @@ use uuid::Uuid;
 use super::{Store, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
+mod actions;
+pub use actions::{Action, PairedAction};
 mod attempts;
 pub(super) use attempts::restart;
+mod review;
+pub use review::{Assessed, Assessment, Intent, Question, Review, Root, Start};
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +42,31 @@ impl Default for Budget {
         }
     }
 }
+
+impl Budget {
+    fn for_model(settings: &Settings) -> Self {
+        let mut limits = Self::default();
+        if let Some(cap) = settings
+            .admission_snapshot()
+            .and_then(|s| s.model().limits.max_output_tokens)
+        {
+            limits.review_tokens = limits.review_tokens.min(cap);
+            limits.answer_tokens = limits.answer_tokens.min(cap);
+            limits.report_tokens = limits.report_tokens.min(cap);
+        }
+        limits
+    }
+
+    fn within(self, limits: Self) -> bool {
+        (1..=limits.review_tokens).contains(&self.review_tokens)
+            && (1..=limits.answer_tokens).contains(&self.answer_tokens)
+            && (1..=limits.report_tokens).contains(&self.report_tokens)
+            && self.duration_ms <= limits.duration_ms
+    }
+}
+
+/// Same question length ceiling as native Bot questions.
+pub const MAX_TASK_CHARS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
@@ -109,6 +138,8 @@ pub struct Scope {
     pub source: Option<Document>,
     pub budget: Budget,
     pub model: Model,
+    generation: i64,
+    policy: review::Policy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +224,7 @@ pub struct Progress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub id: Uuid,
+    pub version: i64,
     pub scope: Scope,
     pub progress: Progress,
 }
@@ -214,21 +246,22 @@ pub enum Intake {
 /// Created by Daemon policy from an active root turn, never deserialized.
 #[derive(Clone)]
 pub struct Submission {
-    pub(crate) turn: Uuid,
-    pub(crate) action: i64,
-    pub(crate) recipient: Uuid,
-    pub(crate) task: String,
-    pub(crate) output: Output,
-    pub(crate) source: Option<ObservedDocument>,
-    pub(crate) budget: Budget,
-    pub(crate) intake: Intake,
+    turn: Uuid,
+    action: i64,
+    recipient: Uuid,
+    task: String,
+    output: Output,
+    source: Option<ObservedDocument>,
+    budget: Budget,
+    intake: Intake,
+    devices: Vec<Uuid>,
 }
 
 /// Only Daemon policy can attest to the authority for this exact scope.
 pub struct Decision {
-    pub(crate) request: Uuid,
-    pub(crate) scope: Scope,
-    pub(crate) authority: Authority,
+    request: Uuid,
+    scope: Scope,
+    authority: Authority,
 }
 
 /// Authenticated cancellation, decline or Daemon invalidation.
@@ -237,7 +270,12 @@ pub struct Stop {
     pub(crate) reason: Reason,
 }
 
+/// Only a completed, in-scope review may create a human proposal.
+pub struct Proposal(Attempt);
+
 pub enum Command {
+    Act(PairedAction),
+    Assess(Box<Assessed>),
     Stop(Stop),
     Submit(Submission),
     Decide(Box<Decision>),
@@ -247,7 +285,7 @@ pub enum Command {
     Release(Attempt),
     Fail(Attempt, Reason),
     /// The review found no affirmative instruction. No target work is created.
-    Propose(Attempt),
+    Propose(Proposal),
     Accept(ValidatedAnswer),
     Deliver(Uuid),
 }
@@ -299,6 +337,10 @@ impl Store {
         self.run(move |db| {
             let tx = db.connection.transaction()?;
             let result = match command {
+                Command::Assess(input) => {
+                    review::finish(&tx, &mut db.library, &db.settings, *input)?
+                }
+                Command::Act(input) => actions::apply(&tx, &mut db.library, &db.settings, input)?,
                 Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
                 Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
                 Command::Decide(decision) => decide(&tx, &mut db.library, &db.settings, *decision)?,
@@ -314,16 +356,17 @@ impl Store {
 }
 
 fn load(db: &Connection, id: Uuid) -> Result<Option<Request>> {
-    let row: Option<(String, String)> = db
+    let row: Option<(String, String, i64)> = db
         .query_row(
-            "SELECT scope, progress FROM collaboration_requests WHERE id = ?1",
+            "SELECT scope, progress, version FROM collaboration_requests WHERE id = ?1",
             [id.as_bytes()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    row.map(|(scope, progress)| {
+    row.map(|(scope, progress, version)| {
         Ok(Request {
             id,
+            version,
             scope: serde_json::from_str(&scope)?,
             progress: serde_json::from_str(&progress)?,
         })
@@ -335,6 +378,7 @@ fn available(db: &Connection, library: &mut Library, scope: &Scope) -> Result<bo
     if scope.sender == scope.recipient
         || !Library::is_live(db, scope.sender)?
         || !Library::is_live(db, scope.recipient)?
+        || !scope.policy.current(db, scope.recipient)?
     {
         return Ok(false);
     }
@@ -342,6 +386,28 @@ fn available(db: &Connection, library: &mut Library, scope: &Scope) -> Result<bo
         return Ok(true);
     };
     super::knowledge::current_source(db, library, scope.recipient, doc.id, doc.revision)
+}
+
+fn invalidated(
+    db: &Connection,
+    library: &mut Library,
+    settings: &Settings,
+    request: &Request,
+) -> Result<Option<Reason>> {
+    if let Some(Authority::Paired { desktop }) = request.progress.authority
+        && !actions::paired(db, desktop)?
+    {
+        return Ok(Some(Reason::SourceUnavailable));
+    }
+    if !available(db, library, &request.scope)? {
+        return Ok(Some(Reason::SourceUnavailable));
+    }
+    if Model::current(settings).as_ref() != Some(&request.scope.model)
+        || !request.scope.budget.within(Budget::for_model(settings))
+    {
+        return Ok(Some(Reason::ModelChanged));
+    }
+    Ok(None)
 }
 
 fn submit(
@@ -373,6 +439,9 @@ fn submit(
         Some(_) => return Ok(Err(Rejection::Unavailable)),
         None => None,
     };
+    let Some(policy) = review::Policy::snapshot(tx, input.recipient, input.devices)? else {
+        return Ok(Err(Rejection::Unavailable));
+    };
     let scope = Scope {
         sender,
         action: input.action,
@@ -382,6 +451,8 @@ fn submit(
         source,
         model,
         budget: input.budget,
+        generation: review::generation(tx, sender)?,
+        policy,
     };
     let existing = tx
         .query_row(
@@ -399,8 +470,20 @@ fn submit(
             Err(Rejection::Conflict)
         });
     }
-    if !available(tx, library, &scope)? {
+    if scope.task.trim().is_empty()
+        || scope.task.chars().count() > MAX_TASK_CHARS
+        || !scope.budget.within(Budget::for_model(settings))
+        || !available(tx, library, &scope)?
+    {
         return Ok(Err(Rejection::Unavailable));
+    }
+    if tx.execute(
+        "INSERT INTO collaboration_groups(action, targets) VALUES(?1, 1)
+         ON CONFLICT(action) DO UPDATE SET targets=targets+1 WHERE closed=0 AND targets<3",
+        [scope.action],
+    )? == 0
+    {
+        return Ok(Err(Rejection::Conflict));
     }
     let id = Uuid::new_v4();
     let state = match input.intake {
@@ -434,6 +517,7 @@ fn submit(
     )?;
     Ok(Ok(Request {
         id,
+        version: 1,
         scope,
         progress,
     }))
@@ -452,7 +536,9 @@ fn decide(
         return Ok(Err(Rejection::Conflict));
     }
     let current = match decision.authority {
-        Authority::Paired { .. } => request.progress.state == State::Proposed,
+        Authority::Paired { desktop } => {
+            request.progress.state == State::Proposed && actions::paired(tx, desktop)?
+        }
         Authority::Reviewed { attempt } => {
             attempt.phase == Phase::Review
                 && request.progress.state == State::Claimed(attempt)
@@ -462,10 +548,13 @@ fn decide(
     if !current {
         return Ok(Err(Rejection::Stale));
     }
-    if !available(tx, library, &request.scope)?
-        || Model::current(settings).as_ref() != Some(&request.scope.model)
-    {
-        return Ok(Err(Rejection::Unavailable));
+    if review::superseded(tx, &request.scope)? {
+        attempts::stop(tx, &mut request, Reason::Cancelled)?;
+        return Ok(Err(Rejection::Stopped(Reason::Cancelled)));
+    }
+    if let Some(reason) = invalidated(tx, library, settings, &request)? {
+        attempts::stop(tx, &mut request, reason)?;
+        return Ok(Err(Rejection::Stopped(reason)));
     }
     let now = chrono::Utc::now().timestamp_millis();
     request.progress.authority = Some(decision.authority);
@@ -484,13 +573,16 @@ fn enqueue(tx: &Transaction<'_>, request: &mut Request, phase: Phase) -> Result<
     save(tx, request)
 }
 
-fn save(tx: &Transaction<'_>, request: &Request) -> Result<()> {
-    tx.execute(
-        "UPDATE collaboration_requests SET progress=?2 WHERE id=?1",
+fn save(tx: &Transaction<'_>, request: &mut Request) -> Result<()> {
+    request.version = tx.query_row(
+        "UPDATE collaboration_requests SET progress=?2, version=version+1
+         WHERE id=?1 AND version=?3 RETURNING version",
         params![
             request.id.as_bytes(),
-            serde_json::to_string(&request.progress)?
+            serde_json::to_string(&request.progress)?,
+            request.version,
         ],
+        |row| row.get(0),
     )?;
     Ok(())
 }

@@ -38,7 +38,7 @@ fn work_status(tx: &Transaction<'_>, request: &Request, status: &str) -> Result<
     Ok(())
 }
 
-fn stop(tx: &Transaction<'_>, request: &mut Request, reason: Reason) -> Result<()> {
+pub(super) fn stop(tx: &Transaction<'_>, request: &mut Request, reason: Reason) -> Result<()> {
     work_status(tx, request, "failed")?;
     if request.progress.delivered_at.is_none() {
         request.progress.answer = None;
@@ -87,7 +87,7 @@ pub(super) fn transition(
         Command::Deliver(id) => (id, State::PendingDelivery),
         Command::Reserve(attempt)
         | Command::Release(attempt)
-        | Command::Propose(attempt)
+        | Command::Propose(Proposal(attempt))
         | Command::Fail(attempt, _) => (attempt.request, State::Claimed(attempt)),
         _ => return Ok(Err(Rejection::Stale)),
     };
@@ -100,12 +100,8 @@ pub(super) fn transition(
     let now = chrono::Utc::now().timestamp_millis();
     let reason = if request.progress.expired(now) {
         Some(Reason::TimedOut)
-    } else if !available(tx, library, &request.scope)? {
-        Some(Reason::SourceUnavailable)
-    } else if Model::current(settings).as_ref() != Some(&request.scope.model) {
-        Some(Reason::ModelChanged)
     } else {
-        None
+        invalidated(tx, library, settings, &request)?
     };
     if let Some(reason) = reason {
         stop(tx, &mut request, reason)?;
@@ -122,7 +118,7 @@ pub(super) fn transition(
                 request: id,
                 phase: work.phase,
             });
-            save(tx, &request)?;
+            save(tx, &mut request)?;
         }
         Command::Accept(response)
             if response.attempt.phase == Phase::Answer
@@ -135,14 +131,16 @@ pub(super) fn transition(
                 answer: response.answer,
             });
             request.progress.state = State::PendingDelivery;
-            save(tx, &request)?;
+            save(tx, &mut request)?;
         }
         Command::Deliver(_) => {
             request.progress.delivered_at = Some(now);
             enqueue(tx, &mut request, Phase::Report)?;
         }
         Command::Fail(_, reason) => stop(tx, &mut request, reason)?,
-        Command::Propose(attempt) if attempt.phase == Phase::Review => {
+        Command::Propose(Proposal(attempt))
+            if attempt.phase == Phase::Review && request.progress.reserved(Phase::Review) =>
+        {
             release(tx, &mut request, Phase::Review)?
         }
         Command::Reserve(attempt) if !request.progress.reserved(attempt.phase) => {
@@ -150,7 +148,7 @@ pub(super) fn transition(
                 attempt,
                 reserved_at: now,
             });
-            save(tx, &request)?;
+            save(tx, &mut request)?;
         }
         Command::Release(attempt) if !request.progress.reserved(attempt.phase) => {
             release(tx, &mut request, attempt.phase)?
