@@ -40,6 +40,7 @@ use super::{autonomous_tasks, providers};
 pub(super) struct RootCalls<'w, 's> {
     calls: Query<'w, 's, (&'static CallOf, &'static ForAgent)>,
     inputs: Query<'w, 's, &'static ModelUserInput>,
+    deliveries: Query<'w, 's, &'static super::conversation::TurnDelivery>,
     turns: Query<'w, 's, (&'static ReplyTurn, &'static TurnOf), Without<Settled>>,
     roots: Query<'w, 's, (&'static BotAgent, &'static ActiveTurn)>,
     journal: Res<'w, Journal>,
@@ -51,6 +52,29 @@ impl RootCalls<'_, '_> {
         let (reply, &TurnOf(caller)) = self.turns.get(turn).ok()?;
         let (&BotAgent(bot_id), active) = self.roots.get(agent).ok()?;
         (caller == agent && active.turn() == turn).then_some((bot_id, reply.id))
+    }
+
+    /// Discovery and execution use the same active, frozen chat. Never inherit
+    /// this authority from a root wait owner or a delegated tool's provenance.
+    pub(super) fn authored(&self, call: Entity) -> Option<(&ReplyTurn, &ModelUserInput)> {
+        let (bot, _) = self.turn(call)?;
+        let (&CallOf(turn), _) = self.calls.get(call).ok()?;
+        let input = self.inputs.get(call).ok()?;
+        let delivery = self.deliveries.get(turn).ok()?;
+        if !delivery.authored_chat(input)
+            || !input
+                .batch()
+                .iter()
+                .any(|m| m.text().is_some_and(|text| !text.trim().is_empty()))
+        {
+            return None;
+        }
+        let devices = self.journal.store.desktop_device_snapshot();
+        input
+            .messages
+            .iter()
+            .all(|m| m.source.bot == bot && m.desktop.is_none_or(|d| d.paired(&devices)))
+            .then_some((self.turns.get(turn).ok()?.0, input))
     }
 
     pub(super) fn capture(&self, call: Entity) -> RootScope {

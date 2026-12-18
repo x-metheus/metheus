@@ -165,6 +165,15 @@ async fn tool_discovery_history_is_local_to_each_scheduled_run() {
         let snapshot = daemon.snapshot(&client, id).await;
         assert!(snapshot["activityStatus"].is_null());
         assert!(snapshot.get("activityStep").is_none());
+        let (run, result) = search(
+            &mut provider,
+            run,
+            "contact",
+            json!({"source":"builtin", "query":"ask_bot", "intent":"load"}),
+        )
+        .await;
+        assert_ne!(result["status"], "loaded", "{result}");
+        assert!(tool_definition(&run, "ask_bot").is_none());
         let run = web_choices(&mut provider, run, "new_run", "web_fetch").await;
         let (run, _) = search(&mut provider, run, "load", json!({"query":"web_search"})).await;
         let run = web_choices(&mut provider, run, "run_rank", "web_search").await;
@@ -395,6 +404,28 @@ async fn tool_discovery_subagent_cannot_inherit_or_search_for_root_reply_tools()
     // The report starts another root turn without an incoming Bot message.
     let report = provider.next().await;
     assert_discovery_offer(&report);
+    let (report, result) = search(
+        &mut provider,
+        report,
+        "contact",
+        json!({"source":"builtin", "query":"ask_bot", "intent":"load"}),
+    )
+    .await;
+    assert_ne!(result["status"], "loaded", "{result}");
+    assert!(tool_definition(&report, "ask_bot").is_none());
+    report
+        .tools(&[(
+            "guess",
+            "ask_bot",
+            json!({"recipient":"Other Bot", "task":"Answer me", "output":"answer"}),
+        )])
+        .await;
+    let report = provider.next().await;
+    assert!(
+        report.last_message()["content"]
+            .to_string()
+            .contains("active authored Bot conversation")
+    );
     let (report, result) = search(
         &mut provider,
         report,
