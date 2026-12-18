@@ -2,7 +2,6 @@
 //! each supplied passage to its local citation until the response is accepted.
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
-use crate::store::knowledge::ReadTarget;
 use metheus_protocol::library::LibraryCitation;
 use serde_json::json;
 
@@ -59,7 +58,12 @@ impl Store {
         if let Some(source) = scope.source {
             let library = self.knowledge_index(scope.recipient);
             let Some(page) = library
-                .read_chunks(source.id, Some(source.revision), ReadTarget::Start)
+                .ranked_passages(
+                    source.id,
+                    source.revision,
+                    &scope.task,
+                    scope.output == Output::Summary,
+                )
                 .await?
             else {
                 return Ok(None);
