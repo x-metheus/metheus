@@ -543,6 +543,58 @@ async fn an_admitted_withdrawal_fences_an_in_flight_direct_verdict() -> anyhow::
 }
 
 #[tokio::test]
+async fn chat_reviews_only_the_valid_recipient_on_either_side_of_reasoning() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) =
+        host_tools::start_for_model(dir.path(), &provider, super::super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let south = daemon.create_with(&client, json!({"name":"South"})).await;
+    let north = daemon.create_with(&client, json!({"name":"North"})).await;
+    for late in [false, true] {
+        let sender = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+        let a = bot_id(&sender);
+        let mut chat = ReplyStream::new(daemon.send(&client, a, "What changes next week?").await);
+        let first = provider.next().await;
+        let call = load_native(&mut provider, first, "ask_bot").await;
+        assert_eq!(call.uri.path(), "/v1/chat/completions");
+        let calls = json!([
+            {"index":0,"id":"bad","type":"function","function":{"name":"ask_bot","arguments":
+                r#"{"recipient":"North","recipient":"South","task":"Describe the changes","output":"answer"}"#}},
+            {"index":1,"id":"good","type":"function","function":{"name":"ask_bot","arguments":
+                r#"{"recipient":"North","task":"Describe the changes","output":"answer"}"#}}
+        ]);
+        let mut frames = vec![
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":"Consider the options."}}]}),
+            json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+        ];
+        if late {
+            frames.swap(0, 1);
+        }
+        call.frames(frames).await;
+        let review = provider.next().await;
+        assert_eq!(
+            review_input(&review)["recipient"]["id"],
+            bot_id(&north),
+            "late reasoning = {late}"
+        );
+        review.text(&assessment("proposal").to_string()).await;
+        let reply = provider.next().await;
+        assert!(!output(&reply, "bad").contains("awaiting_approval"));
+        let receipt: Value = serde_json::from_str(&output(&reply, "good"))?;
+        assert_eq!(receipt["status"], "awaiting_approval");
+        chat_reply(reply, &mut chat, "Check the proposal.").await;
+        let proposals = cards(&daemon, a).await;
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0]["recipient"], bot_id(&north));
+        assert!(cards(&daemon, bot_id(&south)).await.is_empty());
+    }
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn malformed_ask_arguments_never_start_a_review() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut provider = Provider::start().await;

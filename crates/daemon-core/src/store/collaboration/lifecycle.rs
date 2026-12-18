@@ -90,6 +90,7 @@ impl Store {
     pub(crate) async fn revalidate_collaborations(
         &self,
         change: Recheck,
+        deadlines: Deadlines,
     ) -> Result<Option<Vec<Scheduled>>> {
         let schedule = self
             .run(move |db| {
@@ -112,15 +113,22 @@ impl Store {
                 for id in ids {
                     let mut request = load(&tx, id)?
                         .ok_or_else(|| anyhow::anyhow!("missing Collaboration Request"))?;
-                    if request.current_after(&change, &tx, &mut db.library)? {
+                    let current = request.current_after(&change, &tx, &mut db.library)?;
+                    let expired = !request.progress.state.is_settled()
+                        && request.active_time(&deadlines).is_none();
+                    if current && !expired {
                         continue;
                     }
-                    match request.progress.state {
-                        State::Stopped(_) | State::Reported { .. } => {
+                    if expired {
+                        if !current {
                             request.progress.retire_references();
-                            save(&tx, &mut request)?;
                         }
-                        _ => attempts::stop(&tx, &mut request, Reason::SourceUnavailable)?,
+                        attempts::stop(&tx, &mut request, Reason::TimedOut)?;
+                    } else if request.progress.state.is_settled() {
+                        request.progress.retire_references();
+                        save(&tx, &mut request)?;
+                    } else {
+                        attempts::stop(&tx, &mut request, Reason::SourceUnavailable)?;
                     }
                     changed = true;
                 }

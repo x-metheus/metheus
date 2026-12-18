@@ -42,6 +42,7 @@ pub(super) fn apply(
     library: &mut Library,
     settings: &Settings,
     input: PairedAction,
+    deadlines: &Deadlines,
 ) -> Result<Outcome> {
     let PairedAction {
         desktop,
@@ -95,8 +96,9 @@ pub(super) fn apply(
                     Reason::Cancelled
                 },
             },
+            deadlines,
         )?,
-        Action::CancelGroup => cancel_group(tx, request)?,
+        Action::CancelGroup => cancel_group(tx, request, deadlines)?,
     };
     if result.is_ok() {
         tx.execute(
@@ -107,7 +109,7 @@ pub(super) fn apply(
     Ok(result)
 }
 
-fn cancel_group(tx: &Transaction<'_>, request: Request) -> Result<Outcome> {
+fn cancel_group(tx: &Transaction<'_>, request: Request, deadlines: &Deadlines) -> Result<Outcome> {
     let action = request.scope.action;
     if tx.execute(
         "UPDATE collaboration_groups SET closed=1 WHERE action=?1 AND closed=0",
@@ -124,7 +126,8 @@ fn cancel_group(tx: &Transaction<'_>, request: Request) -> Result<Outcome> {
         let mut member =
             load(tx, id)?.ok_or_else(|| anyhow::anyhow!("missing Collaboration Request"))?;
         if !member.progress.state.is_settled() {
-            attempts::stop(tx, &mut member, Reason::Cancelled)?;
+            let reason = member.stop_reason(deadlines, Reason::Cancelled);
+            attempts::stop(tx, &mut member, reason)?;
         }
     }
     Ok(load(tx, request.id)?.ok_or(Rejection::Stale))

@@ -274,6 +274,8 @@ impl Store {
                     &mut db.library,
                     &db.settings,
                     Command::Reserve(attempt),
+                    // This initial review precedes dispatch and its execution deadline.
+                    &Deadlines::new(),
                 )?;
                 tx.commit()?;
                 Ok(result.map(|request| {
@@ -302,6 +304,7 @@ pub(super) fn finish(
     library: &mut Library,
     settings: &Settings,
     input: Assessed,
+    deadlines: &Deadlines,
 ) -> Result<Outcome> {
     let Assessed { review, assessment } = input;
     let request = review.request;
@@ -318,6 +321,7 @@ pub(super) fn finish(
             library,
             settings,
             Command::Fail(attempt, Reason::Cancelled),
+            deadlines,
         )?;
         return Ok(result.and(Err(Rejection::Stopped(Reason::Cancelled))));
     }
@@ -352,5 +356,5 @@ pub(super) fn finish(
             Command::Fail(attempt, Reason::Declined)
         }
     };
-    attempts::transition(tx, library, settings, command)
+    attempts::transition(tx, library, settings, command, deadlines)
 }

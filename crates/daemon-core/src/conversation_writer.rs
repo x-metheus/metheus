@@ -126,6 +126,20 @@ pub fn channel() -> (
 }
 
 impl ConversationWriter {
+    /// Commands run only after the complete startup queue has been submitted.
+    #[cfg(test)]
+    pub(crate) async fn wait_until_ready(&self) -> anyhow::Result<()> {
+        self.request_raw(|ready| {
+            ConversationCommand::run(move |_| {
+                Box::pin(async move {
+                    let _ = ready.send(());
+                })
+            })
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("writer startup failed: {error:?}"))
+    }
+
     pub fn drain(&self) {
         let _ = self.0.send(ConversationCommand::Drain);
     }
@@ -807,9 +821,11 @@ impl WriterCtx<'_> {
     ) -> Result<collaboration::Outcome, WriterError> {
         // A failed expiry write must never reopen a monotonic deadline,
         // even if the wall clock has moved backwards.
+        let deadlines = self.wakes.deadlines();
         if command
             .expected()
-            .is_some_and(|(id, _)| self.wakes.expired(id))
+            .and_then(|(id, _)| deadlines.get(&id))
+            .is_some_and(|at| tokio::time::Instant::now() >= *at)
         {
             return Ok(Err(collaboration::Rejection::Stopped(
                 collaboration::Reason::TimedOut,
@@ -817,7 +833,7 @@ impl WriterCtx<'_> {
         }
         let (outcome, schedule) = self
             .store
-            .apply_collaboration(command)
+            .apply_collaboration_at(command, deadlines)
             .await
             .map_err(log_storage_error)?;
         if let Some(schedule) = schedule {
@@ -909,7 +925,7 @@ pub async fn run(
     let mut policy = store.collaboration_policy_changes.subscribe();
     let mut library = store.subscribe_library_changes();
     if let Err(error) = store
-        .revalidate_collaborations(collaboration::Recheck::All)
+        .revalidate_collaborations(collaboration::Recheck::All, collaboration::Deadlines::new())
         .await
     {
         log_storage_error(error);
@@ -1012,7 +1028,7 @@ pub async fn run(
                 }
             }, if !stopping => {
                 recheck_at = None;
-                match store.revalidate_collaborations(change).await {
+                match store.revalidate_collaborations(change, ctx.wakes.deadlines()).await {
                     Ok(Some(schedule)) => ctx.reconcile_collaboration(schedule),
                     Ok(None) => (),
                     Err(error) => {

@@ -35,11 +35,14 @@ fn claimed(
     if attempt.phase != phase
         || request.progress.state != State::Claimed(attempt)
         || request.progress.reserved(phase)
+        || request.progress.wall_time_before_expiry().is_none()
         || invalidated(&db.connection, &mut db.library, &db.settings, &request)?.is_some()
     {
         return Ok(None);
     }
-    Ok(Some(request))
+    // Preparing evidence may rehash a link. Reservation will independently
+    // check both clocks through the writer before allowing inference.
+    Ok(request.progress.wall_time_before_expiry().map(|_| request))
 }
 
 impl Store {

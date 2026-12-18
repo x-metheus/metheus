@@ -18,8 +18,31 @@ impl Progress {
         self.calls.iter().any(|call| call.attempt.phase == phase)
     }
 
-    fn expired(&self, now: i64) -> bool {
-        self.deadline.is_some_and(|deadline| deadline <= now)
+    pub(super) fn wall_time_before_expiry(&self) -> Option<i64> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.deadline
+            .is_none_or(|deadline| now < deadline)
+            .then_some(now)
+    }
+}
+
+impl Request {
+    /// Both clocks must still permit the operation. The wall deadline survives
+    /// restart and the writer's alarm survives a backwards wall clock change.
+    pub(super) fn active_time(&self, deadlines: &Deadlines) -> Option<i64> {
+        let now = self.progress.wall_time_before_expiry()?;
+        deadlines
+            .get(&self.id)
+            .is_none_or(|at| tokio::time::Instant::now() < *at)
+            .then_some(now)
+    }
+
+    pub(super) fn stop_reason(&self, deadlines: &Deadlines, reason: Reason) -> Reason {
+        if self.active_time(deadlines).is_none() {
+            Reason::TimedOut
+        } else {
+            reason
+        }
     }
 }
 
@@ -50,19 +73,23 @@ pub(super) fn stop(tx: &Transaction<'_>, request: &mut Request, reason: Reason) 
     save(tx, request)
 }
 
-pub(super) fn invalidate(tx: &Transaction<'_>, invalidation: Stop) -> Result<Outcome> {
+pub(super) fn invalidate(
+    tx: &Transaction<'_>,
+    invalidation: Stop,
+    deadlines: &Deadlines,
+) -> Result<Outcome> {
     let Some(mut request) = load(tx, invalidation.request)? else {
         return Ok(Err(Rejection::Stale));
     };
     let progress = &request.progress;
     if progress.state.is_settled()
         || (invalidation.reason == Reason::Declined && progress.state != State::Proposed)
-        || (invalidation.reason == Reason::TimedOut
-            && !progress.expired(chrono::Utc::now().timestamp_millis()))
+        || (invalidation.reason == Reason::TimedOut && request.active_time(deadlines).is_some())
     {
         return Ok(Err(Rejection::Stale));
     }
-    stop(tx, &mut request, invalidation.reason)?;
+    let reason = request.stop_reason(deadlines, invalidation.reason);
+    stop(tx, &mut request, reason)?;
     Ok(Ok(request))
 }
 
@@ -97,11 +124,118 @@ impl Command {
     }
 }
 
+// Everything that can require policy, evidence or other reads belongs on the
+// preparation side of the deadline check. Only these effects can be recorded.
+enum Effect {
+    Claim(Phase),
+    Reserve(Attempt),
+    Release(Phase),
+    Accept(ValidatedAnswer),
+    Deliver,
+    Publish { attempt: Uuid, text: String },
+    Stop(Reason),
+}
+
+fn prepare(
+    tx: &Transaction<'_>,
+    library: &mut Library,
+    settings: &Settings,
+    request: &mut Request,
+    command: Command,
+) -> Result<Result<Effect, Rejection>> {
+    if let Some(reason) = invalidated(tx, library, settings, request)? {
+        return Ok(Err(Rejection::Stopped(reason)));
+    }
+    let progress = &mut request.progress;
+    let reserved = |attempt| progress.calls.iter().any(|call| call.attempt == attempt);
+    let mut verify = |answer: &mut Answer| {
+        answer.verify(
+            tx,
+            library,
+            &request.scope,
+            progress.source_title.as_deref(),
+        )
+    };
+    let effect = match command {
+        Command::Claim(work) => {
+            if !super::super::work::claimable(tx, work)? {
+                return Ok(Err(Rejection::Busy));
+            }
+            Effect::Claim(work.phase)
+        }
+        Command::Accept(mut response)
+            if response.attempt.phase == Phase::Answer && reserved(response.attempt) =>
+        {
+            if !verify(&mut response.answer)? {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            }
+            Effect::Accept(response)
+        }
+        Command::Deliver(id) => {
+            let Some(receipt) = &mut progress.answer else {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            };
+            if receipt.attempt.request != id
+                || receipt.attempt.phase != Phase::Answer
+                || !reserved(receipt.attempt)
+                || !verify(&mut receipt.answer)?
+            {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            }
+            Effect::Deliver
+        }
+        Command::Publish(report)
+            if report.attempt.phase == Phase::Report
+                && progress.delivered_at.is_some()
+                && reserved(report.attempt) =>
+        {
+            // Only the Daemon supplies attribution. Model narration is plain text.
+            let name: String = tx.query_row(
+                "SELECT name FROM bots WHERE id=?1",
+                [request.scope.recipient.as_bytes()],
+                |row| row.get(0),
+            )?;
+            let name = if content::safe_label(&name) {
+                name
+            } else {
+                request.scope.recipient.to_string()
+            };
+            Effect::Publish {
+                attempt: report.attempt.id,
+                text: format!("{name} — {}", report.text),
+            }
+        }
+        Command::Fail(_, reason) => Effect::Stop(reason),
+        Command::Abandon(attempt) => Effect::Stop(if progress.reserved(attempt.phase) {
+            Reason::Uncertain
+        } else {
+            Reason::Failed
+        }),
+        Command::Propose(Proposal(attempt))
+            if attempt.phase == Phase::Review && progress.reserved(Phase::Review) =>
+        {
+            Effect::Release(Phase::Review)
+        }
+        Command::Reserve(attempt) if !progress.reserved(attempt.phase) => Effect::Reserve(attempt),
+        Command::Release(attempt) if !progress.reserved(attempt.phase) => {
+            Effect::Release(attempt.phase)
+        }
+        _ => return Ok(Err(Rejection::Stale)),
+    };
+    Ok(Ok(effect))
+}
+
+fn reject(tx: &Transaction<'_>, request: &mut Request, reason: Reason) -> Result<Outcome> {
+    stop(tx, request, reason)?;
+    Ok(Err(Rejection::Stopped(reason)))
+}
+
 pub(super) fn transition(
     tx: &Transaction<'_>,
     library: &mut Library,
     settings: &Settings,
     command: Command,
+    deadlines: &Deadlines,
 ) -> Result<Outcome> {
     let Some((id, expected)) = command.expected() else {
         return Ok(Err(Rejection::Stale));
@@ -117,46 +251,34 @@ pub(super) fn transition(
     if request.progress.state != expected {
         return Ok(Err(Rejection::Stale));
     }
-    let now = chrono::Utc::now().timestamp_millis();
-    let reason = if request.progress.expired(now) {
-        Some(Reason::TimedOut)
-    } else {
-        invalidated(tx, library, settings, &request)?
-    };
-    if let Some(reason) = reason {
-        stop(tx, &mut request, reason)?;
-        return Ok(Err(Rejection::Stopped(reason)));
+    if request.active_time(deadlines).is_none() {
+        return reject(tx, &mut request, Reason::TimedOut);
     }
-    match command {
-        Command::Claim(work) => {
-            if !super::super::work::claimable(tx, work)? {
-                return Ok(Err(Rejection::Busy));
-            }
+    // Rehashing a Workspace Link can span expiry while the ordered writer
+    // waits for this transaction. All receipts use the post-validation time.
+    let prepared = prepare(tx, library, settings, &mut request, command)?;
+    let Some(now) = request.active_time(deadlines) else {
+        if matches!(prepared, Err(Rejection::Stopped(Reason::SourceUnavailable))) {
+            request.progress.retire_references();
+        }
+        return reject(tx, &mut request, Reason::TimedOut);
+    };
+    let effect = match prepared {
+        Ok(effect) => effect,
+        Err(Rejection::Stopped(reason)) => return reject(tx, &mut request, reason),
+        Err(error) => return Ok(Err(error)),
+    };
+    match effect {
+        Effect::Claim(phase) => {
             work_status(tx, &request, "running")?;
             request.progress.state = State::Claimed(Attempt {
                 id: Uuid::new_v4(),
                 request: id,
-                phase: work.phase,
+                phase,
             });
             save(tx, &mut request)?;
         }
-        Command::Accept(mut response)
-            if response.attempt.phase == Phase::Answer
-                && request
-                    .progress
-                    .calls
-                    .iter()
-                    .any(|call| call.attempt == response.attempt) =>
-        {
-            if !response.answer.verify(
-                tx,
-                library,
-                &request.scope,
-                request.progress.source_title.as_deref(),
-            )? {
-                stop(tx, &mut request, Reason::Failed)?;
-                return Ok(Err(Rejection::Stopped(Reason::Failed)));
-            }
+        Effect::Accept(response) => {
             work_status(tx, &request, "completed")?;
             request.progress.answer = Some(AnswerReceipt {
                 attempt: response.attempt,
@@ -166,98 +288,39 @@ pub(super) fn transition(
             request.progress.state = State::PendingDelivery;
             save(tx, &mut request)?;
         }
-        Command::Deliver(_) => {
-            let progress = &mut request.progress;
-            let valid = if let Some(receipt) = &mut progress.answer {
-                receipt.attempt.request == id
-                    && receipt.attempt.phase == Phase::Answer
-                    && progress
-                        .calls
-                        .iter()
-                        .any(|call| call.attempt == receipt.attempt)
-                    && receipt.answer.verify(
-                        tx,
-                        library,
-                        &request.scope,
-                        progress.source_title.as_deref(),
-                    )?
-            } else {
-                false
-            };
-            if !valid {
-                stop(tx, &mut request, Reason::Failed)?;
-                return Ok(Err(Rejection::Stopped(Reason::Failed)));
-            }
+        Effect::Deliver => {
             request.progress.delivered_at = Some(now);
             enqueue(tx, &mut request, Phase::Report)?;
         }
-        Command::Publish(report)
-            if report.attempt.phase == Phase::Report
-                && request.progress.delivered_at.is_some()
-                && request
-                    .progress
-                    .calls
-                    .iter()
-                    .any(|call| call.attempt == report.attempt) =>
-        {
+        Effect::Publish { attempt, text } => {
             use crate::store::{Reply, ReplyOrigin, settle_reply};
-            // The attribution is authoritative. Never interpret the model's
-            // narration as citations, cards, tools or delegated work.
-            let name: String = tx.query_row(
-                "SELECT name FROM bots WHERE id=?1",
-                [request.scope.recipient.as_bytes()],
-                |row| row.get(0),
-            )?;
-            let name = if content::safe_label(&name) {
-                name
-            } else {
-                request.scope.recipient.to_string()
-            };
-            let reply = Reply::from(format!("{name} — {}", report.text));
             let (_, message) = settle_reply(
                 tx,
                 library,
                 request.scope.sender,
-                &reply,
-                ReplyOrigin::CollaborationReport(report.attempt.id),
+                &Reply::from(text),
+                ReplyOrigin::CollaborationReport(attempt),
             )?
             .ok_or_else(|| anyhow::anyhow!("empty Collaboration report"))?;
             work_status(tx, &request, "completed")?;
             request.progress.state = State::Reported { message };
             save(tx, &mut request)?;
         }
-        Command::Fail(_, reason) => stop(tx, &mut request, reason)?,
-        Command::Abandon(attempt) => {
-            let reason = if request.progress.reserved(attempt.phase) {
-                Reason::Uncertain
-            } else {
-                Reason::Failed
-            };
-            stop(tx, &mut request, reason)?;
-        }
-        Command::Propose(Proposal(attempt))
-            if attempt.phase == Phase::Review && request.progress.reserved(Phase::Review) =>
-        {
-            release(tx, &mut request, Phase::Review)?
-        }
-        Command::Reserve(attempt) if !request.progress.reserved(attempt.phase) => {
+        Effect::Stop(reason) => stop(tx, &mut request, reason)?,
+        Effect::Release(phase) => release(tx, &mut request, phase)?,
+        Effect::Reserve(attempt) => {
             request.progress.calls.push(Call {
                 attempt,
                 reserved_at: now,
             });
             save(tx, &mut request)?;
         }
-        Command::Release(attempt) if !request.progress.reserved(attempt.phase) => {
-            release(tx, &mut request, attempt.phase)?
-        }
-        _ => return Ok(Err(Rejection::Stale)),
     }
     Ok(Ok(request))
 }
 
 /// Run inside ordinary restart, before any scheduler can observe the queue.
 pub(in crate::store) fn restart(tx: &Transaction<'_>) -> Result<()> {
-    let now = chrono::Utc::now().timestamp_millis();
     let active = tx
         .prepare(
             "SELECT id FROM collaboration_requests
@@ -269,10 +332,12 @@ pub(in crate::store) fn restart(tx: &Transaction<'_>) -> Result<()> {
         let mut request =
             load(tx, id)?.ok_or_else(|| anyhow::anyhow!("missing Collaboration Request"))?;
         match request.progress.state {
+            _ if request.progress.wall_time_before_expiry().is_none() => {
+                stop(tx, &mut request, Reason::TimedOut)?
+            }
             State::Claimed(attempt) if request.progress.reserved(attempt.phase) => {
                 stop(tx, &mut request, Reason::Uncertain)?
             }
-            _ if request.progress.expired(now) => stop(tx, &mut request, Reason::TimedOut)?,
             State::Claimed(attempt) => release(tx, &mut request, attempt.phase)?,
             State::Queued(_) | State::PendingDelivery => (),
             _ => anyhow::bail!("unexpected active Collaboration work"),

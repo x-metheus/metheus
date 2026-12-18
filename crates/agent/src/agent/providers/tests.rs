@@ -738,6 +738,77 @@ async fn messages_without_tools_drop_tool_choice_and_end_on_the_stop_reason() {
 }
 
 #[tokio::test]
+async fn chat_checks_each_ask_bot_call_even_when_reasoning_arrives_last() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"North","recipient":"South","task":"Explain the result","output":"answer"}"#;
+    for late in [false, true] {
+        for pair in [false, true] {
+            let mut calls = vec![json!({"index":0,"type":"function","id":"first","function":{
+                "name":"ask_bot","arguments":if pair { duplicate } else { valid }
+            }})];
+            if pair {
+                calls.push(json!({"index":1,"type":"function","id":"second","function":{"name":"ask_bot","arguments":valid}}));
+            }
+            let mut frames = [
+                json!({"choices":[{"index":0,"delta":{"reasoning_content":"consider"}}]}),
+                json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+            ];
+            if late {
+                frames.swap(0, 1);
+            }
+            let (_, result) = Wire::Chat
+                .request(CompletionRequest::new("Hello"), &frames)
+                .await;
+            let response = result.unwrap();
+            let decisions: Vec<_> = response
+                .tool_calls()
+                .map(|call| {
+                    (
+                        call.id.to_string(),
+                        call.function.invalid_arguments.is_some(),
+                    )
+                })
+                .collect();
+            let mut expected = vec![("first".to_owned(), pair)];
+            if pair {
+                expected.push(("second".to_owned(), false));
+            }
+            assert_eq!(decisions, expected, "late reasoning = {late}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_rejects_an_ask_with_lost_identity_without_affecting_the_other_tools() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let calls = json!([
+        {"index":0,"id":"same","type":"function","function":{"name":"read","arguments":"{}"}},
+        {"index":1,"id":"same","type":"function","function":{"name":"ask_bot","arguments":valid}},
+        {"index":2,"id":"distinct","type":"function","function":{"name":"ask_bot","arguments":valid}}
+    ]);
+    let frame =
+        json!({"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+    let (_, result) = Wire::Chat
+        .request(CompletionRequest::new("Hello"), &[frame])
+        .await;
+    let response = result.unwrap();
+    let decisions: Vec<_> = response
+        .tool_calls()
+        .map(|call| {
+            (
+                call.function.name.as_str(),
+                call.function.invalid_arguments.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [("read", false), ("ask_bot", true), ("ask_bot", false)]
+    );
+}
+
+#[tokio::test]
 async fn ask_bot_checks_the_completed_arguments_even_when_responses_restates_them() {
     let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
     let duplicate = r#"{"recipient":"South","recipient":"North","task":"Explain the result","output":"answer"}"#;
@@ -770,6 +841,51 @@ async fn ask_bot_checks_the_completed_arguments_even_when_responses_restates_the
                 call.function.invalid_arguments.is_some(),
                 refused,
                 "{wire:?}: {raw}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_checks_the_final_ask_even_without_a_stable_provider_call_id() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"South","recipient":"North","task":"Explain the result","output":"answer"}"#;
+    for (initial, final_id) in [
+        (None, None),
+        (Some(""), Some("")),
+        (Some("first"), Some("other")),
+    ] {
+        for (delta, restated, refused) in [
+            (valid, duplicate, true),
+            (duplicate, valid, false),
+            (duplicate, "", true),
+            (valid, "", false),
+        ] {
+            let mut item = json!({"type":"function_call","id":"fc_1","name":"ask_bot","arguments":"","status":"in_progress"});
+            if let Some(id) = initial {
+                item["call_id"] = json!(id);
+            }
+            let start = json!({"type":"response.output_item.added","output_index":0,"item":item});
+            if let Some(id) = final_id {
+                item["call_id"] = json!(id);
+            }
+            item["arguments"] = json!(restated);
+            item["status"] = json!("completed");
+            let frames = [
+                start,
+                json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":delta}),
+                json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[item]}}),
+            ];
+            let (_, result) = Wire::Custom
+                .request(CompletionRequest::new("Hello"), &frames)
+                .await;
+            let response = result.unwrap();
+            let calls: Vec<_> = response.tool_calls().collect();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].function.invalid_arguments.is_some(),
+                refused,
+                "{item}"
             );
         }
     }

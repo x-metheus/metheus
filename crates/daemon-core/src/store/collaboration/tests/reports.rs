@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-async fn reporting(path: &std::path::Path) -> Result<(Session, Work)> {
+pub(super) async fn reporting(path: &std::path::Path) -> Result<(Session, Work)> {
     let mut session = Session::open(path).await?;
     let request = queued(&session).await?;
     let work = session.store.collaboration_queue().await?[0];
