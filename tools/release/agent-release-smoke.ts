@@ -250,7 +250,7 @@ try {
   const health = await ready(origin);
   const instanceId = readFileSync(instanceIdPath, "utf8").trim();
   assert.equal(health.instanceId, instanceId);
-  assert.ok(Number.isInteger(health.protocolVersion) && health.protocolVersion > 0, "Agent Daemon declares a protocol version");
+  assert.ok(Number.isInteger(health.protocolVersion) && health.protocolVersion >= 20, "Agent Daemon supports binary Library uploads");
   const operator = readFileSync(tokenPath, "utf8").trim();
   writeFileSync(path.join(daemonHome, "workspace/sample.txt"), readMarker);
   await recallReady(origin, operator);
@@ -266,7 +266,22 @@ try {
   const { id } = await (await request(origin, "/bots", device, { name: "Standalone fixture" })).json();
   const turn = async (text: string, attachments?: object[]) => (await request(origin, `/bots/${id}/messages`, device, { text, attachments })).text();
   assert.match(await turn(marker), /event: committed/);
-  assert.match(await turn("Read the attachment", [{ type: "inline", name: "sample.txt", mediaType: "text/plain", content: readMarker }]), /event: committed/);
+  const upload = await fetch(`${origin}/bots/${id}/uploads?target=chat`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${device.token}`,
+      "x-metheus-protocol-version": String(device.protocolVersion),
+      "idempotency-key": crypto.randomUUID(),
+      "x-metheus-filename": Buffer.from("sample.txt").toString("base64url"),
+      "Content-Type": "text/plain",
+    },
+    body: readMarker,
+    signal: AbortSignal.timeout(30_000),
+  });
+  assert.ok(upload.ok, `Chat upload failed with HTTP ${upload.status}`);
+  const { asset_id } = await upload.json();
+  assert.ok(asset_id);
+  assert.match(await turn("Read the attachment", [{ type: "reference", id: asset_id }]), /event: committed/);
   const rules = { alwaysAsk: [], allowWithoutAsking: [] };
   // The standalone fixture has no desktop to approve the host read.
   await request(origin, "/settings/bot-permissions", operator, { ...rules, mode: "run_all" }, "PUT");

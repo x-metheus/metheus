@@ -26,7 +26,8 @@ fn monitor(file: &NamedTempFile) -> (Registry, Arc<AtomicUsize>) {
         }
         Authorization::Allow
     }));
-    let store = Store::recover_on_startup(db, key).unwrap();
+    let store =
+        Store::recover_on_startup(db, schema::open_knowledge_in_memory().unwrap(), key).unwrap();
     (
         Registry::new(store, vec![], Default::default(), 0).unwrap(),
         reads,

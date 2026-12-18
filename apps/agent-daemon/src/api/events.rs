@@ -12,6 +12,7 @@ use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
 use futures::{StreamExt, stream};
 use metheus_protocol::conversation::{ActivityStatusUpdate, ChatWait};
+use metheus_protocol::library::LibraryChanged;
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -165,6 +166,7 @@ async fn conversation_sync(
     let changes = store.watch_events();
     let list_version = *changes.borrow();
     // Subscribe before capturing the boundary so commits after it wake the stream.
+    let library = paired.then(|| store.subscribe_library_changes());
     let after = if paired {
         Some(store.live_event_boundary().await?)
     } else {
@@ -172,6 +174,7 @@ async fn conversation_sync(
     };
     let live = LiveEvents {
         store,
+        library,
         changes,
         list_version,
         after,
@@ -193,6 +196,7 @@ async fn conversation_sync(
 
 struct LiveEvents {
     store: Store,
+    library: Option<broadcast::Receiver<LibraryChanged>>,
     changes: watch::Receiver<u64>,
     list_version: u64,
     after: Option<i64>,
@@ -257,8 +261,12 @@ impl LiveEvents {
                     return Some(Ok(update));
                 }
             }
-            match wait_for_events(&mut self.changes, self.flush_at).await? {
+            match wait_for_events(&mut self.changes, self.library.as_mut(), self.flush_at).await? {
                 WakeUp::Change => self.refresh_previews = true,
+                WakeUp::Library(change) => {
+                    self.flush_at = Some(Instant::now() + BURST_FLUSH_DELAY);
+                    return Some(Ok(event(LibraryChanged::NAME, change)));
+                }
                 WakeUp::Flush => {
                     self.flush_at = None;
                     return Some(Ok(Event::DEFAULT_KEEP_ALIVE));
@@ -289,21 +297,31 @@ fn event_cursor(headers: &HeaderMap) -> Result<i64, ApiError> {
 
 enum WakeUp {
     Change,
+    Library(LibraryChanged),
     Flush,
 }
 
 async fn wait_for_events(
     changes: &mut watch::Receiver<u64>,
+    library: Option<&mut broadcast::Receiver<LibraryChanged>>,
     flush_at: Option<Instant>,
 ) -> Option<WakeUp> {
+    let next = async {
+        let Some(library) = library else {
+            return changes.changed().await.ok().map(|()| WakeUp::Change);
+        };
+        tokio::select! {
+            changed = changes.changed() => changed.ok().map(|()| WakeUp::Change),
+            // On lag, end the stream so caught_up repairs every open Library.
+            change = library.recv() => change.ok().map(WakeUp::Library),
+        }
+    };
     match flush_at {
-        Some(deadline) => match timeout_at(deadline, changes.changed()).await {
-            Ok(changed) => changed.ok()?,
-            Err(_) => return Some(WakeUp::Flush),
-        },
-        None => changes.changed().await.ok()?,
+        Some(deadline) => timeout_at(deadline, next)
+            .await
+            .unwrap_or(Some(WakeUp::Flush)),
+        None => next.await,
     }
-    Some(WakeUp::Change)
 }
 
 #[cfg(test)]
@@ -318,7 +336,6 @@ mod tests {
 
     use super::*;
     use crate::approvals::{self, Status};
-    use crate::attachments::{Metadata, Stored};
     use crate::cards::CardPart;
     use crate::store::work::Settlement;
     use crate::store::{Reply, ReplyParts};
@@ -546,7 +563,24 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(file.path()).unwrap();
         let bot = store.create_bot("Reviewer".into()).await.unwrap().id;
-        let attachment = Uuid::new_v4();
+        let directory = tempfile::tempdir().unwrap();
+        let home = metheus_daemon_instance::DaemonHome::at(directory.path())
+            .unwrap()
+            .lock()
+            .unwrap();
+        store.recover_library_deletions(&home).await.unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("draft.txt"), "A draft").unwrap();
+        let staged = store
+            .knowledge_index(bot)
+            .stage_workspace_file(
+                home.directory().open_dir("workspace").unwrap(),
+                "draft.txt".into(),
+            )
+            .await
+            .unwrap();
+        let attachment = staged.id();
         let question = json!({
             "kind": "question", "id": Uuid::new_v4(), "blocking": true, "question": {
                 "id": "draft", "prompt": "Which draft is ready?", "kind": "single", "required": true,
@@ -567,16 +601,9 @@ mod tests {
                 Reply {
                     text: String::new(),
                     parts: ReplyParts {
+                        evidence: Default::default(),
                         updates: Vec::new(),
-                        attachments: vec![Stored {
-                            metadata: Metadata {
-                                id: attachment,
-                                name: "draft.txt".into(),
-                                media_type: "text/plain".into(),
-                                available: true,
-                            },
-                            content: Some(b"A draft".to_vec()),
-                        }],
+                        attachments: vec![staged],
                         cards: vec![
                             serde_json::from_value::<CardPart>(question.clone()).unwrap(),
                             CardPart::BotCard {
@@ -618,6 +645,15 @@ mod tests {
         let snapshot = store.conversation(bot).await.unwrap().unwrap();
         let snapshot = serde_json::to_value(snapshot).unwrap();
         assert_eq!(snapshot["messages"], json!([expected]));
+        assert_eq!(
+            store
+                .message_attachment(bot, attachment)
+                .await
+                .unwrap()
+                .unwrap()
+                .content,
+            b"A draft"
+        );
 
         let memory = store
             .memory_snapshot(bot, &Default::default(), &[], |_| None)
@@ -701,6 +737,80 @@ mod tests {
         assert_eq!(changed[0]["role"], "assistant");
         assert_eq!(changed[0]["text"], "一".repeat(48));
         assert_ne!(changed[0]["position"], "0");
+    }
+
+    #[tokio::test]
+    async fn library_removal_only_reaches_online_paired_streams() -> anyhow::Result<()> {
+        use crate::store::knowledge::{DocumentSource, KnowledgeIndex, NewDocument, ParseStatus};
+
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Research".into()).await?.id;
+        let library = store.knowledge_index(bot);
+        let id = Uuid::new_v4();
+        library
+            .add(NewDocument {
+                id,
+                title: "Catalog".into(),
+                kind: "file".into(),
+                caption: None,
+                source_uri: None,
+                source: DocumentSource::WorkspaceLink {
+                    root_id: "inventory".into(),
+                    relative_path: "catalog.md".into(),
+                    authorized_at: 1,
+                },
+                parse_status: ParseStatus::Pending,
+                parser_version: "v1".into(),
+            })
+            .await?;
+        let connect = async |paired| {
+            let mut stream = conversation_sync(store.clone(), paired, HeaderMap::new())
+                .await
+                .unwrap()
+                .into_response()
+                .into_body()
+                .into_data_stream();
+            assert!(
+                next_frame(&mut stream)
+                    .await
+                    .starts_with("event: caught_up")
+            );
+            stream
+        };
+        // Leave one stream unread across a burst larger than the live buffer.
+        let mut slow = connect(true).await;
+        for revision in 2..=257 {
+            library
+                .update_metadata(id, format!("Catalog {revision}"), None, None)
+                .await?;
+        }
+        let mut writer = connect(true).await;
+        let reader = connect(true).await;
+        let mut operator = connect(false).await;
+        drop(reader);
+        assert_eq!(library.remove(id).await?, Some(258));
+        assert!(
+            timeout(Duration::from_secs(5), slow.next())
+                .await?
+                .is_none()
+        );
+        let mut returning = connect(true).await;
+        let changed = next_frame(&mut writer).await;
+        let data = changed
+            .strip_prefix("event: library_changed\ndata: ")
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(data)?,
+            json!({"bot_id": bot, "library_revision": 258})
+        );
+        for stream in [&mut returning, &mut operator] {
+            assert!(next_frame(stream).await.starts_with(':'));
+        }
+        let page = library.search("", 10).await?;
+        assert_eq!(page.library_revision, 258);
+        assert!(page.documents.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

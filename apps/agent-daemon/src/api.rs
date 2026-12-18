@@ -6,6 +6,7 @@ mod credential_requests;
 mod desktop;
 mod diagnostics;
 mod events;
+mod library;
 mod mcp;
 mod pairing;
 mod providers;
@@ -15,6 +16,7 @@ mod scheduled_tasks;
 #[cfg(test)]
 mod tests;
 mod update;
+mod uploads;
 mod vault;
 mod web_search;
 mod webhooks;
@@ -27,7 +29,7 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::sse::Event;
 use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{get, patch, post};
@@ -41,7 +43,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-use crate::attachments::{Input as AttachmentInput, MAX_ATTACHMENTS};
+use crate::attachments::{MAX_ATTACHMENTS, Submission};
 use crate::conversation_writer::{ConversationWriter, MessageOutcome, ReplySink, WriterError};
 use crate::desktop_tools::TargetDevices;
 use crate::recall::{Availability, Recall};
@@ -66,7 +68,17 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
         .register::<BotCapabilities>()
+        .register::<metheus_protocol::library::UploadTarget>()
+        .register::<metheus_protocol::library::UploadReceipt>()
+        .register::<metheus_protocol::library::LibraryPage>()
+        .register::<metheus_protocol::library::LibraryMetadata>()
+        .register::<metheus_protocol::library::TranscriptionRequest>()
+        .register::<metheus_protocol::library::TranscriptionPlan>()
+        .register::<metheus_protocol::library::TranscriptionStatus>()
+        .register::<metheus_protocol::library::LibraryChanged>()
+        .register::<metheus_protocol::library::LibraryFilter>()
         .register::<Space>()
+        .register::<crate::store::PendingDeletion>()
         .register::<computer::BotScreenPreview>()
         .register::<metheus_daemon_core::bot_computer::ScreenControl>()
         .register::<metheus_daemon_core::bot_computer::Action>()
@@ -142,6 +154,12 @@ impl Api {
             patch(rename_space).delete(delete_space),
         );
         routes.both(Conversation, "/bots", get(list_bots).post(create_bot));
+        routes.both(Conversation, "/bot-deletions", get(pending_deletions));
+        routes.both(
+            Conversation,
+            "/bot-deletions/{bot}/retry",
+            post(retry_deletion),
+        );
         routes.both(
             Conversation,
             "/bots/{bot}",
@@ -152,6 +170,8 @@ impl Api {
             "/bots/{bot}/capabilities",
             get(bot_capabilities),
         );
+        library::routes(&mut routes);
+        uploads::routes(&mut routes);
         routes.both(Conversation, "/bots/{bot}/timeline", get(read_timeline));
         routes.both(Conversation, "/bots/{bot}/messages", post(send_message));
         routes.both(
@@ -182,11 +202,6 @@ impl Api {
         routes.both(Conversation, "/bots/{bot}/events", get(events::read));
         routes.both(Conversation, "/conversations/events", get(events::sync));
         routes.both(Conversation, "/conversations/search", post(search_messages));
-        routes.both(
-            Conversation,
-            "/bots/{bot}/attachments/{id}",
-            get(read_attachment),
-        );
         routes.both(Conversation, "/recall/status", get(recall_status));
         routes.both(
             Settings,
@@ -484,6 +499,26 @@ async fn read_timeline(
         .ok_or(BOT_NOT_FOUND)
 }
 
+async fn pending_deletions(
+    State(daemon): State<Daemon>,
+) -> Result<Json<Vec<crate::store::PendingDeletion>>, ApiError> {
+    Ok(Json(
+        daemon
+            .store
+            .pending_deletions()
+            .await
+            .map_err(store_error)?,
+    ))
+}
+
+async fn retry_deletion(
+    State(daemon): State<Daemon>,
+    RequestPath(bot): RequestPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    daemon.conversations.retry_deletion(bot).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn delete_bot(
     State(daemon): State<Daemon>,
     RequestPath(bot): RequestPath<Uuid>,
@@ -495,43 +530,13 @@ async fn delete_bot(
     }
 }
 
-async fn read_attachment(
-    State(daemon): State<Daemon>,
-    RequestPath((bot, id)): RequestPath<(Uuid, Uuid)>,
-) -> Result<impl IntoResponse, ApiError> {
-    let attachment = daemon
-        .store
-        .attachment(bot, id)
-        .await
-        .map_err(store_error)?
-        .ok_or(ATTACHMENT_NOT_FOUND)?;
-    let content = attachment.content.ok_or(ApiError::coded(
-        StatusCode::GONE,
-        DaemonProblem::AttachmentUnavailable,
-        "attachment content is unavailable",
-    ))?;
-    let media_type = match attachment.metadata.media_type.as_str() {
-        "text/plain" => "text/plain; charset=utf-8",
-        media_type => media_type,
-    };
-    Ok((
-        [
-            (header::CONTENT_TYPE, media_type),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        content,
-    )
-        .into_response())
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendMessage {
     text: String,
     request_id: Option<Uuid>,
     #[serde(default)]
-    attachments: Vec<AttachmentInput>,
+    attachments: Vec<Submission>,
 }
 
 impl SendMessage {
@@ -551,14 +556,6 @@ impl SendMessage {
                     max_count: MAX_ATTACHMENTS,
                 },
                 "too many attachments in this message",
-                "attachments",
-            ));
-        }
-        if !self.attachments.iter().all(AttachmentInput::valid_metadata) {
-            return Err(ApiError::field(
-                StatusCode::BAD_REQUEST,
-                DaemonProblem::AttachmentMetadataInvalid,
-                "an attachment has an invalid name or media type",
                 "attachments",
             ));
         }
@@ -587,20 +584,8 @@ async fn send_message(
     let SendMessage {
         text,
         request_id,
-        attachments,
+        attachments: submissions,
     } = input;
-    let submissions = if attachments.is_empty() {
-        Vec::new()
-    } else {
-        tokio::task::spawn_blocking(move || {
-            attachments
-                .into_iter()
-                .map(AttachmentInput::prepare)
-                .collect()
-        })
-        .await
-        .map_err(|_| UNAVAILABLE)?
-    };
     let (events, stream) = mpsc::channel(64);
     let receipt = admit_message(
         &daemon,
@@ -814,6 +799,9 @@ const STORAGE_FAILED: ApiError = ApiError::coded(
 );
 
 fn store_error(error: anyhow::Error) -> ApiError {
+    if error.is::<crate::store::knowledge::LibraryBotUnavailable>() {
+        return BOT_NOT_FOUND;
+    }
     if error.is::<crate::store::UnknownSpace>() {
         return ApiError::field(
             StatusCode::BAD_REQUEST,

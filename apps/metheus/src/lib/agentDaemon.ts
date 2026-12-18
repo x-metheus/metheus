@@ -1,6 +1,6 @@
 import type { ActionMessage } from "@a2ui/web_core/v1_0";
 import { Channel } from "@tauri-apps/api/core";
-import { maxMessageBytes, prepareAttachment, type DraftAttachment } from "./agentAttachments.ts";
+import { validateAttachment, type ChatUpload, type DraftAttachment, type MessageSubmission } from "./agentAttachments.ts";
 import type { CredentialRequest, CredentialResolution } from "./credentialRequests.ts";
 import {
   assertActiveScope, connectionChanged, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
@@ -8,13 +8,14 @@ import {
 } from "./daemonIpc.ts";
 import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
 import type { ScreenChannel } from "./screenChannel.ts";
-import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
+import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
-  ChatWait, ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
-  DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
-  Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
+  ChatWait, ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage, SourceLink,
+  DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
+  Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
+  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
+  VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
@@ -207,8 +208,51 @@ async function requestAttachment<T>(
   throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
 }
 
+async function uploadAttachment(
+  botId: string, file: File, target: UploadTarget, idempotencyKey: string, signal: AbortSignal, scope: ConnectionScope,
+): Promise<UploadReceipt> {
+  const stop = new AbortController();
+  const streamSignal = AbortSignal.any([signal, stop.signal]);
+  const { status, outcome } = await daemonCall<AttachmentResponse<UploadReceipt>>(scope, signal, {
+    streamSignal,
+    stream: async handle => {
+      const chunks = new Channel<UploadChunkRequest>();
+      chunks.onmessage = async ({ connectionGeneration, offset, length }) => {
+        try {
+          if (connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
+          await assertActiveScope(scope);
+          streamSignal.throwIfAborted();
+          let bytes: ArrayBuffer;
+          try {
+            bytes = await file.slice(offset, offset + length).arrayBuffer();
+          } catch (cause) {
+            throw new ProblemError({ code: "desktop_attachment_unreadable", params: { name: file.name } }, undefined, { cause });
+          }
+          streamSignal.throwIfAborted();
+          await resultOf(commands.writeDaemonUploadChunk(handle, offset, Array.from(new Uint8Array(bytes))));
+        } catch (cause) {
+          stop.abort(cause);
+        }
+      };
+      try {
+        return await commands.uploadDaemonAttachment(handle, {
+          botId, target, idempotencyKey, filename: file.name, byteSize: file.size,
+        }, chunks);
+      } finally {
+        chunks.onmessage = () => {};
+      }
+    },
+  });
+  if (outcome.kind === "success") return outcome.value;
+  throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+}
+
 const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
+export type LibrarySearch = { filter: LibraryFilter; query: string };
+
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
+const libraryItemPath = (botId: string, id: string) => `${botPath(botId)}/library/${encodeURIComponent(id)}`;
+const transcriptionPath = (botId: string, id: string) => `${libraryItemPath(botId, id)}/transcription`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
 const providersPath = "/settings/providers";
 const providerPath = (id: string) => `${providersPath}/${encodeURIComponent(id)}`;
@@ -368,25 +412,89 @@ export const agentDaemon = {
     return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
   },
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
-  async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope) {
-    const requestId = crypto.randomUUID();
-    const attachments = selected.length ? await Promise.all(selected.map(prepareAttachment)) : undefined;
-    await assertActiveScope(scope);
-    const body = JSON.stringify({ text, requestId, attachments });
-    if (attachments && new TextEncoder().encode(body).length > maxMessageBytes) {
-      throw new ProblemError({ code: "desktop_message_too_large", params: { max_mib: maxMessageBytes / (1024 * 1024) } });
+  async pendingDeletions(signal: AbortSignal, scope: ConnectionScope) {
+    const rows = await json<PendingDeletion[]>("/bot-deletions", { signal }, scope);
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.bot !== "string" || !["cleaning", "failed"].includes(row.state))) {
+      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
     }
-    const path = `${botPath(id)}/messages`;
-    for (let attempt = 0; ; attempt++) {
+    return rows;
+  },
+  async retryDeletion(id: string, scope: ConnectionScope) {
+    await request(`/bot-deletions/${encodeURIComponent(id)}/retry`, { method: "POST" }, scope);
+  },
+  async send(id: string, text: string, selected: readonly DraftAttachment[], scope: ConnectionScope,
+    submission: MessageSubmission = { requestId: crypto.randomUUID(), uploads: new Map(), controller: new AbortController() },
+  ) {
+    const { uploads } = submission;
+    for (const item of selected) if (item instanceof File) validateAttachment(item);
+    try {
+      await postMessage();
+    } catch (error) {
+      // Admission checks requestId receipts before resolving attachments. A
+      // missing reference permits one re-upload under the same keys even after
+      // a timeout. Keep uncertain uploads protected from cancellation.
+      if (!submission.posting || !uploads.size || !(error instanceof DaemonError &&
+        error.status === 404 && error.code === "attachment_not_found")) throw error;
+      for (const upload of uploads.values()) delete upload.assetId;
+      delete submission.posting;
+      await postMessage();
+    }
+
+    async function postMessage() {
+      const { requestId, controller: { signal } } = submission;
+      signal.throwIfAborted();
+      const attachments = [];
+      const staged: ChatUpload[] = [];
       try {
-        await request(path, { method: "POST", body }, scope);
-        return;
+        for (const item of selected) {
+          if (!(item instanceof File)) {
+            attachments.push({ type: "reference", id: item.id });
+            continue;
+          }
+          const upload = uploads.get(item) ?? { key: crypto.randomUUID() };
+          uploads.set(item, upload);
+          if (!upload.assetId) {
+            const receipt = await agentDaemon.uploadAttachment(id, item, "chat", upload.key, signal, scope);
+            upload.assetId = receipt.asset_id;
+            if (!upload.mayBeCommitted) staged.push(upload);
+            signal.throwIfAborted();
+          }
+          attachments.push({ type: "reference", id: upload.assetId });
+        }
+        await assertActiveScope(scope);
+        signal.throwIfAborted();
       } catch (error) {
-        if (!isRetryableMessageSendError(error)) throw error;
-        const delay = messageSendRetryDelays[attempt];
-        if (delay === undefined) throw new MessageSendUnconfirmed(error);
-        await waitFor(delay);
-        await assertActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
+        await Promise.all(staged.map(async upload => {
+          const assetId = upload.assetId;
+          if (!assetId) return;
+          delete upload.assetId;
+          await agentDaemon.cancelUpload(id, assetId, undefined, scope).catch(() => undefined);
+        }));
+        throw error;
+      }
+      const body = JSON.stringify({ text, requestId, attachments: attachments.length ? attachments : undefined });
+      const path = `${botPath(id)}/messages`;
+      // A lost response can hide a commit. Only a definitive rejection of the
+      // first POST can return a newly submitted stage to the composer for cleanup.
+      submission.posting = true;
+      const pending = [...uploads.values()].filter(upload => !upload.mayBeCommitted);
+      for (const upload of pending) upload.mayBeCommitted = true;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await request(path, { method: "POST", body, signal }, scope);
+          return;
+        } catch (error) {
+          if (attempt === 0 && error instanceof DaemonError && error.status !== undefined &&
+            error.status >= 400 && error.status < 500 && error.status !== 408) {
+            for (const upload of pending) delete upload.mayBeCommitted;
+          }
+          if (!isRetryableMessageSendError(error)) throw error;
+          const delay = messageSendRetryDelays[attempt];
+          if (delay === undefined) throw new MessageSendUnconfirmed(error);
+          await waitFor(delay, signal);
+          signal.throwIfAborted();
+          await assertActiveScope(scope).catch(() => { throw new MessageSendUnconfirmed(error); });
+        }
       }
     }
   },
@@ -396,6 +504,54 @@ export const agentDaemon = {
   },
   respondToCard: (id: string, response: CardResponseRequest, scope: ConnectionScope) =>
     json<CardReceipt>(`${botPath(id)}/card-responses`, { method: "POST", body: JSON.stringify(response) }, scope),
+  transcriptionStatus: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<TranscriptionStatus>(transcriptionPath(botId, id), { signal }, scope),
+  transcriptionPlan: (botId: string, id: string, input: TranscriptionRequest, signal: AbortSignal, scope: ConnectionScope) =>
+    json<TranscriptionPlan>(`${transcriptionPath(botId, id)}/plan`, { method: "POST", body: JSON.stringify(input), signal }, scope),
+  requestTranscription: (botId: string, id: string, input: TranscriptionRequest, scope: ConnectionScope) =>
+    json<TranscriptionStatus>(transcriptionPath(botId, id), { method: "POST", body: JSON.stringify(input) }, scope),
+  async cancelTranscription(botId: string, id: string, requestId: string, scope: ConnectionScope) {
+    const { status, outcome } = await request(`${transcriptionPath(botId, id)}/${encodeURIComponent(requestId)}`, { method: "DELETE" }, scope);
+    if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  },
+  sourceLink: (botId: string, message: number, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<SourceLink>(`${botPath(botId)}/messages/${message}/sources/${encodeURIComponent(id)}`, { signal }, scope),
+  libraryMetadata: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<LibraryMetadata>(libraryItemPath(botId, id), { signal }, scope),
+  libraryPassage: (botId: string, id: string, documentRevision: number, locator: LibraryLocator | undefined, signal: AbortSignal, scope: ConnectionScope) =>
+    json<string>(`${libraryItemPath(botId, id)}/preview`, { method: "POST", body: JSON.stringify({ documentRevision, locator }), signal }, scope),
+  libraryLinkedImage: (botId: string, id: string, revision: number, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
+      `${libraryItemPath(botId, id)}/revisions/${revision}/image`, cancellationId)),
+  libraryPdfPage: (botId: string, id: string, revision: number, page: number, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope,
+      `${libraryItemPath(botId, id)}/revisions/${revision}/pages/${page}`, cancellationId)),
+  async disconnectWorkspaceLink(botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) {
+    const { status, outcome } = await request(`${libraryItemPath(botId, id)}/authorization`, { method: "DELETE", signal }, scope);
+    if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+  },
+  async removeLibraryItem(botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) {
+    try {
+      const { status, outcome } = await request(libraryItemPath(botId, id), { method: "DELETE", signal }, scope);
+      if (status !== 204 || outcome.kind !== "empty") throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
+    } catch (error) {
+      if (!(error instanceof DaemonError && error.status === 404 && error.code === "library_document_not_found")) throw error;
+    }
+  },
+  async library(id: string, signal: AbortSignal, scope: ConnectionScope,
+    { filter, query }: LibrarySearch = { filter: "all", query: "" }, cursor: string | null = null) {
+    const path = `${botPath(id)}/library`;
+    const params = new URLSearchParams();
+    if (filter !== "all") params.set("filter", filter);
+    if (cursor) params.set("cursor", cursor);
+    const page = query
+      ? await json<LibraryPage>(`${path}/search`, {
+          method: "POST", signal, body: JSON.stringify({ query, filter, cursor: cursor ?? undefined }),
+        }, scope)
+      : await json<LibraryPage>(params.size ? `${path}?${params}` : path, { signal }, scope);
+    if (page.bot_id !== id) throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
+    return page;
+  },
   scheduledTasks: (id: string, signal: AbortSignal, scope: ConnectionScope) =>
     json<ScheduledTasksList>(`${botPath(id)}/scheduled-tasks`, { signal }, scope),
   async dismissScheduledRunFailure(botId: string, runId: string, scope: ConnectionScope) {
@@ -411,6 +567,13 @@ export const agentDaemon = {
       method: "PATCH", body: JSON.stringify({ enabled }),
     }, scope);
   },
+  uploadAttachment,
+  cancelUpload: (botId: string, assetId: string, signal: AbortSignal | undefined, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.cancelDaemonUpload(scope, botId, assetId, cancellationId)),
+  thumbnail: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope, `${attachmentPath(botId, id)}/thumbnail`, cancellationId)),
+  openAttachment: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    requestAttachment(scope, signal, cancellationId => commands.openDaemonAttachment(scope, attachmentPath(botId, id), cancellationId)),
   attachment: (botId: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
     requestAttachment(scope, signal, cancellationId => commands.previewDaemonAttachment(scope, attachmentPath(botId, id), cancellationId)),
   saveAttachment: (botId: string, id: string, filename: string, signal: AbortSignal | undefined, scope: ConnectionScope) =>
@@ -511,6 +674,7 @@ export type ConversationSyncFrame =
   | { event: "credential_request"; data: CredentialRequest }
   | { event: "caught_up" }
   | { event: "bot_list_changed" }
+  | { event: "library_changed"; data: LibraryChanged }
   | { event: "bot_profile_changed"; data: string };
 
 export async function followConversation(
@@ -568,6 +732,7 @@ export async function followConversationSync(
     if (event === "caught_up" || event === "bot_list_changed") received({ event });
     else if (event === "conversation_previews") received({ event, data: readEventData<ConversationPreview[]>(data) });
     else if (event === "bot_profile_changed") received({ event, data: readEventData<string>(data) });
+    else if (event === "library_changed") received({ event, data: readEventData<LibraryChanged>(data) });
     else if (event === "device_notification") received({ event, data: readEventData<DeviceNotification>(data) });
     else if (event === "credential_request") received({ event, data: readEventData<CredentialRequest>(data) });
     else if (event === "error") readStreamError(data, scope);

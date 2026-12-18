@@ -1,5 +1,6 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDownIcon, ArrowUpIcon, BotIcon, ChevronDownIcon, CircleAlertIcon, PaperclipIcon, XIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -31,6 +32,7 @@ import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
+import { TranscriptionApproval } from "./TranscriptionDialog.tsx";
 import { ConversationInput } from "./ConversationInput.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -55,7 +57,10 @@ function activityLabel(locale: Locale, status: ConversationFeed["activityStatus"
 
 const earlierScrollThreshold = 96;
 
-export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached }: {
+type OpenSource = (controller: AbortController, message: number, link: NonNullable<AgentMessage["sourceLinks"]>[number]) => Promise<boolean>;
+
+export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached, onSource }: {
+  onSource?: OpenSource;
   bot: AgentBot;
   scope: ConnectionScope;
   feed: ConversationFeed;
@@ -134,7 +139,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
                 {connection !== "offline" && <Spinner />} {translate(locale, connection === "offline" ? "conversation.waitingForConnection" : "conversation.loading")}
               </p>}
             </MessageScrollerItem>}
-            <ConversationRows session={session} bot={bot} scope={scope} providerMissing={unconfiguredSettings !== undefined} />
+            <ConversationRows session={session} bot={bot} scope={scope} onSource={onSource} providerMissing={unconfiguredSettings !== undefined} />
           </MessageScrollerContent>
           {target && targetAnchor && <ConversationTarget target={target} anchorId={targetAnchor} onReached={onTargetReached} />}
         </MessageScrollerViewport>
@@ -188,9 +193,12 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
               </Attachment>;
             })}
           </AttachmentGroup>}>
-        <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
-          aria-describedby={attachmentProblem.control["aria-describedby"]}
-          disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>
+        {session.submitting && attachments.length > 0
+          ? <InputGroupButton type="button" size="icon-sm" aria-label={translate(locale, "conversation.cancel")} title={translate(locale, "conversation.cancel")}
+              onClick={session.cancelSend}><XIcon /></InputGroupButton>
+          : <InputGroupButton size="icon-sm" aria-label={translate(locale, "conversation.attachFiles")} title={translate(locale, "conversation.attachFiles")}
+              aria-describedby={attachmentProblem.control["aria-describedby"]}
+              disabled={composerDisabled} onClick={() => picker.current?.click()}><PaperclipIcon /></InputGroupButton>}
         <InputGroupButton type="submit" variant="default" size="icon-sm" aria-label={translate(locale, "conversation.sendMessage")} title={translate(locale, "conversation.sendMessage")} disabled={!readyForMessage}>
           {session.submitting ? <Spinner /> : <ArrowUpIcon />}
         </InputGroupButton>
@@ -199,7 +207,8 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   </section>;
 }
 
-export function ConversationRows({ session, bot, scope, providerMissing = false }: {
+export function ConversationRows({ session, bot, scope, onSource, providerMissing = false }: {
+  onSource?: OpenSource | undefined;
   session: ReturnType<typeof useConversationSession>;
   bot: AgentBot;
   scope: ConnectionScope;
@@ -207,6 +216,7 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
 }) {
   const { locale } = useDisplayLanguage();
   const { timeline, pending, connection, waitingForUser, chatWait } = session;
+  const target = useContext(TranscriptionApproval);
   const { end: scrolledAway } = useMessageScrollerScrollable();
   const working = [...session.work.values()].some(work => work.status === "running" || work.status === "waiting" ||
     (work.status === "queued" && !providerMissing && !workNeedsProvider(work)));
@@ -234,9 +244,15 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
       case "approval": {
         const { approval } = part;
         const id = `approval-${approval.id}`;
-        return <TimelineItem key={id} messageId={id} live={live}>
-          <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />
-        </TimelineItem>;
+        const prompt = <ConversationApproval approval={approval} disabled={connection !== "connected"} respond={session.respondApproval} />;
+        if (target && approval.status === "pending" && approval.display?.kind === "library_transcription") {
+          const { plan } = approval.display;
+          if (bot.id === target.botId && plan.bot_id === bot.id && plan.document_id === target.id &&
+            plan.document_revision === target.revision && target.requests.includes(approval.id)) {
+            return createPortal(prompt, target.element, id);
+          }
+        }
+        return <TimelineItem key={id} messageId={id} live={live}>{prompt}</TimelineItem>;
       }
       case "computer_help": {
         const id = `computer-help-${part.help.id}`;
@@ -257,7 +273,7 @@ export function ConversationRows({ session, bot, scope, providerMissing = false 
         const work = session.work.get(message.id);
         return <TimelineItem key={message.id} messageId={String(message.id)} live={live} id={String(message.id)} tabIndex={-1}
           className="relative rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-          <ConversationMessage message={message} attachmentContext={{
+          <ConversationMessage message={message} onSource={onSource} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
@@ -351,7 +367,41 @@ function ConversationTarget({ target, anchorId, onReached }: {
   return null;
 }
 
-export function ConversationMessage({ message, children, attachmentContext }: {
+function SourceButton({ context, message, link, onSource }: {
+  context: Omit<MessageAttachmentContext, "message">;
+  message: number;
+  link: NonNullable<AgentMessage["sourceLinks"]>[number];
+  onSource: OpenSource;
+}) {
+  const { locale } = useDisplayLanguage();
+  const [state, setState] = useState<"busy" | "unavailable">();
+  const active = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => active.current?.abort(), [context.botId, context.connected, context.scope.expectedOrigin,
+    context.scope.connectionGeneration, message, link.id, link.botId, link.messageId]);
+  async function open() {
+    if (active.current || !context.connected) return;
+    const controller = new AbortController();
+    active.current = controller;
+    controller.signal.addEventListener("abort", () => {
+      active.current = null;
+      setState(undefined);
+    }, { once: true });
+    setState("busy");
+    const opened = await onSource(controller, message, link);
+    if (controller.signal.aborted) return;
+    active.current = null;
+    setState(opened ? undefined : "unavailable");
+  }
+  return <>
+    <Button variant="secondary" size="sm" disabled={!context.connected || state === "busy"} onClick={() => void open()}>
+      <BotIcon />{translate(locale, "library.openConversation", { bot: link.botName })}
+    </Button>
+    {state === "unavailable" && <p role="status">{translate(locale, "library.unavailable")}</p>}
+  </>;
+}
+
+export function ConversationMessage({ message, children, attachmentContext, onSource }: {
+  onSource?: OpenSource | undefined;
   message: AgentMessage | { role: "assistant"; text: string };
   children?: ReactNode;
   attachmentContext?: Omit<MessageAttachmentContext, "message">;
@@ -361,7 +411,7 @@ export function ConversationMessage({ message, children, attachmentContext }: {
   const fromUser = role === "user";
   const response = "cardResponse" in message ? message.cardResponse : undefined;
   const align = fromUser ? "end" : "start";
-  const attachments = attachmentContext && "id" in message && message.attachments?.length
+  const attachments = attachmentContext && "id" in message && (message.attachments?.length || (!fromUser && message.citations?.length))
     ? { ...attachmentContext, message } : undefined;
 
   return <Message align={align} role="group" aria-label={translate(locale, fromUser ? "conversation.userMessage" : "conversation.botMessage")}>
@@ -371,6 +421,8 @@ export function ConversationMessage({ message, children, attachmentContext }: {
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
+      {!fromUser && onSource && attachmentContext && "id" in message && message.sourceLinks?.map(link =>
+        <SourceButton key={link.id} context={attachmentContext} message={message.id} link={link} onSource={onSource} />)}
       {children}
     </MessageContent>
   </Message>;

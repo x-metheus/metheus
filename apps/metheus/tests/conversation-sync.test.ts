@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { ActionMessageSchema } from "@a2ui/web_core/v1_0";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import { act, createElement, Fragment, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -43,7 +43,7 @@ import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
 import { connectionState, disconnectService, initializeConnection, pairService } from "../src/lib/pairing.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
-import { daemonQueries } from "../src/lib/daemonQueries.ts";
+import { daemonQueries, refreshBotLibraries, retainBotLibraries } from "../src/lib/daemonQueries.ts";
 import type { LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
@@ -2053,6 +2053,227 @@ test("live Timeline items extend cache coverage, expired items refetch, and a lo
   });
 });
 
+const sendDraft: ConversationTransport["send"] = (id, text, selected, attempt) => agentDaemon.send(id, text, selected, daemonScope, attempt);
+
+function chatReceipt(file: File) {
+  return { asset_id: crypto.randomUUID(), filename: file.name, document_id: null, byte_size: file.size, media_type: "text/markdown" };
+}
+
+test("a failed second upload releases the partial stage and retries with the original upload keys", async () => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const files = [new File(["# Summary"], "notes.md"), new File(["# Detail"], "details.md")];
+  const first = chatReceipt(files[0]!);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new DaemonError(undefined, { code: "shell_daemon_unreachable" }))
+    .mockImplementation(async (_, file) => chatReceipt(file));
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      await act(async () => { session().setDraft("Compare"); session().attach(files); });
+      await act(async () => session().send());
+      expect(session().draft).toBe("Compare");
+      expect(session().attachments).toEqual(files);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledWith(bot.id, first.asset_id, undefined, daemonScope);
+      await act(async () => session().send());
+      const keys = upload.mock.calls.map(([, , , key]) => key);
+      expect(keys).toEqual([expect.any(String), expect.any(String), keys[0], keys[1]]);
+      expect(keys[0]).not.toBe(keys[1]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  } finally {
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each([422, 504])("a composer retry after HTTP %d keeps the request and staged references without another upload", async status => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["source"], "source.md");
+  const receipt = chatReceipt(file);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValue(receipt);
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status })) as typeof fetch);
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      const text = "What changed in this version?";
+      await act(async () => { session().setDraft(text); session().attach([file]); });
+      await act(async () => session().send());
+      expect(session().draft).toBe(text);
+      expect(session().attachments).toEqual([file]);
+      expect(cancel).not.toHaveBeenCalled();
+      // A rejected drop leaves the previous selection and its retry identity intact.
+      await act(async () => session().attach(Array(8).fill(file)));
+      expect(session().error).toMatchObject({ code: "attachment_count_exceeded" });
+      fetcher.mockResolvedValue(new Response(null, { status: 204 }));
+      await act(async () => session().send());
+      expect(upload).toHaveBeenCalledTimes(1);
+      const bodies = fetcher.mock.calls.map(([, options]) => String(options?.body));
+      expect(bodies).toHaveLength(status === 504 ? 4 : 2);
+      expect(new Set(bodies).size).toBe(1);
+      expect(JSON.parse(bodies[0]!)).toEqual({ text, requestId: expect.any(String), attachments: [{ type: "reference", id: receipt.asset_id }] });
+      expect(session().draft).toBe("");
+      expect(session().attachments).toEqual([]);
+    });
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  { initial: 422, result: 204 },
+  { initial: 422, result: 404 },
+  { initial: 504, result: 204 },
+])("retry after HTTP $initial and a restart resolves a swept stage once with the same keys (then HTTP $result)", async ({ initial, result }) => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["source"], "source.md");
+  const old = chatReceipt(file);
+  const fresh = chatReceipt(file);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValueOnce(old).mockResolvedValue(fresh);
+  const missing = () => Response.json({ code: "attachment_not_found", field: "attachments", message: "Missing stage" }, { status: 404 });
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: initial }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      await act(async () => { session().setDraft("Recover"); session().attach([file]); });
+      await act(async () => session().send());
+      expect(session().draft).toBe("Recover");
+      expect(upload).toHaveBeenCalledTimes(1);
+      fetcher.mockResolvedValueOnce(missing()).mockResolvedValue(result === 404 ? missing() : new Response(null, { status: result }));
+      await act(async () => session().send());
+      expect(upload).toHaveBeenCalledTimes(2);
+      expect(upload.mock.calls[0]![3]).toBe(upload.mock.calls[1]![3]);
+      const posts = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+      const originalPosts = initial === 504 ? 3 : 1;
+      expect(posts.map(post => post.attachments[0].id)).toEqual([...Array(originalPosts + 1).fill(old.asset_id), fresh.asset_id]);
+      expect(new Set(posts.map(post => post.requestId)).size).toBe(1);
+      expect(session().draft).toBe(result === 404 ? "Recover" : "");
+    });
+  } finally {
+    fetcher.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each([422, 500])("removing a file after HTTP %d cancels only a definitely rejected stage", async status => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["changed"], "draft.md");
+  const receipt = chatReceipt(file);
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValue(receipt);
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      await act(async () => { session().setDraft("Compare"); session().attach([file]); });
+      await act(async () => session().send());
+      await act(async () => session().removeAttachment(0));
+      await act(async () => session().send());
+      const [first, edited] = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+      expect(edited).toEqual({ text: first.text, requestId: expect.any(String) });
+      expect(edited.requestId).not.toBe(first.requestId);
+    });
+    expect(cancel.mock.calls).toEqual(status === 422 ? [[bot.id, receipt.asset_id, undefined, daemonScope]] : []);
+  } finally {
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each(["cancel", "bot", "connection"])("%s during upload releases both known and late stages without sending to another Conversation", async change => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const feed = createConversationFeed();
+  const files = [new File(["# Summary"], "notes.md"), new File(["# Detail"], "details.md")];
+  const first = chatReceipt(files[0]!);
+  const second = chatReceipt(files[1]!);
+  const late = Promise.withResolvers<typeof second>();
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValueOnce(first).mockReturnValueOnce(late.promise);
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft, feed });
+      await act(async () => { session().setDraft("Private notes"); session().attach(files); });
+      let sending!: Promise<void>;
+      await act(async () => { sending = session().send(); });
+      const signal = upload.mock.calls[1]![4];
+      if (change === "cancel") {
+        await act(async () => session().cancelSend());
+        expect(session().draft).toBe("Private notes");
+        expect(session().attachments).toEqual(files);
+      } else {
+        if (change === "bot") await open({ ...messageSnapshot([]), bot: { ...bot, id: "other" } }, { feed });
+        else await open(messageSnapshot([]), { feed, scope: { ...daemonScope, connectionGeneration: "1" } });
+        expect(session().draft).toBe("");
+        expect(session().attachments).toEqual([]);
+        await act(async () => session().setDraft("Different context"));
+      }
+      expect(signal.aborted).toBe(true);
+      expect(cancel.mock.calls).toEqual([[bot.id, first.asset_id, undefined, daemonScope]]);
+      await act(async () => { late.resolve(second); await sending; });
+      expect(session().draft).toBe(change === "cancel" ? "Private notes" : "Different context");
+      expect(session().submitting).toBe(false);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(cancel.mock.calls).toEqual([first, second].map(receipt => [bot.id, receipt.asset_id, undefined, daemonScope]));
+    });
+  } finally {
+    late.resolve(second);
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
+test.each(["uploaded", "historical"])("cancelling a pending %s reference POST retains its identity and ignores a late acknowledgement", async kind => {
+  const restore = installNativeFixture({ protocol, baseUrl: cacheKey.daemon });
+  const file = new File(["# Draft"], "notes.md");
+  const upload = spyOn(agentDaemon, "uploadAttachment").mockResolvedValue(chatReceipt(file));
+  const cancel = spyOn(agentDaemon, "cancelUpload").mockResolvedValue(null);
+  const late = Promise.withResolvers<Response>();
+  const fetcher = spyOn(globalThis, "fetch").mockReturnValueOnce(late.promise).mockResolvedValueOnce(new Response(null, { status: 204 }));
+  try {
+    await withConversationSession(async open => {
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
+      const item = kind === "uploaded" ? file : { id: crypto.randomUUID(), name: file.name, mediaType: "text/markdown", available: true };
+      await act(async () => { session().setDraft("Review"); session().attach([item]); });
+      let sending!: Promise<void>;
+      await act(async () => { sending = session().send(); });
+      await act(async () => session().cancelSend());
+      expect(session().error).toMatchObject({ code: "desktop_message_send_unconfirmed" });
+      expect(session().draft).toBe("Review");
+      expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      await act(async () => session().send());
+      expect(fetcher.mock.calls[1]?.[1]?.body).toBe(fetcher.mock.calls[0]?.[1]?.body);
+      await act(async () => session().setDraft("Next request"));
+      await act(async () => { late.resolve(new Response(null, { status: 204 })); await sending; });
+      expect(session().draft).toBe("Next request");
+      expect(upload).toHaveBeenCalledTimes(kind === "uploaded" ? 1 : 0);
+    });
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    late.resolve(new Response(null, { status: 204 }));
+    fetcher.mockRestore();
+    cancel.mockRestore();
+    upload.mockRestore();
+    restore();
+  }
+});
+
 test("a message send retries the same requestId and restores the draft after rejection", async () => {
   const restoreNative = installNativeFixture({
     protocol, baseUrl: cacheKey.daemon,
@@ -2063,7 +2284,7 @@ test("a message send retries the same requestId and restores the draft after rej
     .mockResolvedValueOnce(Response.json({ message: "The message was rejected." }, { status: 422 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: (botId, text, selected) => agentDaemon.send(botId, text, selected, daemonScope) });
+      const { session } = await open(messageSnapshot([]), { send: sendDraft });
       const draft = "Check the draft before publishing.";
       await act(async () => { session().setDraft(draft); });
       await act(async () => session().send());
@@ -3834,6 +4055,275 @@ test.each([
   }
 });
 
+const localNow = "2026-03-15T00:02:00-04:00";
+
+test("Library sync refreshes ranked pages with new cursors even when All is newer or absent", async () => {
+  const baseUrl = daemonScope.expectedOrigin;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const client = new QueryClient();
+  const requests: unknown[] = [];
+  let revision = 1;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, init) => {
+    expect(url).toBe(`${baseUrl}/bots/${bot.id}/library/search`);
+    expect(init?.method).toBe("POST");
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    return Response.json({ bot_id: bot.id, library_revision: revision, items: [], local_now: localNow,
+      next_cursor: body.cursor ? null : `cursor-${revision}` });
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const search = { filter: "files", query: "季度" } as const;
+    const query = daemonQueries.library(daemonScope, bot.id, search);
+    const observer = new InfiniteQueryObserver(client, query);
+    let loaded = Promise.withResolvers<void>();
+    const close = observer.subscribe(result => {
+      if (!result.isFetching && result.isSuccess) loaded.resolve();
+      if (result.isError) loaded.reject(result.error);
+    });
+    await loaded.promise;
+    await observer.fetchNextPage();
+    for (revision of [2, 5, 6]) {
+      if (revision === 5) client.setQueryData(daemonQueries.library(daemonScope, bot.id).queryKey, {
+        pageParams: [null], pages: [{ bot_id: bot.id, library_revision: 5, items: [], next_cursor: null, local_now: localNow }],
+      });
+      loaded = Promise.withResolvers<void>();
+      refreshBotLibraries(client, daemonScope, revision === 6 ? undefined : { bot_id: bot.id, library_revision: revision });
+      await loaded.promise;
+      expect(observer.getCurrentResult().data?.pageParams).toEqual([null, `cursor-${revision}`]);
+    }
+    expect(requests).toEqual([1, 2, 5, 6].flatMap(value => [search, { ...search, cursor: `cursor-${value}` }]));
+    close();
+  } finally {
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("a Library change replaces a pending filtered read even before any page has loaded", async () => {
+  const baseUrl = daemonScope.expectedOrigin;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const client = new QueryClient();
+  const first = deferredResponse<Response>();
+  const page = (revision: number) => Response.json({ bot_id: bot.id, library_revision: revision,
+    items: [], next_cursor: null, local_now: localNow });
+  let reads = 0;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => {
+    if (url !== `${baseUrl}/bots/${bot.id}/library?filter=media`) throw new Error(`Unexpected request ${url}`);
+    return ++reads === 1 ? first.request() : page(3);
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const observer = new InfiniteQueryObserver(client, daemonQueries.library(daemonScope, bot.id, { filter: "media", query: "" }));
+    const loaded = Promise.withResolvers<void>();
+    const close = observer.subscribe(result => { if (result.isSuccess) loaded.resolve(); });
+    await first.started;
+    refreshBotLibraries(client, daemonScope, { bot_id: bot.id, library_revision: 3 });
+    first.resolve(page(1));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.pages[0]?.library_revision).toBe(3);
+    expect(reads).toBe(2);
+    close();
+  } finally {
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("paired transcription commits refresh search, title, badge and coverage and reconnect never replays a request", async () => {
+  const baseUrl = daemonScope.expectedOrigin;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const client = new QueryClient();
+  const stop = new AbortController();
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let revision = 1;
+  const unexpected: string[] = [];
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (url, options) => {
+    if (url === `${baseUrl}/health`) return Response.json(daemonHealth);
+    if (url === `${baseUrl}/conversations/events`) {
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller;
+        controller.enqueue(encoder.encode("event: caught_up\ndata: null\n\n"));
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
+    const path = `${baseUrl}/bots/${bot.id}/library`;
+    if (url === `${path}/bill/transcription` && !options?.method) return Response.json({ document_revision: 4,
+      total_pages: 2, completed_pages: revision === 3 ? [1, 2] : revision === 2 ? [1] : [], active_requests: revision < 3 ? ["remote"] : [] });
+    if (url === `${path}/search` && options?.method === "POST" && JSON.parse(String(options.body)).query === "invoice") {
+      return Response.json({ bot_id: bot.id, library_revision: revision, local_now: localNow, next_cursor: null,
+        items: revision < 2 ? [] : [{ document_id: "bill", title: "Invoice 93", parse_status: revision < 3 ? "needs_ocr" : "ready" }] });
+    }
+    unexpected.push(`${options?.method} ${url}`);
+    throw new Error("Unexpected dispatch");
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const results = new InfiniteQueryObserver(client, daemonQueries.library(daemonScope, bot.id, { filter: "all", query: "invoice" }));
+    const coverage = new QueryObserver(client, daemonQueries.transcriptionStatus(daemonScope, bot.id, "bill"));
+    const closeSearch = results.subscribe(() => {});
+    const closeCoverage = coverage.subscribe(() => {});
+    let refreshed = Promise.withResolvers<void>();
+    const sync = syncConversations((signal, receive) => followConversationSync(daemonScope, signal, receive), stop.signal, {
+      refreshLibraries: async change => { await refreshBotLibraries(client, daemonScope, change); refreshed.resolve(); }, reconnectDelayMs: 0,
+    });
+    await refreshed.promise;
+    expect(results.getCurrentResult().data?.pages[0]?.items).toEqual([]);
+    expect(coverage.getCurrentResult().data?.active_requests).toEqual(["remote"]);
+    refreshed = Promise.withResolvers<void>();
+    revision = 2;
+    stream.enqueue(encoder.encode(`event: library_changed\ndata: ${JSON.stringify({ bot_id: bot.id, library_revision: 2 })}\n\n`));
+    await refreshed.promise;
+    expect(results.getCurrentResult().data?.pages[0]?.items[0]).toMatchObject({ title: "Invoice 93", parse_status: "needs_ocr" });
+    expect(coverage.getCurrentResult().data?.completed_pages).toEqual([1]);
+    refreshed = Promise.withResolvers<void>();
+    revision = 3;
+    stream.close();
+    await refreshed.promise;
+    expect(results.getCurrentResult().data?.pages[0]?.items[0]?.parse_status).toBe("ready");
+    expect(coverage.getCurrentResult().data).toMatchObject({ completed_pages: [1, 2], active_requests: [] });
+    expect(unexpected).toEqual([]);
+    closeSearch();
+    closeCoverage();
+    stop.abort();
+    await sync;
+  } finally {
+    stop.abort();
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("an open Library follows committed revisions and catches up after an offline removal", async () => {
+  const baseUrl = daemonScope.expectedOrigin;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
+  const client = new QueryClient();
+  const stop = new AbortController();
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let connections = 0;
+  const reads: number[] = [];
+  let revision = 0;
+  const change = (revision: number, id = bot.id) =>
+    `event: library_changed\ndata: ${JSON.stringify({ bot_id: id, library_revision: revision })}\n\n`;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => {
+    if (url === `${baseUrl}/health`) return Response.json(daemonHealth);
+    if (url === `${baseUrl}/conversations/events`) {
+      connections++;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller;
+        controller.enqueue(encoder.encode(change(99) + "event: caught_up\ndata: null\n\n"));
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
+    if (url !== `${baseUrl}/bots/${bot.id}/library`) throw new Error(`Unexpected request to ${url}`);
+    reads.push(revision);
+    const items = revision === 1 || revision === 3
+      ? [{ title: "Inventory", parse_status: revision === 1 ? "pending" : "ready" }] : [];
+    return Response.json({ bot_id: bot.id, library_revision: revision, items, next_cursor: null, local_now: localNow });
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const query = daemonQueries.library(daemonScope, bot.id);
+    // Reopening must read even if the previous page is still considered fresh.
+    client.setQueryData(query.queryKey, { pageParams: [null], pages: [
+      { bot_id: bot.id, library_revision: 0, items: [], next_cursor: null, local_now: localNow },
+    ] });
+    const observer = new InfiniteQueryObserver(client, { ...query, staleTime: Infinity });
+    let loaded = Promise.withResolvers<void>();
+    const close = observer.subscribe(result => {
+      if (result.isSuccess && !result.isStale && !result.isFetching) loaded.resolve();
+    });
+    await loaded.promise;
+    loaded = Promise.withResolvers<void>();
+    const sync = syncConversations((signal, receive) => followConversationSync(daemonScope, signal, receive), stop.signal, {
+      refreshLibraries: change => refreshBotLibraries(client, daemonScope, change), reconnectDelayMs: 0,
+    });
+    await loaded.promise;
+    loaded = Promise.withResolvers<void>();
+    revision = 1;
+    stream.enqueue(encoder.encode(change(1)));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.parse_status).toBe("pending");
+    loaded = Promise.withResolvers<void>();
+    revision = 3;
+    stream.enqueue(encoder.encode(change(1) + change(2, "other") + change(3)));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.parse_status).toBe("ready");
+    loaded = Promise.withResolvers<void>();
+    stream.close();
+    revision = 4;
+    await loaded.promise;
+    expect(observer.getCurrentResult().data?.pages[0]?.items).toEqual([]);
+    expect(connections).toBe(2);
+    expect(reads).toEqual([0, 0, 1, 3, 4]);
+    close();
+    stop.abort();
+    await sync;
+  } finally {
+    stop.abort();
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
+test("switching Bots or connection generations discards late Library pages and deletion evicts only the missing Bot", async () => {
+  const bootstrap = { connectionGeneration: "0" };
+  const restoreNative = installNativeFixture({ protocol, baseUrl: daemonScope.expectedOrigin, bootstrap });
+  const client = new QueryClient();
+  const first = deferredResponse<Response>();
+  const oldGeneration = deferredResponse<Response>();
+  const page = (id: string, revision: number) => ({ bot_id: id, library_revision: revision, items: [], next_cursor: null, local_now: localNow });
+  const cached = (id: string, revision: number) => ({ pageParams: [null], pages: [page(id, revision)] });
+  let reads = 0;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation((async url => {
+    if (url === `${daemonScope.expectedOrigin}/bots/${bot.id}/library`) return first.request();
+    if (url !== `${daemonScope.expectedOrigin}/bots/other/library`) throw new Error(`Unexpected request to ${url}`);
+    if (bootstrap.connectionGeneration === "1") return Response.json(page("other", 1));
+    return ++reads === 1 ? Response.json(page("other", 5)) : oldGeneration.request();
+  }) as typeof fetch);
+  try {
+    initializeConnection(await daemonBootstrap());
+    const original = daemonQueries.library(daemonScope, bot.id);
+    const other = daemonQueries.library(daemonScope, "other");
+    const observer = new InfiniteQueryObserver(client, original);
+    const loaded = Promise.withResolvers<void>();
+    const close = observer.subscribe(result => { if (result.isSuccess) loaded.resolve(); });
+    await first.started;
+    observer.setOptions(other);
+    first.resolve(Response.json(page(bot.id, 8)));
+    await loaded.promise;
+    expect(observer.getCurrentResult().data).toEqual(cached("other", 5));
+    expect(client.getQueryData(original.queryKey)).toBeUndefined();
+    close();
+
+    const late = client.fetchInfiniteQuery(other);
+    await oldGeneration.started;
+    bootstrap.connectionGeneration = "1";
+    initializeConnection(await daemonBootstrap());
+    const current = { ...daemonScope, connectionGeneration: "1" };
+    const active = daemonQueries.library(current, "other");
+    await client.fetchInfiniteQuery(active);
+    oldGeneration.resolve(Response.json(page("other", 6)));
+    await expect(late).rejects.toThrow();
+    expect(client.getQueryData(other.queryKey)).toEqual(cached("other", 5));
+    expect(client.getQueryData(active.queryKey)).toEqual(cached("other", 1));
+    const kept = daemonQueries.library(current, bot.id);
+    client.setQueryData(kept.queryKey, cached(bot.id, 2));
+    retainBotLibraries(client, current, [bot]);
+    expect(client.getQueryState(active.queryKey)).toBeUndefined();
+    expect(client.getQueryData(kept.queryKey)).toEqual(cached(bot.id, 2));
+    expect(client.getQueryData(other.queryKey)).toEqual(cached("other", 5));
+  } finally {
+    client.clear();
+    fetcher.mockRestore();
+    restoreNative();
+  }
+});
+
 test("paired desktop catches up on other Bots and keeps terminal requests closed", async () => {
   const controller = new AbortController();
   const baseUrl = "https://daemon.example";
@@ -4005,9 +4495,56 @@ test("synced user attachments show up to three image tiles and count the dimmed 
   }
 });
 
-function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["attachments"]> = []) {
+test("a live committed message preserves separate evidence in a list and a table without nesting controls in links", () => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, messageSnapshot([{ ...reply, text, attachments }]));
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  const item = "- [Price](https://example.org)";
+  const cell = `${item}\n\n| Cost |\n| --- |\n| **42**`;
+  const text = `${cell} |`;
+  const locator = { chunkIndex: 1, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null };
+  const citation = { title: "Budget", botId: bot.id, documentId: "doc", documentRevision: 2, locator };
+  applyConversationFrame(feed, messageFrame("22", "2", { ...reply, text, citations: [
+    { ...citation, afterUtf16: item.length }, { ...citation, afterUtf16: cell.length },
+  ] }));
+  const html = conversationMarkup(feed);
+  expect(html).toMatch(/Price<\/a><button[^>]*title="Budget · Terms"/);
+  expect(html).toMatch(/<td><strong>42<\/strong><button[^>]*title="Budget · Terms"/);
+});
+
+test("citations after Markdown-trimmed whitespace stay with their claim across paragraphs", () => {
+  const first = "First. ";
+  const text = `${first}\n\nSecond.  `;
+  const cite = (afterUtf16: number, title: string) => ({
+    botId: bot.id, documentId: "doc", documentRevision: 1, afterUtf16, title,
+    locator: { chunkIndex: 0, sectionPath: null, pageNumber: null, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null },
+  });
+  const html = renderSyncedReply(text, [], [cite(first.length, "First source"), cite(text.length, "Second source")]);
+  expect(html).toMatch(/First\.\s*<button[^>]*title="First source · Passage 1"[^>]*>.*?<\/button><\/p>/);
+  expect(html).toMatch(/Second\.\s*<button[^>]*title="Second source · Passage 1"[^>]*>.*?<\/button><\/p>/);
+});
+
+test("restored Bot replies place verified citations at UTF-16 claim boundaries without breaking Markdown", () => {
+  const first = "📊 **First**";
+  const second = `${first} &amp; second`;
+  const third = `${second}, [third](https://example.org)`;
+  const text = `${third}. [[cite:fake]] [Not evidence](library://doc) <button>fake</button>`;
+  const cite = (afterUtf16: number, title: string) => ({
+    botId: bot.id, documentId: "doc", documentRevision: 4, afterUtf16, title,
+    locator: { chunkIndex: 2, sectionPath: null, pageNumber: 3, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null },
+  });
+  const html = renderSyncedReply(text, [], [cite(second.length, "B.pdf"), cite(first.length, "A.pdf"),
+    cite(third.length, "C.pdf"), cite(third.length, "D.pdf"), cite(1, "split emoji"), cite(text.length + 1, "out of bounds")]);
+  expect(html).toContain("📊 <strong>First</strong>");
+  expect(html).toMatch(/<\/strong><button[^>]+>.*?A\.pdf · Page 3.*?<\/button> &amp; second<button[^>]+>.*?B\.pdf · Page 3/);
+  expect(html).toMatch(/third<\/a><button[^>]+>.*?C\.pdf · Page 3.*?<\/button><button[^>]+>.*?D\.pdf · Page 3/);
+  expect(html.match(/<button\b/g)).toHaveLength(4);
+  expect(html).toContain("[[cite:fake]]");
+  expect(html).not.toContain("library://");
+});
+
+function renderSyncedReply(text: string, attachments: NonNullable<AgentMessage["attachments"]> = [], citations: NonNullable<AgentMessage["citations"]> = []) {
+  const feed = createConversationFeed();
+  reconcileConversationSnapshot(feed, messageSnapshot([{ ...reply, text, attachments, citations }]));
   return renderToStaticMarkup(inEnglish(createElement(ConversationMessage, {
     message: selectOrderedMessages(feed)[0]!,
     attachmentContext: { scope: daemonScope, botId: bot.id, connected: true, reuseDisabled: false, onReuse: () => {} },

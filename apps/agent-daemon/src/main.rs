@@ -186,9 +186,12 @@ fn run(
             store::vault::export_native_key(&home, &destination)?;
         }
         Command::Start { home, options } => {
-            let backup = instance::database_backup_path(home.path());
+            let backups = [
+                instance::database_backup_path(home.path()),
+                instance::knowledge_backup_path(home.path()),
+            ];
             return serve(home, options, diagnostics, launch).inspect_err(|_| {
-                if backup.is_file() {
+                for backup in backups.iter().filter(|path| path.is_file()) {
                     tracing::error!(
                         error_code = "database_backup_retained",
                         backup_path = %backup.display(),
@@ -215,6 +218,7 @@ fn serve(
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
     let home = Arc::new(home);
     let connection = schema::open(&instance.database)?;
+    let knowledge = schema::open_knowledge(&instance.knowledge_database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
     let listener = runtime
         .block_on(TcpListener::bind(SocketAddrV4::new(
@@ -226,8 +230,30 @@ fn serve(
     let remote = remote
         .map(|config| runtime.block_on(remote::Listener::bind(config)))
         .transpose()?;
-    let store =
-        Store::recover_on_startup(connection, key_source).map_err(schema::OpenError::OpenFailed)?;
+    let mut store = Store::recover_on_startup(connection, knowledge, key_source)
+        .map_err(schema::OpenError::OpenFailed)?;
+    if let Ok(bytes) = std::env::var("METHEUS_LIBRARY_QUOTA_BYTES") {
+        store = store.with_library_quota(bytes.parse().context("invalid Library quota")?);
+    }
+    runtime
+        .block_on(store.recover_library_deletions(&home))
+        .map_err(schema::OpenError::OpenFailed)?;
+    runtime
+        .block_on(
+            store.bind_library_workspace(
+                instance
+                    .config
+                    .host_tools_enabled
+                    .then(|| instance.workspace.clone()),
+            ),
+        )
+        .map_err(schema::OpenError::OpenFailed)?;
+    runtime
+        .block_on(store.recover_library_jobs())
+        .map_err(schema::OpenError::OpenFailed)?;
+    runtime
+        .block_on(store.recover_uploads())
+        .map_err(schema::OpenError::OpenFailed)?;
     let executor = screen_executor.as_deref().map(|path| {
         let _runtime = runtime.enter();
         use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};
@@ -272,6 +298,17 @@ fn serve(
     let model = recall_assets::location(&home);
     let embedder = embedder::Embedder::start(runtime.handle(), model);
     let recall = recall::Recall::with_embedder(runtime.handle(), embedder, store.clone());
+    let store = store.with_library_embeddings(recall.embedder().clone());
+    let library = store.clone();
+    let shared = recall.embedder().clone();
+    runtime.spawn(async move {
+        if shared.wait_ready().await && library.run_library_embeddings().await.is_err() {
+            tracing::warn!(
+                code = "library_index_failed",
+                "Library embedding worker stopped"
+            );
+        }
+    });
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (conversations, commands) = conversation_writer::channel();
     let desktops = desktop_tools::TargetDevices::new(store.clone());

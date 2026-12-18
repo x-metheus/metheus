@@ -26,6 +26,17 @@ impl WorkspaceRoot {
     }
 }
 
+pub(super) fn workspace_file_error(path: &str, error: &anyhow::Error) -> String {
+    use metheus_daemon_core::store::knowledge::assets::UploadError;
+    let reason = match error.downcast_ref::<UploadError>() {
+        Some(UploadError::TooLarge) => "exceeds the Library file size limit",
+        Some(UploadError::Quota) => "exceeds the Bot Library quota",
+        Some(_) => "is invalid or unsupported by the Library",
+        None => "must be a readable regular file without symlinks in the Agent Workspace",
+    };
+    format!("{path:?} {reason}.")
+}
+
 #[derive(Resource)]
 pub(super) struct HostCredentialFiles(pub(super) CredentialFiles);
 

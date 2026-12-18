@@ -1,0 +1,16 @@
+[package]
+name = "metheus-pdf-eval"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+# Isolate candidate dependencies from the daemon until #632.
+[workspace]
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+pdf_oxide = { version = "0.3.78", features = ["rendering"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+strsim = "0.11"

@@ -11,6 +11,47 @@ import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
+test("Library save consent distinguishes one-time copies from ongoing reads in every language", () => {
+  const approval = { id: "save", bot: "bot", botName: "Editor", target: "host", tool: "library_save",
+    operation: "fallback", status: "pending", reason: "Ask" } as const;
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
+    for (const display of [{ kind: "workspace_snapshot", path: "plan.md" }, { kind: "workspace_link", path: "plan.md" },
+      { kind: "web_snapshot", url: "https://example.org/report" }] as const) {
+      const label = approvalOperation(locale, { ...approval, display });
+      expect(label).toContain(display.kind === "web_snapshot" ? display.url : display.path);
+      labels.add(label);
+    }
+  }
+  expect(labels.size).toBe(12);
+});
+
+test.each([
+  ["en", "Public Web"], ["zh-Hans", "公开网络"], ["zh-Hant", "公開網路"], ["ja", "公開ウェブ"],
+])("localizes pending and settled web saves, reads and redirects in %s", (locale, label) => {
+  const render = (approval: BotApproval) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [locale], children: createElement(ConversationApproval, {
+      approval, disabled: false, respond: async () => true,
+    }),
+  }));
+  const url = "https://example.org/report";
+  for (const status of ["pending", "allowed", "denied"] as const) {
+    const approval = { id: "save", bot: "bot", botName: "Editor", target: "public_web", tool: "library_save",
+      operation: "fallback", status, reason: "Ask" };
+    const save = render({ ...approval, display: { kind: "web_snapshot", url } });
+    expect(save).toContain(label);
+    expect(save).toContain(url);
+    expect(save).not.toContain(approval.target);
+    for (const operation of [url, "https://example.org/redirect?from=report"]) {
+      const read = render({ ...approval, tool: "web_fetch", operation });
+      expect(read).toContain(label);
+      expect(read).toContain(operation);
+      expect(read).not.toContain(approval.target);
+    }
+    expect(render({ ...approval, tool: "custom_tool" })).toContain(approval.target);
+  }
+});
+
 test("host shell approvals localize only the structured timeout and preserve historical operations", () => {
   const approval = {
     id: "run", bot: "bot", botName: "Editor", target: "host", tool: "shell",
@@ -41,6 +82,27 @@ test("historical Bot Computer operations retain localized details in every catal
     for (const operation of ["inspect_controls", "click_button", "append_text"]) {
       expect(approvalOperation(locale, { ...approval, tool: "bot_computer_controls", operation })).not.toBe(operation);
     }
+  }
+  expect(labels.size).toBe(4);
+});
+
+test("visual transcription approval identifies the host disclosure and budget in every catalog", () => {
+  const plan = {
+    bot_id: "proofreader", document_id: "invoice-id", document_revision: 19, filename: "statement.pdf",
+    provider: "Vision endpoint", model: "Model Z", total_pages: 80, selected_pages: [2, 3, 4],
+    cached_pages: [2], send_pages: [3, 4], retry_pages: [3], max_tokens: 12000,
+    remaining_tokens: 20000, document_page_limit: 100,
+  };
+  const labels = new Set<string>();
+  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
+    const label = approvalOperation(locale, {
+      id: "scan", bot: "proofreader", botName: "Reader", target: "Vision endpoint", tool: "library_transcribe",
+      operation: "", status: "pending", reason: "Ask", display: { kind: "library_transcription", plan },
+    });
+    for (const detail of ["proofreader", "invoice-id", "19", "statement.pdf", "Vision endpoint", "Model Z", "2, 3, 4", "(3, 4)", "12,000", "(3)"]) {
+      expect(label.normalize("NFKC")).toContain(detail);
+    }
+    labels.add(label);
   }
   expect(labels.size).toBe(4);
 });

@@ -41,11 +41,15 @@ fn tool(name: &str) -> Option<(ActivityKind, bool)> {
     Some(match name {
         web_search::NAME => (Searching, true),
         web_fetch::NAME => (Reading, true),
-        host_tools::READ | recall::TOOL_NAME => (Reading, false),
-        host_tools::EDIT | host_tools::WRITE | reply_files::NAME => (Writing, false),
+        super::library::SEARCH => (Searching, false),
+        host_tools::READ | recall::TOOL_NAME | super::library::READ => (Reading, false),
+        host_tools::EDIT | host_tools::WRITE | reply_files::NAME | super::library::save::NAME => {
+            (Writing, false)
+        }
         host_tools::SHELL => (RunningCommand, true),
         mcp::CALL => (UsingApp, true),
         http_request::REQUEST => (ContactingService, true),
+        super::library::TRANSCRIBE => (ContactingService, false),
         TASK => (Delegating, true),
         MESSAGE | WAIT => (Delegating, false),
         name if bot_computer::is_computer_tool(name) => (UsingComputer, true),

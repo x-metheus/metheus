@@ -3,6 +3,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, PlusIcon, Trash2Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -10,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
-  closeBotDetails, consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, switchSpace, useAppUi, useNotificationTarget,
+  closeBotDetails, consumeNotificationTarget, openBotDetails, openSettings, restoreSelectedBot, selectBot, setBotAction, switchSpace, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
@@ -20,11 +21,11 @@ import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import {
   activeProtocolMismatch, clearProtocolMismatch, probeDaemonProtocol, ProtocolMismatch, subscribeProtocolMismatch,
 } from "../lib/daemonProtocol.ts";
-import { daemonQueries } from "../lib/daemonQueries.ts";
+import { daemonQueries, refreshBotLibraries } from "../lib/daemonQueries.ts";
 import { resultOf } from "../lib/daemonIpc.ts";
 import { refreshDaemonUpdateConnection } from "../lib/daemonUpdates.ts";
 import { composeDeviceNotification } from "../lib/deviceNotifications.ts";
-import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo, type NotificationTarget } from "../lib/generated/bindings.ts";
+import { commands, type ConnectionGeneration, type ConnectionScope, type LocalDaemonInfo } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
@@ -43,10 +44,12 @@ import { SidebarRenameStatus, useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
 import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotDetails } from "./BotDetails.tsx";
+import { BotDeletionStatus, refreshDeletions } from "./BotDeletionStatus.tsx";
 import { BotEditFailures } from "./BotEditor.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { BotShortcuts } from "./BotShortcuts.tsx";
 import { ConversationLayout } from "./ConversationLayout.tsx";
+import { TranscriptionApprovalProvider } from "./TranscriptionDialog.tsx";
 import { ConversationTopChrome } from "./ConversationTopChrome.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import { ProviderOnboarding } from "./ProviderOnboarding.tsx";
@@ -191,6 +194,7 @@ export function AgentDesktop({ daemon, macos = false, paired, baseUrl, connectio
   return <ProviderOnboarding phase={phase} scope={scope} local={daemon.paired} settings={settings} disconnect={<DisconnectService scope={scope} />}>
     {pairingProblem}
     {shellProblems}
+    <BotDeletionStatus scope={scope} />
   </ProviderOnboarding>;
 }
 
@@ -271,16 +275,23 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const bot = bots.data?.find(candidate => candidate.id === selected)
     ?? bots.data?.find(candidate => candidate.id === fallback) ?? visible[0] ?? bots.data?.[0];
   const botId = bot?.id;
-  const activeBotId = useRef(botId);
+  const activeWorkspace = useRef<{ scope: ConnectionScope; botId: string | undefined } | null>(null);
   useLayoutEffect(() => {
-    activeBotId.current = botId;
+    activeWorkspace.current = { scope, botId };
     setFallback(botId);
-  }, [botId]);
+    return () => { activeWorkspace.current = null; };
+  }, [scope, botId]);
   useLayoutEffect(() => {
     if (details.botId && bots.data && !bots.data.some(item => item.id === details.botId)) closeBotDetails(details);
   }, [details, bots.data]);
   const feed = bot && conversationFeed(feeds, bot.id);
   const botDialog = action?.kind === "rename" ? undefined : action;
+  useEffect(() => {
+    // A paired desktop or a list event can confirm removal before DELETE returns.
+    if (botDialog?.kind === "delete" && bots.data && isCurrentConnection(scope) && !bots.data.some(item => item.id === botDialog.bot.id)) {
+      setBotAction(undefined, botDialog);
+    }
+  }, [botDialog, bots.data, scope]);
   const { rows: previews, receive: receivePreviews, setUnread } = useConversationPreviews(scope, botId, cacheAvailable, settings.open || !!botDialog);
   const [presentation, setPresentation] = useState<{ feed: ConversationFeed; frame: AvatarFrame }>();
   const updateAvatar = useCallback((frame: AvatarFrame) => {
@@ -318,8 +329,10 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       {
         notify: notification => showNotification(notification),
         previews: receivePreviews,
+        refreshLibraries: change => refreshBotLibraries(queryClient, scope, change),
         refreshBots: event => {
           if (isCurrentConnection(scope)) void refresh(event);
+          if (event !== "bot_profile_changed") void refreshDeletions(queryClient, scope);
         },
         onProblem: setSyncProblem,
         credentials: {
@@ -339,19 +352,17 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     return () => controller.abort();
   }, [feeds, queryClient, receivePreviews, refresh, scope]);
 
-  const { mutate: openNotification, reset: cancelNotification } = useMutation({
-    networkMode: "always",
-    mutationFn: async ({ bot }: NotificationTarget) => {
-      await refresh();
-      return queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(item => item.id === bot);
-    },
-  });
+  const pendingNavigation = useRef<AbortController | null>(null);
+  const cancelNavigation = useCallback(() => {
+    pendingNavigation.current?.abort();
+    pendingNavigation.current = null;
+  }, []);
   const select = useCallback((id: string, messageId?: string, destination?: "overview" | "conversation") => {
-    cancelNotification();
+    cancelNavigation();
     setMissingBot(undefined);
     setTarget(messageId ? { bot: id, messageId } : undefined);
-    selectBot(baseUrl, id, destination ?? (id === activeBotId.current ? "preserve" : "conversation"));
-  }, [baseUrl, cancelNotification]);
+    selectBot(baseUrl, id, destination ?? (id === activeWorkspace.current?.botId ? "preserve" : "conversation"));
+  }, [baseUrl, cancelNavigation]);
 
   const selectAcrossSpaces = useCallback((bot: AgentBot, messageId?: string, destination?: "overview" | "conversation") => {
     const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
@@ -364,18 +375,34 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     setTarget(current => current === reached ? undefined : current);
   }, []);
 
+  // Claim the selection before resolving it, even when the new target turns out to be missing.
+  const navigate = useCallback(async (controller: AbortController, resolve: () => Promise<{
+    bot: string; messageId: string | undefined; tasks?: boolean;
+  } | undefined>) => {
+    cancelNavigation();
+    pendingNavigation.current = controller;
+    const target = await resolve().catch(() => undefined);
+    if (pendingNavigation.current !== controller) return false;
+    pendingNavigation.current = null;
+    if (!target || controller.signal.aborted || activeWorkspace.current?.scope !== scope || !isCurrentConnection(scope)) return false;
+    const owner = queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(entry => entry.id === target.bot);
+    if (!owner) return false;
+    selectAcrossSpaces(owner, target.messageId, target.tasks ? "overview" : "conversation");
+    if (target.tasks) refreshTasks(target.bot);
+    return true;
+  }, [cancelNavigation, queryClient, scope, selectAcrossSpaces, refreshTasks]);
+
   const notificationTarget = useNotificationTarget(scope);
   useEffect(() => {
     if (!notificationTarget || !isCurrentConnection(scope) || !consumeNotificationTarget(notificationTarget)) return;
-    // A new navigation or reset detaches this call's completion handler.
-    openNotification(notificationTarget.target, { onSuccess: (listed, { bot, destination, requestId }) => {
-      if (!isCurrentConnection(scope) || !listed) return;
+    void navigate(new AbortController(), async () => {
+      const { bot, destination, requestId } = notificationTarget.target;
+      // A queued activation can arrive on mount. Let Strict Mode reconnect the list observers first.
+      await Promise.resolve().then(() => refresh());
       const tasks = destination === "scheduled_tasks";
-      const messageId = !tasks && requestId ? `credential-request-${requestId}` : undefined;
-      selectAcrossSpaces(listed, messageId, tasks ? "overview" : "conversation");
-      if (tasks) refreshTasks(bot);
-    } });
-  }, [notificationTarget, scope, openNotification, refreshTasks, selectAcrossSpaces]);
+      return { bot, tasks, messageId: !tasks && requestId ? `credential-request-${requestId}` : undefined };
+    });
+  }, [notificationTarget, scope, navigate, refresh]);
 
   const forget = useCallback((id: string, problem?: DisplayProblem) => {
     setMissingBot(problem);
@@ -392,17 +419,22 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   const rename = useSidebarRename(action?.kind === "rename" ? action : undefined, lists);
+  function openDetails(tab?: typeof details.tab) {
+    if (!bot) return;
+    cancelNavigation();
+    openBotDetails(bot.id, tab);
+  }
   const navigation = {
     lists, select, credentialRequests, rename,
     switchSpace: (id: string | undefined) => {
-      cancelNotification();
+      cancelNavigation();
       switchSpace(baseUrl, id);
     },
   };
-  return <ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
+  return <TranscriptionApprovalProvider><ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
-    details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
+    details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} openDetails={openDetails} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
       save={patch => lists.saveBot(bot.id, patch)} />}
     content={<div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-col empty:hidden max-md:titlebar-overlay:pt-12">
@@ -412,12 +444,19 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
           {rename && <SidebarRenameStatus rename={rename} />}
           <BotEditFailures edits={edits} bots={bots.data} details={details.botId} rename={rename?.bot.id} />
           {missingBot && <ProblemDisplay problem={missingBot} />}
+          <BotDeletionStatus scope={scope} />
           {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
           {syncProblem && <ProblemDisplay problem={syncProblem} />}
         </div>
         <div className="relative min-h-0 flex-1">
-          <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} detailsButton={detailsButton} />
+          <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} detailsButton={detailsButton} openDetails={openDetails} />
           {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
+            onSource={(controller, message, link) => navigate(controller, async () => {
+              const current = await agentDaemon.sourceLink(bot.id, message, link.id, controller.signal, scope);
+              if (activeWorkspace.current?.botId !== bot.id || current.id !== link.id || current.botId !== link.botId
+                || current.messageId !== link.messageId || current.botId === bot.id) return;
+              return { bot: current.botId, messageId: current.messageId?.toString() };
+            })}
             unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
             onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
             <div className="grid h-full place-items-center overflow-auto p-4">
@@ -445,17 +484,30 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       void bots.refetch();
     }} submit={async (name, avatar) => {
       if (botDialog.kind === "delete") {
-        await agentDaemon.remove(botDialog.bot.id, scope);
+        const id = botDialog.bot.id;
+        try {
+          await agentDaemon.remove(id, scope);
+        } catch (error) {
+          if (!isCurrentConnection(scope)) return;
+          // A dropped response (or a repeated DELETE returning 404) says
+          // nothing about the commit. Reconcile without resubmitting it.
+          const current = await agentDaemon.bots(undefined, scope);
+          if (!Array.isArray(current) || current.some(item => !item?.id)) throw error;
+          if (current.some(item => item.id === id)) throw new DeletionFailed();
+        }
         if (!isCurrentConnection(scope)) return;
-        forget(botDialog.bot.id);
+        void refreshDeletions(queryClient, scope, id);
+        forget(id);
       } else {
         const created = await lists.createBot(name, avatar);
         if (created) select(created.id);
       }
       setBotAction(undefined, botDialog);
     }} />}
-  </ConversationLayout>;
+  </ConversationLayout></TranscriptionApprovalProvider>;
 }
+
+class DeletionFailed extends Error {}
 
 function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit }: {
   action: Exclude<BotAction, { kind: "rename" }>;
@@ -499,7 +551,9 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
     cancelLabel={translate(locale, "conversation.cancel")}
     confirmLabel={<>{busy ? <Spinner data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />} {translate(locale, "conversation.nav.deletePermanently")}</>}
     confirmVariant="destructive" onConfirm={save}>
-    {notice}
+    {error && <Alert variant="destructive"><AlertDescription>
+      {translate(locale, saveMutation.error instanceof DeletionFailed ? "conversation.nav.deleteFailed" : "conversation.nav.cleanupUnknown")}
+    </AlertDescription></Alert>}
   </ConfirmDialog>;
 
   return <Dialog open onOpenChange={closeOnDismiss}>

@@ -1,5 +1,8 @@
 #![cfg(feature = "test-util")]
 
+#[path = "recall_eval/library.rs"]
+mod library;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -170,6 +173,9 @@ async fn bilingual_recall_eval_compares_lexical_vector_and_hybrid() {
         "Recall ONNX model must become ready"
     );
     let hybrid_recall = Recall::with_embedder(&Handle::current(), embedder.clone(), store.clone());
+    library::check_shared_embedder(&store, hybrid_recall.embedder())
+        .await
+        .unwrap();
 
     // Pre-encode every message once to compute pure vector-only baseline for direct comparison.
     let mut msg_vecs: Vec<[f32; 384]> = Vec::with_capacity(fixture.messages.len());

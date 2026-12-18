@@ -1,5 +1,6 @@
 use super::{MIGRATIONS, Migration, OpenError, initialize, open, pragma};
 use crate::store::Store;
+use crate::store::schema::open_knowledge_in_memory;
 use crate::store::vault::{KeySource, ProtectionError, References};
 use rusqlite::{Connection, params};
 use serde_json::json;
@@ -33,7 +34,12 @@ async fn migration_snapshots_contain_only_ciphertext() {
     let path = directory.path().join("vault.key");
     fs::write(&path, KEY).unwrap();
     let source = KeySource::select(&home, Some(&path));
-    let store = Store::recover_on_startup(open(&database).unwrap(), source.clone()).unwrap();
+    let store = Store::recover_on_startup(
+        open(&database).unwrap(),
+        open_knowledge_in_memory().unwrap(),
+        source.clone(),
+    )
+    .unwrap();
     let credential = store.vault().create(serde_json::from_value(json!({
         "kind":"login", "name":"Fixture", "allowedHosts":["api.example.test"],
         "fields":[{"name":"password", "value":SECRET}, {"name":"username", "value":"fixture-account"}, {"name":"totp", "value":null}]
@@ -46,7 +52,8 @@ async fn migration_snapshots_contain_only_ciphertext() {
     assert_eq!(pragma::<i32>(&db, "user_version"), current);
     assert_secret_free(&fs::read(&database).unwrap());
     let first_envelope = ciphertext(&db, handle);
-    let store = Store::recover_on_startup(db, source.clone()).unwrap();
+    let store =
+        Store::recover_on_startup(db, open_knowledge_in_memory().unwrap(), source.clone()).unwrap();
     let vault = store.vault();
     let refs = References::from([(handle.into(), ["password".into(), "username".into()].into())]);
     let saved = vault.resolve_saved(refs.clone()).await.unwrap().unwrap();
@@ -95,7 +102,8 @@ async fn migration_snapshots_contain_only_ciphertext() {
     assert_eq!(pragma::<i32>(&restored, "user_version"), current);
     assert_eq!(ciphertext(&restored, handle), envelope);
 
-    let store = Store::recover_on_startup(restored, source).unwrap();
+    let store =
+        Store::recover_on_startup(restored, open_knowledge_in_memory().unwrap(), source).unwrap();
     let vault = store.vault();
     let saved = vault.resolve_saved(refs).await.unwrap().unwrap();
     assert_eq!(saved[handle].fields["password"].value(), SECRET);

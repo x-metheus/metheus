@@ -436,6 +436,8 @@ pub(super) fn stop(world: &mut World, run: Uuid) {
         if let Some(owner) = world.get::<CredentialScopeOwner>(agent) {
             owner.close();
         }
+        // A stopped Run remains in the Agent graph and skips report settlement.
+        world.entity_mut(agent).remove::<StagedReply>();
         world.trigger(StopTurn::new(agent));
         return;
     }

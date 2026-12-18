@@ -1,3 +1,4 @@
+mod library;
 mod updates;
 
 use std::fs;
@@ -6,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
-use reqwest::Client;
+use reqwest::{Client, header};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;

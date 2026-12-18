@@ -1,4 +1,4 @@
-//! Shared local embedding engine for Recall and future Knowledge Base indexing.
+//! Shared local embedding engine for Recall and Bot Library indexing.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -21,6 +21,17 @@ use crate::recall_assets::{self, ModelLocation};
 
 /// Vector dimensionality of the pinned multilingual-e5-small model.
 pub const DIMENSIONS: usize = 384;
+
+/// Similarity of normalized vectors after the caller verifies the stored layout.
+pub(crate) fn dot_product(bytes: &[u8], vector: &[f32]) -> f32 {
+    bytes
+        .chunks_exact(size_of::<f32>())
+        .zip(vector.iter())
+        .map(|(bytes, query)| {
+            f32::from_le_bytes(bytes.try_into().expect("four bytes per vector value")) * query
+        })
+        .sum::<f32>()
+}
 
 /// Prefix required by E5 models for indexed passages.
 pub const PASSAGE_PREFIX: &str = "passage: ";
@@ -60,7 +71,7 @@ pub struct Embedder(Arc<EmbedderInner>);
 struct EmbedderInner {
     model: OnceLock<Result<Encoder, Unavailable>>,
     status: watch::Sender<Availability>,
-    inference: Mutex<()>,
+    inference: Arc<Mutex<()>>,
 }
 
 impl Embedder {
@@ -77,7 +88,7 @@ impl Embedder {
         let embedder = Self(Arc::new(EmbedderInner {
             model: OnceLock::new(),
             status,
-            inference: Mutex::default(),
+            inference: Arc::default(),
         }));
         if let Some(location) = location {
             let worker = embedder.clone();
@@ -88,7 +99,8 @@ impl Embedder {
                     Err(reason) => Availability::Unavailable { reason: *reason },
                 };
                 let _ = worker.0.model.set(loaded);
-                let _ = worker.0.status.send(state);
+                // Loading can finish before Recall or the Library subscribes.
+                worker.0.status.send_replace(state);
             });
         } else {
             let _ = embedder.0.model.set(Err(Unavailable::NotConfigured));
@@ -144,9 +156,12 @@ impl Embedder {
         T: Send + 'static,
         F: FnOnce(&EncoderHandle<'_>) -> Result<T> + Send + 'static,
     {
-        let _guard = self.0.inference.lock().await;
+        let guard = self.0.inference.clone().lock_owned().await;
         let embedder = self.clone();
         tokio::task::spawn_blocking(move || {
+            // Cancelling a Library job cannot stop an in-flight blocking call.
+            // Keep exclusive access until that call actually returns.
+            let _guard = guard;
             let encoder = embedder.encoder()?;
             f(&EncoderHandle(encoder))
         })
@@ -169,6 +184,30 @@ impl Embedder {
             .and_then(|model| model.as_ref().ok())
             .context("embedding model unavailable")
     }
+}
+
+#[tokio::test]
+async fn model_load_result_survives_until_the_first_subscriber() {
+    let directory = tempfile::tempdir().unwrap();
+    let embedder = Embedder::start(
+        &Handle::current(),
+        Some(ModelLocation::local(directory.path().to_owned())),
+    );
+    // The status endpoint only reads availability. Recall may subscribe later.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while embedder.availability() == Availability::Loading {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            embedder.availability(),
+            Availability::Unavailable {
+                reason: Unavailable::ModelMissing,
+            }
+        );
+        assert!(!embedder.wait_ready().await);
+    })
+    .await
+    .expect("loading finishes even without a subscriber");
 }
 
 /// Borrowed handle to the loaded local encoder inside [`Embedder::run_blocking`].

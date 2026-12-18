@@ -135,7 +135,46 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     // release immediately and dispatch the second message before the restart.
     let (root, child) = delegate(&mut provider, "Inspect swatch A.").await;
 
-    let queued = daemon.send(&client, id, "Check the second swatch.").await;
+    let token = super::host_tools::pair(&daemon, &client, "Swatches").await;
+    let note = super::attachments::stage(
+        &daemon,
+        &client,
+        id,
+        &token,
+        "swatch.txt",
+        "Violet sample B.",
+    )
+    .await;
+    // Stop the second database at the boundary after the main commit. Neither
+    // cancellation nor startup cleanup can discard the queued turn's original.
+    let knowledge = db.with_file_name("knowledge.db");
+    rusqlite::Connection::open(&knowledge)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stop_projection BEFORE INSERT ON document_messages
+         BEGIN SELECT RAISE(ABORT, 'interrupted projection'); END;",
+        )
+        .unwrap();
+    let queued = client
+        .post(format!("{}/bots/{id}/messages", daemon.url))
+        .json(&json!({"text":"Check the second swatch.", "attachments":[note]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .delete(format!(
+            "{}/bots/{id}/uploads/{}",
+            daemon.url,
+            note["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let before = daemon.read(&client, id).await;
     let active_id = before["messages"][2]["id"].as_i64().unwrap();
     let queued_id = before["messages"][3]["id"].as_i64().unwrap();
@@ -148,8 +187,38 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let before_restart = events.cursor.unwrap();
     daemon.stop().await;
     drop((active, queued, child, root, events));
-
+    let pending = || {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM pending_library_submissions WHERE message_id=?1",
+                [queued_id],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(pending(), 1);
+    {
+        let index = rusqlite::Connection::open(&knowledge).unwrap();
+        assert_eq!(
+            index
+                .query_row("SELECT count(*) FROM documents", [], |row| row
+                    .get::<_, usize>(0))
+                .unwrap(),
+            0
+        );
+        index.execute_batch("DROP TRIGGER stop_projection").unwrap();
+    }
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
+    assert_eq!(pending(), 0);
+    assert_eq!(
+        rusqlite::Connection::open(&knowledge)
+            .unwrap()
+            .query_row("SELECT message_id FROM document_messages", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        queued_id
+    );
     let mut events = daemon.events(&client, id, before_restart).await;
     events.expect_work(active_id, "interrupted").await;
     assert_eq!(
@@ -184,8 +253,10 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
         note["content"][0]["text"], "Check the second swatch.",
         "{note}"
     );
+    assert_eq!(note["content"][1]["text"], "Violet sample B.");
+    super::attachments::inline_references(&note["content"][2], &["swatch.txt"]);
     assert!(
-        note["content"][1]["text"]
+        note["content"][3]["text"]
             .as_str()
             .is_some_and(|text| text.contains("metheus-daemon")
                 && text.contains("previous task was interrupted and unfinished")),

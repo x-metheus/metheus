@@ -1,0 +1,65 @@
+[
+  {
+    "file": "word.pdf",
+    "pages": [
+      { "number": 1, "lines": ["Here is some text.", "Here is a comment"], "image": false, "needs_ocr": false }
+    ]
+  },
+  {
+    "file": "ledger.pdf",
+    "pages": [
+      {
+        "number": 1, "image": false, "needs_ocr": false,
+        "lines": [
+          "采购合同补充协议（简体）",
+          "甲方收到货物后，应在三个工作日内完成验收。",
+          "乙方负责运输和保险，并提供增值税专用发票。",
+          "结算金额为人民币壹万贰仟元整，含税。",
+          "若双方有异议，请于本月二十五日前书面通知。"
+        ]
+      },
+      { "number": 2, "image": true, "needs_ocr": true, "lines": [] },
+      {
+        "number": 3, "image": true, "needs_ocr": false,
+        "lines": [
+          "匯款收據與帳戶明細（繁體）",
+          "銀行已確認這筆轉帳，款項將於次日入帳。",
+          "請核對收款人姓名、分行代碼及交易日期。",
+          "餘額包含本期利息，手續費另行扣除。",
+          "如需申請紙本證明，請攜帶雙證件至櫃檯辦理。"
+        ]
+      },
+      {
+        "number": 4, "image": false, "needs_ocr": false,
+        "lines": [
+          "納品書と請求書の取り扱い",
+          "商品が届いたら、数量と品番を確認してください。",
+          "不具合が見つかった場合は担当者に連絡します。",
+          "お支払いの期限は翌月の最終営業日です。",
+          "振り込みの手数料はお客様のご負担となります。"
+        ]
+      },
+      { "number": 5, "image": true, "needs_ocr": true, "lines": ["Receipt-123456789012345678901"] },
+      {
+        "number": 6, "image": true, "needs_ocr": false,
+        "lines": ["Reference-12345678901234567890"]
+      }
+    ]
+  },
+  {
+    "file": "columns.pdf",
+    "pages": [
+      {
+        "number": 1, "image": false, "needs_ocr": false,
+        "lines": [
+          "Orders open on Monday.", "Check the item count.", "Ship by Thursday.",
+          "Returns close on Friday.", "Keep all receipts.", "Refunds take five days."
+        ]
+      }
+    ]
+  },
+  {
+    "file": "scan.pdf",
+    "pages": [{ "number": 1, "image": true, "needs_ocr": true, "lines": [] }]
+  }
+]

@@ -92,6 +92,7 @@ pub fn build_with_computer(
         http_request::register(&mut app);
     }
     recall::register(&mut app, recall);
+    super::library::register(&mut app);
     mcp::register(&mut app, mcp);
     web_search::register(&mut app, store)?;
     host_tools::register(

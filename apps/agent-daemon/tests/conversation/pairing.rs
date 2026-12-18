@@ -492,6 +492,7 @@ async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
         (&events, Some("7")),
         (&desktop, Some("9")),
         (&bots, Some("11")),
+        (&bots, Some("18")),
         (&desktop, None),
     ] {
         let request = unversioned.get(endpoint).bearer_auth(token);
@@ -574,14 +575,34 @@ async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
             .await
             .unwrap(),
     );
+    let receipt: Value = super::attachments::upload(
+        &client,
+        &url,
+        token,
+        "chat",
+        uuid::Uuid::new_v4(),
+        "swatch.png",
+    )
+    .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+    .body(STANDARD.decode(super::attachments::PNG).unwrap())
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
     let mut reply = ReplyStream::new(
         client
             .post(format!("{url}/messages"))
             .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-            .json(&json!({"text":"Name the reference swatch.", "attachments": [
-                {"type":"inline", "mediaType":"image/png", "name":"swatch.png", "content":super::attachments::PNG}
-            ]}))
+            .json(
+                &json!({"text":"Name the reference swatch.", "attachments": [
+                    {"type":"reference", "id":receipt["asset_id"]}
+                ]}),
+            )
             .send()
             .await
             .unwrap(),

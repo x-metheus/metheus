@@ -56,7 +56,7 @@ impl RootCalls<'_, '_> {
     pub(super) fn capture(&self, call: Entity) -> RootScope {
         match self.turn(call) {
             Some((bot, turn)) => RootScope::Root {
-                store: self.journal.store.clone(),
+                store: Box::new(self.journal.store.clone()),
                 bot,
                 turn,
                 input: self.inputs.get(call).ok().cloned(),
@@ -78,7 +78,7 @@ impl RootCalls<'_, '_> {
 /// only when the handler starts an invocation, and release it with that future.
 pub(super) enum RootScope {
     Root {
-        store: Store,
+        store: Box<Store>,
         bot: Uuid,
         turn: Uuid,
         input: Option<ModelUserInput>,
@@ -146,7 +146,7 @@ async fn a_direct_host_review_blocks_but_a_subagent_review_on_the_same_bot_does_
         };
         let scope = if origin.is_some() {
             RootScope::Root {
-                store: store.clone(),
+                store: Box::new(store.clone()),
                 bot,
                 turn: turn_id,
                 input: None,
@@ -239,7 +239,7 @@ pub(super) async fn authorize_attempt(
             (Some(model), Some(request))
                 if !approvals::bypasses_review(&settings, &proposal, Some(request))
                     && match &proposal.arguments {
-                        ReviewArguments::WorkspaceAttach => false,
+                        ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink => false,
                         ReviewArguments::BotComputer(review) => review.allows_review(&settings),
                         _ => true,
                     } =>
@@ -417,8 +417,11 @@ fn arguments_for_request<'args>(
     let mut value = match arguments {
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
+        ReviewArguments::WebSnapshot { url } => json!({"mode":"web_snapshot", "url":url}),
         ReviewArguments::BotComputer(review) => return review.arguments(),
-        ReviewArguments::WorkspaceAttach => return Cow::Owned(json!({})),
+        ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink => {
+            return Cow::Owned(json!({}));
+        }
         ReviewArguments::WorkspaceShell(shell) => {
             let args = shell.args();
             return Cow::Owned(
@@ -456,6 +459,7 @@ fn arguments_for_request<'args>(
                 .collect::<Vec<_>>();
             return Cow::Owned(json!({"path": edit.path, "edits": replacements}));
         }
+        ReviewArguments::WorkspaceSnapshot { path } => json!({"mode":"snapshot", "path":path}),
         ReviewArguments::WorkspaceRead(args) => json!(args),
         ReviewArguments::Device(operation) => match operation {
             Operation::Read(args) => json!(args),

@@ -25,6 +25,25 @@ export const conversationSnapshot = {
             "available": true
           }
         ],
+        "citations": [
+          {
+            "afterUtf16": 12,
+            "botId": "00000000-0000-0000-0000-000000000001",
+            "documentId": "00000000-0000-0000-0000-000000000009",
+            "documentRevision": 2,
+            "title": "notes.txt",
+            "locator": {
+              "chunkIndex": 0,
+              "sectionPath": "Tone",
+              "pageNumber": null,
+              "slideNumber": null,
+              "sheet": null,
+              "rowStart": null,
+              "rowEnd": null,
+              "cellRange": null
+            }
+          }
+        ],
         "cards": [
           {
             "kind": "question",

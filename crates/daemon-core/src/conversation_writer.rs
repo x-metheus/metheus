@@ -389,6 +389,11 @@ impl ConversationWriter {
             .await
     }
 
+    pub async fn retry_deletion(&self, bot: Uuid) -> Result<(), WriterError> {
+        self.request(|reply| ConversationCommand::RetryDeletion { bot, reply })
+            .await
+    }
+
     pub fn delete_bot_data(&self, bot: Uuid) -> Result<bool, WriterError> {
         self.request_blocking("delete_bot", |committed| {
             ConversationCommand::run(move |ctx| {
@@ -583,7 +588,7 @@ impl ConversationWriter {
         bot: Uuid,
         position: ReplySegment,
         entry: ReplyEntryId,
-        text: String,
+        message: Reply,
         streams: &[ReplySink],
     ) -> Result<i64, WriterError> {
         let (record, id) = self.request_blocking("commit_interim_reply", |reply| {
@@ -591,7 +596,7 @@ impl ConversationWriter {
                 Box::pin(async move {
                     let result = ctx
                         .store
-                        .commit_interim_reply(bot, position, entry, text)
+                        .commit_interim_reply(bot, position, entry, message)
                         .await
                         .map_err(log_storage_error);
                     if result.is_ok() {
@@ -649,6 +654,10 @@ impl ConversationWriter {
 pub enum ConversationCommand {
     Run(WriterOperation),
     Drain,
+    RetryDeletion {
+        bot: Uuid,
+        reply: oneshot::Sender<Result<(), WriterError>>,
+    },
     DeleteBot {
         bot: Uuid,
         reply: oneshot::Sender<Result<bool, WriterError>>,
@@ -855,6 +864,13 @@ pub async fn run(
                 commands.close();
                 stopping = true;
                 proposals.shutdown().await;
+            }
+            ConversationCommand::RetryDeletion { bot, reply } => {
+                let result = match &startup.profiles {
+                    Some(profiles) => profiles.retry(bot).await.map_err(log_storage_error),
+                    None => Err(WriterError::Unavailable),
+                };
+                let _ = reply.send(result);
             }
             ConversationCommand::DeleteBot { bot, reply } => {
                 // The runtime calls back into this writer to commit the deletion.

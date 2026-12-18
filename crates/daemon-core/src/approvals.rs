@@ -160,6 +160,18 @@ pub enum ApprovalDisplay {
     WorkspaceAttach {
         paths: Vec<String>,
     },
+    WorkspaceSnapshot {
+        path: String,
+    },
+    WorkspaceLink {
+        path: String,
+    },
+    WebSnapshot {
+        url: String,
+    },
+    LibraryTranscription {
+        plan: Box<metheus_protocol::library::TranscriptionPlan>,
+    },
     Transfer {
         sources: Vec<TransferLocation>,
         destination: TransferLocation,
@@ -353,8 +365,15 @@ pub enum ReviewArguments {
         description: Option<String>,
     },
     PublicWeb(Value),
+    WebSnapshot {
+        url: String,
+    },
     BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
+    WorkspaceLink,
+    WorkspaceSnapshot {
+        path: String,
+    },
     WorkspaceEdit(crate::host_tools::WorkspaceEdit),
     WorkspaceWrite(crate::host_tools::WorkspaceWrite),
     WorkspaceShell(crate::host_tools::WorkspaceShell),
@@ -367,6 +386,7 @@ impl ReviewArguments {
     pub fn execution_place(&self) -> Option<PlaceKind> {
         match self {
             Self::WorkspaceRead(_)
+            | Self::WorkspaceSnapshot { .. }
             | Self::WorkspaceEdit(_)
             | Self::WorkspaceWrite(_)
             | Self::WorkspaceShell(_) => Some(PlaceKind::Host),
@@ -440,12 +460,15 @@ impl Check {
 pub enum Authorization {
     Automatic(i64),
     Once(i64),
+    WorkspaceLink(i64),
 }
 
 impl Authorization {
     pub fn revision(self) -> i64 {
         match self {
-            Self::Automatic(revision) | Self::Once(revision) => revision,
+            Self::Automatic(revision) | Self::Once(revision) | Self::WorkspaceLink(revision) => {
+                revision
+            }
         }
     }
 }
@@ -476,6 +499,12 @@ pub struct Review<'a> {
 
 impl Review<'_> {
     fn decision(self, proposal: &Proposal) -> ReviewDecision {
+        if matches!(proposal.arguments, ReviewArguments::WorkspaceLink) {
+            return ReviewDecision::Manual(activity_problems::problem(
+                Problem::ApprovalRequestUnverified,
+                "Confirm ongoing access to this Workspace file until disconnected or removed.",
+            ));
+        }
         if matches!(proposal.arguments, ReviewArguments::WorkspaceAttach) {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalRequestUnverified,
@@ -642,10 +671,15 @@ pub async fn settle_review(
         outcome_unknown: None,
     };
     if matches!(status, Status::Pending) {
+        let authorization = if matches!(proposal.arguments, ReviewArguments::WorkspaceLink) {
+            Authorization::WorkspaceLink(revision)
+        } else {
+            Authorization::Once(revision)
+        };
         Ok(ReviewOutcome::Settled(
             ask(store, event, Some(revision), check)
                 .await?
-                .then_some(Authorization::Once(revision)),
+                .then_some(authorization),
         ))
     } else {
         store

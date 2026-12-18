@@ -17,7 +17,7 @@ mod https;
 mod pair_device;
 
 const DEADLINE: Duration = Duration::from_secs(10);
-const METHEUS_APP_ID: i32 = 0x4D54_4832;
+const METHEUS_APP_ID: i32 = 0x4D54_4833;
 const CURRENT_SCHEMA_VERSION: i32 = 3;
 const MANAGED_TOKEN_ENV: &str = "METHEUS_MANAGED_SHUTDOWN_TOKEN";
 const MANAGED_PATH_ENV: &str = "METHEUS_MANAGED_SESSION_PATH";
@@ -587,6 +587,10 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
     let manual = backups.join("manual.sqlite3");
     let old = backups
         .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
+    let knowledge_snapshot = backups.join("knowledge.db.pre-upgrade.bak");
+    let knowledge_staging = backups.join(".knowledge.db.pre-upgrade.tmp");
+    fs::write(&knowledge_snapshot, b"original library").unwrap();
+    fs::write(&knowledge_staging, b"interrupted library snapshot").unwrap();
     fs::write(&snapshot, b"original database").unwrap();
     fs::write(&manual, b"operator copy").unwrap();
     fs::write(&old, b"old automatic copy").unwrap();
@@ -602,6 +606,11 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
         "{stderr}"
     );
     assert_eq!(fs::read(&snapshot).unwrap(), b"original database");
+    assert!(
+        stderr.contains(&format!("backup_path={}", knowledge_snapshot.display())),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&knowledge_snapshot).unwrap(), b"original library");
 
     let (mut child, endpoint) = listening(daemon(profile.path())).await;
     let client = Client::builder()
@@ -615,6 +624,8 @@ async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving(
     );
     assert!(!snapshot.exists());
     assert!(!staging.exists());
+    assert!(!knowledge_snapshot.exists());
+    assert!(!knowledge_staging.exists());
     assert_eq!(fs::read(&manual).unwrap(), b"operator copy");
     assert_eq!(fs::read(&old).unwrap(), b"old automatic copy");
     child.kill().unwrap();
@@ -706,6 +717,9 @@ async fn invalid_database_markers_and_versions_are_refused_before_binding() {
         (1234, 2),
         (0x4D54_4853, 1),
         (0x4D54_4853, 20),
+        (0x4D54_4832, 1),
+        (0x4D54_4832, 2),
+        (0x4D54_4832, 3),
     ] {
         let profile = tempfile::tempdir().unwrap();
         let home = configured_home(profile.path());
@@ -723,6 +737,45 @@ async fn invalid_database_markers_and_versions_are_refused_before_binding() {
         );
         assert_eq!(database_contents(&database), before);
         assert!(!home.join("backups").exists());
+    }
+}
+
+#[tokio::test]
+async fn incompatible_knowledge_database_prevents_binding_and_preserves_both_snapshots() {
+    for (marker, version, code) in [
+        (METHEUS_APP_ID, 1, "database_schema_unversioned"),
+        (0x4D54_4B31, 0, "database_schema_unversioned"),
+        (0x4D54_4B31, i32::MAX, "database_schema_too_new"),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let home = configured_home(profile.path());
+        let _occupied = occupied_daemon_port(&home);
+        let path = home.join("knowledge.db");
+        let db = database_with_marker(&path, marker, version);
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        db.execute_batch("CREATE TABLE preserved(value)").unwrap();
+        drop(db);
+        let wal = home.join("knowledge.db-wal");
+        let before = (fs::read(&path).unwrap(), fs::read(&wal).unwrap());
+        let snapshots = [
+            home.join("backups/metheus.sqlite3.pre-upgrade.bak"),
+            home.join("backups/knowledge.db.pre-upgrade.bak"),
+        ];
+        fs::create_dir(home.join("backups")).unwrap();
+        for snapshot in &snapshots {
+            fs::write(snapshot, b"saved").unwrap();
+        }
+        failed(daemon(profile.path()), code).await;
+        assert!(fs::read(&path).unwrap() == before.0);
+        assert!(fs::read(&wal).unwrap() == before.1);
+        for snapshot in &snapshots {
+            assert_eq!(fs::read(snapshot).unwrap(), b"saved");
+        }
     }
 }
 
@@ -770,6 +823,7 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         "settings-token",
         "instance-id",
         "metheus.sqlite3",
+        "knowledge.db",
         "daemon.lock",
     ] {
         assert!(home.join(file).is_file(), "missing {file}");
@@ -787,7 +841,12 @@ async fn ordinary_start_bootstraps_a_flat_daemon_home() {
         for name in [".", "workspace"] {
             assert_eq!(mode(name), 0o700, "{name}");
         }
-        for name in ["settings-token", "instance-id", "metheus.sqlite3"] {
+        for name in [
+            "settings-token",
+            "instance-id",
+            "metheus.sqlite3",
+            "knowledge.db",
+        ] {
             assert_eq!(mode(name), 0o600, "{name}");
         }
     }

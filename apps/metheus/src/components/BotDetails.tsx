@@ -9,13 +9,14 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { AgentBot, BotUpdate } from "../lib/agentDaemon.ts";
-import { closeBotDetails, openBotDetails, setBotAction, type BotDetailsState } from "../lib/appUiStore.ts";
+import { closeBotDetails, setBotAction, type BotDetailsState } from "../lib/appUiStore.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotNameField, useBotUpdate, type BotEdits } from "./BotEditor.tsx";
+import { BotLibrary } from "./BotLibrary.tsx";
 import { BotScreen } from "./BotScreen.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
@@ -23,8 +24,9 @@ import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
 
 type Draft = { name: string; original: string } | { avatar: AvatarIdentity };
 
-export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, renamingInSidebar = false, save, reload }: {
+export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trigger, edits, renamingInSidebar = false, save, reload }: {
   details: BotDetailsState;
+  openDetails: (tab?: BotDetailsState["tab"]) => void;
   renamingInSidebar?: boolean;
   edits: BotEdits;
   trigger?: RefObject<HTMLButtonElement | null>;
@@ -51,8 +53,13 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, r
   const avatar = draft && "avatar" in draft ? draft.avatar : undefined;
   const renameDraft = draft && "name" in draft ? draft : undefined;
 
+  // Base UI skips onValueChange when the user chooses the active tab again.
+  function tabProps(value: BotDetailsState["tab"]) {
+    return { value, onClick: () => { if (value === details.tab) openDetails(value); } };
+  }
+
   function changeOpen(next: boolean) {
-    if (next) openBotDetails(bot.id);
+    if (next) openDetails();
     else editor.dismiss(() => closeBotDetails(details));
   }
 
@@ -109,15 +116,21 @@ export function BotDetails({ scope, bot, avatarFrame, details, trigger, edits, r
         </div>
       </FieldGroup>}
       {!draft && notice}
-      <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => openBotDetails(bot.id, value === "settings" ? "settings" : "overview")}>
+      <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => {
+        if (value === "overview" || value === "library" || value === "settings") openDetails(value);
+      }}>
         <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
-          <TabsTrigger className="px-4" value="overview">{translate(locale, "conversation.nav.overview")}</TabsTrigger>
-          <TabsTrigger className="px-4" value="settings">{translate(locale, "settings.title")}</TabsTrigger>
+          <TabsTrigger className="px-3" {...tabProps("overview")}>{translate(locale, "conversation.nav.overview")}</TabsTrigger>
+          <TabsTrigger className="px-3" {...tabProps("library")}>{translate(locale, "library.title")}</TabsTrigger>
+          <TabsTrigger className="px-3" {...tabProps("settings")}>{translate(locale, "settings.title")}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="flex flex-col gap-4">
           <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
           <BotScreen key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, bot.id])} scope={scope} botId={bot.id} />
           <ScheduledTasks scope={scope} botId={bot.id} />
+        </TabsContent>
+        <TabsContent value="library">
+          {open && <BotLibrary key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, bot.id])} scope={scope} botId={bot.id} />}
         </TabsContent>
         <TabsContent value="settings" className="flex flex-col gap-4">
           <Field orientation="horizontal" data-disabled={busy || !!draft}>

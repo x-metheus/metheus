@@ -92,6 +92,11 @@ async fn only_an_accepted_assistant_step_restores_the_two_replacements() {
 
 #[tokio::test(start_paused = true)]
 async fn losing_eligibility_while_the_timer_runs_keeps_the_original_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = metheus_daemon_instance::DaemonHome::at(directory.path())
+        .unwrap()
+        .lock()
+        .unwrap();
     for guard in [
         "backoff",
         "reply",
@@ -135,13 +140,21 @@ async fn losing_eligibility_while_the_timer_runs_keeps_the_original_request() {
             "staged" => {
                 let index = world.get::<Turn>(turn).unwrap().index;
                 let mut staged = StagedReply::new(index);
-                staged.for_turn_mut(index).attachments.push(
-                    metheus_daemon_core::attachments::Stored::reply_file(
-                        "a.txt",
-                        b"draft".to_vec(),
-                    )
-                    .unwrap(),
-                );
+                fixture
+                    .store
+                    .recover_library_deletions(&home)
+                    .await
+                    .unwrap();
+                let workspace = tempfile::tempdir().unwrap();
+                std::fs::write(workspace.path().join("a.txt"), b"draft").unwrap();
+                let dir = metheus_private_fs::open_absolute_dir(workspace.path()).unwrap();
+                let file = fixture
+                    .store
+                    .knowledge_index(fixture.bot)
+                    .stage_workspace_file(dir, "a.txt".into())
+                    .await
+                    .unwrap();
+                staged.for_turn_mut(index).attachments.push(file);
                 world.entity_mut(root).insert(staged);
             }
             "card" => {

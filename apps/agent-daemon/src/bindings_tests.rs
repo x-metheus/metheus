@@ -115,7 +115,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             MIN_CLIENT_PROTOCOL_VERSION,
             MIN_DAEMON_PROTOCOL_VERSION
         ),
-        (19, 15, 15)
+        (20, 20, 20)
     );
     let bot = Uuid::from_u128(1);
     let card = Uuid::from_u128(2);
@@ -145,6 +145,19 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
                             id: 4,
                             role: Role::Assistant,
                             text: "One question".into(),
+                            source_links: Vec::new(),
+                            citations: vec![metheus_protocol::library::LibraryCitation {
+                                after_utf16: 12,
+                                bot_id: bot,
+                                document_id: Uuid::from_u128(9),
+                                document_revision: 2,
+                                title: "notes.txt".into(),
+                                locator: metheus_protocol::library::LibraryLocator {
+                                    chunk_index: Some(0),
+                                    section_path: Some("Tone".into()),
+                                    ..Default::default()
+                                },
+                            }],
                             attachments: vec![Metadata {
                                 id: Uuid::from_u128(3),
                                 name: "notes.txt".into(),

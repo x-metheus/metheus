@@ -720,9 +720,10 @@ impl TurnDelivery {
     }
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone)]
 pub(super) struct ReplyTurn {
     pub(super) id: Uuid,
+    pub(super) evidence: metheus_daemon_core::store::knowledge::LibraryEvidence,
     started_reports: usize,
     model: Option<ModelStep>,
     last_interim: Option<MessageId>,
@@ -1035,7 +1036,13 @@ fn deliver(world: &mut World) {
             let connection = world
                 .get::<Connection>(agent)
                 .expect("a Bot has its admitted connection");
-            for attachment in attachments {
+            let mut references = Vec::new();
+            for (position, attachment) in attachments.into_iter().enumerate() {
+                if let Some(document_id) = attachment.inline_document_id {
+                    references.push(serde_json::json!({
+                        "position": position + 1, "filename": attachment.name, "document_id": document_id,
+                    }));
+                }
                 match inbox_part(attachment, &connection.spec) {
                     Ok(part) => incoming.parts.push(MessagePart::Attachment(part)),
                     Err(warning) => {
@@ -1046,6 +1053,9 @@ fn deliver(world: &mut World) {
                         );
                     }
                 }
+            }
+            if !references.is_empty() {
+                incoming.parts.push(MessagePart::Text(serde_json::json!({ "attachments": references }).to_string()));
             }
             let mut delivery = world.spawn((
                 incoming,
@@ -1413,6 +1423,7 @@ fn on_turn(
         commands.entity(added.entity).insert((
             ReplyTurn {
                 id: Uuid::new_v4(),
+                evidence: Default::default(),
                 started_reports: 0,
                 model: None,
                 last_interim: None,
@@ -1654,9 +1665,11 @@ fn commit_interim_replies(
             continue;
         };
         let entry = reply_entry_id(at.reply);
+        let mut reply = Reply::from(text);
+        reply.parts.evidence = turn.evidence.clone();
         match writer
             .0
-            .commit_interim_reply(bot, step.position, entry, text, streams)
+            .commit_interim_reply(bot, step.position, entry, reply, streams)
         {
             Ok(id) => {
                 sources.committed(entry, id);
@@ -1765,13 +1778,16 @@ fn finish_turns(world: &mut World) {
                 None
             };
 
-            let staged = match world.get::<Turn>(settled).map(|turn| turn.index) {
+            let mut staged = match world.get::<Turn>(settled).map(|turn| turn.index) {
                 Some(turn) => world
                     .get_mut::<StagedReply>(agent)
                     .map_or_else(Default::default, |mut staged| staged.take(turn)),
                 None => Default::default(),
             };
             let mut settled = world.entity_mut(settled);
+            if let Some(turn) = settled.get::<ReplyTurn>() {
+                staged.evidence = turn.evidence.clone();
+            }
             let cancelled = settled.contains::<super::bot_computer::help::Cancelled>();
             let answer = match settled.get::<TurnOutcome>() {
                 Some(TurnOutcome::Stopped(_)) if cancelled => Some(None),

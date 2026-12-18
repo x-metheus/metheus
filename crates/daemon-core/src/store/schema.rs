@@ -14,8 +14,8 @@ pub use backup::discard_upgrade_backup;
 #[cfg(test)]
 mod tests;
 
-// "MTH2" distinguishes this baseline from the old MTHS version sequence.
-const METHEUS_APP_ID: i32 = 0x4D54_4832;
+// MTH3 starts a new sequence. MTH2 files predate the dual-database ownership model.
+const METHEUS_APP_ID: i32 = 0x4D54_4833;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy)]
 struct Migration {
@@ -43,27 +43,7 @@ const MIGRATIONS: &[Migration] = &[
         disable_foreign_keys: false,
     },
     Migration {
-        apply: |tx| {
-            tx.execute_batch(
-                "CREATE VIRTUAL TABLE recall_fts USING fts5(
-                    tokens,
-                    tokenize = 'unicode61 remove_diacritics 2 tokenchars ''_'''
-                );",
-            )?;
-            let mut select =
-                tx.prepare("SELECT id, text FROM conversation_messages ORDER BY id")?;
-            let rows: Vec<(i64, String)> = select
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            drop(select);
-            let mut insert =
-                tx.prepare("INSERT INTO recall_fts (rowid, tokens) VALUES (?1, ?2)")?;
-            for (id, text) in rows {
-                let tokens = crate::lexical::tokenize_for_fts(&text);
-                insert.execute(rusqlite::params![id, tokens])?;
-            }
-            Ok(())
-        },
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/v2.sql"))?),
         disable_foreign_keys: false,
     },
     Migration {
@@ -80,6 +60,46 @@ const MIGRATIONS: &[Migration] = &[
         disable_foreign_keys: false,
     },
 ];
+
+const KNOWLEDGE_MIGRATIONS: &[Migration] = &[
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v1.sql"))?),
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v2.sql"))?),
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v3.sql"))?),
+        disable_foreign_keys: false,
+    },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/knowledge_v4.sql"))?),
+        disable_foreign_keys: false,
+    },
+];
+
+#[derive(Clone, Copy)]
+struct Schema {
+    application_id: i32,
+    minimum_version: i32,
+    backup_path: fn(&Path) -> PathBuf,
+    staging: &'static str,
+}
+
+const MAIN: Schema = Schema {
+    application_id: METHEUS_APP_ID,
+    minimum_version: 1,
+    backup_path: crate::instance::database_backup_path,
+    staging: ".metheus.sqlite3.pre-upgrade.tmp",
+};
+const KNOWLEDGE: Schema = Schema {
+    application_id: 0x4D54_4B31, // MTK1
+    minimum_version: 1,
+    backup_path: crate::instance::knowledge_backup_path,
+    staging: ".knowledge.db.pre-upgrade.tmp",
+};
 
 #[derive(Debug)]
 pub enum OpenError {
@@ -175,130 +195,147 @@ impl From<rusqlite::Error> for OpenError {
 /// # Errors
 /// Returns [`OpenError`] if the database cannot be opened, initialized, or used by this daemon.
 pub fn open(path: &Path) -> Result<Connection, OpenError> {
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    initialize(&mut db, Some(path), MIGRATIONS)?;
+    MAIN.open(path, MIGRATIONS)
+}
+
+/// Opens the private Bot Library database in rollback journal mode.
+///
+/// # Errors
+/// Returns [`OpenError`] if the file is incompatible or cannot be opened or upgraded.
+pub fn open_knowledge(path: &Path) -> Result<Connection, OpenError> {
+    KNOWLEDGE.open(path, KNOWLEDGE_MIGRATIONS)
+}
+
+#[cfg(any(test, feature = "test-util"))]
+pub(crate) fn open_knowledge_in_memory() -> Result<Connection, OpenError> {
+    let mut db = Connection::open_in_memory()?;
+    KNOWLEDGE.initialize(&mut db, None, KNOWLEDGE_MIGRATIONS)?;
     Ok(db)
 }
 
 #[cfg(test)]
 pub(super) fn open_in_memory() -> Result<Connection, OpenError> {
     let mut db = Connection::open_in_memory()?;
-    initialize(&mut db, None, MIGRATIONS)?;
+    MAIN.initialize(&mut db, None, MIGRATIONS)?;
     Ok(db)
 }
 
-fn initialize(
-    db: &mut Connection,
-    path: Option<&Path>,
-    migrations: &[Migration],
-) -> Result<(), OpenError> {
-    db.pragma_update(None, "secure_delete", true)?;
-    let current_version =
-        i32::try_from(migrations.len()).expect("migration count fits user_version");
-    db.busy_timeout(BUSY_TIMEOUT)?;
-    db.pragma_update(None, "foreign_keys", true)?;
-    db.pragma_update(None, "synchronous", "FULL")?;
+impl Schema {
+    fn open(self, path: &Path, migrations: &[Migration]) -> Result<Connection, OpenError> {
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        self.initialize(&mut db, Some(path), migrations)?;
+        Ok(db)
+    }
 
-    // Read through SQLite so that committed changes in a WAL are visible.
-    let application_id = db.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    let found_version = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let refusal = match (application_id, found_version) {
-        (METHEUS_APP_ID, found_version) if found_version > current_version => {
-            Some(OpenError::SchemaTooNew {
+    fn initialize(
+        self,
+        db: &mut Connection,
+        path: Option<&Path>,
+        migrations: &[Migration],
+    ) -> Result<(), OpenError> {
+        // Even a failed pragma read must not checkpoint an unrecognized WAL on close.
+        let no_checkpoint = rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+        db.set_db_config(no_checkpoint, true)?;
+        db.pragma_update(None, "secure_delete", true)?;
+        let current_version =
+            i32::try_from(migrations.len()).expect("migration count fits user_version");
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+
+        // Read through SQLite so that committed changes in a WAL are visible.
+        let application_id = db.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let found_version = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if application_id == self.application_id && found_version > current_version {
+            return Err(OpenError::SchemaTooNew {
                 found_version,
                 supported_version: current_version,
-            })
+            });
         }
-        (METHEUS_APP_ID, 1..) => None,
-        (0, 0) if schema_is_empty(db)? => None,
-        _ => Some(OpenError::SchemaUnversioned {
-            application_id,
-            found_version,
-        }),
-    };
-    if let Some(error) = refusal {
-        // Closing the last connection must not checkpoint a rejected database's WAL.
-        db.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )?;
-        return Err(error);
-    }
-
-    let backup_path = match path {
-        Some(path) if 0 < found_version && found_version < current_version => {
-            backup::create(db, path).map_err(OpenError::BackupFailed)?
-        }
-        Some(path) => {
-            backup::tighten_existing_permissions(path)
-                .map_err(OpenError::BackupPermissionsFailed)?;
-            None
-        }
-        None => None,
-    };
-
-    let completed =
-        usize::try_from(found_version).expect("validated schema version is nonnegative");
-    let pending = &migrations[completed..];
-    if pending.is_empty() {
-        return Ok(());
-    }
-    migrate(db, pending, found_version, current_version, backup_path)
-}
-
-fn migrate(
-    db: &mut Connection,
-    pending: &[Migration],
-    found_version: i32,
-    current_version: i32,
-    mut backup_path: Option<PathBuf>,
-) -> Result<(), OpenError> {
-    let disable_foreign_keys = pending.iter().any(|step| step.disable_foreign_keys);
-    let mut to = found_version + 1;
-    let result = (|| -> anyhow::Result<()> {
-        // SQLite ignores changes to foreign_keys while a transaction is active.
-        if disable_foreign_keys {
-            db.pragma_update(None, "foreign_keys", false)?;
-        }
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for (version, step) in (to..=current_version).zip(pending) {
-            to = version;
-            (step.apply)(&tx)?;
-        }
-        if disable_foreign_keys {
-            let has_violation = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
-            anyhow::ensure!(!has_violation, "foreign key check found a violation");
-        }
-        if found_version == 0 {
-            tx.pragma_update(None, "application_id", METHEUS_APP_ID)?;
-        }
-        tx.pragma_update(None, "user_version", current_version)?;
-        tx.commit()?;
-        Ok(())
-    })();
-    let restore = disable_foreign_keys.then(|| db.pragma_update(None, "foreign_keys", true));
-    if let Err(cause) = result {
-        // Transaction::drop ignores rollback errors. Confirm the transaction ended
-        // and the original version is visible before discarding the snapshot.
-        if let Some(path) = &backup_path
-            && db.is_autocommit()
-            && db
-                .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
-                .ok()
-                == Some(found_version)
-            && backup::remove(path)
+        if (application_id != self.application_id || found_version < self.minimum_version)
+            && !(application_id == 0 && found_version == 0 && schema_is_empty(db)?)
         {
-            backup_path = None;
+            return Err(OpenError::SchemaUnversioned {
+                application_id,
+                found_version,
+            });
         }
-        return Err(OpenError::MigrationFailed {
-            from: to - 1,
-            to,
-            backup_path,
-            cause,
-        });
+        db.set_db_config(no_checkpoint, false)?;
+        if self.application_id == KNOWLEDGE.application_id && path.is_some() {
+            let mode: String =
+                db.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
+            if mode != "delete" {
+                return Err(OpenError::OpenFailed(anyhow::anyhow!(
+                    "knowledge.db requires DELETE journal mode"
+                )));
+            }
+        }
+
+        let backup_path = match path {
+            Some(path) if 0 < found_version && found_version < current_version => {
+                Some(backup::create(db, path, self).map_err(OpenError::BackupFailed)?)
+            }
+            Some(path) => {
+                backup::tighten_existing_permissions(path)
+                    .map_err(OpenError::BackupPermissionsFailed)?;
+                None
+            }
+            None => None,
+        };
+
+        let completed =
+            usize::try_from(found_version).expect("validated schema version is nonnegative");
+        let pending = &migrations[completed..];
+        if pending.is_empty() {
+            return Ok(());
+        }
+        self.migrate(db, pending, found_version, current_version, backup_path)
     }
-    restore.transpose()?;
-    Ok(())
+
+    fn migrate(
+        self,
+        db: &mut Connection,
+        pending: &[Migration],
+        found_version: i32,
+        current_version: i32,
+        backup_path: Option<PathBuf>,
+    ) -> Result<(), OpenError> {
+        let disable_foreign_keys = pending.iter().any(|step| step.disable_foreign_keys);
+        let mut to = found_version + 1;
+        let result = (|| -> anyhow::Result<()> {
+            // SQLite ignores changes to foreign_keys while a transaction is active.
+            if disable_foreign_keys {
+                db.pragma_update(None, "foreign_keys", false)?;
+            }
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for (version, step) in (to..=current_version).zip(pending) {
+                to = version;
+                (step.apply)(&tx)?;
+            }
+            if disable_foreign_keys {
+                let has_violation = tx.prepare("PRAGMA foreign_key_check")?.exists([])?;
+                anyhow::ensure!(!has_violation, "foreign key check found a violation");
+            }
+            if found_version == 0 {
+                tx.pragma_update(None, "application_id", self.application_id)?;
+            }
+            tx.pragma_update(None, "user_version", current_version)?;
+            tx.commit()?;
+            Ok(())
+        })();
+        let restore = disable_foreign_keys.then(|| db.pragma_update(None, "foreign_keys", true));
+        if let Err(cause) = result {
+            // Only a successful startup can retire either database's snapshot.
+            return Err(OpenError::MigrationFailed {
+                from: to - 1,
+                to,
+                backup_path,
+                cause,
+            });
+        }
+        restore.transpose()?;
+        Ok(())
+    }
 }
 
 fn schema_is_empty(db: &Connection) -> rusqlite::Result<bool> {

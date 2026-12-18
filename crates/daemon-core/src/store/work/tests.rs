@@ -54,8 +54,10 @@ async fn configure_provider(store: &Store) -> Result<()> {
 
 #[tokio::test]
 async fn pending_dispatch_follows_authored_message_order_including_attachments() -> Result<()> {
-    use crate::attachments::{Stored, Submission};
+    use crate::attachments::Submission;
+    use crate::store::knowledge::assets::Upload;
     use crate::store::{History, MessageInput};
+    use metheus_protocol::library::UploadTarget;
 
     let file = tempfile::NamedTempFile::new()?;
     let store = Store::open(file.path())?;
@@ -88,8 +90,29 @@ async fn pending_dispatch_follows_authored_message_order_including_attachments()
             vec![],
         )
         .await?;
-    let attachment = Stored::reply_file("draft.txt", b"Draft".to_vec()).unwrap();
-    let last = chat(bot, "", vec![Submission::Inline(attachment)]).await?;
+    let directory = tempfile::tempdir()?;
+    let home = metheus_daemon_instance::DaemonHome::at(directory.path())?.lock()?;
+    store.recover_library_deletions(&home).await?;
+    let attachment = store
+        .knowledge_index(bot)
+        .upload(
+            Upload {
+                target: UploadTarget::Chat,
+                key: Uuid::new_v4(),
+                filename: "draft.txt".into(),
+                media_type: None,
+            },
+            futures::stream::iter([Ok::<_, ()>(b"Draft")]),
+        )
+        .await?;
+    let last = chat(
+        bot,
+        "",
+        vec![Submission::Reference {
+            id: attachment.asset_id,
+        }],
+    )
+    .await?;
     chat(other, "Separate queue", vec![]).await?;
     // Even with clock skew, queue order comes from the durable IDs.
     store

@@ -109,6 +109,31 @@ checkTranslations("App text", catalogs, new Set(["native.notification.title", "n
 checkTranslations("Problem messages", problemCatalogs);
 checkTranslations("Problem controls", problemControls);
 
+test("every Display Language distinguishes Library filters, time groups and processing states", () => {
+  for (const catalog of Object.values(catalogs)) {
+    const labels = ["all", "media", "files", "today", "week", "older", "indexing", "ready", "needs_ocr",
+      "unsupported_pending", "disconnected", "failed", "loading", "error", "empty", "noResults", "upload", "remove", "removeItem",
+      "confirm", "confirmDetail", "removed", "removeFailed", "open", "save", "saved", "unavailable", "page", "slide", "rows", "passage",
+      "transcribe", "transcribeItem", "transcription.limits", "transcription.coverage", "transcription.first", "transcription.range",
+      "transcription.whole", "transcription.selection", "transcription.invalid", "transcription.request", "transcription.missing",
+      "transcription.active", "transcription.cancel", "transcription.cancelFailed", "transcription.cancelled", "transcription.interrupted",
+      "transcription.unavailable", "transcription.statusError", "transcription.complete"] as const;
+    const messages = labels.map(name => catalog[`library.${name}`]);
+    expect(messages.every(message => message?.trim())).toBe(true);
+    expect(new Set(messages).size).toBe(labels.length);
+  }
+});
+
+test("each language distinguishes deletion failure, cleanup, completion and both retry actions", () => {
+  for (const [locale, catalog] of Object.entries(catalogs)) {
+    const labels = [catalog["conversation.nav.deleteFailed"], catalog["conversation.nav.cleaning"],
+      catalog["conversation.nav.cleanupFailed"], catalog["conversation.nav.cleanupComplete"],
+      catalog["conversation.nav.cleanupUnknown"], catalog["conversation.nav.checkCleanup"], catalog["conversation.nav.retryCleanup"]];
+    expect(new Set(labels.filter(label => label?.trim())).size, locale).toBe(7);
+    expect(labels.join(""), locale).not.toContain("{name}");
+  }
+});
+
 test("each language names Motion, distinguishes all three levels and supplies search terms", () => {
   for (const [locale, catalog] of Object.entries(catalogs)) {
     expect(catalog["general.motion"]?.trim(), locale).toBeTruthy();

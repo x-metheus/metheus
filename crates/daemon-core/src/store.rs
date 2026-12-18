@@ -9,6 +9,10 @@ mod credential_requests;
 mod devices;
 pub mod events;
 pub(crate) use events::bot_exists;
+mod deletion;
+pub mod knowledge;
+pub use deletion::PendingDeletion;
+mod library;
 pub(crate) mod mcp;
 pub mod notifications;
 mod observations;
@@ -41,17 +45,18 @@ pub use search::{MessageMatch, MessageSearchPage, SearchKind};
 pub use subagents::SubagentFailure;
 pub use timeline::{ConversationSnapshot, ConversationTimelinePage, InvalidTimelineItem};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use chrono_tz::Tz;
+use metheus_protocol::library::LibraryChanged;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use crate::attachments::{self, Metadata, Stored, Submission};
@@ -148,6 +153,10 @@ pub struct Message {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Metadata>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<metheus_protocol::library::LibraryCitation>,
+    #[serde(rename = "sourceLinks", skip_serializing_if = "Vec::is_empty")]
+    pub source_links: Vec<metheus_protocol::library::SourceLink>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cards: Vec<CardPart>,
     #[serde(rename = "cardResponse", skip_serializing_if = "Option::is_none")]
     pub card_response: Option<CardResponse>,
@@ -156,10 +165,21 @@ pub struct Message {
 impl Message {
     const COLUMNS: &str = "m.id, m.role, m.text,
         (SELECT cards FROM message_cards WHERE message_id = m.id),
-        (SELECT response FROM card_responses WHERE message_id = m.id)";
+        (SELECT response FROM card_responses WHERE message_id = m.id),
+        (SELECT citations FROM message_citations WHERE message_id = m.id)";
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         let id = row.get(0)?;
+        let mut citations = Vec::new();
+        let mut source_links = Vec::new();
+        for reference in
+            card_responses::read_json::<Vec<knowledge::ReplyReference>>(row, 5)?.unwrap_or_default()
+        {
+            match reference {
+                knowledge::ReplyReference::Citation(citation) => citations.push(citation),
+                knowledge::ReplyReference::Source { link, .. } => source_links.push(link),
+            }
+        }
         Ok(Self {
             id,
             role: row.get(1)?,
@@ -167,6 +187,8 @@ impl Message {
             attachments: Vec::new(),
             cards: card_responses::read_cards(row, 3, id)?.unwrap_or_default(),
             card_response: card_responses::read_json(row, 4)?,
+            citations,
+            source_links,
         })
     }
 
@@ -178,6 +200,8 @@ impl Message {
             attachments: Vec::new(),
             cards: Vec::new(),
             card_response: Some(response),
+            citations: Vec::new(),
+            source_links: Vec::new(),
         }
     }
 
@@ -244,7 +268,8 @@ impl From<&str> for Reply {
 /// Reply attachments and card payloads staged together with the assistant text.
 #[derive(Default)]
 pub struct ReplyParts {
-    pub attachments: Vec<Stored>,
+    pub evidence: knowledge::LibraryEvidence,
+    pub attachments: Vec<knowledge::assets::StagedFile>,
     pub cards: Vec<CardPart>,
     /// Replacements for committed cards, published at their original positions.
     pub updates: Vec<CardPart>,
@@ -342,7 +367,7 @@ pub enum Admission {
         message_id: i64,
         text: String,
         card_response: Option<CardResponse>,
-        attachments: Vec<Stored>,
+        attachments: Vec<attachments::PromptAttachment>,
         desktop: Option<Uuid>,
         model: ModelAdmissionSnapshot,
         execution: ActiveExecution,
@@ -368,6 +393,8 @@ impl Drop for ActiveExecution {
 
 struct Database {
     connection: Connection,
+    library: library::Library,
+    cleaning: HashSet<Uuid>,
     scheduled_pauses: Arc<bot_computer::Pauses>,
     settings: Settings,
     web_search_configured: bool,
@@ -407,6 +434,15 @@ impl Database {
 #[derive(Clone)]
 pub struct Store {
     db: Arc<connection::Slot>,
+    library_workers: Arc<tokio::sync::Semaphore>,
+    library_transfers: Arc<tokio::sync::Semaphore>,
+    library_quota: u64,
+    library_provider: Option<Arc<dyn knowledge::EmbeddingProvider>>,
+    library_ocr: Option<knowledge::ocr::HostOcr>,
+    library_vision: Arc<knowledge::transcription::Requests>,
+    library_changes: Arc<tokio::sync::Notify>,
+    library_cleanup: Arc<tokio::sync::Notify>,
+    library_events: broadcast::Sender<LibraryChanged>,
     vault_key: vault::KeySource,
     user_memory: CurrentMemory,
     desktop_devices: watch::Sender<Arc<[Device]>>,
@@ -435,15 +471,21 @@ impl Store {
     #[cfg(any(test, feature = "test-util"))]
     pub fn open(path: &std::path::Path) -> Result<Self, schema::OpenError> {
         let key = vault::KeySource::Fixture;
-        Self::recover_on_startup(schema::open(path)?, key).map_err(schema::OpenError::OpenFailed)
+        Self::recover_on_startup(
+            schema::open(path)?,
+            schema::open_knowledge_in_memory()?,
+            key,
+        )
+        .map_err(schema::OpenError::OpenFailed)
     }
 
-    /// Recovers persisted runtime state from a schema-checked connection.
+    /// Recovers persisted runtime state after both databases pass schema checks.
     ///
     /// # Errors
     /// Returns an error if recovery or loading the Store's runtime state fails.
     pub fn recover_on_startup(
         mut connection: Connection,
+        knowledge: Connection,
         vault_key: vault::KeySource,
     ) -> Result<Self> {
         Self::recover_pending_requests_and_effects(&mut connection)?;
@@ -465,14 +507,27 @@ impl Store {
             }
         }));
         let scheduled_pauses = Arc::new(bot_computer::Pauses::load(&connection)?);
+        let library_events = broadcast::Sender::new(256);
+        let library = library::Library::new(knowledge, &library_events)?;
         Ok(Self {
             scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
+            library_workers: Arc::new(tokio::sync::Semaphore::new(knowledge::WORKER_LIMIT)),
+            library_transfers: Arc::new(tokio::sync::Semaphore::new(2)),
+            library_quota: 512 * 1024 * 1024,
+            library_provider: None,
+            library_ocr: knowledge::ocr::detect(),
+            library_vision: Arc::new(knowledge::transcription::Requests::from_env()?),
+            library_changes: Arc::new(tokio::sync::Notify::new()),
+            library_cleanup: Arc::new(tokio::sync::Notify::new()),
+            library_events,
             db: Arc::new(connection::Slot::new(Database {
                 scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
+                library,
+                cleaning: HashSet::new(),
                 settings,
                 active_executions: Arc::default(),
                 pending_approvals: HashMap::new(),
@@ -514,6 +569,7 @@ impl Store {
         // A cancelled async caller can leave its blocking SQLite operation in progress.
         let checkpoint = tokio::task::spawn_blocking(move || -> Result<()> {
             let db = db.checkout()?;
+            db.library.assert_idle();
             // Admission is closed. External readers must not consume the shutdown budget.
             db.connection.busy_timeout(std::time::Duration::ZERO)?;
             let busy: bool =
@@ -804,12 +860,18 @@ impl Store {
             let deleted = tx.execute("DELETE FROM bots WHERE id = ?1", [key])? != 0;
             if deleted {
                 tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
+                tx.execute("INSERT INTO pending_library_deletions VALUES (?1)", [key])?;
             }
             tx.commit()?;
             store.live.discard_bot(bot);
             if deleted {
+                // Reserve cleanup until the runtime hands off to the profile worker.
+                // No retry can observe committed markers before this lease ends.
+                db.cleaning.insert(bot);
                 store.activities.discard_bot(bot);
                 store.bot_list_changed();
+                db.library.publish_deletion(bot, &store.library_events);
+                db.finish_library_deletion(bot);
             }
             Ok(deleted)
         })
@@ -824,15 +886,43 @@ impl Store {
             .map(ConversationSnapshot::into_conversation))
     }
 
+    /// Configure the per-Bot byte quota before sharing the Store with workers.
+    #[must_use]
+    pub fn with_library_quota(mut self, bytes: u64) -> Self {
+        self.library_quota = bytes;
+        self
+    }
+
+    /// Resolve a paired download, including message rows whose bytes live on disk.
     pub async fn attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
-        self.run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
-            .await
+        self.knowledge_index(bot).asset(id).await
+    }
+
+    /// Local Conversation access alone does not authorize private Library downloads.
+    pub async fn message_attachment(&self, bot: Uuid, id: Uuid) -> Result<Option<Stored>> {
+        let message = self
+            .run(move |db| Ok(attachments::for_bot(&db.connection, bot, id)?))
+            .await?;
+        if !message {
+            return Ok(None);
+        }
+        self.attachment(bot, id).await
     }
 
     /// Recover a receipt when a repeated request fails new-message validation.
     pub async fn message_receipt(&self, bot: Uuid, request_id: Uuid) -> Result<Option<Message>> {
-        self.run(move |db| Ok(message_receipt(&db.connection, bot, request_id)?))
-            .await
+        let index = self.knowledge_index(bot);
+        self.run(move |db| {
+            let receipt = message_receipt(&db.connection, bot, request_id)?;
+            if receipt
+                .as_ref()
+                .is_some_and(|message| !message.attachments.is_empty())
+            {
+                index.publish_submissions(&db.connection, &mut db.library);
+            }
+            Ok(receipt)
+        })
+        .await
     }
 
     pub async fn pending_dispatch(&self, bot: Uuid) -> Result<Option<work::PendingDispatch>> {
@@ -847,6 +937,7 @@ impl Store {
         desktop: Option<Uuid>,
         history: History,
     ) -> Result<Admission> {
+        let index = self.knowledge_index(bot);
         let admission = self
             .run(move |db| {
                 let transaction = db.connection.transaction()?;
@@ -866,6 +957,10 @@ impl Store {
                     }
                 };
                 if let Some(receipt) = receipt {
+                    drop(transaction);
+                    if !receipt.attachments.is_empty() {
+                        index.publish_submissions(&db.connection, &mut db.library);
+                    }
                     return Ok(Admission::Replay(Receipt::Message(receipt)));
                 }
                 let history = match history {
@@ -898,24 +993,9 @@ impl Store {
                         }
                     }
                 };
-                // Resolve against committed history before inserting any associations for this message.
-                let mut attachments = Vec::with_capacity(submissions.len());
-                for submission in submissions {
-                    let attachment = match submission {
-                        Submission::Inline(attachment) => {
-                            attachments::insert(&transaction, &attachment)?;
-                            attachment
-                        }
-                        Submission::Reference(id) => {
-                            let Some(attachment) = attachments::for_bot(&transaction, bot, id)?
-                            else {
-                                return Ok(Admission::AttachmentNotFound);
-                            };
-                            attachment
-                        }
-                    };
-                    attachments.push(attachment);
-                }
+                let Some(attachments) = db.library.resolve_submissions(&transaction, bot, submissions)? else {
+                    return Ok(Admission::AttachmentNotFound);
+                };
                 let question = card.as_ref().is_some_and(|(_, resolved, _, _)| {
                     resolved.response.group_id().is_none()
                 });
@@ -934,14 +1014,7 @@ impl Store {
                         params![message_id, bot.as_bytes(), request_id.as_bytes()],
                     )?;
                 }
-                for (position, attachment) in attachments.iter().enumerate() {
-                    attachments::associate(
-                        &transaction,
-                        message_id,
-                        position,
-                        attachment.metadata.id,
-                    )?;
-                }
+                attachments::submit_all(&transaction, bot, message_id, &attachments)?;
                 let card_response = if let Some((request_id, resolved, revision, fingerprint)) = card {
                     let response = &resolved.response;
                     transaction.execute(
@@ -977,6 +1050,10 @@ impl Store {
                 }
                 let execution = ActiveExecution::admit(&db.active_executions);
                 transaction.commit()?;
+                if !attachments.is_empty() {
+                    index.publish_submissions(&db.connection, &mut db.library);
+                }
+                let attachments = db.library.prompt_attachments(&db.connection, bot, attachments);
                 Ok(Admission::Accepted {
                     history,
                     message_id,
@@ -1001,7 +1078,7 @@ impl Store {
         bot: Uuid,
         position: ReplySegment,
         entry: ReplyEntryId,
-        text: String,
+        mut reply: Reply,
     ) -> Result<(ConversationEvent, i64)> {
         let committed = self
             .run(move |db| {
@@ -1034,14 +1111,20 @@ impl Store {
                 if let Some(previous) = receipt {
                     return Ok(previous);
                 }
+                reply
+                    .parts
+                    .evidence
+                    .bind(&mut reply.text, bot, &tx, &mut db.library)?;
                 let committed = settle_reply(
                     &tx,
+                    &mut db.library,
                     bot,
-                    &text.into(),
+                    &reply,
                     ReplyOrigin::Interim(position, entry),
                 )?
                 .context("interim reply has no text")?;
                 tx.commit()?;
+                knowledge::assets::StagedFile::publish(reply.parts.attachments, db);
                 Ok(committed)
             })
             .await?;
@@ -1071,7 +1154,7 @@ impl Store {
         &self,
         bot: Uuid,
         turn_id: Uuid,
-        reply: Option<Reply>,
+        mut reply: Option<Reply>,
         duties: Option<crate::duties::Update>,
         work: work::Settlement,
     ) -> Result<(ConversationEvent, Option<i64>, Option<Option<String>>)> {
@@ -1088,15 +1171,22 @@ impl Store {
                         card_history::replace(&transaction, bot, update)?;
                     }
                 }
-                let (event, id) = if let Some(reply) = reply.filter(|reply| !reply.is_update_only())
-                {
-                    let (event, id) = settle_reply(&transaction, bot, &reply, origin)?
-                        .context("chat reply has no text or staged parts")?;
-                    (event, Some(id))
-                } else {
-                    let data = serde_json::json!({ "turnId": turn_id }).to_string();
-                    (events::append(&transaction, bot, "settled", data)?, None)
-                };
+                let (event, id) =
+                    if let Some(reply) = reply.as_mut().filter(|reply| !reply.is_update_only()) {
+                        reply.parts.evidence.bind(
+                            &mut reply.text,
+                            bot,
+                            &transaction,
+                            &mut db.library,
+                        )?;
+                        let (event, id) =
+                            settle_reply(&transaction, &mut db.library, bot, reply, origin)?
+                                .context("chat reply has no text or staged parts")?;
+                        (event, Some(id))
+                    } else {
+                        let data = serde_json::json!({ "turnId": turn_id }).to_string();
+                        (events::append(&transaction, bot, "settled", data)?, None)
+                    };
                 let committed_duties = if let Some(update) = duties {
                     autonomous_tasks::save_duties(&transaction, bot, update)?;
                     let profile = restore_conversation(&transaction, bot)?
@@ -1113,6 +1203,9 @@ impl Store {
                 };
                 let finished = work::settle(&transaction, bot, work, Some(turn_id), Ok(()))?;
                 transaction.commit()?;
+                if let Some(reply) = reply {
+                    knowledge::assets::StagedFile::publish(reply.parts.attachments, db);
+                }
                 Ok(((event, id, committed_duties), finished))
             })
             .await?;
@@ -1386,6 +1479,7 @@ enum ReplyOrigin {
 
 fn settle_reply(
     tx: &Transaction<'_>,
+    library: &mut library::Library,
     bot: Uuid,
     reply: &Reply,
     origin: ReplyOrigin,
@@ -1395,9 +1489,21 @@ fn settle_reply(
     }
     let id = insert_message(tx, bot, Role::Assistant, &reply.text)?;
     let position = timeline::insert_message(tx, bot, id, !reply.parts.has_blocking_card())?;
-    for (position, attachment) in reply.parts.attachments.iter().enumerate() {
-        attachments::insert(tx, attachment)?;
-        attachments::associate(tx, id, position, attachment.metadata.id)?;
+    let references = reply
+        .parts
+        .attachments
+        .iter()
+        .map(|file| Submission::Reference { id: file.id() })
+        .collect();
+    let metadata = library
+        .resolve_submissions(tx, bot, references)?
+        .context("Workspace stage is unavailable for this Bot")?;
+    attachments::submit_all(tx, bot, id, &metadata)?;
+    if !reply.parts.evidence.bound.is_empty() {
+        tx.execute(
+            "INSERT INTO message_citations (message_id, citations) VALUES (?1, ?2)",
+            params![id, serde_json::to_string(&reply.parts.evidence.bound)?],
+        )?;
     }
     if !reply.parts.cards.is_empty() {
         tx.execute(

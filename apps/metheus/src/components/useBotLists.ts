@@ -4,7 +4,7 @@ import { agentDaemon, supportsBotPlacement, type AgentBot, type BotUpdate, type 
 import { restoreCurrentSpace, switchSpace, useAppUi } from "../lib/appUiStore.ts";
 import { placeBot } from "../lib/botDrop.ts";
 import { subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
-import { daemonQueries } from "../lib/daemonQueries.ts";
+import { daemonQueries, retainBotLibraries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { isCurrentConnection } from "../lib/pairing.ts";
 import { ProblemError } from "../lib/problems.ts";
@@ -20,8 +20,10 @@ export function useBotLists(scope: ConnectionScope, onLoaded: (bots: AgentBot[])
   const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotPlacement(scope));
   const bots = useQuery(daemonQueries.bots(scope, onLoaded));
   useLayoutEffect(() => {
-    if (bots.data) edits.retain(bots.data);
-  }, [bots.data, edits]);
+    if (!bots.data) return;
+    edits.retain(bots.data);
+    retainBotLibraries(client, scope, bots.data);
+  }, [bots.data, client, edits, scope]);
   const spaceQuery = useQuery({ ...daemonQueries.spaces(scope), enabled: supported });
   const spaces = supported ? spaceQuery.data ?? [] : [];
   const saved = useAppUi(state => state.currentSpaces[origin]);

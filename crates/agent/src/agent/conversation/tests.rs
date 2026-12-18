@@ -1016,6 +1016,7 @@ fn quoted_instructions_are_bound_to_the_frozen_step_and_can_be_withdrawn() {
 fn a_steered_post_subscriber_joins_at_the_next_model_step() {
     let mut turn = ReplyTurn {
         id: Uuid::new_v4(),
+        evidence: Default::default(),
         started_reports: 0,
         model: None,
         last_interim: None,

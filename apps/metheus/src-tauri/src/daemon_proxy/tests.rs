@@ -16,6 +16,9 @@ use tauri::{App, WebviewWindow};
 use super::*;
 use crate::{decode_connection, LocalDaemon};
 
+mod opened_files;
+mod uploads;
+
 const ATTACHMENT_PATH: &str =
     "/bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5";
 const ATTACHMENT_GET: &str = "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1";
@@ -46,6 +49,93 @@ fn attachment_preview_preserves_the_daemon_media_type_and_bytes() {
         })
     );
     server.join().expect("serve preview response");
+}
+
+#[test]
+fn library_pdf_preview_binds_the_document_revision_and_physical_page() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let preview = |suffix: &str| {
+        invoke_window(
+            &window,
+            "preview_daemon_attachment",
+            json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+                "path": format!("{}/revisions/{suffix}", ATTACHMENT_PATH.replace("attachments", "library")),
+            }),
+        )
+    };
+    for suffix in [
+        "0/pages/2",
+        "+1/pages/2",
+        "9223372036854775808/pages/2",
+        "1/pages/0",
+        "1/pages/+2",
+        "1/pages/2?foo",
+        "1/pages/2/",
+        "1/pages/../2",
+        "1/image/extra",
+        "0/image",
+    ] {
+        assert_eq!(
+            preview(suffix).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.serve_request(
+        "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/revisions/1/pages/2 HTTP/1.1",
+        |request| request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n\x89PNG").unwrap(),
+    );
+    assert_eq!(
+        preview("1/pages/2").unwrap()["outcome"]["value"]["bytes"],
+        json!([137, 80, 78, 71])
+    );
+    server.join().unwrap();
+    let server = fixture.serve_request(
+        "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/revisions/1/image HTTP/1.1",
+        |request| request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n\x89PNG").unwrap(),
+    );
+    assert_eq!(
+        preview("1/image").unwrap()["outcome"]["value"]["bytes"],
+        json!([137, 80, 78, 71])
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn attachment_preview_accepts_only_the_exact_thumbnail_route() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let preview = |suffix: &str| {
+        invoke_window(
+            &window,
+            "preview_daemon_attachment",
+            json!({
+                "scope": {"expectedOrigin": fixture.origin, "connectionGeneration": "0"},
+                "path": format!("{ATTACHMENT_PATH}{suffix}"),
+            }),
+        )
+    };
+    for suffix in [
+        "/thumbnail/",
+        "/thumbnail?path=/etc/passwd",
+        "/../uploads",
+        "/thumbnail%2f..",
+    ] {
+        assert_eq!(
+            preview(suffix).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.serve_request(
+        "GET /bots/ab193370-7814-45b9-9f33-6af3cf97818b/attachments/e30e61e5-aaea-4840-a622-ebe5167d4df5/thumbnail HTTP/1.1",
+        |request| request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\n\r\n\x89PNG").unwrap(),
+    );
+    assert_eq!(
+        preview("/thumbnail").unwrap()["outcome"]["value"],
+        json!({"contentType":"image/png", "bytes":[137,80,78,71]})
+    );
+    server.join().unwrap();
 }
 
 #[test]
@@ -180,6 +270,37 @@ fn a_retired_or_cancelled_attachment_download_discards_an_in_flight_body() {
 }
 
 #[test]
+fn attachment_download_accepts_text_above_the_old_inline_budget() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().unwrap();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        request
+            .wire
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 65537\r\n\r\n",
+            )
+            .unwrap();
+        request.wire.write_all(&vec![b'a'; 65537]).unwrap();
+    });
+    download_into(
+        &window,
+        &fixture.origin,
+        "log.txt",
+        None,
+        directory.path().to_owned(),
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        std::fs::read(directory.path().join("log.txt"))
+            .unwrap()
+            .len(),
+        65537
+    );
+}
+
+#[test]
 fn both_attachment_commands_reject_over_limit_bodies() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
@@ -188,14 +309,14 @@ fn both_attachment_commands_reject_over_limit_bodies() {
     for command in ["preview_daemon_attachment", "download_daemon_attachment"] {
         let server = fixture.serve_request(ATTACHMENT_GET, move |request| {
             if command == "preview_daemon_attachment" {
-                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 65537\r\n\r\n")
+                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 26214401\r\n\r\n")
                     .expect("send oversized Content-Length");
             } else {
-                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n")
+                request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: Image/PNG; charset=binary\r\nTransfer-Encoding: chunked\r\n\r\n")
                     .expect("start chunked transfer");
-                for &byte in b"ab" {
-                    let chunk = vec![byte; 32768];
-                    request.wire.write_all(b"8000\r\n").expect("send chunk size");
+                let chunk = vec![0; 1024 * 1024];
+                for _ in 0..10 {
+                    request.wire.write_all(b"100000\r\n").expect("send chunk size");
                     request.wire.write_all(&chunk).expect("send chunk body");
                     request.wire.write_all(b"\r\n").expect("end chunk");
                 }
@@ -219,7 +340,12 @@ fn both_attachment_commands_reject_over_limit_bodies() {
         };
         server.join().expect("serve over-limit response");
         assert_eq!(error["code"], "shell_attachment_too_large");
-        assert_eq!(error["params"], json!({"max_kib": 64}));
+        let max_kib = if command == "preview_daemon_attachment" {
+            25600
+        } else {
+            10240
+        };
+        assert_eq!(error["params"], json!({"max_kib": max_kib}));
         if command == "download_daemon_attachment" {
             assert!(destination.read_dir().unwrap().next().is_none());
         }
@@ -256,7 +382,11 @@ fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope(
     let origin = "https://daemon.example";
     let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
         .expect("valid fixture connection");
-    for command in ["preview_daemon_attachment", "download_daemon_attachment"] {
+    for command in [
+        "preview_daemon_attachment",
+        "download_daemon_attachment",
+        "open_daemon_attachment",
+    ] {
         for (label, expected_origin, generation, path, code) in [
             (
                 "secondary",
@@ -301,6 +431,56 @@ fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope(
             assert_eq!(error["code"], code, "{command}: {error}");
         }
     }
+}
+
+#[test]
+fn remote_attachment_open_uses_a_private_copy_of_the_paired_bytes_until_retirement() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = opened_files::desktop(&fixture, fixture.home.path());
+    // Exercise the remote client against a loopback test server without a local identity.
+    let connection = Connection {
+        base_url: fixture.origin.clone(),
+        token: "remote".into(),
+        local_instance_id: None,
+        native_credential: None,
+    };
+    window
+        .state::<CurrentProxy>()
+        .replace(Proxy::new(Some(connection), ConnectionGeneration::INITIAL));
+    let listener = fixture.listener.try_clone().unwrap();
+    let server = thread::spawn(move || {
+        let mut request = accept_request(&listener);
+        assert_eq!(request.request, ATTACHMENT_GET);
+        assert_eq!(request.headers["authorization"], "Bearer remote");
+        assert_eq!(
+            request.headers["x-metheus-protocol-version"],
+            PROTOCOL_VERSION.to_string()
+        );
+        request.wire.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=/etc/passwd\r\nContent-Length: 8\r\n\r\n%PDF-1.7").unwrap();
+    });
+    let scope = serde_json::from_value(
+        json!({"expectedOrigin":fixture.origin, "connectionGeneration":"0"}),
+    )
+    .unwrap();
+    let (send, opened) = mpsc::channel();
+    tauri::async_runtime::block_on(attachments::open_with(
+        window.as_ref(),
+        scope,
+        ATTACHMENT_PATH.into(),
+        None,
+        move |path| {
+            assert_eq!(path.extension().unwrap(), "pdf");
+            assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.7");
+            send.send(path.to_owned()).unwrap();
+            Ok(())
+        },
+    ))
+    .unwrap();
+    server.join().unwrap();
+    let copy = opened.try_recv().expect("opened the downloaded copy");
+    assert!(copy.exists());
+    window.state::<CurrentProxy>().get().retire();
+    assert!(!copy.exists());
 }
 
 #[test]
@@ -429,6 +609,54 @@ fn downloads_stage_outside_the_requests_lock_and_cancel_before_publication() {
         "cancellation removes the temporary file"
     );
     server.join().expect("serve complete attachment");
+}
+
+#[test]
+fn cancelling_a_queued_download_removes_the_stage_before_the_worker_runs() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().to_owned();
+    let server = fixture.serve_request(ATTACHMENT_GET, |request| {
+        write_response(&mut request.wire, "200 OK", "");
+    });
+    let handle: CancellationHandle = serde_json::from_value(json!({
+        "expectedOrigin": fixture.origin, "connectionGeneration": "0", "cancellationId": uuid::Uuid::new_v4(),
+    })).unwrap();
+    let proxy = window.state::<CurrentProxy>().get();
+    proxy.register(handle.clone()).unwrap();
+    let request =
+        serde_json::from_value(json!({"path": ATTACHMENT_PATH, "filename": "report.txt"})).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, wait) = mpsc::channel();
+    let error = runtime
+        .block_on(attachments::download_to(
+            window.as_ref(),
+            handle.scope.clone(),
+            request,
+            Some(handle.cancellation_id),
+            move || {
+                // An empty body needs no blocking writes. Queue publication behind the
+                // only worker and cancel on the runtime's next turn.
+                tokio::task::spawn_blocking(move || wait.recv_timeout(Duration::from_secs(5)));
+                tokio::spawn(async move { proxy.cancel(&handle) });
+                Ok(path)
+            },
+        ))
+        .expect_err("cancel the queued download");
+    assert_eq!(
+        serde_json::to_value(error).unwrap()["code"],
+        "shell_daemon_request_cancelled"
+    );
+    assert!(directory.path().read_dir().unwrap().next().is_none());
+    release.send(()).expect("publication is still queued");
+    drop(runtime);
+    server.join().unwrap();
+    assert!(!directory.path().join("report.txt").exists());
 }
 
 #[test]
@@ -667,6 +895,9 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "/update?"}),
         json!({"method": "POST", "path": "/update/install?force=true"}),
         json!({"method": "POST", "path": "/api/pairing/exchange"}),
+        json!({"method": "DELETE", "path": "/bot-deletions/abc"}),
+        json!({"method": "GET", "path": "/bot-deletions/abc/retry"}),
+        json!({"method": "POST", "path": "/bot-deletions/abc/retry?force=true"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
         json!({"method": "POST", "path": "/bots/abc/capabilities"}),
         json!({"method": "GET", "path": "/bots/abc/capabilities?open=true"}),
@@ -676,11 +907,18 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "/bots/abc/computer/thumbnail?display=1"}),
         json!({"method": "POST", "path": "/bots/abc/computer/control"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
+        json!({"method": "GET", "path": format!("{ATTACHMENT_PATH}/thumbnail")}),
+        json!({"method": "POST", "path": "/bots/abc/uploads?target=chat", "body":"{}"}),
+        json!({"method": "DELETE", "path": "/bots/abc/uploads/def"}),
         json!({"method": "GET", "path": "/bots/%2e%2e"}),
         json!({"method": "GET", "path": "/bots/%2Finternal"}),
         json!({"method": "GET", "path": "//other.example/bots"}),
         json!({"method": "GET", "path": "/bots?unexpected=1"}),
         json!({"method": "PUT", "path": "/bots"}),
+        json!({"method": "GET", "path": "/bots/abc/library?query=private"}),
+        json!({"method": "POST", "path": "/bots/abc/library/search?query=private"}),
+        json!({"method": "GET", "path": "/bots/abc/library/search"}),
+        json!({"method": "GET", "path": "/bots/abc/library/def/content"}),
         json!({"method": "GET", "path": "/conversations/search"}),
         json!({"method": "POST", "path": "/conversations/search?query=private"}),
         json!({"method": "DELETE", "path": "/spaces"}),
@@ -750,6 +988,173 @@ fn spaces_can_be_listed_created_renamed_and_deleted_through_the_authenticated_js
         assert_eq!(response["status"], 200);
         server.join().unwrap();
     }
+}
+
+#[test]
+fn bot_deletions_use_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (request, line) in [
+        (
+            json!({"method":"GET", "path":"/bot-deletions"}),
+            "GET /bot-deletions HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/bot-deletions/abc/retry"}),
+            "POST /bot-deletions/abc/retry HTTP/1.1",
+        ),
+    ] {
+        let server = fixture.reply(line, "200 OK", "[]");
+        let response = json_request(&window, &fixture.origin, request).unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn library_queries_use_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    for (request, line) in [
+        (
+            json!({"method":"GET", "path":"/bots/abc/library"}),
+            "GET /bots/abc/library HTTP/1.1",
+        ),
+        (
+            json!({"method":"GET", "path":"/bots/abc/library?filter=media&limit=2&cursor=opaque"}),
+            "GET /bots/abc/library?filter=media&limit=2&cursor=opaque HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/bots/abc/library/search", "body":r#"{"query":"report"}"#}),
+            "POST /bots/abc/library/search HTTP/1.1",
+        ),
+        (
+            json!({"method":"POST", "path":"/bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/preview", "body":r#"{"documentRevision":1,"locator":{"chunkIndex":2}}"#}),
+            "POST /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/preview HTTP/1.1",
+        ),
+        (
+            json!({"method":"GET", "path":"/bots/abc/library/e30e61e5-aaea-4840-a622-ebe5167d4df5"}),
+            "GET /bots/abc/library/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1",
+        ),
+    ] {
+        let server = fixture.reply(line, "200 OK", "{}");
+        let response = json_request(&window, &fixture.origin, request).unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn source_navigation_requires_an_exact_saved_reply_and_issued_id() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = uuid::Uuid::new_v4();
+    let link = uuid::Uuid::new_v4();
+    let path = format!("/bots/{bot}/messages/12/sources/{link}");
+    for request in [
+        json!({"method":"GET", "path":path.replace("/12/", "/0/")}),
+        json!({"method":"GET", "path":path.replace(&link.to_string(), "invalid")}),
+        json!({"method":"GET", "path":format!("{path}?body=true")}),
+        json!({"method":"POST", "path":path}),
+    ] {
+        assert_eq!(
+            json_request(&window, &fixture.origin, request).unwrap_err()["code"],
+            "shell_daemon_request_denied"
+        );
+    }
+    let server = fixture.reply(format!("GET {path} HTTP/1.1"), "200 OK", "{}");
+    assert_eq!(
+        json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":"GET","path":path})
+        )
+        .unwrap()["status"],
+        200
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn library_transcription_only_allows_scoped_status_plan_request_and_cancel() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = "ab193370-7814-45b9-9f33-6af3cf97818b";
+    let doc = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
+    let path = format!("/bots/{bot}/library/{doc}/transcription");
+    let id = uuid::Uuid::new_v4();
+    for request in [
+        json!({"method":"GET", "path":path.replace(bot, "bad")}),
+        json!({"method":"POST", "path":path.replace(doc, "search")}),
+        json!({"method":"GET", "path":format!("{path}/plan")}),
+        json!({"method":"GET", "path":format!("{path}?approve=true")}),
+        json!({"method":"POST", "path":format!("{path}/{id}")}),
+        json!({"method":"DELETE", "path":format!("{path}/plan")}),
+        json!({"method":"DELETE", "path":format!("{path}/{id}?all=true")}),
+        json!({"method":"DELETE", "path":path}),
+    ] {
+        let error = json_request(&window, &fixture.origin, request).unwrap_err();
+        assert_eq!(error["code"], "shell_daemon_request_denied");
+    }
+    for (method, suffix) in [
+        ("GET", ""),
+        ("POST", "/plan"),
+        ("POST", ""),
+        ("DELETE", "/78475ac5-aed3-4dc7-9e9b-1c1ba27863d8"),
+    ] {
+        let route = format!("{path}{suffix}");
+        let server = fixture.reply(format!("{method} {route} HTTP/1.1"), "200 OK", "{}");
+        let body = (method == "POST")
+            .then_some(r#"{"document_revision":1,"selection":{"kind":"first"},"max_tokens":null}"#);
+        let response = json_request(
+            &window,
+            &fixture.origin,
+            json!({"method":method,"path":route,"body":body}),
+        )
+        .unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn library_removal_allows_only_a_single_document_through_the_authenticated_json_proxy() {
+    let fixture = LocalFixture::new();
+    let (_app, window) = fixture.app();
+    let bot = "ab193370-7814-45b9-9f33-6af3cf97818b";
+    let id = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
+    let path = format!("/bots/{bot}/library/{id}");
+    for request in [
+        json!({"method":"DELETE", "path":format!("/bots/abc/library/{id}")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library/search")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library/search/authorization")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library/{id}/authorization?other=true")}),
+        json!({"method":"DELETE", "path":format!("/bots/{bot}/library")}),
+        json!({"method":"DELETE", "path":format!("{path}/content")}),
+        json!({"method":"DELETE", "path":format!("{path}?force=true")}),
+        json!({"method":"DELETE", "path":path, "body":"{}"}),
+    ] {
+        let error = json_request(&window, &fixture.origin, request).unwrap_err();
+        assert_eq!(error["code"], "shell_daemon_request_denied");
+    }
+    let revoke = fixture.reply("DELETE /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5/authorization HTTP/1.1", "204 No Content", "");
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"DELETE", "path":format!("{path}/authorization")}),
+    )
+    .unwrap();
+    assert_eq!(response["status"], 204);
+    revoke.join().unwrap();
+    let server = fixture.reply("DELETE /bots/ab193370-7814-45b9-9f33-6af3cf97818b/library/e30e61e5-aaea-4840-a622-ebe5167d4df5 HTTP/1.1", "204 No Content", "");
+    let response = json_request(
+        &window,
+        &fixture.origin,
+        json!({"method":"DELETE", "path":path}),
+    )
+    .unwrap();
+    assert_eq!(response["status"], 204);
+    server.join().unwrap();
 }
 
 #[test]
@@ -1800,7 +2205,7 @@ impl LocalFixture {
 
     fn reply(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         status: &'static str,
         body: &'static str,
     ) -> thread::JoinHandle<()> {
@@ -1811,7 +2216,7 @@ impl LocalFixture {
 
     fn serve(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         respond: impl FnOnce(&mut TcpStream) + Send + 'static,
     ) -> thread::JoinHandle<()> {
         self.serve_request(expected_request, move |request| {
@@ -1822,7 +2227,7 @@ impl LocalFixture {
 
     fn serve_request(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         respond: impl FnOnce(&mut WireRequest) + Send + 'static,
     ) -> thread::JoinHandle<()> {
         self.serve_request_with_token(expected_request, "fixture", respond)
@@ -1830,10 +2235,11 @@ impl LocalFixture {
 
     fn serve_request_with_token(
         &self,
-        expected_request: &'static str,
+        expected_request: impl Into<String>,
         token: &'static str,
         respond: impl FnOnce(&mut WireRequest) + Send + 'static,
     ) -> thread::JoinHandle<()> {
+        let expected_request = expected_request.into();
         let listener = self.listener.try_clone().expect("share fixture listener");
         let id = self.id;
         thread::spawn(move || {
@@ -1864,6 +2270,7 @@ impl LocalFixture {
 struct WireRequest {
     request: String,
     headers: std::collections::BTreeMap<String, String>,
+    buffered: Vec<u8>,
     wire: TcpStream,
 }
 
@@ -1886,6 +2293,7 @@ fn accept_request(listener: &TcpListener) -> WireRequest {
     WireRequest {
         request: request.trim_end().into(),
         headers,
+        buffered: reader.buffer().to_vec(),
         wire: reader.into_inner(),
     }
 }
@@ -1942,6 +2350,10 @@ fn mock_window_with(
                 crate::diagnostics::desktop_diagnostics,
                 daemon_json_request,
                 attachments::preview_daemon_attachment,
+                attachments::open_daemon_attachment,
+                attachments::cancel_daemon_upload,
+                attachments::upload::upload_daemon_attachment,
+                attachments::upload::write_daemon_upload_chunk,
                 attachments::download_daemon_attachment,
                 sse::stream_daemon_events,
                 screen::watch_bot_screen,

@@ -352,15 +352,19 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
     }
 
     let attachment = "Please call me Ember.";
+    let token = super::host_tools::pair(&daemon, &client, "Note").await;
+    let note =
+        super::attachments::stage(&daemon, &client, writer, &token, "note.txt", attachment).await;
     let mut stream = ReplyStream::new(
-        client.post(format!("{}/bots/{writer}/messages", daemon.url))
+        client
+            .post(format!("{}/bots/{writer}/messages", daemon.url))
             .json(&json!({
                 "text": "Summarize the attached note.",
-                "attachments": [{
-                    "type": "inline", "name": "note.txt", "mediaType": "text/plain", "content": attachment
-                }]
+                "attachments": [note]
             }))
-            .send().await.expect("send an attachment through the daemon"),
+            .send()
+            .await
+            .expect("send an attachment through the daemon"),
     );
     let call = provider.next().await;
     let message = call.body["messages"].as_array().unwrap().last().unwrap();

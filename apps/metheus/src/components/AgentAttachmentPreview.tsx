@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
 import { DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
+import { decodeAttachmentText, isAttachmentImage, type AgentAttachment } from "../lib/agentAttachments.ts";
 import { agentDaemon, DaemonError } from "../lib/agentDaemon.ts";
 import { ProtocolMismatch } from "../lib/daemonProtocol.ts";
 import { problemFromError, shellNotice } from "../lib/problems.ts";
@@ -55,7 +55,8 @@ export function useAttachmentPreview(botId: string, { id, mediaType }: AgentAtta
         if (signal.aborted) return;
         const data = new Uint8Array(bytes);
         if (isText) {
-          show({ kind: "text", value: new TextDecoder().decode(data) });
+          const value = decodeAttachmentText(data);
+          show(value === undefined ? { kind: "unavailable" } : { kind: "text", value });
         } else {
           url = URL.createObjectURL(new Blob([data], { type: contentType }));
           show({ kind: "image", value: url });
@@ -152,15 +153,12 @@ function AttachmentPreviewDetails({ botId, scope, attachment, connected, gallery
   const isText = attachment.mediaType === "text/plain";
   const canPreview = attachment.available && (isText || isAttachmentImage(attachment.mediaType));
   const preview = useAttachmentPreview(botId, attachment, canPreview, connected, scope);
-  const canSave = preview?.kind === "text" || preview?.kind === "image";
+  const canSave = attachment.available && connected;
   const save = useMutation({
     networkMode: "always",
     mutationFn: () => {
       const name = sanitizeFilename(attachment.name);
-      const extension = isText ? "txt" : attachment.mediaType.slice("image/".length);
-      const lower = name.toLowerCase();
-      const hasExtension = lower.endsWith(`.${extension}`) || (extension === "jpeg" && lower.endsWith(".jpg"));
-      return agentDaemon.saveAttachment(botId, attachment.id, hasExtension ? name : `${name}.${extension}`, undefined, scope);
+      return agentDaemon.saveAttachment(botId, attachment.id, name, undefined, scope);
     },
   });
   const write = useMutationGuard();
@@ -184,7 +182,7 @@ function AttachmentPreviewDetails({ botId, scope, attachment, connected, gallery
         <DialogClose disabled={gallery.reuseDisabled} render={<Button variant="outline" />} onClick={gallery.reuse}>
           {translate(locale, "conversation.attachment.reuseInMessage")}
         </DialogClose>}
-      {(gallery || canSave) &&
+      {(gallery || attachment.available) &&
         <Button disabled={saving || !canSave} onClick={saveAttachment}>
           {saving ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
           {translate(locale, gallery ? "conversation.attachment.saveImage" : "conversation.attachment.saveSubmittedContent")}

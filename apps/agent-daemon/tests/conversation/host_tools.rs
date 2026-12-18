@@ -219,7 +219,7 @@ pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String
 }
 
 const AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
-const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
+pub(super) const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
 
 pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     let reviewer = provider.next().await;
@@ -236,6 +236,172 @@ pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     .unwrap();
     reviewer.text(response).await;
     input
+}
+
+#[tokio::test]
+async fn library_save_keeps_its_original_authority_when_a_steer_withdraws_consent()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    fs::write(workspace.join("report.txt"), "Private draft")?;
+    let client = http_client();
+    let token = pair(&daemon, &client, "Reviewer").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let request = "Save a copy of report.txt in the Library.";
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, request).await);
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_save").await;
+    call.tools(&[(
+        "archive",
+        "library_save",
+        json!({"mode":"snapshot", "path":"report.txt"}),
+    )])
+    .await;
+    let stale = provider.next().await;
+    let withdrawal = "Don't save the report after all.";
+    let _follow_up = daemon.send(&client, bot, withdrawal).await;
+    stale.text(AUTHORIZED).await;
+    let input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"explicit_revocation"}"#).await;
+    assert_eq!(input["original_authorization_basis"][0]["text"], request);
+    assert_eq!(input["subsequent_messages"][0]["text"], withdrawal);
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["reason"]["code"], "approval_request_unverified");
+    let wait = events.until("chat_wait").await;
+    assert_eq!(
+        wait["rootBlockers"],
+        json!([{"kind":"approval", "requestId":pending["id"]}])
+    );
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let id = pending["id"].as_str().unwrap();
+    client
+        .post(format!("{url}/approvals/{id}"))
+        .bearer_auth(&token)
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    chat_reply(provider.next().await, &mut reply, "No copy saved.").await;
+    let page: Value = client
+        .get(format!("{url}/library"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(page["items"], json!([]));
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_save_reviews_a_one_time_copy_without_publishing_an_attachment()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, workspace) =
+        start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    fs::create_dir(workspace.join("reports"))?;
+    let original = workspace.join("reports/Budget.md");
+    fs::write(&original, "Coriander allocation 750 EUR")?;
+    let client = http_client();
+    let token = pair(&daemon, &client, "Archivist").await;
+    let owner = daemon.create(&client).await;
+    let bot = bot_id(&owner);
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let mut events = daemon.events(&client, bot, 0).await;
+    let request = "Keep a one-time copy of reports/Budget.md in your Library.";
+    let mut reply = ReplyStream::new(daemon.send(&client, bot, request).await);
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_save").await;
+    let args = json!({"mode":"snapshot", "path":"reports/Budget.md"});
+    call.tools(&[("archive", "library_save", args.clone())])
+        .await;
+    let input = review(&mut provider, AUTHORIZED).await;
+    assert_eq!(input["request"], request);
+    assert_eq!(input["proposed_call"]["tool"], "library_save");
+    assert_eq!(input["proposed_call"]["place"], "host");
+    assert_eq!(input["proposed_call"]["arguments"], args);
+    assert!(!input.to_string().contains("Coriander"));
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    let call = provider.next().await;
+    let result: Value = serde_json::from_str(latest_result(&call))?;
+    let id = serde_json::from_value(result["document_id"].clone())?;
+    assert_eq!(result["title"], "Budget.md");
+    // A retry of the same request still requires review, but owns one snapshot.
+    call.tools(&[("retry", "library_save", args)]).await;
+    review(&mut provider, AUTHORIZED).await;
+    assert_eq!(approval(&mut events).await["status"], "allowed");
+    let call = provider.next().await;
+    assert_eq!(serde_json::from_str::<Value>(latest_result(&call))?, result);
+    fs::write(&original, "Replacement 900 EUR")?;
+    let item = super::attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["origin"], "workspace_snapshot");
+    assert_eq!(item["item"]["storage_mode"], "private_asset");
+    assert_eq!(item["item"]["title"], "Budget.md");
+    assert!(item["item"]["source_uri"].is_null());
+    fs::remove_file(&original)?;
+    let call = load_native(&mut provider, call, "library_search").await;
+    call.tools(&[("find", "library_search", json!({"query":"Coriander"}))])
+        .await;
+    let call = provider.next().await;
+    let found: Value = serde_json::from_str(latest_result(&call))?;
+    assert_eq!(found["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(found["hits"][0]["document_id"], json!(id));
+    assert!(
+        found["hits"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("750 EUR")
+    );
+    call.text("Archived.").await;
+    let committed = reply.until("committed").await;
+    assert!(
+        committed["attachments"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    assert_eq!(
+        daemon.read(&client, bot).await["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    daemon.stop().await;
+    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let item = super::attachments::wait_for_parse(&client, &token, &url, id, "ready").await?;
+    assert_eq!(item["item"]["document_revision"], 1);
+    let mut reply = ReplyStream::new(
+        daemon
+            .send(&client, bot, "What was the saved allocation?")
+            .await,
+    );
+    let first = provider.next().await;
+    let call = load_native(&mut provider, first, "library_read").await;
+    call.tools(&[("verify", "library_read", json!({"document_id":id}))])
+        .await;
+    let call = provider.next().await;
+    let saved: Value = serde_json::from_str(latest_result(&call))?;
+    assert!(
+        saved["chunks"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Coriander allocation 750 EUR")
+    );
+    chat_reply(call, &mut reply, "Verified the saved copy.").await;
+    fs::write(&original, "User's new document")?;
+    client.delete(&url).send().await?.error_for_status()?;
+    daemon.stop().await;
+    assert_eq!(fs::read_to_string(&original)?, "User's new document");
+    Ok(())
 }
 
 #[tokio::test]
@@ -677,7 +843,7 @@ async fn scheduled_read_sharing_the_chat_origin_has_its_own_review_and_no_root_b
 }
 
 #[tokio::test]
-async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_chat_wait() {
+async fn paired_desktops_share_approval_work_cursors_and_chat_wait() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
@@ -693,11 +859,11 @@ async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_cha
             .header(PROTOCOL_VERSION_HEADER, version)
     };
     for path in ["", "/events"] {
-        let response = get(path, 14).send().await.unwrap();
+        let response = get(path, PROTOCOL_VERSION - 1).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let problem = response.json::<Value>().await.unwrap();
         assert_eq!(problem["code"], "protocol_version_mismatch");
-        assert_eq!(problem["protocolVersion"], 19);
+        assert_eq!(problem["protocolVersion"], PROTOCOL_VERSION);
     }
 
     let mut live = daemon.events(&client, id, 0).await;
@@ -726,7 +892,7 @@ async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_cha
     assert_eq!(snapshot["provisional"], json!([]));
     let cursor = snapshot["cursor"].as_str().unwrap();
     let mut streams = Vec::new();
-    for version in 15..=19 {
+    for version in [PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
         let paired = get("", version)
             .send()
             .await
@@ -745,13 +911,11 @@ async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_cha
                 .await
                 .unwrap(),
         );
-        if version == 19 {
-            assert_eq!(stream.expect("chat_wait").await, wait);
-            assert_eq!(stream.cursor, None);
-        }
+        assert_eq!(stream.expect("chat_wait").await, wait);
+        assert_eq!(stream.cursor, None);
         assert_eq!(stream.expect("caught_up").await, Value::Null);
         assert_eq!(stream.cursor, None);
-        streams.push((version, stream));
+        streams.push(stream);
     }
     let decision = client
         .post(format!(
@@ -759,7 +923,7 @@ async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_cha
             pending["id"].as_str().unwrap()
         ))
         .bearer_auth(&token)
-        .header(PROTOCOL_VERSION_HEADER, 15)
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"decision":"deny"}))
         .send()
         .await
@@ -769,7 +933,7 @@ async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_cha
     assert!(next.body.to_string().contains("Show me the draft first."));
     chat_reply(next, &mut reply, "No file was written.").await;
     let mut expected = None;
-    for (version, mut stream) in streams {
+    for mut stream in streams {
         let denied = stream.expect("approval").await;
         assert_eq!(denied["id"], pending["id"]);
         assert_eq!(denied["status"], "denied");
@@ -778,10 +942,9 @@ async fn paired_desktops_share_approval_and_work_cursors_but_only_19_streams_cha
         let mut numbered = vec![denied_cursor];
         let mut cleared = false;
         let mut committed = false;
-        while !committed || (version == 19 && !cleared) {
+        while !committed || !cleared {
             let (event, data) = stream.next().await.unwrap();
             if event == "chat_wait" {
-                assert_eq!(version, 19);
                 assert_eq!(stream.cursor, None);
                 cleared = data.is_null();
             } else if !committed {
@@ -1993,6 +2156,20 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     .await;
     let final_call = provider.next().await;
     assert!(latest_result(&final_call).contains("2 files"));
+    let knowledge = rusqlite::Connection::open(db.with_file_name("knowledge.db")).unwrap();
+    let snapshots = || {
+        knowledge
+            .query_row(
+                "SELECT count(*) FROM documents JOIN document_messages USING(document_id)
+             WHERE origin = 'bot_reply' AND storage_mode = 'private_asset'",
+                [],
+                |row| row.get::<_, usize>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(snapshots(), 0);
+    fs::write(workspace.join("cities.csv"), "edited after approval").unwrap();
+    fs::write(workspace.join("scratch.txt"), "unattached").unwrap();
     assert_eq!(
         super::transcript(&daemon.read(&client, id).await),
         [("user", "Attach both files.")]
@@ -2011,7 +2188,17 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
         .map(|image| image["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["first.png", "cities.csv"]);
-    assert_eq!(images[1]["mediaType"], "text/plain");
+    assert_eq!(snapshots(), 2);
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM documents", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        2,
+        "scratch files never enter the Library"
+    );
+    fs::remove_file(workspace.join("cities.csv")).unwrap();
+    assert_eq!(images[1]["mediaType"], "text/csv");
     let before_commit = reply.cursor.unwrap() - 1;
     let mut replay = daemon.events(&client, id, before_commit).await;
     assert_eq!(replay.expect("committed").await, committed);
@@ -2022,10 +2209,7 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     assert_eq!(daemon.read(&client, id).await["messages"][1], message);
 
     let other = daemon.create(&client).await;
-    for (file, mime) in images
-        .iter()
-        .zip(["image/png", "text/plain; charset=utf-8"])
-    {
+    for (file, mime) in images.iter().zip(["image/png", "text/csv"]) {
         let attachment = file["id"].as_str().unwrap();
         let other_id = bot_id(&other);
         assert_eq!(
@@ -2050,9 +2234,30 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
         assert_eq!(response.headers()["content-type"], mime);
         assert_eq!(
             response.bytes().await.unwrap().as_ref(),
-            fs::read(workspace.join(file["name"].as_str().unwrap())).unwrap()
+            if file["name"] == "cities.csv" {
+                "city\n東京\n".as_bytes().to_vec()
+            } else {
+                fs::read(workspace.join("first.png")).unwrap()
+            }
         );
     }
+    client
+        .delete(format!("{}/bots/{id}", daemon.url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(snapshots(), 0);
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM library_assets", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    assert!(workspace.join("first.png").is_file());
+    assert!(workspace.join("scratch.txt").is_file());
     daemon.stop().await;
 }
 
@@ -2085,6 +2290,7 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
     .await;
     assert_eq!(result["status"], "no_match");
     assert!(tool_definition(&call, "attach_images").is_none());
+    let call = load_native(&mut provider, call, "library_save").await;
     tool(call, 1, "attach_images", json!({"paths":["first.png"]})).await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("attach_images"));
@@ -2103,9 +2309,9 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         .write(true)
         .open(large)
         .unwrap()
-        .set_len(1024 * 1024 + 1)
+        .set_len(metheus_protocol::library::MAX_IMAGE_BYTES as u64 + 1)
         .unwrap();
-    image::RgbImage::new(2049, 1)
+    image::RgbImage::new(4097, 1)
         .save(workspace.join("wide.png"))
         .unwrap();
     let mut invalid = vec![
@@ -2117,10 +2323,10 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         ),
         (
             json!(["first.png", "invalid.png"]),
-            "must be nonempty UTF-8",
+            "invalid or unsupported",
         ),
-        (json!(["large.png"]), "at most 1 MiB"),
-        (json!(["wide.png"]), "2048 pixels per side"),
+        (json!(["large.png"]), "size limit"),
+        (json!(["wide.png"]), "invalid or unsupported"),
     ];
     #[cfg(unix)]
     {
@@ -2178,5 +2384,42 @@ async fn attach_images_rejects_unsafe_and_invalid_batches_and_enforces_the_reply
         .map(|image| image["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, [vec!["first.png"; 19], vec!["last.png"]].concat());
+    let mut follow_up = ReplyStream::new(
+        daemon
+            .send(&client, id, "Which charts did you share?")
+            .await,
+    );
+    let call = provider.next().await;
+    let call = load_native(&mut provider, call, "recall").await;
+    call.tools(&[(
+        "charts",
+        "recall",
+        json!({"message_id": committed["id"], "context_window": 0}),
+    )])
+    .await;
+    let call = provider.next().await;
+    let recalled: Value = serde_json::from_str(latest_result(&call)).unwrap();
+    let links = recalled["messages"][0]["attachments"].as_array().unwrap();
+    assert_eq!(links.len(), 20);
+    assert!(links.iter().any(|link| link["title"] == "last.png"));
+    chat_reply(call, &mut follow_up, "I shared twenty charts.").await;
+    // The first file in a rejected batch was valid. It must not survive.
+    let knowledge =
+        rusqlite::Connection::open(directory.path().join("conversation/.metheus/knowledge.db"))
+            .unwrap();
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM library_assets", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        20
+    );
+    assert_eq!(
+        knowledge
+            .query_row("SELECT count(*) FROM documents", [], |row| row
+                .get::<_, usize>(0))
+            .unwrap(),
+        20
+    );
     daemon.stop().await;
 }

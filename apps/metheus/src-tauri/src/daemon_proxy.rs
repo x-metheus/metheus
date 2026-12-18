@@ -26,6 +26,7 @@ use crate::http::{read_bounded_into, remote_client, ReadBoundedError};
 use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
+pub(super) mod opened_files;
 pub(super) mod screen;
 pub(super) mod sse;
 
@@ -58,6 +59,7 @@ pub(super) struct Proxy {
     remote: OnceCell<Client>,
     protocol_mismatch: Mutex<Option<PeerProtocolMismatch>>,
     retired: CancellationToken,
+    opened_files: opened_files::OpenedFiles,
     requests: Mutex<HashMap<CancellationHandle, CancellableRequest>>,
 }
 
@@ -72,6 +74,7 @@ struct CancellableRequest {
     started: bool,
     pending_frame: Option<(u32, oneshot::Sender<()>)>,
     screen_writer: Option<tokio::sync::mpsc::Sender<screen::Write>>,
+    upload_chunk: Option<attachments::upload::PendingChunk>,
 }
 
 struct ActiveCancellation<'a> {
@@ -94,6 +97,7 @@ impl Proxy {
             remote: OnceCell::new(),
             protocol_mismatch: Mutex::new(None),
             retired: CancellationToken::new(),
+            opened_files: opened_files::OpenedFiles::default(),
             requests: Mutex::new(HashMap::new()),
         }
     }
@@ -101,8 +105,11 @@ impl Proxy {
     /// Prevent further frame delivery and file writes, and cancel outstanding transport work.
     pub(super) fn retire(&self) {
         // Serialize retirement with Channel delivery and download writes.
-        let _requests = self.requests();
-        self.retired.cancel();
+        {
+            let _requests = self.requests();
+            self.retired.cancel();
+        }
+        self.opened_files.retire();
     }
 
     pub(super) fn require_generation(
@@ -165,6 +172,7 @@ impl Proxy {
                     started: false,
                     pending_frame: None,
                     screen_writer: None,
+                    upload_chunk: None,
                 });
                 Ok(())
             }
@@ -442,7 +450,11 @@ fn valid_segment(segment: &str) -> bool {
 fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
     match (method.as_str(), path, query) {
         ("GET" | "POST", ["bots" | "spaces"], None)
+        | ("GET", ["bot-deletions"], None)
+        | ("POST", ["bot-deletions", _, "retry"], None)
         | ("POST", ["conversations", "search"], None)
+        | ("POST", ["bots", _, "library", "search"], None)
+        | ("GET", ["bots", _, "library"], None)
         | ("PATCH" | "DELETE", ["spaces", _], None)
         | ("GET" | "PATCH" | "DELETE", ["bots", _], None)
         | (
@@ -477,6 +489,35 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("POST", ["settings", "mcp", _, "authorization"], None)
         | ("GET" | "DELETE", ["settings", "mcp", "authorization", _], None)
         | ("POST", ["settings", "mcp", "authorization", _, "callback"], None) => true,
+        ("GET", ["bots", bot, "messages", message, "sources", link], None) => {
+            uuid::Uuid::parse_str(bot).is_ok()
+                && uuid::Uuid::parse_str(link).is_ok()
+                && !message.starts_with(['+', '0'])
+                && message.parse::<i64>().is_ok_and(|id| id > 0)
+        }
+        ("GET", ["bots", _, "library", document], None) => uuid::Uuid::parse_str(document).is_ok(),
+        ("DELETE", ["bots", bot, "library", document, "transcription", request], None) => {
+            [bot, document, request]
+                .iter()
+                .all(|id| uuid::Uuid::parse_str(id).is_ok())
+        }
+        ("GET" | "POST", ["bots", bot, "library", document, "transcription"], None)
+        | ("POST", ["bots", bot, "library", document, "transcription", "plan"], None)
+        | ("POST", ["bots", bot, "library", document, "preview"], None)
+        | ("DELETE", ["bots", bot, "library", document, "authorization"], None)
+        | ("DELETE", ["bots", bot, "library", document], None) => {
+            uuid::Uuid::parse_str(bot).is_ok() && uuid::Uuid::parse_str(document).is_ok()
+        }
+        ("GET", ["bots", _, "library"], Some(query)) => {
+            query.split('&').all(|pair| match pair.split_once('=') {
+                Some(("filter", "all" | "media" | "files")) => true,
+                Some(("limit", limit)) => {
+                    !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit())
+                }
+                Some(("cursor", cursor)) => valid_segment(cursor),
+                _ => false,
+            })
+        }
         ("GET", ["bots", _, "timeline"], Some(query)) => {
             let Some((before, limit)) = query
                 .strip_prefix("before=")
@@ -739,15 +780,18 @@ async fn send_json_request<R: Runtime>(
         outgoing = outgoing.header(CONTENT_TYPE, "application/json").body(body);
     }
     let response = outgoing.send().await.map_err(daemon_request_error)?;
-    let status = response.status().as_u16();
+    let status = response.status();
     let outcome = json_outcome(response, message_submission, &request.path).await?;
+    proxy
+        .opened_files
+        .observe(&request.method, &request.path, status, &outcome);
     if let (false, JsonOutcome::ProtocolMismatch { protocol_version }) = (update_request, &outcome)
     {
         proxy.remember_protocol_conflict(*protocol_version);
     }
     Ok(JsonResponse {
         connection_generation: scope.connection_generation,
-        status,
+        status: status.as_u16(),
         outcome,
     })
 }

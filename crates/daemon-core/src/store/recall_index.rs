@@ -4,9 +4,15 @@ use anyhow::{Result, ensure};
 use rusqlite::params;
 use uuid::Uuid;
 
-use super::{Role, Store};
+use super::knowledge::LibraryBotUnavailable;
+use super::library::Library;
+use super::{Database, Role, Store};
+use crate::attachments::{MAX_ATTACHMENTS, MAX_REPLY_FILES};
+use crate::embedder::dot_product;
 use crate::lexical;
-use crate::recall::{ContextMessage, DIMENSIONS, Hit, LookupScope, RecallScope, passages};
+use crate::recall::{
+    Attachment, ContextMessage, DIMENSIONS, Hit, LookupScope, RecallScope, passages,
+};
 
 // Bump when any artifact, encoding rule, or vector layout changes. The next
 // backfill replaces derived rows from the original Message History.
@@ -66,6 +72,45 @@ pub(crate) struct PendingMessage {
     pub(crate) id: i64,
     pub(crate) bot: Uuid,
     pub(crate) text: String,
+}
+
+impl Database {
+    // Resolve only the bounded results of Recall. Never read assets or indexed text.
+    fn recall_attachments(
+        &mut self,
+        owner: Uuid,
+        message: i64,
+        role: Role,
+        lookup: LookupScope,
+    ) -> Result<Vec<Attachment>> {
+        let limit = match role {
+            Role::User => MAX_ATTACHMENTS as usize,
+            Role::Assistant => MAX_REPLY_FILES,
+        };
+        self.library.access(&self.connection, owner, |db, _, _| {
+            // SQLite keeps CROSS JOIN order. Start with the message's links even
+            // without statistics, avoiding a scan of the Bot's entire Library.
+            let mut statement = db.prepare_cached(
+                "SELECT d.document_id, d.title, substr(d.kind, 1, 32)
+                 FROM document_messages AS link
+                 CROSS JOIN documents AS d ON d.document_id = link.document_id
+                 WHERE link.message_id = ?1 AND d.bot_id = ?2 AND d.removed_from_library = 0
+                 ORDER BY d.id LIMIT ?3",
+            )?;
+            let rows = statement.query_map(params![message, owner.as_bytes(), limit], |row| {
+                let title: String = row.get(1)?;
+                Ok(Attachment {
+                    id: Uuid::from_bytes(row.get(0)?),
+                    title: match lookup {
+                        LookupScope::CurrentBot => title.chars().take(255).collect(),
+                        LookupScope::SourceBot => super::knowledge::source_title(&title),
+                    },
+                    kind: row.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
 }
 
 impl Store {
@@ -163,10 +208,12 @@ impl Store {
                     .optional()?
                 }
                 LookupScope::SourceBot => {
+                    if !Library::is_live(&db.connection, scope.bot_id)? {
+                        return Ok(Vec::new());
+                    }
                     let mut stmt = db.connection.prepare_cached(
                         "SELECT m.bot_id, source.name FROM conversation_messages AS m
                          JOIN bots AS source ON source.id = m.bot_id
-                         JOIN bots AS caller ON caller.id = ?2
                          WHERE m.id = ?1 AND m.bot_id <> ?2 AND m.id <= ?3",
                     )?;
                     stmt.query_row(
@@ -206,10 +253,12 @@ impl Store {
                             created_at: super::local_time(super::message_time(row, 3)?, zone),
                             bot_name: bot_name.clone(),
                             focus: false,
+                            attachments: Vec::new(),
                         })
                     },
                 )?
                 .collect::<rusqlite::Result<_>>()?;
+            drop(before_stmt);
             before.reverse();
 
             let mut after_stmt = db.connection.prepare_cached(
@@ -235,11 +284,17 @@ impl Store {
                             created_at: super::local_time(super::message_time(row, 3)?, zone),
                             bot_name: bot_name.clone(),
                             focus: id == message_id,
+                            attachments: Vec::new(),
                         })
                     },
                 )?
                 .collect::<rusqlite::Result<_>>()?;
+            drop(after_stmt);
             before.extend(after);
+            for message in &mut before {
+                message.attachments =
+                    db.recall_attachments(owner_bot_id, message.message_id, message.role, lookup)?;
+            }
             Ok(before)
         })
         .await
@@ -321,7 +376,24 @@ impl Store {
                 limit,
                 zone,
             );
-            Ok(hits)
+            // Ranking runs outside the lease. Either Bot may have been deleted since
+            // candidate selection, so recheck both before releasing any evidence.
+            let mut db = store.db.checkout()?;
+            if matches!(lookup, LookupScope::SourceBot)
+                && !Library::is_live(&db.connection, scope.bot_id)?
+            {
+                return Ok(Vec::new());
+            }
+            let mut live = Vec::with_capacity(hits.len());
+            for mut hit in hits {
+                match db.recall_attachments(hit.bot_id, hit.message_id, hit.role, lookup) {
+                    Ok(attachments) => hit.attachments = attachments,
+                    Err(error) if error.is::<LibraryBotUnavailable>() => continue,
+                    Err(error) => return Err(error),
+                }
+                live.push(hit);
+            }
+            Ok(live)
         })
         .await?
     }
@@ -669,6 +741,7 @@ fn fuse_candidates(
                 start_byte: start,
                 end_byte: end,
                 truncated,
+                attachments: Vec::new(),
             },
         ));
     }
@@ -706,16 +779,6 @@ fn count_code_hits(query_codes: &[&str], span: &str) -> usize {
         .count()
 }
 
-fn dot_product(bytes: &[u8], vector: &[f32; DIMENSIONS]) -> f32 {
-    bytes
-        .chunks_exact(size_of::<f32>())
-        .zip(vector.iter())
-        .map(|(bytes, query)| {
-            f32::from_le_bytes(bytes.try_into().expect("four bytes per vector value")) * query
-        })
-        .sum::<f32>()
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -724,6 +787,37 @@ mod tests {
     use uuid::Uuid;
 
     use super::{DIMENSIONS, LookupScope, RecallScope, Store, VECTOR_BYTES};
+    use crate::store::knowledge::KnowledgeIndex;
+
+    async fn link_image(store: &Store, owner: Uuid, messages: &[i64]) -> anyhow::Result<Uuid> {
+        let document = Uuid::new_v4();
+        let messages = messages.to_vec();
+        store
+            .with_library(owner, move |db, _, _| {
+                let asset = Uuid::new_v4();
+                db.execute(
+                    "INSERT INTO library_assets(asset_id, bot_id, filename, media_type, byte_size, content_hash, created_at)
+                     VALUES (?1, ?2, 'lamp.png', 'image/png', 42, X'ff', 1000)",
+                    [asset.as_bytes(), owner.as_bytes()],
+                )?;
+                db.execute(
+                    "INSERT INTO documents(document_id, bot_id, origin, storage_mode, asset_id,
+                                           title, kind, caption, created_at, updated_at)
+                     VALUES (?1, ?2, 'chat_upload', 'private_asset', ?3,
+                             'Lamp', 'image', 'private caption', 1000, 1000)",
+                    [document.as_bytes(), owner.as_bytes(), asset.as_bytes()],
+                )?;
+                for message in messages {
+                    db.execute(
+                        "INSERT INTO document_messages VALUES (?1, ?2, 1000)",
+                        rusqlite::params![document.as_bytes(), message],
+                    )?;
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(document)
+    }
 
     #[tokio::test]
     async fn recall_shows_each_messages_local_time_without_reordering_tied_hits()
@@ -748,6 +842,10 @@ mod tests {
             )?;
         }
         let store = Store::open(file.path())?;
+        let document = link_image(&store, bot_id, &[1, 2]).await?;
+        // A stale link from another Library must never follow a reused message ID.
+        link_image(&store, other, &[1]).await?;
+        let attachments = serde_json::json!([{"id": document, "title": "Lamp", "kind": "image"}]);
         store
             .save_recall_vectors(vec![
                 (1, bot_id, vec![0; VECTOR_BYTES]),
@@ -774,6 +872,41 @@ mod tests {
             assert_eq!(messages[0]["created_at"], "2024-01-01T07:00:00-05:00");
             assert_eq!(messages[1]["message_id"], 1);
             assert_eq!(messages[1]["created_at"], "2024-07-01T08:00:00-04:00");
+            assert_eq!(messages[0]["attachments"], attachments);
+            assert_eq!(messages[1]["attachments"], attachments);
+
+            let scope = RecallScope {
+                bot_id: caller,
+                through: 1,
+            };
+            let hits = store
+                .search_recall(scope, lookup, "A17".into(), None)
+                .await?;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].message_id, 1);
+            assert_eq!(serde_json::to_value(hits)?[0]["attachments"], attachments);
+            let first = store.recall_message_context(scope, lookup, 1, 2).await?;
+            assert_eq!(first.len(), 1);
+            let first = serde_json::to_value(&first[0])?;
+            assert_eq!(first["attachments"], attachments);
+            assert_eq!(first["created_at"], messages[1]["created_at"]);
+            assert!(
+                store
+                    .recall_message_context(scope, lookup, 2, 2)
+                    .await?
+                    .is_empty()
+            );
+
+            let scope = RecallScope {
+                through: 2,
+                ..scope
+            };
+            let both = store.recall_message_context(scope, lookup, 2, 1).await?;
+            assert_eq!(both.len(), 2);
+            let both = serde_json::to_value(both)?;
+            assert_eq!(both[0]["attachments"], attachments);
+            assert_eq!(both[1]["attachments"], attachments);
+            assert_eq!(both[1]["created_at"], messages[0]["created_at"]);
         }
         Ok(())
     }
@@ -822,6 +955,14 @@ mod tests {
             )
             .await?;
         let through = m4;
+        let removed = link_image(&store, bot_a, &[m1, m2]).await?;
+        assert!(
+            store
+                .knowledge_index(bot_a)
+                .remove(removed)
+                .await?
+                .is_some()
+        );
 
         // CJK-adjacent order code lookup without spaces
         let hits = store
@@ -836,6 +977,7 @@ mod tests {
             )
             .await?;
         assert_eq!(hits[0].message_id, m1);
+        assert!(serde_json::to_value(&hits[0])?.get("attachments").is_none());
 
         // Short 2-char Chinese word lookup without model
         let key_hits = store
@@ -897,8 +1039,207 @@ mod tests {
         assert!(!context[0].focus);
         assert_eq!(context[1].message_id, m2);
         assert!(context[1].focus);
+        assert!(
+            serde_json::to_value(&context[1])?
+                .get("attachments")
+                .is_none()
+        );
         assert_eq!(context[2].message_id, m3);
         assert!(!context[2].focus);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recall_bounds_links_and_renamed_titles_without_splitting_characters()
+    -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot_id = store.create_bot("Gallery".into()).await?.id;
+        let request = store
+            .with_connection(move |db| {
+                Ok(crate::store::insert_message(
+                    db,
+                    bot_id,
+                    crate::store::Role::User,
+                    "Share the drawings.",
+                )?)
+            })
+            .await?;
+        let (_, through) = store
+            .commit_reply(
+                bot_id,
+                Uuid::new_v4(),
+                "Sketches".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        let first = link_image(&store, bot_id, &[request, through]).await?;
+        store
+            .knowledge_index(bot_id)
+            .update_metadata(first, "画".repeat(300), None, None)
+            .await?;
+        // Excess links exercise the per-role metadata bounds independently of submission.
+        for _ in 0..20 {
+            link_image(&store, bot_id, &[request, through]).await?;
+        }
+        let scope = RecallScope { bot_id, through };
+        let messages = store
+            .recall_message_context(scope, LookupScope::CurrentBot, through, 1)
+            .await?;
+        let messages = serde_json::to_value(messages)?;
+        for (message, limit) in [(&messages[0], 8), (&messages[1], 20)] {
+            let links = message["attachments"].as_array().unwrap();
+            assert_eq!(links.len(), limit);
+            assert_eq!(links[0]["id"], first.to_string());
+            assert_eq!(links[0]["title"], "画".repeat(255));
+        }
+        let hits = store
+            .search_recall(scope, LookupScope::CurrentBot, "Sketches".into(), None)
+            .await?;
+        assert_eq!(hits[0].attachments.len(), 20);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn source_library_only_exposes_visible_titles_and_recallable_links() -> anyhow::Result<()>
+    {
+        use metheus_protocol::library::LibraryFilter::{All, Files, Media};
+        let evidence = crate::store::knowledge::LibraryEvidence::default();
+        use serde_json::json;
+
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let owner = store.create_bot("Studio".into()).await?.id;
+        let caller = store.create_bot("Reader".into()).await?.id;
+        let other = store.create_bot("Gallery".into()).await?.id;
+        let mut ids = Vec::new();
+        for bot in [owner, other, owner, owner] {
+            let (_, id) = store
+                .commit_reply(
+                    bot,
+                    Uuid::new_v4(),
+                    "Sketch".into(),
+                    None,
+                    Default::default(),
+                )
+                .await?;
+            ids.push(id);
+        }
+        let doc = link_image(&store, owner, &ids).await?;
+        // A stale foreign link, a future-only upload and the caller's own copy.
+        link_image(&store, other, &[ids[0]]).await?;
+        link_image(&store, owner, &[ids[3]]).await?;
+        link_image(&store, caller, &[ids[0]]).await?;
+        let library = store.knowledge_index(owner);
+        library
+            .update_metadata(
+                doc,
+                "/private/Hidden/Lamp.png".into(),
+                Some("confidential".into()),
+                Some("https://example.org/signed".into()),
+            )
+            .await?;
+        let scope = RecallScope {
+            bot_id: caller,
+            through: ids[2],
+        };
+        for (query, kind) in [
+            ("Hidden", All),
+            ("confidential", All),
+            ("signed", All),
+            ("Lamp", Files),
+        ] {
+            assert_eq!(
+                store
+                    .search_library_provenance(scope, query, kind, &evidence)
+                    .await?,
+                json!({"hits": []})
+            );
+        }
+        let page = store
+            .search_library_provenance(scope, "lamp", Media, &evidence)
+            .await?;
+        let hits = page["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(hit["document_id"], json!(doc));
+        assert_eq!(hit["source_message_ids"], json!([ids[2], ids[0]]));
+        for (i, id) in [ids[2], ids[0]].into_iter().enumerate() {
+            let message = store
+                .recall_message_context(scope, LookupScope::SourceBot, id, 0)
+                .await?;
+            let message = serde_json::to_value(message)?;
+            assert_eq!(
+                hit["source_message_created_at"][i],
+                message[0]["created_at"]
+            );
+            assert_ne!(hit["created_at"], message[0]["created_at"]);
+            assert_eq!(message[0]["attachments"][0]["title"], "Lamp.png");
+        }
+        assert_eq!(hit["title"], "Lamp.png");
+        library.remove(doc).await?;
+        assert_eq!(
+            store
+                .search_library_provenance(scope, "Lamp", All, &evidence)
+                .await?,
+            json!({"hits": []})
+        );
+        assert!(store.delete_bot(caller).await?);
+        assert_eq!(
+            store
+                .search_library_provenance(scope, "Lamp", All, &evidence)
+                .await?,
+            json!({"hits": []})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn source_recall_rechecks_both_bots_after_ranking() -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let owner = store.create_bot("Studio".into()).await?.id;
+        let (_, through) = store
+            .commit_reply(
+                owner,
+                Uuid::new_v4(),
+                "Pickup A17".into(),
+                None,
+                Default::default(),
+            )
+            .await?;
+        for remove_caller in [true, false] {
+            let caller = store.create_bot("Caller".into()).await?.id;
+            let scope = RecallScope {
+                bot_id: caller,
+                through,
+            };
+            let deleting = store.clone();
+            let bot = if remove_caller { caller } else { owner };
+            let hits = store
+                .search_recall_with(
+                    scope,
+                    LookupScope::SourceBot,
+                    "A17".into(),
+                    None,
+                    move || {
+                        assert!(
+                            tokio::runtime::Handle::current()
+                                .block_on(deleting.delete_bot(bot))
+                                .unwrap()
+                        );
+                    },
+                )
+                .await?;
+            assert!(hits.is_empty());
+            assert!(
+                store
+                    .recall_message_context(scope, LookupScope::SourceBot, through, 1)
+                    .await?
+                    .is_empty()
+            );
+        }
         Ok(())
     }
 

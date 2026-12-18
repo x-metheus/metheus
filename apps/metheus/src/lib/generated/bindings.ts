@@ -17,6 +17,14 @@ export const commands = {
 	daemonJsonRequest: (scope: ConnectionScope, request: JsonRequest, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("daemon_json_request", { scope, request, cancellationId }, options)),
 	/**  Load a bounded attachment preview from the currently paired Agent Daemon. */
 	previewDaemonAttachment: (scope: ConnectionScope, path: string, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<AttachmentPreview>, ShellError>(__TAURI_INVOKE("preview_daemon_attachment", { scope, path, cancellationId }, options)),
+	/**  Open a private copy of the paired original with the desktop's default reader. */
+	openDaemonAttachment: (scope: ConnectionScope, path: string, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<null>, ShellError>(__TAURI_INVOKE("open_daemon_attachment", { scope, path, cancellationId }, options)),
+	/**  Discard a completed chat upload that was never submitted. */
+	cancelDaemonUpload: (scope: ConnectionScope, botId: string, assetId: string, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<null>, ShellError>(__TAURI_INVOKE("cancel_daemon_upload", { scope, botId, assetId, cancellationId }, options)),
+	/**  Upload a File in response to bounded slice requests on the registered handle. */
+	uploadDaemonAttachment: (handle: CancellationHandle, request: AttachmentUpload, chunks: Channel<UploadChunkRequest>, options?: InvokeOptions) => typedError<AttachmentResponse<UploadReceipt>, ShellError>(__TAURI_INVOKE("upload_daemon_attachment", { handle, request, chunks }, options)),
+	/**  Supply only the current requested slice of the original file. */
+	writeDaemonUploadChunk: (handle: CancellationHandle, offset: number, bytes: number[], options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("write_daemon_upload_chunk", { handle, offset, bytes }, options)),
 	/**  Download a complete attachment in Rust and save it to Downloads. */
 	downloadDaemonAttachment: (scope: ConnectionScope, request: AttachmentDownload, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<string>, ShellError>(__TAURI_INVOKE("download_daemon_attachment", { scope, request, cancellationId }, options)),
 	/**  Stream paired events for a registered request. */
@@ -134,6 +142,14 @@ export type AttachmentResponse<T> = {
 	connectionGeneration: ConnectionGeneration,
 	status: number,
 	outcome: AttachmentOutcome<T>,
+};
+
+export type AttachmentUpload = {
+	botId: string,
+	target: UploadTarget,
+	idempotencyKey: string,
+	filename: string,
+	byteSize: number,
 };
 
 export type AutomaticUpdateChecks = "enabled" | "disabled";
@@ -339,6 +355,8 @@ export type PreparedCallback = {
 export type Problem =
 /**  The requested Bot does not exist. */
 { code: "bot_not_found" } |
+/**  The document is not visible in this Bot's Library. */
+{ code: "library_document_not_found" } |
 /**  Work needs an active provider and model. */
 { code: "provider_unconfigured" } |
 /**  Switching providers or models needs confirmation because work is active. */
@@ -874,6 +892,28 @@ export type UpdateState = {
 };
 
 export type UpdateStateChanged = UpdateState;
+
+export type UploadChunkRequest = {
+	connectionGeneration: ConnectionGeneration,
+	offset: number,
+	length: number,
+};
+
+/**  A chat upload has no document until message submission. Retry returns the same IDs. */
+export type UploadReceipt = {
+	asset_id: string,
+	document_id: string | null,
+	filename: string,
+	media_type: string,
+	byte_size: number,
+};
+
+/**
+ *  Destination of a raw request body sent to `POST /bots/{bot}/uploads`.
+ *  Send a UUID `Idempotency-Key` and the UTF-8 basename encoded as unpadded
+ *  base64url in `X-Metheus-Filename`. Content-Type may be application/octet-stream.
+ */
+export type UploadTarget = "chat" | "library";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

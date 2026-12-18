@@ -351,6 +351,9 @@ fn run_desktop(
         .setup(move |app| {
             bindings.mount_events(app);
             notifications::install(app.handle())?;
+            app.manage(daemon_proxy::opened_files::OpenDirectory::start(
+                &app.path().app_local_data_dir()?,
+            ));
             app.manage(desktop_tools::credentials::CredentialFiles::start(
                 app.path()
                     .app_local_data_dir()?
@@ -465,6 +468,7 @@ fn run_desktop(
     tauri::async_runtime::block_on(async {
         let shell = handle.state::<ShellState>();
         let _commit = shell.commit.lock().await;
+        handle.state::<CurrentProxy>().get().retire();
         handle.state::<desktop_tools::DesktopTools>().stop().await;
         if let Err(error) = handle.state::<LocalDaemon>().shutdown_on_exit().await {
             tracing::warn!(?error, "Could not shut down the local Agent Daemon");

@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::attachments::Stored as StoredAttachment;
+use crate::attachments::PromptAttachment;
 use crate::cards::CardResponse;
 use crate::conversation_writer::{ReplySink, WriterError};
 use crate::reply_entry_id::ReplyEntryId;
@@ -71,7 +71,7 @@ pub struct TurnRequest {
     pub message_id: i64,
     pub text: String,
     pub card_response: Option<Box<CardResponse>>,
-    pub attachments: Vec<StoredAttachment>,
+    pub attachments: Vec<PromptAttachment>,
     pub desktop: Option<Uuid>,
     pub stream: Option<ReplySink>,
     pub execution: ActiveExecution,

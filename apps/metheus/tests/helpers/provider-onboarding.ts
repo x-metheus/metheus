@@ -47,7 +47,8 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   const sidebar = scenario.startsWith("bot-sidebar-");
-  const protocolVersion = sidebar ? (scenario.startsWith("bot-sidebar-old-peer") ? 16 : 19)
+  const oldSidebarPeer = scenario.startsWith("bot-sidebar-old-peer");
+  const protocolVersion = sidebar ? (oldSidebarPeer ? 16 : 20)
     : scenario === "bot-old-peer" ? 13 : 14;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
@@ -55,7 +56,8 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
-    protocol: sidebar ? { version: 19, minDaemonVersion: 15 } : { version: 14, minDaemonVersion: 13 },
+    protocol: oldSidebarPeer ? { version: 19, minDaemonVersion: 15 }
+      : sidebar ? { version: 20, minDaemonVersion: 20 } : { version: 14, minDaemonVersion: 13 },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -271,6 +273,8 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
         }
         if (path.endsWith("/credential-requests") || path.endsWith("/credential-requests?status=pending")) return reply([]);
         if (path.endsWith("/scheduled-tasks")) return reply({ plans: [], failures: [] });
+        if (path.endsWith("/library")) return reply({ bot_id: path.split("/")[2], library_revision: 0,
+          local_now: "2026-04-01T09:00:00Z", items: [], next_cursor: null });
         if (path.endsWith("/capabilities")) return reply({ botComputer: "unsupported" });
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot && method === "DELETE") {
@@ -943,7 +947,10 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
     case "bot-sidebar-ctrl-details-navigation":
     case "bot-sidebar-macos-details-navigation": {
       const details = await openDrawer();
-      await act(async () => (details.querySelector('button[aria-label="Close drawer"]') as HTMLButtonElement).focus());
+      await click("Library", details as typeof document.body);
+      const library = details.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+      await act(async () => library.focus());
+      assert.equal(library.textContent, "Library");
       assert.equal(await shortcut("ArrowRight", { altKey: true }), true);
       await element('button[aria-label="Work"][aria-pressed="true"]');
       assert.ok(details.isConnected);
@@ -2155,7 +2162,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
     case "bot-settings": {
       const drawer = await openDrawer();
       const tabs = [...drawer.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-      assert.deepEqual(tabs.map(tab => tab.textContent), ["Overview", "Settings"]);
+      assert.deepEqual(tabs.map(tab => tab.textContent), ["Overview", "Library", "Settings"]);
       function checkOverview() {
         assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
         assert.ok(drawer.querySelector("#scheduled-tasks-title"));
@@ -2164,13 +2171,17 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       }
       checkOverview();
       await act(async () => tabs[1]!.click());
+      await until(() => drawer.textContent.includes("This Bot’s Library is empty."), "empty Library");
+      assert.equal(tabs[1]!.getAttribute("aria-selected"), "true");
+      assert.ok(drawer.querySelector('input[aria-label="Search Library"]'));
+      await act(async () => tabs[2]!.click());
       assert.equal(drawer.querySelector("#scheduled-tasks-title"), null);
       const settings = drawer.querySelector('[role="tabpanel"]')!;
       assert.ok(settings.querySelector("#bot-autonomous-tasks"));
       assert.equal(settings.lastElementChild?.textContent.trim(), "Delete Bot");
       await act(async () => tabs[0]!.click());
       checkOverview();
-      await act(async () => tabs[1]!.click());
+      await act(async () => tabs[2]!.click());
       const toggle = await element("#bot-autonomous-tasks") as HTMLButtonElement;
       assert.equal(toggle.getAttribute("aria-checked"), "false");
       await act(async () => toggle.click());

@@ -28,7 +28,21 @@ CREATE TABLE messages (
     created_at INTEGER NOT NULL -- Unix milliseconds
 );
 
-CREATE INDEX messages_by_bot ON messages(bot_id, id);
+CREATE UNIQUE INDEX messages_by_bot ON messages(bot_id, id);
+
+-- The marker must survive the Bot until its Library and private files are gone.
+CREATE TABLE pending_library_deletions (
+    bot_id BLOB PRIMARY KEY NOT NULL CHECK (length(bot_id) = 16)
+) STRICT;
+
+-- Written with the message, cleared after projection into knowledge.db.
+CREATE TABLE pending_library_submissions (
+    message_id INTEGER NOT NULL,
+    bot_id BLOB NOT NULL,
+    asset_id BLOB NOT NULL CHECK (length(asset_id) = 16),
+    PRIMARY KEY (message_id, asset_id),
+    FOREIGN KEY (bot_id, message_id) REFERENCES messages(bot_id, id) ON DELETE CASCADE
+) STRICT;
 
 CREATE TABLE message_order (
     one INTEGER PRIMARY KEY CHECK (one = 1),
@@ -52,6 +66,11 @@ CREATE TABLE message_cards (
     cards TEXT NOT NULL
 );
 
+CREATE VIRTUAL TABLE recall_fts USING fts5(
+    tokens,
+    tokenize = 'unicode61 remove_diacritics 2 tokenchars ''_'''
+);
+
 CREATE TABLE recall_vectors (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     revision TEXT NOT NULL,
@@ -61,8 +80,7 @@ CREATE TABLE recall_vectors (
 CREATE TABLE attachments (
     id BLOB PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    media_type TEXT NOT NULL,
-    content BLOB
+    media_type TEXT NOT NULL
 );
 
 CREATE TABLE message_attachments (
