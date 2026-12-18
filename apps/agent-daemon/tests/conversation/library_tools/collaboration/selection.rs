@@ -68,6 +68,11 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
         ("current", "请总结：./ballot.md。"),
         ("home", "「~/ballot.md」を要約して"),
         ("drive", r"Summarize C:\Work\ballot.md"),
+        ("nested", "Summarize private/board/ballot.md."),
+        ("relative", "Read “board/ballot.md” for me."),
+        ("unicode", "请读一下「组织/会议/表决.md」。"),
+        ("combining", "Résumé de «comité/résultats-2.csv»."),
+        ("hidden", "Look in archive/.notes."),
     ] {
         root.tools(&[(id, "ask_bot", ask(hit, task))]).await;
         root = provider.next().await;
@@ -81,7 +86,7 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
     for bot in [a, b] {
         assert!(cards(&daemon, bot).await.is_empty());
     }
-    let allowed = "Summarize the 2/3 threshold in “ballot.md” on 2026/05/20.";
+    let allowed = "Summarize the yes/no choice and 2/3 threshold in “ballot.md” on 2026/05/20.";
     root.tools(&[("offer", "ask_bot", ask(hit, allowed))]).await;
     let review = provider.next().await;
     assert_eq!(review_input(&review)["task"], allowed);
