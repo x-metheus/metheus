@@ -1,6 +1,16 @@
 use std::{fmt, marker::PhantomData};
 
-use serde::de::{Deserialize, Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::de::{
+    Deserialize, Deserializer, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
+};
+
+/// Decode a wire enum from its string spelling only. Serde also accepts a
+/// single-key object with a null payload for a unit variant.
+pub fn string_enum<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
+    T::deserialize(String::deserialize(input)?.into_deserializer())
+}
 
 /// Require named fields on the wire. Derived structs also accept positional
 /// arrays. Pass the map directly to retain duplicate-field checks.

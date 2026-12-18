@@ -8,6 +8,8 @@ mod interruption;
 mod lifecycle;
 #[path = "collaboration/ordering.rs"]
 mod ordering;
+#[path = "collaboration/storage.rs"]
+mod storage;
 
 use super::{
     Daemon, Provider, ReplyStream, Value, bot_id, chat_reply, host_tools, http_client, json,
@@ -355,6 +357,10 @@ async fn run_all_still_waits_for_a_real_paired_decision_and_cancellation_aborts_
             let version = &proposal["version"];
             for body in [
                 json!([version, "approve"]).to_string(),
+                json!({"version":version,"action":{"approve":null}}).to_string(),
+                json!({"version":version,"action":{"decline":null}}).to_string(),
+                json!({"version":version,"action":{"cancel":null}}).to_string(),
+                json!({"version":version,"action":{"cancel_group":null}}).to_string(),
                 json!({"version":version,"action":"approve","sender":a}).to_string(),
                 format!(r#"{{"version":{version},"action":"approve","action":"approve"}}"#),
             ] {
@@ -408,6 +414,14 @@ async fn refused_or_uncertain_questions_never_propose_or_spend_a_second_review()
         ("Check with Lumen.", "malformed"),
         ("Ask Lumen to explain vote counting.", "positional"),
         ("Ask Lumen for a count.", "duplicate"),
+        ("Ask Lumen to explain the count.", "intent_array"),
+        ("Ask Lumen how votes are counted.", "later_object"),
+        ("Ask Lumen to explain counting votes.", "rule_object"),
+        ("Ask Lumen how counting works.", "kind_object"),
+        ("Ask Lumen about vote counts.", "duplicate_quote"),
+        ("Ask Lumen about the count.", "extra_direct"),
+        ("How are votes counted?", "extra_proposal"),
+        ("How does counting work?", "proposal_array"),
         ("Ask Lumen again.", "provider_error"),
     ] {
         let mut chat = ReplyStream::new(daemon.send(&client, a, text).await);
@@ -434,6 +448,19 @@ async fn refused_or_uncertain_questions_never_propose_or_spend_a_second_review()
                     "no_match"
                 ]);
             }
+            "intent_array" | "later_object" | "rule_object" | "kind_object" | "extra_direct" => {
+                verdict["intent"] =
+                    json!({"kind":"direct","message_id":input["action"],"quote":text});
+                match kind {
+                    "intent_array" => verdict["intent"] = json!(["direct", input["action"], text]),
+                    "later_object" => verdict["later_instruction"] = json!({"no_conflict":null}),
+                    "rule_object" => verdict["always_ask"] = json!({"no_match":null}),
+                    "kind_object" => verdict["intent"]["kind"] = json!({"direct":null}),
+                    _ => verdict["intent"]["extra"] = json!(true),
+                }
+            }
+            "extra_proposal" => verdict["intent"] = json!({"kind":"proposal","extra":true}),
+            "proposal_array" => verdict["intent"] = json!(["proposal"]),
             "malformed" => {
                 verdict = assessment("proposal");
                 verdict["approval"] = json!(true);
@@ -442,6 +469,9 @@ async fn refused_or_uncertain_questions_never_propose_or_spend_a_second_review()
         }
         if kind == "provider_error" {
             review.server_error().await;
+        } else if kind == "duplicate_quote" {
+            let id = &input["action"];
+            review.text(&format!(r#"{{"intent":{{"kind":"direct","message_id":{id},"quote":"{text}","quote":"{text}"}},"later_instruction":"no_conflict","always_ask":"no_match"}}"#)).await;
         } else if kind == "duplicate" {
             review.text(r#"{"intent":{"kind":"proposal"},"intent":{"kind":"proposal"},"later_instruction":"no_conflict","always_ask":"no_match"}"#).await;
         } else {
@@ -508,6 +538,52 @@ async fn an_admitted_withdrawal_fences_an_in_flight_direct_verdict() -> anyhow::
     assert!(cards(&daemon, b).await.is_empty());
     let card = cards(&daemon, a).await.pop().unwrap();
     assert_eq!(card["progress"]["status"], "stopped");
+    daemon.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_ask_arguments_never_start_a_review() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) =
+        host_tools::start_for_model(dir.path(), &provider, super::super::FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+    let b = daemon.create(&client).await;
+    let (a, b) = (bot_id(&a), bot_id(&b));
+    let valid = json!({"recipient":b,"task":"Explain recounts","output":"answer"});
+    for raw in [
+        json!([b, "Explain recounts", "answer", null, null]).to_string(),
+        json!({"recipient":b,"task":"Explain recounts","output":{"answer":null}}).to_string(),
+        json!({"recipient":b,"task":"Explain recounts","output":"answer","approved":true})
+            .to_string(),
+        format!(
+            r#"{{"recipient":"{b}","task":"Explain recounts","output":"summary","output":"answer"}}"#
+        ),
+        json!(valid.to_string()).to_string(),
+    ] {
+        let mut chat = ReplyStream::new(
+            daemon
+                .send(&client, a, "Ask Lumen to explain recounts.")
+                .await,
+        );
+        provider
+            .next()
+            .await
+            .chat(
+                json!({"role":"assistant","tool_calls":[{
+                    "id":"ask", "type":"function", "function":{"name":"ask_bot","arguments":raw}
+                }]}),
+                "tool_calls",
+            )
+            .await;
+        let reply = provider.next().await;
+        assert!(cards(&daemon, a).await.is_empty(), "reviewed {raw}");
+        assert!(cards(&daemon, b).await.is_empty());
+        assert!(!output(&reply, "ask").contains("accepted"));
+        chat_reply(reply, &mut chat, "Could not send.").await;
+    }
     daemon.stop().await;
     Ok(())
 }

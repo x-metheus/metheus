@@ -26,8 +26,10 @@ Output only one JSON object with exactly these fields. intent is {"kind":"direct
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Verdict {
-    intent: Classification,
+    intent: Object<Classification>,
+    #[serde(deserialize_with = "metheus_protocol::string_enum")]
     later_instruction: LaterInstruction,
+    #[serde(deserialize_with = "metheus_protocol::string_enum")]
     always_ask: RuleMatch,
 }
 
@@ -44,7 +46,7 @@ enum Classification {
 impl From<Verdict> for Assessment {
     fn from(verdict: Verdict) -> Self {
         Self {
-            intent: match verdict.intent {
+            intent: match verdict.intent.0 {
                 Classification::Direct { message_id, quote } => {
                     Intent::Direct { message_id, quote }
                 }
@@ -95,12 +97,10 @@ async fn stopped(store: &Store, attempt: Attempt) {
 pub(super) async fn assess(
     store: &Store,
     review: Review,
+    attempt: Attempt,
     selection: Selection,
     cancelled: oneshot::Receiver<()>,
 ) -> (Command, bool) {
-    let State::Claimed(attempt) = review.request().progress.state else {
-        unreachable!("begin_collaboration reserves a review attempt")
-    };
     if review.recipient_name() != selection.name {
         return (Command::Fail(attempt, Reason::Cancelled), false);
     }
@@ -118,6 +118,6 @@ pub(super) async fn assess(
     let Ok(Object(verdict)) = serde_json::from_str::<Object<Verdict>>(&text) else {
         return (Command::Fail(attempt, Reason::Uncertain), false);
     };
-    let clarify = matches!(verdict.intent, Classification::Ambiguous {});
+    let clarify = matches!(verdict.intent.0, Classification::Ambiguous {});
     (review.finish(verdict.into()), clarify)
 }

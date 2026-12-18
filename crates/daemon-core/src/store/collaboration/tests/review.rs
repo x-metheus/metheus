@@ -72,6 +72,26 @@ async fn begin(
 }
 
 #[tokio::test]
+async fn abandoning_a_reserved_review_without_a_deadline_stops_it() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("A".into()).await?.id;
+    let recipient = session.store.create_bot("B".into()).await?.id;
+    let desktop = pair(&session.store).await?;
+    let (_, review) = begin(&session, sender, recipient, desktop).await?;
+    let request = review.request().clone();
+    let mut events = session.store.watch_events();
+    drop(review);
+    tokio::time::timeout(std::time::Duration::from_secs(2), events.changed()).await??;
+    let saved = session.store.collaboration(request.id).await?.unwrap();
+    assert_eq!(saved.progress.state, State::Stopped(Reason::Uncertain));
+    assert_eq!(saved.progress.calls, request.progress.calls);
+    assert!(session.store.collaboration_queue().await?.is_empty());
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn run_all_never_authorizes_suggestions_forged_evidence_or_unsafe_intent() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let session = Session::open(file.path()).await?;

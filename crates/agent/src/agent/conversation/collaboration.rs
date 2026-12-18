@@ -1,12 +1,12 @@
 //! An independent foreground reservation, outside Rig's steering inbox,
 //! chat history, tool registry and automatic model retry loop.
-use super::{Journal, Writer, providers};
+use super::{Journal, providers};
 use crate::agent::AbortOnDrop;
-use metheus_daemon_core::conversation_writer::ConversationWriter;
+use metheus_daemon_core::conversation_writer::CollaborationClaim;
 use metheus_daemon_core::runtime_port::CollaborationWake;
 use metheus_daemon_core::store::{
     Store,
-    collaboration::{Attempt, Command, Phase, Reason},
+    collaboration::{Command, Phase, Reason},
 };
 use rig_harness::prelude::{TokioRuntime, World};
 
@@ -21,8 +21,11 @@ impl RunningTurn {
     }
 }
 
-pub(super) fn start(world: &World, wake: CollaborationWake, attempt: Attempt) -> RunningTurn {
-    let writer = world.resource::<Writer>().0.clone();
+pub(super) fn start(
+    world: &World,
+    wake: CollaborationWake,
+    claim: CollaborationClaim,
+) -> RunningTurn {
     let store = world.resource::<Journal>().store.clone();
     let mut signal = wake.clone();
     let task = world.resource::<TokioRuntime>().0.spawn(async move {
@@ -31,7 +34,7 @@ pub(super) fn start(world: &World, wake: CollaborationWake, attempt: Attempt) ->
             biased;
             _ = signal.cancelled() => (),
             _ = tokio::time::sleep_until(guard.deadline) => (),
-            _ = run(store, writer, attempt, guard) => (),
+            _ = run(store, claim, guard) => (),
         }
     });
     RunningTurn {
@@ -40,7 +43,8 @@ pub(super) fn start(world: &World, wake: CollaborationWake, attempt: Attempt) ->
     }
 }
 
-async fn run(store: Store, writer: ConversationWriter, attempt: Attempt, wake: CollaborationWake) {
+async fn run(store: Store, claim: CollaborationClaim, wake: CollaborationWake) {
+    let attempt = claim.attempt();
     let context = match attempt.phase {
         Phase::Answer => store.collaboration_answer(attempt).await,
         Phase::Report => store.collaboration_report(attempt).await,
@@ -61,11 +65,7 @@ async fn run(store: Store, writer: ConversationWriter, attempt: Attempt, wake: C
                     context.duties()
                 )
             };
-            if !matches!(
-                writer.collaborate(Command::Reserve(attempt)).await,
-                Ok(Ok(_))
-            ) || wake.stopped()
-            {
+            if !claim.reserve().await || wake.stopped() {
                 return;
             }
             match providers::bounded_text(
@@ -83,7 +83,7 @@ async fn run(store: Store, writer: ConversationWriter, attempt: Attempt, wake: C
         Ok(None) => Command::Fail(attempt, Reason::SourceUnavailable),
         Err(_) => Command::Fail(attempt, Reason::Failed),
     };
-    if writer.collaborate(command).await.is_err() {
+    if claim.settle(command).await.is_err() {
         tracing::error!(error_code = "collaboration_settlement_failed", request = %attempt.request);
     }
 }

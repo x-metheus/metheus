@@ -71,6 +71,7 @@ pub enum Start {
 /// Daemon-owned, one-use context. Keep it across the tool-free review and
 /// return its decision through `ConversationWriter::collaborate`.
 pub struct Review {
+    pub(crate) claim: Option<crate::conversation_writer::CollaborationClaim>,
     request: Request,
     messages: Vec<ReviewMessage>,
     subsequent: Vec<ReviewMessage>,
@@ -106,6 +107,12 @@ pub struct Assessed {
 }
 
 impl Review {
+    /// Keep ownership through inference and the final writer handoff, even
+    /// when a malformed response leaves no assessment to submit.
+    pub fn take_claim(&mut self) -> Option<crate::conversation_writer::CollaborationClaim> {
+        self.claim.take()
+    }
+
     pub fn request(&self) -> &Request {
         &self.request
     }
@@ -271,6 +278,7 @@ impl Store {
                 tx.commit()?;
                 Ok(result.map(|request| {
                     Start::Review(Box::new(Review {
+                        claim: None,
                         request,
                         messages,
                         subsequent,

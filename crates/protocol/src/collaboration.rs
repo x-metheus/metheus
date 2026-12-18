@@ -162,6 +162,7 @@ impl<'de> Deserialize<'de> for CollaborationDecision {
         #[serde(deny_unknown_fields)]
         struct Fields {
             version: i64,
+            #[serde(deserialize_with = "crate::string_enum")]
             action: CollaborationAction,
         }
 
