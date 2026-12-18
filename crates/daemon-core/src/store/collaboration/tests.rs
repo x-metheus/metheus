@@ -779,6 +779,10 @@ async fn crash_reclaims_only_unreserved_attempts_and_fences_stale_workers() -> R
     let next = attempt(session.apply(Command::Claim(work)).await.unwrap());
     assert_ne!(next.id, first.id);
     assert_eq!(
+        session.apply(Command::Abandon(first)).await,
+        Err(Rejection::Stale)
+    );
+    assert_eq!(
         session.apply(Command::Reserve(first)).await,
         Err(Rejection::Stale)
     );
@@ -1401,6 +1405,39 @@ async fn active_expiry_keeps_the_reservation_and_signals_the_worker() -> Result<
         session.apply(Command::Fail(claim, Reason::Failed)).await,
         Err(Rejection::Stale)
     );
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_expiration_keeps_the_deadline_and_writer_alive() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let mut session = Session::open(file.path()).await?;
+    let request = queued(&session).await?;
+    let RuntimeCommand::Collaboration(mut wake) = session.runtime.recv().await.unwrap() else {
+        anyhow::bail!("missing answer wake")
+    };
+    let claim = attempt(session.apply(Command::Claim(wake.work)).await.unwrap());
+    let fault = Connection::open(file.path())?;
+    fault.execute_batch(
+        "CREATE TRIGGER refuse_expiration BEFORE UPDATE ON collaboration_requests
+        WHEN json_extract(NEW.progress,'$.state.kind')='stopped'
+        BEGIN SELECT RAISE(ABORT,'temporary expiry failure'); END;",
+    )?;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(601)).await;
+    tokio::time::resume();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(wake.stopped());
+    assert_eq!(
+        session.apply(Command::Reserve(claim)).await,
+        Err(Rejection::Stopped(Reason::TimedOut))
+    );
+    fault.execute_batch("DROP TRIGGER refuse_expiration")?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), wake.cancelled()).await?;
+    let stopped = session.store.collaboration(request.id).await?.unwrap();
+    assert_eq!(stopped.progress.state, State::Stopped(Reason::TimedOut));
+    assert_eq!(stopped.progress.calls, request.progress.calls);
     session.close().await;
     Ok(())
 }

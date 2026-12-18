@@ -17,7 +17,7 @@ use super::{
 use metheus_daemon_core::logging::agent_wait;
 use metheus_daemon_core::runtime_port::{CollaborationWake, RuntimeCommand, TurnRequest};
 use metheus_daemon_core::settings::ModelAdmissionSnapshot;
-use metheus_daemon_core::store::collaboration::{Phase, Rejection, State};
+use metheus_daemon_core::store::collaboration::{Phase, Rejection};
 use metheus_daemon_core::store::{Admission, work::RecoveredTurn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,11 +399,9 @@ impl Conversations {
         if !occupied && matches!(wake.work.phase, Phase::Answer | Phase::Report) {
             let writer = &world.resource::<super::Writer>().0;
             match writer.claim_collaboration(wake.work) {
-                Ok(Ok(request)) => {
-                    if let State::Claimed(attempt) = request.progress.state {
-                        self.collaborations
-                            .insert(bot, super::collaboration::start(world, wake, attempt));
-                    }
+                Ok(Ok(claim)) => {
+                    self.collaborations
+                        .insert(bot, super::collaboration::start(world, wake, claim));
                     return;
                 }
                 Ok(Err(Rejection::Busy)) => (),

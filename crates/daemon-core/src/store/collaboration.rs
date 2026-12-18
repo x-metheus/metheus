@@ -320,6 +320,8 @@ pub enum Command {
     Reserve(Attempt),
     Release(Attempt),
     Fail(Attempt, Reason),
+    /// The worker exited without observing a committed settlement.
+    Abandon(Attempt),
     /// The review found no affirmative instruction. No target work is created.
     Propose(Proposal),
     Accept(ValidatedAnswer),

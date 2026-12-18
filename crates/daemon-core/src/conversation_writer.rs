@@ -1,6 +1,6 @@
 //! Ordered write coordinator bridging HTTP requests, SQLite storage, and the Agent runtime.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc as sync};
@@ -12,6 +12,7 @@ use tokio::sync::{SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+mod collaboration_recovery;
 mod collaboration_wakes;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
@@ -37,6 +38,8 @@ use crate::store::{
     Store, TurnEvent,
 };
 use crate::stream_event::StreamEvent;
+pub use collaboration_recovery::CollaborationClaim;
+use collaboration_recovery::{LocalWrite, Pending};
 use collaboration_wakes::Wakes;
 
 /// Domain failure returned by [`ConversationWriter`] across its seam.
@@ -465,14 +468,18 @@ impl ConversationWriter {
         root: collaboration::Root,
         question: collaboration::Question,
     ) -> Result<Result<collaboration::Start, collaboration::Rejection>, WriterError> {
+        let owner = self.clone();
         self.request(|reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
-                    let result = ctx
+                    let mut result = ctx
                         .store
                         .begin_collaboration(root, question)
                         .await
                         .map_err(log_storage_error);
+                    if let Ok(Ok(collaboration::Start::Review(review))) = &mut result {
+                        review.claim = Some(owner.own_claim(review.request()));
+                    }
                     let _ = reply.send(result);
                 })
             })
@@ -519,11 +526,25 @@ impl ConversationWriter {
     pub fn claim_collaboration(
         &self,
         work: collaboration::Work,
-    ) -> Result<collaboration::Outcome, WriterError> {
+    ) -> Result<Result<CollaborationClaim, collaboration::Rejection>, WriterError> {
+        let owner = self.clone();
         self.request_blocking("claim_collaboration", |reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
-                    let _ = reply.send(ctx.transition(collaboration::Command::Claim(work)).await);
+                    let outcome = if ctx.wakes.claim_deferred(work.request) {
+                        Ok(Err(collaboration::Rejection::Busy))
+                    } else {
+                        match ctx.transition(collaboration::Command::Claim(work)).await {
+                            Err(WriterError::Storage) => {
+                                ctx.wakes.defer_claim(work.request);
+                                Ok(Err(collaboration::Rejection::Busy))
+                            }
+                            result => result,
+                        }
+                    };
+                    let _ = reply.send(
+                        outcome.map(|result| result.map(|request| owner.own_claim(&request))),
+                    );
                 })
             })
         })
@@ -775,7 +796,7 @@ pub struct WriterCtx<'store> {
     live: HashSet<Uuid>,
     watches: Watches,
     wakes: Wakes,
-    deliveries: VecDeque<Uuid>,
+    pending: Vec<Pending>,
     recall: Recall,
 }
 
@@ -784,6 +805,16 @@ impl WriterCtx<'_> {
         &mut self,
         command: collaboration::Command,
     ) -> Result<collaboration::Outcome, WriterError> {
+        // A failed expiry write must never reopen a monotonic deadline,
+        // even if the wall clock has moved backwards.
+        if command
+            .expected()
+            .is_some_and(|(id, _)| self.wakes.expired(id))
+        {
+            return Ok(Err(collaboration::Rejection::Stopped(
+                collaboration::Reason::TimedOut,
+            )));
+        }
         let (outcome, schedule) = self
             .store
             .apply_collaboration(command)
@@ -794,7 +825,9 @@ impl WriterCtx<'_> {
             // before the separate delivery transaction runs.
             if let Ok(request) = &outcome {
                 match request.progress.state {
-                    collaboration::State::PendingDelivery => self.deliveries.push_back(request.id),
+                    collaboration::State::PendingDelivery => self
+                        .pending
+                        .push(Pending::new(LocalWrite::Deliver(request.id))),
                     collaboration::State::Reported { .. } => self.recall.history_changed(),
                     _ => {}
                 }
@@ -810,7 +843,7 @@ impl WriterCtx<'_> {
             let _ = self.runtime.submit(RuntimeCommand::Collaboration(wake));
         }
         if stopped {
-            self.deliveries.retain(|id| self.wakes.contains(*id));
+            self.pending.retain(|write| write.active(&self.wakes));
             let _ = self.runtime.submit(RuntimeCommand::RecheckWork);
         }
     }
@@ -889,8 +922,11 @@ pub async fn run(
         live: HashSet::new(),
         watches,
         wakes: Wakes::default(),
-        deliveries: match store.pending_collaboration_deliveries().await {
-            Ok(ids) => ids.into(),
+        pending: match store.pending_collaboration_deliveries().await {
+            Ok(ids) => ids
+                .into_iter()
+                .map(|id| Pending::new(LocalWrite::Deliver(id)))
+                .collect(),
             Err(error) => {
                 log_storage_error(error);
                 return;
@@ -960,7 +996,6 @@ pub async fn run(
     const INITIAL_RETRY: Duration = Duration::from_millis(100);
     let mut retry_at = None;
     let mut backoff = INITIAL_RETRY;
-    let mut deliver_at = tokio::time::Instant::now();
     let mut recheck_at = None;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
@@ -987,23 +1022,19 @@ pub async fn run(
                 }
                 continue;
             }
-            _ = tokio::time::sleep_until(deliver_at), if !stopping && !ctx.deliveries.is_empty() => {
-                if let Some(id) = ctx.deliveries.pop_front()
-                    && ctx.transition(collaboration::Command::Deliver(id)).await.is_err()
-                {
-                    // Only a local storage error can retry. Stale or revoked
-                    // receipts have already been resolved by the writer.
-                    ctx.deliveries.push_back(id);
-                    deliver_at = tokio::time::Instant::now() + INITIAL_RETRY;
-                }
+            index = Pending::next(&ctx.pending), if !stopping => {
+                ctx.pending.remove(index).apply(&mut ctx).await;
                 continue;
             }
-            (request, deadline) = ctx.wakes.next(), if !stopping => {
-                if let Err(error) = store.expire_collaboration(request, deadline).await {
-                    log_storage_error(error);
-                    return;
+            expiry = ctx.wakes.next(), if !stopping => {
+                if let Some((request, deadline)) = expiry {
+                    if let Err(error) = store.expire_collaboration(request, deadline).await {
+                        log_storage_error(error);
+                        ctx.wakes.defer_expiry(request);
+                        continue;
+                    }
+                    ctx.wakes.remove(request);
                 }
-                ctx.wakes.remove(request);
                 let _ = ctx.runtime.submit(RuntimeCommand::RecheckWork);
                 continue;
             }

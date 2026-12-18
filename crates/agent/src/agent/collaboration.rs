@@ -190,14 +190,19 @@ async fn submit(
     selection: Selection,
     cancelled: oneshot::Receiver<()>,
 ) -> Value {
-    let review = match writer.begin_collaboration(root, question).await {
+    let mut review = match writer.begin_collaboration(root, question).await {
         Ok(Ok(Start::Review(review))) => review,
         Ok(Ok(Start::Existing(request))) => return receipt(&request),
         Ok(Err(reason)) => return rejected(reason),
         Err(_) => return uncertain(),
     };
-    let (command, clarification) = review::assess(&store, *review, selection, cancelled).await;
-    match writer.collaborate(command).await {
+    let Some(claim) = review.take_claim() else {
+        return uncertain();
+    };
+    let attempt = claim.attempt();
+    let (command, clarification) =
+        review::assess(&store, *review, attempt, selection, cancelled).await;
+    match claim.settle(command).await {
         Ok(Ok(request))
             if clarification && request.progress.state == State::Stopped(Reason::Declined) =>
         {

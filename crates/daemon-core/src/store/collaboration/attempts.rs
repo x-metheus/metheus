@@ -76,24 +76,35 @@ fn release(tx: &Transaction<'_>, request: &mut Request, phase: Phase) -> Result<
     save(tx, request)
 }
 
+impl Command {
+    pub(crate) fn expected(&self) -> Option<(Uuid, State)> {
+        Some(match *self {
+            Command::Claim(work) => (work.request, State::Queued(work.phase)),
+            Command::Accept(ref response) => {
+                (response.attempt.request, State::Claimed(response.attempt))
+            }
+            Command::Deliver(id) => (id, State::PendingDelivery),
+            Command::Publish(ref report) => {
+                (report.attempt.request, State::Claimed(report.attempt))
+            }
+            Command::Reserve(attempt)
+            | Command::Release(attempt)
+            | Command::Abandon(attempt)
+            | Command::Propose(Proposal(attempt))
+            | Command::Fail(attempt, _) => (attempt.request, State::Claimed(attempt)),
+            _ => return None,
+        })
+    }
+}
+
 pub(super) fn transition(
     tx: &Transaction<'_>,
     library: &mut Library,
     settings: &Settings,
     command: Command,
 ) -> Result<Outcome> {
-    let (id, expected) = match command {
-        Command::Claim(work) => (work.request, State::Queued(work.phase)),
-        Command::Accept(ref response) => {
-            (response.attempt.request, State::Claimed(response.attempt))
-        }
-        Command::Deliver(id) => (id, State::PendingDelivery),
-        Command::Publish(ref report) => (report.attempt.request, State::Claimed(report.attempt)),
-        Command::Reserve(attempt)
-        | Command::Release(attempt)
-        | Command::Propose(Proposal(attempt))
-        | Command::Fail(attempt, _) => (attempt.request, State::Claimed(attempt)),
-        _ => return Ok(Err(Rejection::Stale)),
+    let Some((id, expected)) = command.expected() else {
+        return Ok(Err(Rejection::Stale));
     };
     let Some(mut request) = load(tx, id)? else {
         return Ok(Err(Rejection::Stale));
@@ -216,6 +227,14 @@ pub(super) fn transition(
             save(tx, &mut request)?;
         }
         Command::Fail(_, reason) => stop(tx, &mut request, reason)?,
+        Command::Abandon(attempt) => {
+            let reason = if request.progress.reserved(attempt.phase) {
+                Reason::Uncertain
+            } else {
+                Reason::Failed
+            };
+            stop(tx, &mut request, reason)?;
+        }
         Command::Propose(Proposal(attempt))
             if attempt.phase == Phase::Review && request.progress.reserved(Phase::Review) =>
         {

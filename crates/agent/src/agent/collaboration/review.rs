@@ -97,12 +97,10 @@ async fn stopped(store: &Store, attempt: Attempt) {
 pub(super) async fn assess(
     store: &Store,
     review: Review,
+    attempt: Attempt,
     selection: Selection,
     cancelled: oneshot::Receiver<()>,
 ) -> (Command, bool) {
-    let State::Claimed(attempt) = review.request().progress.state else {
-        unreachable!("begin_collaboration reserves a review attempt")
-    };
     if review.recipient_name() != selection.name {
         return (Command::Fail(attempt, Reason::Cancelled), false);
     }
