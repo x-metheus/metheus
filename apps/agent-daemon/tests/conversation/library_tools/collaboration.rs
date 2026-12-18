@@ -348,6 +348,26 @@ async fn run_all_still_waits_for_a_real_paired_decision_and_cancellation_aborts_
             json!({"calls":1,"outputTokens":256})
         );
         chat_reply(call, &mut chat, "Waiting for your decision.").await;
+        if decision == "approve" {
+            let id = proposal["id"].as_str().unwrap();
+            let version = &proposal["version"];
+            for body in [
+                json!([version, "approve"]).to_string(),
+                json!({"version":version,"action":"approve","sender":a}).to_string(),
+                format!(r#"{{"version":{version},"action":"approve","action":"approve"}}"#),
+            ] {
+                let response = client
+                    .post(format!("{}/bots/{a}/collaborations/{id}", daemon.url))
+                    .bearer_auth(&token)
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .send()
+                    .await?;
+                assert_eq!(response.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(cards(&daemon, b).await.is_empty());
+                assert!(cards(&daemon, a).await.contains(&proposal));
+            }
+        }
         decide(&daemon, &proposal, &token, decision).await?;
         let incoming = cards(&daemon, b).await;
         if decision == "approve" {

@@ -149,10 +149,23 @@ pub enum CollaborationAction {
 }
 
 /// The version comes from the displayed timeline item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub struct CollaborationDecision {
     #[specta(type = Number)]
     pub version: i64,
     pub action: CollaborationAction,
+}
+
+impl<'de> Deserialize<'de> for CollaborationDecision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            version: i64,
+            action: CollaborationAction,
+        }
+
+        let crate::Object(Fields { version, action }) = crate::Object::deserialize(deserializer)?;
+        Ok(Self { version, action })
+    }
 }

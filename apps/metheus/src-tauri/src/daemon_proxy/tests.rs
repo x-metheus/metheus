@@ -1055,6 +1055,8 @@ fn collaboration_only_proxies_versioned_actions_and_scoped_navigation() {
     for denied in [
         json!({"method":"GET", "path":path}),
         json!({"method":"POST", "path":path}),
+        json!({"method":"POST", "path":path, "body":r#"[1,"approve"]"#}),
+        json!({"method":"POST", "path":path, "body":r#"{"version":1,"version":1,"action":"approve"}"#}),
         json!({"method":"POST", "path":path, "body":r#"{"version":1,"action":"approve","desktop":"spoof"}"#}),
         json!({"method":"POST", "path":path, "body":r#"{"version":0,"action":"cancel"}"#}),
         json!({"method":"POST", "path":path, "body":r#"{"version":1,"action":"read"}"#}),

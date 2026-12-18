@@ -39,6 +39,7 @@ fn paired_decisions_bind_only_an_action_and_the_displayed_version() {
         assert_eq!(decision.version, 7);
     }
     for invalid in [
+        json!([7, "approve"]),
         json!({"action":"approve"}),
         json!({"version":1, "action":"dispatch"}),
         json!({"version":1, "action":"cancel", "desktop":"spoof"}),
