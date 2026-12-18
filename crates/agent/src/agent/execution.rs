@@ -23,6 +23,7 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::AbortOnDrop;
+use super::approvals::RootScope;
 use super::host_approval::HostCall;
 use super::tool_errors::dispatch_reply;
 use metheus_daemon_core::desktop_tools::TargetDevices;
@@ -99,9 +100,10 @@ pub(super) struct Call {
 }
 
 impl Call {
-    pub(super) fn bind(self, handler: &CallHandler) -> CallHandler {
+    pub(super) fn bind(self, handler: &CallHandler, root: RootScope) -> CallHandler {
         CallHandler(Handler(ErasedHandler::new(BoundTool {
             inner: handler.0.0.clone(),
+            root,
             call: Arc::new(self),
         })))
     }
@@ -110,6 +112,7 @@ impl Call {
 /// Preserve Rig's typed decoder, output context and per-call workspace footprint.
 struct BoundTool {
     inner: ErasedHandler,
+    root: RootScope,
     call: Arc<Call>,
 }
 
@@ -140,10 +143,10 @@ impl Serve for BoundTool {
     async fn serve(&self, kind: EffectKind, dispatch: Dispatch) -> Reply {
         let inner = self.inner.clone();
         let dispatch = dispatch.with_scope(self.call.clone());
-        let task = self
-            .call
-            .runtime
-            .spawn(async move { inner.serve(kind, dispatch).await });
+        let task = self.call.runtime.spawn(
+            self.root
+                .scope(async move { inner.serve(kind, dispatch).await }),
+        );
         let _abort = AbortOnDrop(task.abort_handle());
         task.await
             .unwrap_or_else(|cause| dispatch_reply(DispatchError::storage(cause.into())))

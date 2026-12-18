@@ -1,0 +1,22 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "Answer the pending venue card",
+      "bot": "Studio",
+      "text": "Gallery B"
+    },
+    {
+      "when": "During processing of the card answer",
+      "bot": "Studio",
+      "text": "Now tell me the closing time."
+    }
+  ],
+  "provider_replies": [
+    "Which room?",
+    "Gallery B is booked.",
+    "The doors close at nine."
+  ]
+}

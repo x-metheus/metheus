@@ -28,8 +28,14 @@ pub struct Proposal {
     key: String,
     /// Exact value in the quote, except for an IANA time zone or units (metric or imperial).
     value: String,
-    /// Exact quote from the latest user message stating this lasting fact or preference.
+    /// Exact quote from a current user message stating this lasting fact or preference.
     evidence: String,
+}
+
+impl Proposal {
+    pub fn evidence(&self) -> &str {
+        &self.evidence
+    }
 }
 
 #[derive(Clone, Debug)]

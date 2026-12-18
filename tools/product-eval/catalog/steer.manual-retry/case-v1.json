@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.manual-retry",
+  "source": "synthetic-604-manual-retry",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "retry"
+  ],
+  "visible_request": "Check the curtain dimensions.",
+  "private_intent": "A manual retry after first dispatch",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Failure, retry receipt and wait snapshots",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

@@ -11,7 +11,7 @@ while read -r header value; do
     esac
 done
 body=$(head -c "$length")
-if printf '%s' "$body" | grep -Eq '"stream"[[:space:]]*:[[:space:]]*true'; then
+if ! printf '%s' "$body" | grep -Eq '"stream"[[:space:]]*:[[:space:]]*true'; then
     printf 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'
     exit 1
 fi
@@ -23,5 +23,5 @@ case "$body" in
     *'load_shell'*) message=$SHELL_CALL; finish=tool_calls ;;
     *) message=$DISCOVER; finish=tool_calls ;;
 esac
-printf 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n'
-printf '{"id":"chatcmpl-smoke","object":"chat.completion","created":1,"model":"gpt-4.1-mini","choices":[{"index":0,"message":%s,"finish_reason":"%s"}]}' "$message" "$finish"
+printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n'
+printf 'data: {"id":"chatcmpl-smoke","object":"chat.completion.chunk","created":1,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":%s,"finish_reason":"%s"}]}\n\ndata: [DONE]\n\n' "$message" "$finish"

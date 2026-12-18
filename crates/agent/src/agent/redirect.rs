@@ -1,16 +1,22 @@
-use super::tool_discovery::{Loading, Native};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy_ecs::relationship::RelationshipTarget;
+use metheus_daemon_core::store::recovery::dispatch::Settlement;
 use rig_basics::subagents::{Awaiting, MESSAGE, Request, TASK, WAIT};
-use rig_core::message::{Message, ToolResultContent};
+use rig_core::message::{Message, ToolCall, ToolResultContent};
 use rig_harness::prelude::*;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::conversation::{BotAgent, ModelUserInput};
-use super::work_control::{Tasks, activity, authored_evidence};
+use super::conversation::{AuthoredInputs, BotAgent};
+use super::tool_discovery::{Loading, Native};
+use super::tool_observability::{Receipts, capture_receipts};
+use super::work_control::{Tasks, activity};
+
+#[cfg(test)]
+mod tests;
+mod waits;
 
 pub(super) const REDIRECT_WORK: &str = "redirect_work";
 const SUPERSEDED: &str = "Result superseded by the user's correction.";
@@ -26,7 +32,7 @@ pub(super) fn install(app: &mut App) {
         .register(app);
     app.add_open_tool(
         REDIRECT_WORK,
-        "Send a correction to one of your Subagents. Use only when the latest user message \
+        "Send a correction to one of your Subagents. Use only when a current user message \
          clearly identifies the operation to change. Earlier results for the affected work \
          are superseded. For a scheduled Run, use the active agent ID from work_status. \
          The correction applies to this Run only. Use message for ordinary communication \
@@ -34,8 +40,21 @@ pub(super) fn install(app: &mut App) {
         ToolOptions::default(),
         redirect,
     )
+    .register_required_components::<SpawnedBy, Receipts>()
+    .add_observer(waits::on_acceptance)
+    .add_observer(waits::on_wait)
+    .add_observer(skip_on_acceptance)
     .add_observer(record_delivery)
-    .add_systems(AgentPass, mask_superseded.in_set(PrepareSystems::Edit));
+    .add_systems(
+        AgentPass,
+        (
+            skip_while_pending
+                .after(GateSystems::After)
+                .before(GateSystems::Fallback),
+            capture_receipts.in_set(PrepareSystems::Input),
+            mask_superseded.in_set(PrepareSystems::Edit),
+        ),
+    );
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -45,12 +64,12 @@ struct RedirectArgs {
     agent: String,
     /// The correction, with enough context for the Subagent to redo affected work.
     text: String,
-    /// An exact quote of the change requested in the latest user message.
+    /// An exact quote of the change requested in a current user message.
     evidence: String,
 }
 
 #[derive(Component)]
-struct Correction;
+pub(super) struct Correction;
 
 #[derive(Component, Default)]
 struct Revisions {
@@ -62,9 +81,10 @@ struct Revisions {
 
 fn redirect(
     called: On<ToolCalled<RedirectArgs>>,
-    roots: Query<(&Conversation, &Spawned), With<BotAgent>>,
+    roots: Query<(&BotAgent, &Spawned)>,
     tasks: Tasks,
-    calls: Query<(&ModelUserInput, &InReply)>,
+    calls: Query<&InReply>,
+    inputs: AuthoredInputs,
     mut decisions: Query<&mut Decision>,
     mut commands: Commands,
 ) {
@@ -76,9 +96,9 @@ fn redirect(
     }
     let text = called.args.text.trim();
     let target = || {
-        let (conversation, children) = roots.get(called.agent).ok()?;
-        let (input, place) = calls.get(called.call).ok()?;
-        if text.is_empty() || !authored_evidence(*input, conversation, &called.args.evidence) {
+        let (bot, children) = roots.get(called.agent).ok()?;
+        let place = calls.get(called.call).ok()?;
+        if text.is_empty() || inputs.evidence(called.call, &called.args.evidence)?.bot != bot.0 {
             return None;
         }
         let wanted = called.args.agent.trim();
@@ -124,11 +144,70 @@ fn redirect(
         ToolResult::success(format!("Correction sent to {} for its next step.", title.0).into())
     } else {
         ToolResult::failed(ToolExecutionError::refused(
-            "A correction requires an exact quote from the latest user message and one Subagent ID \
+            "A correction requires an exact quote from a current user message and one Subagent ID \
              from this Conversation.",
         ))
     };
     decision.decide(Decider::plugin(REDIRECT_WORK), result);
+}
+
+// Like Rig's ReadyToStart, but include calls still Waiting behind a conflicting write.
+// InReply keeps this scoped to model-requested tools, including their replacements.
+type OpenReplyCalls = (
+    ToolCalls,
+    With<InReply>,
+    With<Admitted>,
+    Without<Started>,
+    Without<Outcome>,
+    Without<Settled>,
+    Without<Holds>,
+    Without<SupersededBy>,
+    Without<Interrupted>,
+);
+
+// Rig 0.47.1 accepts messages after applying Gate decisions. Its start system
+// checks Decision again before dispatch, so decide synchronously at acceptance.
+fn skip_on_acceptance(
+    accepted: On<Add<Started>>,
+    corrections: Query<&ForAgent, With<Correction>>,
+    mut calls: Query<(&ForAgent, &mut Decision), OpenReplyCalls>,
+) {
+    if let Ok(&ForAgent(target)) = corrections.get(accepted.entity) {
+        skip_obsolete(target, &mut calls);
+    }
+}
+
+// The old model may return tools later, or a held tool may become eligible.
+// Delivery to the next model request answers the Incoming, ending this gate.
+type PendingCorrection = (
+    IncomingMessages,
+    With<Correction>,
+    With<Started>,
+    Without<Outcome>,
+    Without<Settled>,
+    Without<SupersededBy>,
+);
+
+fn skip_while_pending(
+    corrections: Query<(&ForAgent, &Decision), PendingCorrection>,
+    mut calls: Query<(&ForAgent, &mut Decision), OpenReplyCalls>,
+) {
+    for (&ForAgent(target), decision) in &corrections {
+        if !decision.is_decided() {
+            skip_obsolete(target, &mut calls);
+        }
+    }
+}
+
+fn skip_obsolete(target: Entity, calls: &mut Query<(&ForAgent, &mut Decision), OpenReplyCalls>) {
+    for (&ForAgent(agent), mut decision) in calls {
+        if agent == target && !decision.is_decided() {
+            decision.decide(
+                Decider::plugin(REDIRECT_WORK),
+                ToolResult::skipped("A parent correction arrived before this call started."),
+            );
+        }
+    }
 }
 
 fn record_delivery(
@@ -172,23 +251,25 @@ pub(super) struct SupersededEntries(pub(super) Vec<MessageId>);
 
 fn mask_superseded(
     mut requests: Query<(Entity, &ForAgent, &mut ModelRequest), NewTurnCall>,
-    agents: Query<(&AgentId, &Revisions)>,
+    agents: Query<(&AgentId, &Revisions, Option<&Receipts>)>,
     mut commands: Commands,
 ) {
     for (call, &ForAgent(agent), mut request) in &mut requests {
-        let (Ok((recipient, revisions)), Some(history)) = (agents.get(agent), &mut request.history)
+        let (Ok((recipient, revisions, receipts)), Some(history)) =
+            (agents.get(agent), &mut request.history)
         else {
             continue;
         };
-        let mut prior_call = false;
+        let mut prior_calls = None;
         let mut edits = Vec::new();
         let mut superseded = Vec::new();
         for entry in history.entries() {
             let content = match entry.message {
-                Message::Assistant(_) => {
-                    prior_call = revisions
+                Message::Assistant(reply) => {
+                    prior_calls = revisions
                         .received
-                        .is_some_and(|correction| entry.id < correction);
+                        .filter(|correction| entry.id < *correction)
+                        .map(|_| CallRef::calls(entry.id, reply).collect::<Vec<_>>());
                     continue;
                 }
                 Message::User { content } => content,
@@ -210,19 +291,11 @@ fn mask_superseded(
                 superseded.push(entry.id);
                 let header = entry.author.and_then(Author::header).unwrap_or_default();
                 Some((Message::user(format!("{header}\n{SUPERSEDED}")), false))
-            } else if prior_call && content.iter().any(stale_tool_result) {
-                let mut content = content.clone();
-                for item in &mut content {
-                    if stale_tool_result(item)
-                        && let UserContent::ToolResult(result) = item
-                    {
-                        result.content = vec![ToolResultContent::text(SUPERSEDED)];
-                        result.is_error = true;
-                    }
-                }
-                Some((Message::User { content }, true))
             } else {
-                None
+                prior_calls
+                    .as_mut()
+                    .and_then(|calls| project_results(content, calls, receipts))
+                    .map(|message| (message, true))
             };
             if let Some((replacement, clear_facts)) = replacement
                 && let Some(mut revised) = history.entry(entry.index)
@@ -243,7 +316,45 @@ fn mask_superseded(
     }
 }
 
-fn stale_tool_result(content: &UserContent) -> bool {
-    matches!(content, UserContent::ToolResult(result)
-        if !matches!(result.name.as_str(), TASK | MESSAGE | WAIT))
+fn project_results(
+    content: &[UserContent],
+    calls: &mut Vec<(CallRef, &ToolCall)>,
+    receipts: Option<&Receipts>,
+) -> Option<Message> {
+    let mut revised = None;
+    for (index, item) in content.iter().enumerate() {
+        let Some(result) = item.as_tool_result() else {
+            continue;
+        };
+        // Rig pairs the nth result for an id with the nth call for that id.
+        // Coordination calls also occupy a place in the assistant reply.
+        let at = calls
+            .iter()
+            .position(|(_, call)| call.id == result.call)
+            .map(|index| calls.remove(index).0);
+        let name = result.name.as_str();
+        if matches!(name, TASK | MESSAGE | WAIT) {
+            continue;
+        }
+        let settlement = at
+            .and_then(|at| receipts?.0.get(&at).copied())
+            .unwrap_or(Settlement::Unknown);
+        let text = match settlement {
+            Settlement::Completed => {
+                format!("Executed. {name} completed. Earlier conclusions are obsolete.")
+            }
+            Settlement::Rejected => format!("Not executed. {name} did not run."),
+            Settlement::Unknown => format!(
+                "Outcome unknown for {name}. Verify external state before repeating. Fresh approval is required."
+            ),
+        };
+        revised.get_or_insert_with(|| content.to_vec())[index] =
+            UserContent::ToolResult(rig_core::message::ToolResult {
+                name: result.name.clone(),
+                call: result.call.clone(),
+                content: vec![ToolResultContent::text(text)],
+                is_error: !matches!(settlement, Settlement::Completed),
+            });
+    }
+    revised.map(|content| Message::User { content })
 }

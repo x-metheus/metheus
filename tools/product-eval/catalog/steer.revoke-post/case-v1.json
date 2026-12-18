@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.revoke-post",
+  "source": "synthetic-604-revoke-post",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "approval"
+  ],
+  "visible_request": "Post the rehearsal notice to Slack.",
+  "private_intent": "Withdraw a Slack post during automatic review",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Review inputs, manual decision and peer call count",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

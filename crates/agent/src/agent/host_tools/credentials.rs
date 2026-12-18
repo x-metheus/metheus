@@ -24,7 +24,7 @@ use metheus_daemon_core::credential_attachments::{Attachment, references};
 use metheus_daemon_core::ephemeral_credentials::{
     ResolutionError, ephemeral_handles_current, resolve_credentials,
 };
-use metheus_daemon_core::host_tools::{CredentialFiles, UNATTENDED, shell};
+use metheus_daemon_core::host_tools::{CredentialFiles, UNATTENDED};
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, Settlement};
 use metheus_daemon_core::store::vault::{
     References, ResolvedCredential, SavedRevisions, VaultStore,
@@ -38,7 +38,7 @@ pub(super) const DESCRIPTION: &str = "Attach Vault or one-time credential fields
 pub(crate) struct Args {
     /// The command line.
     pub(super) command: String,
-    /// Seconds before stopping the command. Omit to wait until it exits.
+    /// Seconds before stopping the command. On host the default is 600.
     pub(super) timeout_secs: Option<u64>,
     /// Working directory. Required on a device. On host defaults to the Agent Workspace root.
     pub(super) cwd: Option<String>,
@@ -76,7 +76,7 @@ impl HostCall<'_> {
         let references = references(&credentials).map_err(reference_error)?;
         let path = command.directory().to_owned();
         let canonical = resolve(self.place, &path)?;
-        let operation = format!("{canonical:?}\n{}", command.args().command);
+        let operation = command.approval_operation(&canonical);
         let effect = self
             .call
             .store
@@ -98,7 +98,7 @@ impl HostCall<'_> {
                 "The Workspace path changed while waiting for approval.",
             ));
         }
-        let mut shell = shell().without_external_output();
+        let mut shell = command.launcher().without_external_output();
         let mut lease = files.lease().map_err(|_| files_unavailable())?;
         let values = credentials
             .iter()
@@ -137,7 +137,7 @@ impl HostCall<'_> {
             .await
             .map_err(|error| dispatch_error(&error))?;
         let place = self.place.clone();
-        let timeout_secs = command.args().timeout_secs;
+        let timeout_secs = command.effective_timeout_secs();
         let execution = self.call.runtime.spawn(async move {
             // The process future owns the lease through cancellation and output capture.
             let _lease = lease;
@@ -182,7 +182,7 @@ impl HostCall<'_> {
         &self,
         mut references: References,
         credentials: &[Attachment],
-        operation: String,
+        operation: (String, approvals::ApprovalDisplay),
         path: PathBuf,
         canonical: PathBuf,
         outcome_unknown: bool,
@@ -211,22 +211,19 @@ impl HostCall<'_> {
         let approval = CredentialApproval::shell(self.call.host, operation, outcome_unknown);
         let expected = Arc::clone(&revisions);
         let place = self.place.clone();
-        if !approval
-            .ask(
-                &self.call.store,
-                self.call.bot,
-                credential_labels,
-                field_names,
-                approvals::Check::database(move |db| {
-                    VaultStore::saved_revisions_current(db, &expected)
-                })
-                .with_filesystem(move || {
-                    resolve(&place, &path).is_ok_and(|current| current == canonical)
-                }),
-            )
-            .await
-            .map_err(|_| approval_unavailable())?
-        {
+        let ask = approval.ask(
+            &self.call.store,
+            self.call.bot,
+            credential_labels,
+            field_names,
+            approvals::Check::database(move |db| {
+                VaultStore::saved_revisions_current(db, &expected)
+            })
+            .with_filesystem(move || {
+                resolve(&place, &path).is_ok_and(|current| current == canonical)
+            }),
+        );
+        if !ask.await.map_err(|_| approval_unavailable())? {
             return Err(ToolExecutionError::refused(
                 "Shell credential use was denied or its approval expired.",
             ));

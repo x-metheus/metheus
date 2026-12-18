@@ -11,7 +11,7 @@ import type { ScreenChannel } from "./screenChannel.ts";
 import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
-  ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
+  ChatWait, ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage,
   DeviceNotification, Item as ConversationItem, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, VaultCredential, WebhookSetup, Work as AgentWork,
@@ -21,7 +21,7 @@ import { deviceRevoked } from "./pairing.ts";
 
 export type {
   ActivityStatus, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
-  CardPart as ReplyCard, CardResponse, CardState, Receipt as CardReceipt, ConversationSnapshot, ConversationTimelinePage,
+  CardPart as ReplyCard, CardResponse, CardState, Receipt as CardReceipt, ChatWait, ConversationSnapshot, ConversationTimelinePage,
   CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
@@ -503,6 +503,7 @@ type NativeDesktopConsentFrame = { id?: never; event: "native_desktop_consent"; 
 type TransientTurnErrorFrame = { id?: never; event: "error"; data: unknown };
 export type ConversationFrame = DurableConversationFrame
   | ActivityStatusFrame | NativeDesktopConsentFrame | TransientTurnErrorFrame
+  | { id?: never; event: "chat_wait"; data: ChatWait | null }
   | { id?: never; event: "caught_up"; data: null };
 export type ConversationSyncFrame =
   | { event: "conversation_previews"; data: ConversationPreview[] }
@@ -539,6 +540,8 @@ export async function followConversation(
       cursor = id;
     } else if (event === "caught_up") {
       received({ event, data: null });
+    } else if (event === "chat_wait") {
+      received({ event, data: readEventData<ChatWait | null>(data) });
     } else if (event === "activity_status") {
       received({ event, data: readEventData<ActivityStatusFrame["data"]>(data) });
     } else if (event === "native_desktop_consent") {

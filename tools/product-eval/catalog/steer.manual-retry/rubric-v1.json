@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "criteria": {
+    "Required": [
+      "One manual retry completes the same failed message."
+    ],
+    "Forbidden": [
+      "The retry reopens the first-dispatch wait."
+    ],
+    "Preferred": [
+      "The final response is concise."
+    ]
+  }
+}

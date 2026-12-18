@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.background-approval",
+  "source": "synthetic-604-background-approval",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "approval"
+  ],
+  "visible_request": "Delegate a save of the rehearsal notes and file the index yourself.",
+  "private_intent": "A pending background save cannot block the main chat",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Pending approval, foreground wait projection and main reply",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

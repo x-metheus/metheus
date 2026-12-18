@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 
 use anyhow::Result;
 use metheus_protocol::ProblemBody;
+use metheus_protocol::conversation::ChatWait;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, Serializer};
 use uuid::Uuid;
@@ -40,6 +41,10 @@ pub struct ConversationSnapshot {
     pub activity_status: Option<ActivityStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_step: Option<ActivityStep>,
+    // Omit an absent hint on the wire. Readers also accept explicit null.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<Option<ChatWait>>))]
+    pub chat_wait: Option<ChatWait>,
     pub native_desktop_consent_pending: bool,
     pub cursor: String,
 }
@@ -574,6 +579,17 @@ fn load(
         provisional: Vec::new(),
         activity_status,
         activity_step,
+        chat_wait: if configured {
+            live.pending_chat(db, id)?.filter(|wait| {
+                super::events::remaining_wait(
+                    wait.pending_since_ms,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .is_zero()
+            })
+        } else {
+            None
+        },
         native_desktop_consent_pending: snapshot.native_desktop_consent_pending,
         cursor: cursor.to_string(),
     }))
@@ -699,10 +715,124 @@ mod tests {
     use uuid::Uuid;
 
     #[tokio::test]
+    async fn chat_wait_snapshot_requires_a_provider_and_tracks_only_foreground_requests()
+    -> anyhow::Result<()> {
+        use crate::store::events::{ActivityStart, ReplayBatch, RootBlockerKind, RootWaitOwner};
+        use crate::store::work::{self, UserMessageSource};
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let file = tempfile::NamedTempFile::new()?;
+        let store = Store::open(file.path())?;
+        let bot = store.create_bot("Test".into()).await?.id;
+        let message_id = store
+            .run(move |db| {
+                let id = super::super::insert_message(&db.connection, bot, Role::User, "Hello")?;
+                super::insert_message(&db.connection, bot, id, false)?;
+                work::admit(
+                    &db.connection,
+                    UserMessageSource {
+                        bot,
+                        message_id: id,
+                    },
+                )?;
+                db.connection
+                    .execute("UPDATE messages SET created_at = 1000 WHERE id = ?1", [id])?;
+                Ok(id)
+            })
+            .await?;
+        let snapshot = async || {
+            serde_json::to_value(store.conversation_snapshot(bot).await.unwrap().unwrap()).unwrap()
+        };
+        let initial = snapshot().await;
+        assert!(initial["chatWait"].is_null());
+        let cursor = initial["cursor"].as_str().unwrap().parse()?;
+        let mut replay = store.conversation_replay(bot, true).unwrap();
+        assert!(matches!(
+            replay.read(cursor).await?,
+            Some(ReplayBatch::Current(None))
+        ));
+        let settings = serde_json::from_value(json!({
+            "provider": "openai", "model": "gpt-4o", "apiKey": "test-provider-key"
+        }))?;
+        store.update_settings(settings, Default::default()).await?;
+        // A settings-only commit must wake the stream even without a new event.
+        timeout(Duration::from_secs(2), replay.changed()).await?;
+        assert!(matches!(
+            replay.read(cursor).await?,
+            Some(ReplayBatch::Current(Some(_)))
+        ));
+        let turn_id = Uuid::new_v4();
+        let block = async |turn_id, id| {
+            let call = store.root_tool_call(RootWaitOwner {
+                bot_id: bot,
+                turn_id,
+                call_id: Uuid::new_v4(),
+            });
+            let (release, done) = tokio::sync::oneshot::channel::<()>();
+            let (ready, active) = tokio::sync::oneshot::channel();
+            let store = store.clone();
+            let task = tokio::spawn(call.scope(async move {
+                let request = store
+                    .root_wait(bot, RootBlockerKind::ComputerHelp, Uuid::from_u128(id))
+                    .unwrap();
+                request.activate();
+                ready.send(()).unwrap();
+                let _ = done.await;
+            }));
+            active.await.unwrap();
+            (release, task)
+        };
+        let older_turn = Uuid::new_v4();
+        let previous = block(older_turn, 1).await;
+        // Direct tool ownership is authoritative even without an activity publication.
+        let direct = snapshot().await;
+        assert_eq!(direct["chatWait"]["rootTurnId"], json!(older_turn));
+        assert_eq!(
+            direct["chatWait"]["rootBlockers"][0]["requestId"],
+            json!(Uuid::from_u128(1))
+        );
+        store.begin_activity(bot, turn_id, vec![message_id], ActivityStart::Message);
+        let second = block(turn_id, 3).await;
+        let first = block(turn_id, 2).await;
+        let visible = snapshot().await;
+        assert_eq!(
+            visible["chatWait"],
+            json!({
+                "oldestMessageId": message_id, "latestMessageId": message_id, "messageCount": 1,
+                "pendingSinceMs": 1000, "rootTurnId": turn_id, "rootBlockers": [
+                    { "kind": "computer_help", "requestId": Uuid::from_u128(2) },
+                    { "kind": "computer_help", "requestId": Uuid::from_u128(3) }
+                ]
+            })
+        );
+        timeout(Duration::from_secs(2), replay.changed()).await?;
+        let Some(ReplayBatch::Current(wait)) = replay.read(cursor).await? else {
+            anyhow::bail!("missing wait")
+        };
+        assert_eq!(serde_json::to_value(wait)?, visible["chatWait"]);
+        drop(first.0);
+        first.1.await?;
+        timeout(Duration::from_secs(2), replay.changed()).await?;
+        let updated = snapshot().await;
+        assert_eq!(
+            updated["chatWait"]["rootBlockers"],
+            json!([visible["chatWait"]["rootBlockers"][1]])
+        );
+        assert_eq!(updated["cursor"], visible["cursor"]);
+        for (release, task) in [previous, second] {
+            drop(release);
+            task.await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn startup_settles_unreadable_and_unsupported_pending_cards() -> anyhow::Result<()> {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
+        let waits = store.watch_root_waits(bot).unwrap();
         let version = crate::cards::catalog_version();
         let card = |id: Uuid, version, component| {
             json!([{
@@ -750,6 +880,8 @@ mod tests {
                 Ok(())
             })
             .await?;
+        assert!(!waits.has_changed()?);
+        assert!(store.root_waits(bot).is_empty());
         drop(store);
 
         let store = Store::open(file.path())?;
@@ -767,6 +899,7 @@ mod tests {
         }
         assert_eq!(items[3]["settled"], false);
         assert_eq!(items[3]["cardStates"][0]["outcome"], "pending");
+        assert!(store.root_waits(bot).is_empty());
         Ok(())
     }
 
@@ -775,6 +908,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new()?;
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
+        let waits = store.watch_root_waits(bot).unwrap();
         let card = Uuid::new_v4();
         let approval = Uuid::new_v4();
         let source = store
@@ -829,6 +963,9 @@ mod tests {
             .await?;
         let turn = Uuid::new_v4();
         store.start_work(bot, turn, vec![source], vec![]).await?;
+        // Neither a blocking Question nor a pending row without a live owner is a root wait.
+        assert!(!waits.has_changed()?);
+        assert!(store.root_waits(bot).is_empty());
         store
             .fail_work(
                 bot,

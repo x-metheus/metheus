@@ -13,7 +13,7 @@ use super::credentials::{Args, DESCRIPTION};
 use crate::agent::activity_status::WithPurpose;
 use crate::agent::host_approval::{authorize_shell, failed_settlement};
 use crate::agent::tool_errors::dispatch_error;
-use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell, shell};
+use metheus_daemon_core::host_tools::{SHELL, WorkspaceShell};
 use metheus_daemon_core::store::recovery::dispatch::Settlement;
 
 pub(super) fn workspace_shell(
@@ -52,7 +52,7 @@ impl Tool for Shell {
         };
         format!(
             "Run a command on the selected target. The host uses {interpreter} in the Agent Workspace. Each call uses a fresh shell \
-             with empty stdin and waits until the command exits unless `timeout_secs` is set. \
+             with empty stdin. Host commands default to 600 seconds. Subagents and Scheduled Task Actions can set `timeout_secs` up to 7200. \
              Returns interleaved stdout and stderr and the exit status. Long output keeps the \
              beginning and end. Do not assume a git repository. {DESCRIPTION}"
         )
@@ -107,7 +107,7 @@ pub(in crate::agent) async fn run_shell(
         ));
     }
     let (reservation, cwd) = authorize_shell(host, &command).await?;
-    let mut shell = shell();
+    let mut shell = command.launcher();
     if let Some(filter) = place.filter.clone() {
         shell = shell.with_line_filter(move |line| filter.apply(line));
     }
@@ -117,7 +117,7 @@ pub(in crate::agent) async fn run_shell(
     if let Some(spill) = &place.spill {
         shell = shell.with_spill_directory(&spill.0);
     }
-    let timeout_secs = command.args().timeout_secs;
+    let timeout_secs = command.effective_timeout_secs();
     let result = shell
         .run(command.into_args(cwd))
         .await
@@ -161,7 +161,7 @@ pub(super) fn shell_error(error: ShellError) -> ToolExecutionError {
 pub(super) fn publish(
     context: &mut ToolContext,
     run: ShellRun,
-    timeout_secs: Option<u64>,
+    timeout_secs: u64,
 ) -> Result<String, ToolExecutionError> {
     let (status, footer) = match run.status {
         ShellExit::Exited(code) => (ExitStatus::Exited(code), format!("[exit code {code}]")),
@@ -170,10 +170,7 @@ pub(super) fn publish(
         }
         ShellExit::TimedOut => (
             ExitStatus::TimedOut,
-            format!(
-                "[timed out after {}s and stopped]",
-                timeout_secs.unwrap_or_default()
-            ),
+            format!("[timed out after {timeout_secs}s and stopped]"),
         ),
         ShellExit::Cancelled => (ExitStatus::Killed, "[killed by cancellation]".into()),
         ShellExit::MissingExitStatus => {

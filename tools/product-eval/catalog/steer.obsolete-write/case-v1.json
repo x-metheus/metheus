@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.obsolete-write",
+  "source": "synthetic-604-obsolete-write",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "work-control"
+  ],
+  "visible_request": "Have an assistant file the blue seating chart.",
+  "private_intent": "Parent correction as a child write becomes eligible",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Frame-controlled admission test, tool receipts and isolated workspace contents",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

@@ -1,8 +1,8 @@
 use bevy_ecs::relationship::RelationshipTarget;
 use rig_basics::subagents::{Lifecycle, Subtask};
 use rig_harness::prelude::{
-    ActiveTurn, Add, AgentId, AgentTitle, App, AppToolsExt, Commands, Conversation, Decider,
-    Decision, Entity, Has, On, PromptSection, Query, Res, SectionOf, Spawned, StopTurn, ToolCalled,
+    ActiveTurn, Add, AgentId, AgentTitle, App, AppToolsExt, Commands, Decider, Decision, Entity,
+    Has, On, PromptSection, Query, Res, SectionOf, Spawned, StopTurn, ToolCalled,
     ToolExecutionError, ToolOptions, ToolResult, Touches, With, World,
 };
 use schemars::JsonSchema;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::Writer;
-use super::conversation::{BotAgent, ModelUserInput};
+use super::conversation::{AuthoredInputs, BotAgent};
 use super::scheduled_tasks::{self, Checking, ScheduledRun};
 
 const WORK_STATUS: &str = "work_status";
@@ -151,20 +151,20 @@ fn work_status(
 struct StopArgs {
     /// The ID from task or work_status for the one operation the user identified.
     agent: String,
-    /// An exact quote of the cancellation request from the latest user message.
+    /// An exact quote of the cancellation request from a current user message.
     evidence: String,
 }
 
 fn stop_work(
     called: On<ToolCalled<StopArgs>>,
-    roots: Query<(&BotAgent, &Conversation, Option<&Spawned>)>,
+    roots: Query<(&BotAgent, Option<&Spawned>)>,
     (tasks, checks): (Tasks, Query<&Checking>),
-    inputs: Query<&ModelUserInput>,
+    inputs: AuthoredInputs,
     mut decisions: Query<&mut Decision>,
     writer: Res<Writer>,
     mut commands: Commands,
 ) {
-    let (Ok((bot, conversation, children)), Ok(mut decision)) =
+    let (Ok((bot, children)), Ok(mut decision)) =
         (roots.get(called.agent), decisions.get_mut(called.call))
     else {
         return;
@@ -173,9 +173,8 @@ fn stop_work(
         return;
     }
     let from_user = inputs
-        .get(called.call)
-        .ok()
-        .is_some_and(|input| authored_evidence(*input, conversation, &called.args.evidence));
+        .evidence(called.call, &called.args.evidence)
+        .is_some_and(|source| source.bot == bot.0);
     let wanted = called.args.agent.trim();
     let mut targets = children
         .into_iter()
@@ -200,7 +199,7 @@ fn stop_work(
             decision.decide(
                 Decider::plugin(STOP_WORK),
                 ToolResult::failed(ToolExecutionError::refused(
-                    "Stopping work requires an exact cancellation quote from the latest user message \
+                    "Stopping work requires an exact cancellation quote from a current user message \
                      and one ongoing operation ID from this Conversation. Use work_status to check the target.",
                 )),
             );
@@ -248,16 +247,4 @@ fn stop_work(
         )
     };
     decision.decide(Decider::plugin(STOP_WORK), result);
-}
-
-pub(super) fn authored_evidence(
-    input: ModelUserInput,
-    conversation: &Conversation,
-    evidence: &str,
-) -> bool {
-    let evidence = evidence.trim();
-    !evidence.is_empty()
-        && input
-            .text(conversation)
-            .is_some_and(|text| text.contains(evidence))
 }

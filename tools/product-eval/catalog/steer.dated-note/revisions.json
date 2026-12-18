@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.dated-note",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "a6373f40a0128cecacd85d694e605ce00873e9d3ef60435f657af38d314cca78"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "1c1b393d7cf4d365c1c75e4f9790c34d18813d2fcf2e4364d415b8e7f9923c5f"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "bc4d56f2e43939829f8d639e18c9d7a4f29c0472e86811f8ddb19592e84981f2"
+      }
+    }
+  ]
+}

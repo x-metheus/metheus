@@ -7,6 +7,33 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::timeout;
 
+impl Daemon {
+    pub(super) async fn restart(
+        self,
+        home: &super::steer::RecoveryHome,
+        provider: &Provider,
+    ) -> Self {
+        self.stop().await;
+        Self::start(&home.db, provider).await
+    }
+}
+
+impl super::steer::DeviceSender {
+    pub(super) async fn send_http(
+        &self,
+        daemon: &Daemon,
+        client: &reqwest::Client,
+        bot: &str,
+        text: &str,
+    ) -> reqwest::Response {
+        daemon
+            .send_as(client, bot, text, &self.token)
+            .await
+            .error_for_status()
+            .unwrap()
+    }
+}
+
 impl ReplyStream {
     pub(super) async fn expect_reply(&mut self, name: &str) -> Value {
         loop {
@@ -58,6 +85,37 @@ impl Provider {
 }
 
 #[tokio::test]
+async fn paired_senders_can_interrupt_an_open_call_and_reconnect_after_restart() {
+    let mut provider = Provider::start().await;
+    let home = super::steer::RecoveryHome::new();
+    let store = home.open();
+    let laptop = super::steer::DeviceSender::pair(&store, "Laptop").await;
+    let phone = super::steer::DeviceSender::pair(&store, "Phone").await;
+    assert_ne!(laptop.id, phone.id);
+    drop(store);
+    let client = http_client();
+    let daemon = Daemon::start(&home.db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let first = laptop
+        .send_http(&daemon, &client, id, "Read the label.")
+        .await;
+    let held = provider.next().await;
+    let second = phone.send_http(&daemon, &client, id, "The blue one.").await;
+    let history = daemon.read(&client, id).await;
+    assert_eq!(
+        transcript(&history),
+        [("user", "Read the label."), ("user", "The blue one.")]
+    );
+    assert!(!held.response.is_closed());
+    drop((first, second));
+    let daemon = daemon.restart(&home, &provider).await;
+    held.cancelled().await;
+    assert_eq!(daemon.read(&client, id).await, history);
+    let _follow_up = phone.send_http(&daemon, &client, id, "Thanks.").await;
+}
+
+#[tokio::test]
 async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_work() {
     let mut provider = Provider::start().await;
     let dir = tempfile::tempdir().unwrap();
@@ -73,26 +131,9 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let baseline = completed.cursor.unwrap();
 
     let active = daemon.send(&client, id, "Check the first swatch.").await;
+    // Keep the root model request in flight across shutdown. An open wait would
+    // release immediately and dispatch the second message before the restart.
     let (root, child) = delegate(&mut provider, "Inspect swatch A.").await;
-    let args = json!({"agent": root.started_agent()});
-    // The independent task gives the fixture a signal after Rig starts processing
-    // the reply containing the unanswered wait. Keep both checks blocked.
-    root.tools(&[
-        ("wait-for-swatch", "wait", args),
-        (
-            "signal",
-            "task",
-            json!({"description": "Read spare swatch", "prompt": "Inspect spare swatch."}),
-        ),
-    ])
-    .await;
-    let spare = provider.next().await;
-    assert!(
-        spare
-            .last_message()
-            .to_string()
-            .contains("Inspect spare swatch.")
-    );
 
     let queued = daemon.send(&client, id, "Check the second swatch.").await;
     let before = daemon.read(&client, id).await;
@@ -106,7 +147,7 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     events.expect_work(queued_id, "queued").await;
     let before_restart = events.cursor.unwrap();
     daemon.stop().await;
-    drop((active, queued, child, spare, events));
+    drop((active, queued, child, root, events));
 
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let mut events = daemon.events(&client, id, before_restart).await;
@@ -116,6 +157,18 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
         "provider_unconfigured"
     );
     assert_eq!(daemon.read(&client, id).await, before);
+    let awaiting = |message_id: i64| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT awaiting_first_dispatch FROM conversation_work WHERE message_id = ?1",
+                [message_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(!awaiting(active_id));
+    assert!(awaiting(queued_id));
     put_settings(
         &client,
         &daemon,
@@ -125,15 +178,28 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     .await;
     let call = provider.next().await;
     call.assert_request(CHAT_PATH, "recovery-model", REPLACEMENT_KEY);
+    let messages = call.chat_messages();
+    let (note, history) = messages.split_last().unwrap();
     assert_eq!(
-        call.chat_messages(),
+        note["content"][0]["text"], "Check the second swatch.",
+        "{note}"
+    );
+    assert!(
+        note["content"][1]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("metheus-daemon")
+                && text.contains("previous task was interrupted and unfinished")),
+        "{note}"
+    );
+    assert_eq!(
+        history,
         [
             json!({"role": "user", "content": "Remember teal."}),
             json!({"role": "assistant", "content": "Teal recorded."}),
-            json!({"role": "user", "content": "Check the second swatch."}),
         ]
     );
     events.expect_work(queued_id, "running").await;
+    super::activity_status::expect_running_dispatch(&db, false).await;
     call.text("Second swatch is violet.").await;
     events.expect("committed").await;
     events.expect_work(queued_id, "completed").await;
@@ -157,6 +223,12 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let call = provider.next().await;
     call.assert_request(CHAT_PATH, "recovery-model", REPLACEMENT_KEY);
     assert_eq!(call.last_message()["content"], "Check the first swatch.");
+    assert!(
+        !call
+            .body
+            .to_string()
+            .contains("previous task was interrupted")
+    );
     events.expect_work(active_id, "queued").await;
     events.expect_work(active_id, "running").await;
     call.text("First swatch is amber.").await;

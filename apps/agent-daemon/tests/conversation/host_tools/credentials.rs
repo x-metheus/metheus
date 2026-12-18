@@ -40,6 +40,64 @@ fn empty(directory: &Path) -> bool {
 }
 
 #[tokio::test]
+async fn delegated_host_shell_uses_the_default_and_caps_long_credentialed_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let (daemon, work) = start(directory.path(), &provider).await;
+    let client = http_client();
+    let bot = create_bot(&daemon, &client).await;
+    let id = bot_id(&bot);
+    let saved = save(&daemon, &client).await;
+    let handle = saved["handle"].as_str().unwrap();
+    let mut events = daemon.events(&client, id, 0).await;
+    let prompt = "Run the long workspace check with the fixture token.";
+    let mut reply = send(&daemon, &client, &bot, prompt).await;
+    let first = provider.next().await;
+    assert!(
+        first.body["messages"][0]
+            .to_string()
+            .contains("Delegate long-running host shell commands to a Subagent")
+    );
+    tool(
+        first,
+        1,
+        "task",
+        json!({"description":"Workspace check", "prompt":prompt, "tools":["shell"]}),
+    )
+    .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let wait = json!({"agent":root.started_agent()});
+    tool(root, 2, "wait", wait).await;
+    tool(
+        child,
+        1,
+        "shell",
+        json!({"target":"host", "command":APPEND_FIXTURE, "timeout_secs":7200}),
+    )
+    .await;
+    let mut call = provider.next().await;
+    assert_eq!(fs::read_to_string(work.join("report.txt")).unwrap(), "x");
+    assert_shell_card(&approval(&mut events).await, APPEND_FIXTURE, 7200);
+    for (index, (requested, expected)) in [(None, 600), (Some(7201), 7200)].into_iter().enumerate()
+    {
+        let mut input = args(READ_FILE, handle);
+        if let Some(seconds) = requested {
+            input["timeout_secs"] = json!(seconds);
+        }
+        tool(call, index + 2, "shell", input).await;
+        let pending = approval(&mut events).await;
+        assert_shell_card(&pending, READ_FILE, expected);
+        approve(&client, &format!("{}/bots/{id}", daemon.url), &pending).await;
+        assert_eq!(approval(&mut events).await["status"], "allowed");
+        call = provider.next().await;
+        assert!(latest_result(&call).contains("fixture-read"));
+    }
+    call.text("Checks passed.").await;
+    chat_reply(provider.next().await, &mut reply, "Workspace checked.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
@@ -59,7 +117,16 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
     )
     .await;
     let call = provider.next().await;
-    let mut call = load_native(&mut provider, call, "shell").await;
+    let call = load_native(&mut provider, call, "shell").await;
+    let mut long = args(READ_FILE, handle);
+    long["timeout_secs"] = json!(601);
+    tool(call, 0, "shell", long).await;
+    let mut call = tokio::select! {
+        call = provider.next() => call,
+        _ = approval(&mut events) => panic!("over-limit command reached credential approval"),
+    };
+    assert!(latest_result(&call).contains("Subagent"));
+    assert!(empty(&root));
     let mut previous = Value::Null;
     let command = require_filtered_environment(READ_FILE);
     for (attempt, decision) in ["deny", "rotate", "approve"].into_iter().enumerate() {
@@ -78,20 +145,12 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
             .as_array_mut()
             .unwrap()
             .push(json!({"handle":handle,"field":"account"}));
-        tool(call, attempt, "shell", input).await;
+        tool(call, attempt + 1, "shell", input).await;
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
         assert_ne!(pending["id"], previous);
         previous = pending["id"].clone();
-        assert_eq!(
-            pending["operation"]
-                .as_str()
-                .unwrap()
-                .split_once('\n')
-                .unwrap()
-                .1,
-            command
-        );
+        assert_shell_card(&pending, &command, 600);
         assert_eq!(
             pending["credentialDetail"]["credentialLabels"],
             json!(["Fixture sign-in", "Fixture sign-in"])
@@ -253,6 +312,7 @@ async fn host_tools_credentials_clean_up_after_timeout_abort_and_restart() {
     timed["timeout_secs"] = json!(1);
     tool(call, 2, "shell", timed).await;
     let pending = approval(&mut events).await;
+    assert_shell_card(&pending, WAIT, 1);
     assert_eq!(
         pending["credentialDetail"]["credentialLabels"],
         json!(["One-time fixture"])
@@ -368,7 +428,7 @@ async fn credential_shell_retry_preserves_order_and_recognizes_the_decoded_timeo
         .as_array_mut()
         .unwrap()
         .push(json!({"handle":handle,"field":"account"}));
-    input["timeout_secs"] = json!(30.0);
+    input["timeout_secs"] = json!(600.0);
     let mut events = daemon.events(&client, id, 0).await;
     let reply = send(&daemon, &client, &bot, "Check the attached fields.").await;
     tool(provider.next().await, 1, "shell", input.clone()).await;
@@ -394,11 +454,15 @@ async fn credential_shell_retry_preserves_order_and_recognizes_the_decoded_timeo
         .await
         .unwrap();
     assert_eq!(retry.status(), StatusCode::ACCEPTED);
-    input["timeout_secs"] = json!(30);
+    input["timeout_secs"] = json!(600);
     input["cwd"] = json!("./");
+    // Omission has the same execution limit, but a distinct recovery fingerprint.
+    let mut omitted = input.clone();
+    omitted.as_object_mut().unwrap().remove("timeout_secs");
     let mut reversed = input.clone();
     reversed["credentials"].as_array_mut().unwrap().reverse();
     for (index, (args, repeated, fields)) in [
+        (omitted, false, ["token", "account"]),
         (reversed, false, ["account", "token"]),
         (input, true, ["token", "account"]),
     ]

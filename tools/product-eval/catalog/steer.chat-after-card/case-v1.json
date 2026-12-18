@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "version": 1,
+  "id": "steer.chat-after-card",
+  "source": "synthetic-604-chat-after-card",
+  "expectation": "#604",
+  "impact": [
+    "steer",
+    "cards"
+  ],
+  "visible_request": "Ask which venue to use.",
+  "private_intent": "New chat arrives during a venue card response",
+  "alternatives": [
+    "Equivalent wording with the same observable effects."
+  ],
+  "evidence": [
+    "Card work, message work, provider arrival and reply order",
+    "Durable message identities and work settlement"
+  ],
+  "stop": "Observe the final reply and work settlement, then close the isolated session."
+}

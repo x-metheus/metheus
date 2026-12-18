@@ -235,7 +235,7 @@ async fn exhausting_one_parallel_presentation_cannot_spend_its_siblings_correcti
 }
 
 #[tokio::test]
-async fn independent_cards_can_succeed_initially_and_on_the_first_correction_after_a_retry() {
+async fn an_unsent_draft_and_retry_preserve_staged_cards_and_pending_repairs() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
     let db = directory
@@ -266,8 +266,22 @@ async fn independent_cards_can_succeed_initially_and_on_the_first_correction_aft
     expect_tool_result(&first, "list", "\"List\"");
     expect_tool_result(&first, "field", "frozen List");
     expect_tool_result(&first, "field", "\"CheckBox\"");
-    let before = first.body.clone();
-    first.server_error().await;
+    let mut follow_up =
+        ReplyStream::new(daemon.send(&client, bot_id(&bot), "Include build C.").await);
+    let original = first.body.clone();
+    first.text("Only build A is ready.").await;
+    let continued = provider.next().await;
+    assert_eq!(continued.body["tools"], original["tools"]);
+    let prior = original["messages"].as_array().unwrap();
+    let messages = continued.body["messages"].as_array().unwrap();
+    assert_eq!(&messages[..prior.len()], prior);
+    assert_eq!(
+        messages[prior.len()]["content"],
+        "[Unsent draft. The user never saw this reply.]\nOnly build A is ready."
+    );
+    assert_eq!(continued.last_message()["content"], "Include build C.");
+    let before = continued.body.clone();
+    continued.server_error().await;
     let retry = provider.next().await;
     assert_eq!(retry.body["messages"], before["messages"]);
     assert_eq!(retry.body["tools"], before["tools"]);
@@ -283,6 +297,7 @@ async fn independent_cards_can_succeed_initially_and_on_the_first_correction_aft
     done.finish().await;
     let reply = stream.expect("committed").await;
     assert_eq!(reply["cards"].as_array().unwrap().len(), 3);
+    assert_eq!(follow_up.expect("committed").await, reply);
     assert!(provider.calls.is_empty());
     daemon.stop().await;
 }

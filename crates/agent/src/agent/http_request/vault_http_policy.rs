@@ -43,11 +43,13 @@ async fn only_get_and_head_retry_transient_http_statuses() {
             "method":method, "url":format!("{origin}/"), "credentials":[handle],
             "headers":{"X-Private-Token":format!("{{{{secret:{handle}.token}}}}")}
         });
+        let receipt = super::DispatchReceipt::default();
         let invoke = || {
             execute(
                 &store,
                 RequestContext {
                     bot,
+                    receipt: &receipt,
                     unattended: false,
                     card_response: false,
                     scope: None,

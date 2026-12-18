@@ -6,6 +6,7 @@ mod transport;
 mod vault_http_policy;
 
 use super::tool_discovery::{Loading, Native};
+use super::tool_observability::DispatchReceipt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -193,7 +194,12 @@ fn request_called(
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     sources: Query<&UserMessageOrigin>,
     delegations: Query<&Delegations>,
-    (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
+    (scopes, credential_scopes, owners, roots): (
+        ExecutionScopes,
+        CredentialScopes,
+        EffectOwners,
+        super::approvals::RootCalls,
+    ),
     (journal, runtime, wake): (Res<Journal>, Res<TokioRuntime>, Res<Wake>),
     mut commands: Commands,
 ) {
@@ -239,32 +245,37 @@ fn request_called(
     } else {
         None
     };
-    commands.entity(called.call).insert(answer(
-        &runtime,
-        &wake,
-        async move {
-            let card_response = !args.credentials.is_empty()
-                && scope.is_none()
-                && store
-                    .requires_card_credential_approval(bot, source, delegated)
-                    .await
-                    .map_err(|_| Failure::Vault)?;
-            execute(
-                &store,
-                RequestContext {
-                    bot,
-                    unattended: scope.is_some(),
-                    card_response,
-                    scope: credential_scope.as_ref(),
-                    owner,
-                },
-                args,
-            )
-            .await
-            .map(|output| output.to_string())
-        },
-        scope.is_some(),
-    ));
+    let receipt = DispatchReceipt::default();
+    commands
+        .entity(called.call)
+        .insert(receipt.clone())
+        .insert(answer(
+            &runtime,
+            &wake,
+            roots.scope(called.call, async move {
+                let card_response = !args.credentials.is_empty()
+                    && scope.is_none()
+                    && store
+                        .requires_card_credential_approval(bot, source, delegated)
+                        .await
+                        .map_err(|_| Failure::Vault)?;
+                execute(
+                    &store,
+                    RequestContext {
+                        bot,
+                        unattended: scope.is_some(),
+                        card_response,
+                        receipt: &receipt,
+                        scope: credential_scope.as_ref(),
+                        owner,
+                    },
+                    args,
+                )
+                .await
+                .map(|output| output.to_string())
+            }),
+            scope.is_some(),
+        ));
 }
 
 fn answer(
@@ -282,6 +293,7 @@ fn answer(
 }
 
 struct RequestContext<'a> {
+    receipt: &'a DispatchReceipt,
     bot: Uuid,
     unattended: bool,
     card_response: bool,
@@ -295,6 +307,7 @@ async fn execute(
     args: RequestArgs,
 ) -> Result<Value, Failure> {
     let RequestContext {
+        receipt,
         bot,
         unattended,
         card_response,
@@ -441,6 +454,7 @@ async fn execute(
                     .settle(settlement)
                     .await
                     .map_err(Failure::Effect)?;
+                let _ = receipt.0.set(settlement);
                 if matches!(settlement, Settlement::Unknown)
                     && matches!(
                         result,

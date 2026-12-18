@@ -1,5 +1,26 @@
 import { expect, test } from "bun:test";
+import type { ConversationFrame } from "../src/lib/agentDaemon.ts";
+import { ConversationActivity } from "../src/lib/conversationActivity.ts";
+import { applyConversationFrame, createConversationFeed, selectConversationTimeline } from "../src/lib/conversationSession.ts";
 import { resolveMotion, savedMotion } from "../src/lib/motion.ts";
+import { conversationSnapshot } from "./helpers/conversation-snapshot-wire.ts";
+
+test("ChatWait updates never initiate or replay a message entrance", () => {
+  const feed = createConversationFeed();
+  const activity = new ConversationActivity(feed);
+  function receive(frame: ConversationFrame) {
+    if (applyConversationFrame(feed, frame, undefined, activity)) activity.observe(frame);
+  }
+  const message = { kind: "message", message: { role: "user", id: 4, text: "Follow up" }, position: "1", settled: false } as const;
+  receive({ event: "chat_wait", data: conversationSnapshot.chatWait });
+  receive({ id: "1", event: "item", data: message });
+  expect(activity.caughtUp).toBe(false);
+  receive({ event: "caught_up", data: null });
+  receive({ event: "chat_wait", data: null });
+  receive({ event: "chat_wait", data: conversationSnapshot.chatWait });
+  expect(activity.caughtUp).toBe(true);
+  expect(selectConversationTimeline(feed, "page", activity.arrivals)).toEqual([{ kind: "message", message: message.message }]);
+});
 
 test("desktop CSS and Motion transitions share durations, curves and spring parameters", async () => {
   const { motionTokens } = await import("../src/lib/motionTokens.ts");

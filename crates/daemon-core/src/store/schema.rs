@@ -66,6 +66,19 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "ALTER TABLE conversation_work
+             ADD COLUMN awaiting_first_dispatch INTEGER NOT NULL DEFAULT 0
+             CHECK (awaiting_first_dispatch IN (0, 1));
+             CREATE INDEX conversation_work_pending_dispatch ON conversation_work(message_id)
+             WHERE awaiting_first_dispatch = 1;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 #[derive(Debug)]

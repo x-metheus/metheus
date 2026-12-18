@@ -1,30 +1,29 @@
 //! Keep native Responses history scoped to the connection that produced it.
 
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Instant;
 
-use futures::stream;
 use rig_core::completion::{CompletionResponse, UnsupportedOption};
 use rig_core::effect::{Answered, EffectKind, HandlerDescriptor};
 use rig_core::message::Message;
 use rig_core::operation::Completion;
 use rig_core::serve::{Dispatch, Reply, Serve, adapters::ModelAdapter};
-use rig_core::streaming::Relayed;
 use uuid::Uuid;
+
+use super::WholeCompletions;
 
 // Remove this wrapper once Rig can key native Responses replay by both connection ID
 // and revision. Move the sanitized inference failure logging elsewhere before removal.
 pub(super) struct ResponsesHandler {
-    model: ModelAdapter<Completion>,
-    scope: Arc<str>,
+    model: WholeCompletions<ModelAdapter<Completion>>,
+    scope: String,
 }
 
 impl ResponsesHandler {
     pub(super) fn new(model: ModelAdapter<Completion>, id: Uuid, revision: i64) -> Self {
         Self {
-            model,
-            scope: format!("custom/{id}/{revision}").into(),
+            model: WholeCompletions::new(model),
+            scope: format!("custom/{id}/{revision}"),
         }
     }
 }
@@ -43,7 +42,7 @@ impl Serve for ResponsesHandler {
     async fn serve(&self, mut kind: EffectKind, dispatch: Dispatch) -> Reply {
         let same_connection = |message: &Arc<Message>| {
             matches!(message.as_ref(), Message::Assistant(assistant)
-                if assistant.origin.as_ref().is_some_and(|origin| origin.provider == self.scope.as_ref()))
+                if assistant.origin.as_ref().is_some_and(|origin| origin.provider == self.scope))
         };
         if let EffectKind::Completion { request, .. } = &mut kind
             && let Some(first) = request.chat_history.iter().position(same_connection)
@@ -60,33 +59,15 @@ impl Serve for ResponsesHandler {
         }
 
         let started = Instant::now();
-        match self.model.serve(kind, dispatch).await {
-            Reply::Outcome(mut outcome) => {
-                match &mut outcome {
-                    Ok(Answered::Completion(response)) => finish(response, &self.scope, started),
-                    Err(error) => log_failure(error.http_status, started),
-                    _ => {}
-                }
-                Reply::Outcome(outcome)
+        let mut reply = self.model.serve(kind, dispatch).await;
+        match &mut reply {
+            Reply::Outcome(Ok(Answered::Completion(response))) => {
+                finish(response, &self.scope, started)
             }
-            Reply::Stream(mut events) => {
-                let scope = self.scope.clone();
-                Reply::Stream(Box::pin(stream::poll_fn(move |cx| {
-                    let mut next = events.as_mut().poll_next(cx);
-                    if let Poll::Ready(Some(item)) = &mut next {
-                        match item {
-                            Ok(Relayed::Origin(origin)) => {
-                                scope.as_ref().clone_into(&mut origin.provider);
-                            }
-                            Ok(Relayed::Done(response)) => finish(response, &scope, started),
-                            Err(error) => log_failure(error.http_status, started),
-                            _ => {}
-                        }
-                    }
-                    next
-                })))
-            }
+            Reply::Outcome(Err(error)) => log_failure(error.http_status, started),
+            _ => {}
         }
+        reply
     }
 }
 

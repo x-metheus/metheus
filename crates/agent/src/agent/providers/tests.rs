@@ -10,15 +10,23 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
-use rig_core::completion::{Accepts, CompletionRequest};
-use rig_core::effect::{EffectId, EffectKind};
-use rig_core::serve::{Dispatch, Serve};
+use rig_core::completion::{Accepts, CompletionRequest, CompletionResponse};
+use rig_core::effect::{Answered, EffectId, EffectKind};
+use rig_core::error::{ErrorKind, ErrorReport};
+use rig_core::message::{AssistantContent, Origin, StopReason, ToolChoice};
+use rig_core::serve::{
+    Dispatch, ErasedHandler, Reply, Serve, adapters::ModelAdapter, stream_truncated,
+};
+use rig_core::streaming::{Item, Part, Relayed, StreamEvent};
 use rusqlite::params;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{CachedConnection, RigConnection, model_connection, resolve, validate_save};
+use super::{
+    CachedConnection, RigConnection, WholeCompletions, model_connection, resolve, validate_save,
+};
+use crate::agent::conversation::tests::model::{ModelCall, ScriptedModel};
 use metheus_daemon_core::settings::providers::{Error, Mutation, prepare_save};
 use metheus_daemon_core::settings::{AdmittedModel, ModelTokenLimits, Provider, Settings, Update};
 use metheus_daemon_core::store::{Admission, History, MessageInput, Store, schema};
@@ -67,7 +75,7 @@ pub(crate) async fn override_model(
         model.model().id(),
         Accepts::TEXT,
         ModelTokenLimits::default(),
-        |_| handler,
+        |_| WholeCompletions::new(handler),
     );
     OVERRIDES.lock().unwrap().push(CachedConnection {
         model: identity.clone(),
@@ -76,53 +84,612 @@ pub(crate) async fn override_model(
     Ok(ModelOverride(identity))
 }
 
-#[tokio::test]
-async fn a_whole_completion_preserves_usage_and_the_token_limit_stop() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
-    let completion = post(|Json(request): Json<serde_json::Value>| async move {
-        assert_ne!(request["stream"], true);
-        Json(json!({
-            "object": "chat.completion", "id": "chatcmpl-usage", "model": request["model"], "created": 1,
-            "choices": [{
-                "index": 0, "finish_reason": "length",
-                "message": {"role": "assistant", "content": "A short answer"}
-            }],
-            "usage": {"prompt_tokens": 17, "completion_tokens": 3, "total_tokens": 20}
-        }))
+fn completion(request: CompletionRequest) -> EffectKind {
+    EffectKind::Completion {
+        request: request.into(),
+        stream: true,
+    }
+}
+
+async fn dispatch(
+    configure: impl FnOnce(&mut WholeCompletions<ScriptedModel>),
+) -> (ModelCall, tokio::task::JoinHandle<Reply>) {
+    let (model, mut calls) = ScriptedModel::new();
+    let mut handler = WholeCompletions::new(model);
+    configure(&mut handler);
+    let run = tokio::spawn(async move {
+        handler
+            .serve(
+                completion(CompletionRequest::new("Hello")),
+                Dispatch::new(EffectId::from_raw(1), true),
+            )
+            .await
     });
-    let router = Router::new().route("/v1/chat/completions", completion);
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let connection = super::connect_builtin(
-        Provider::OpenAi,
-        "gpt-4.1-mini",
-        Some(&endpoint),
-        &String::from("fixture-key").into(),
-        ModelTokenLimits::default(),
-    )
-    .unwrap();
-    let reply = connection
-        .handler
-        .0
-        .handle(
-            EffectKind::Completion {
-                request: CompletionRequest::new("Hello").into(),
-                stream: true,
-            },
-            Dispatch::new(EffectId::from_raw(1), true),
-        )
-        .await
-        .into_outcome()
+    let call = calls.recv().await.unwrap();
+    assert!(call.streaming);
+    (call, run)
+}
+
+fn failure(reply: Reply) -> ErrorReport {
+    let Reply::Outcome(Err(error)) = reply else {
+        panic!("expected one failed outcome")
+    };
+    error
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_content_deadline_includes_open_and_ignores_non_content() {
+    let (call, run) = dispatch(|_| {}).await;
+    let clock = call.clock;
+    clock.advance_to(Duration::from_secs(299)).await;
+    let frames = call.stream();
+    for frame in [
+        Relayed::Origin(Origin::new("chat", "openai", "test")),
+        Relayed::Usage(Default::default()),
+        Relayed::Item(Item::Event(StreamEvent::Text {
+            part: Part::new(0),
+            text: String::new(),
+        })),
+    ] {
+        frames.send(Ok(frame)).await.unwrap();
+    }
+    tokio::task::yield_now().await;
+    assert!(!run.is_finished());
+    clock.advance_to(Duration::from_secs(300)).await;
+    tokio::task::yield_now().await;
+    assert!(frames.is_closed());
+    let error = failure(run.await.unwrap());
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(error.retryable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_can_stall_or_fail_before_a_stream_exists() {
+    let (call, run) = dispatch(|_| {}).await;
+    let started = tokio::time::Instant::now();
+    let error = failure(run.await.unwrap());
+    assert_eq!(started.elapsed(), Duration::from_secs(300));
+    assert!(call.response.is_closed());
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(error.retryable);
+
+    let (call, run) = dispatch(|_| {}).await;
+    let error = ErrorReport::new(ErrorKind::Http, "open").with_http_status(401);
+    assert!(
+        call.response
+            .send(Reply::Outcome(Err(error.clone())))
+            .is_ok()
+    );
+    assert_eq!(failure(run.await.unwrap()), error);
+}
+
+fn progress(event: StreamEvent) -> Relayed {
+    Relayed::Item(Item::Event(event))
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_reasoning_and_arguments_reset_idle_but_never_extend_the_hard_cap() {
+    let part = Part::new(0);
+    for (cap, expiry) in [(345, 345), (3600, 350)] {
+        let (call, run) = dispatch(|handler| handler.hard_cap = Duration::from_secs(cap)).await;
+        let start = tokio::time::Instant::now();
+        let clock = call.clock;
+        let frames = call.stream();
+        for (elapsed, event) in [
+            (
+                10,
+                StreamEvent::Text {
+                    part,
+                    text: "draft".into(),
+                },
+            ),
+            (
+                120,
+                StreamEvent::Reasoning {
+                    part,
+                    text: "thinking".into(),
+                },
+            ),
+            (
+                230,
+                StreamEvent::Arguments {
+                    part,
+                    json: "{".into(),
+                },
+            ),
+        ] {
+            clock.advance_to(Duration::from_secs(elapsed)).await;
+            frames.send(Ok(progress(event))).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        clock.advance_to(Duration::from_secs(340)).await;
+        frames
+            .send(Ok(Relayed::Usage(Default::default())))
+            .await
+            .unwrap();
+        let error = failure(run.await.unwrap());
+        assert_eq!(start.elapsed(), Duration::from_secs(expiry));
+        assert_eq!(error.kind, ErrorKind::Timeout);
+        assert!(error.retryable && frames.is_closed());
+    }
+}
+
+#[tokio::test]
+async fn only_done_releases_a_response_and_cancellation_drops_the_transport() {
+    let (call, run) = dispatch(|_| {}).await;
+    let frames = call.stream();
+    frames
+        .send(Ok(progress(StreamEvent::Text {
+            part: Part::new(0),
+            text: "partial".into(),
+        })))
         .await
         .unwrap();
-    server.abort();
-    let rig_core::effect::Answered::Completion(response) = reply else {
-        panic!("expected a completion");
+    let done = Arc::new(CompletionResponse::new(
+        vec![AssistantContent::text("accepted")],
+        Default::default(),
+        Origin::new("chat", "openai", "test"),
+        Value::Null,
+    ));
+    frames.send(Ok(Relayed::Done(done.clone()))).await.unwrap();
+    let Reply::Outcome(Ok(Answered::Completion(answer))) = run.await.unwrap() else {
+        panic!("expected one completion")
     };
+    assert!(Arc::ptr_eq(&answer, &done));
+    assert!(frames.is_closed());
+
+    let (call, run) = dispatch(|_| {}).await;
+    let frames = call.stream();
+    frames
+        .send(Ok(progress(StreamEvent::Arguments {
+            part: Part::new(0),
+            json: "{".into(),
+        })))
+        .await
+        .unwrap();
+    drop(frames.reserve().await.unwrap());
+    run.abort();
+    assert!(run.await.is_err());
+    assert!(frames.is_closed());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Wire {
+    Chat,
+    Messages,
+    Responses,
+    Custom,
+}
+
+const WIRES: [Wire; 4] = [Wire::Messages, Wire::Chat, Wire::Responses, Wire::Custom];
+
+impl Wire {
+    fn draft(self) -> Value {
+        match self {
+            Self::Messages => {
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":"text_delta","text":"draft"}})
+            }
+            Self::Chat => {
+                json!({"choices":[{"index":0,"delta":{"content":"draft"},"finish_reason":null}]})
+            }
+            Self::Responses | Self::Custom => {
+                json!({"type":"response.output_text.delta", "output_index":0, "content_index":0, "delta":"draft"})
+            }
+        }
+    }
+
+    fn handler(self, endpoint: &str) -> ErasedHandler {
+        match self {
+            Self::Chat | Self::Messages => {
+                let (provider, id) = match self {
+                    Self::Messages => (Provider::Anthropic, "claude-haiku-4-5"),
+                    _ => (Provider::OpenAi, "gpt-4.1-mini"),
+                };
+                super::connect_builtin(
+                    provider,
+                    id,
+                    Some(endpoint),
+                    &String::from("fixture-key").into(),
+                    ModelTokenLimits::default(),
+                )
+                .unwrap()
+                .handler
+                .0
+            }
+            Self::Responses | Self::Custom => {
+                let model = super::OpenAIConfig::new("fixture-key")
+                    .with_base_url(endpoint)
+                    .client()
+                    .responses("gpt-4.1-mini");
+                let adapter = ModelAdapter::new("openai/gpt-4.1-mini", model);
+                if matches!(self, Self::Custom) {
+                    ErasedHandler::new(super::ResponsesHandler::new(adapter, Uuid::nil(), 1))
+                } else {
+                    ErasedHandler::new(WholeCompletions::new(adapter))
+                }
+            }
+        }
+    }
+
+    async fn request(
+        self,
+        request: CompletionRequest,
+        frames: &[Value],
+    ) -> (Value, Result<Arc<CompletionResponse>, ErrorReport>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let body: String = frames
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let router = Router::new().fallback(post(move |Json(request): Json<Value>| async move {
+            tx.send(request).unwrap();
+            ([("content-type", "text/event-stream")], body)
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let reply = self
+            .handler(&endpoint)
+            .handle(
+                completion(request),
+                Dispatch::new(EffectId::from_raw(1), true),
+            )
+            .await;
+        server.abort();
+        let result = reply.into_outcome().await.map(|answer| match answer {
+            Answered::Completion(response) => response,
+            _ => panic!("expected a completion"),
+        });
+        let wire = rx.try_recv().unwrap();
+        assert_eq!(wire["stream"], true, "{self:?}");
+        (wire, result)
+    }
+}
+
+#[tokio::test]
+async fn a_whole_completion_preserves_usage_and_the_token_limit_stop() {
+    let chunk = json!({
+        "object": "chat.completion.chunk", "id": "chatcmpl-usage", "model": "gpt-4.1-mini", "created": 1,
+        "choices": [{
+            "index": 0, "finish_reason": "length",
+            "delta": {"role": "assistant", "content": "A short answer"}
+        }],
+        "usage": {"prompt_tokens": 17, "completion_tokens": 3, "total_tokens": 20}
+    });
+    let (_, result) = Wire::Chat
+        .request(CompletionRequest::new("Hello"), &[chunk])
+        .await;
+    let response = result.unwrap();
+    assert_eq!(response.text(), "A short answer");
     assert_eq!(response.usage.input_tokens, Some(17));
     assert_eq!(response.usage.output_tokens, Some(3));
     assert_eq!(response.usage.total_tokens, Some(20));
-    assert_eq!(response.stop(), rig_core::message::StopReason::Length);
+    assert_eq!(response.stop(), StopReason::Length);
+}
+
+#[tokio::test]
+async fn all_wires_distinguish_explicit_provider_errors_from_unfinished_streams() {
+    for wire in WIRES {
+        let unfinished = match wire {
+            Wire::Messages => json!({"type":"message_stop"}),
+            Wire::Chat => {
+                json!({"choices":[{"index":0,"delta":{"content":"draft"},"finish_reason":null}]})
+            }
+            Wire::Responses | Wire::Custom => {
+                json!({"type":"response.created","response":{"id":"resp_1","status":"in_progress"}})
+            }
+        };
+        let (_, result) = wire
+            .request(CompletionRequest::new("Hello"), &[unfinished])
+            .await;
+        let error = result.unwrap_err();
+        assert_eq!(error, stream_truncated(), "{wire:?}");
+        assert!(error.retryable);
+        let failed = json!({"type":"error", "error":{"type":"server_error", "message":"server unavailable", "code":"server_error"}});
+        let (_, result) = wire
+            .request(CompletionRequest::new("Hello"), &[failed])
+            .await;
+        let error = result.unwrap_err();
+        assert_ne!(error, stream_truncated(), "{wire:?}");
+        assert!(
+            error.message.contains("server unavailable"),
+            "{wire:?}: {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn all_wires_return_immediate_encoding_errors_without_opening_a_stream() {
+    use futures::FutureExt;
+
+    for wire in WIRES {
+        let mut request = CompletionRequest::new("Hello");
+        // Reach each wire's encoder. HTTP errors arrive later, inside Reply::Stream.
+        request.tool_choice = Some(ToolChoice::Specific {
+            function_names: Vec::new(),
+        });
+        let diagnostic = match wire {
+            Wire::Messages => "Only one tool may be specified",
+            Wire::Chat => "exactly one specific tool",
+            Wire::Responses | Wire::Custom => "requires at least one function name",
+        };
+        // Request a whole reply from the erased handler. A streaming Dispatch
+        // would rewrap even a synchronous setup failure as a one-item stream.
+        let reply = wire
+            .handler("http://127.0.0.1:1/v1")
+            .handle(
+                completion(request),
+                Dispatch::new(EffectId::from_raw(1), false),
+            )
+            .now_or_never()
+            .unwrap_or_else(|| panic!("{wire:?} waited for a stream"));
+        let error = failure(reply);
+        assert_eq!(error.kind, ErrorKind::Request, "{wire:?}: {error:?}");
+        assert!(error.message.contains(diagnostic), "{wire:?}: {error:?}");
+        assert_eq!(error.http_status, None, "{wire:?}");
+        assert!(!error.retryable, "{wire:?}");
+    }
+}
+
+#[tokio::test]
+async fn all_wires_preserve_http_failures_before_any_sse_frame() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let router = Router::new().fallback(post(|| async {
+        (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(json!({"error":{"message":"invalid key", "type":"authentication_error"}})),
+        )
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for wire in WIRES {
+        let error = wire
+            .handler(&endpoint)
+            .handle(
+                completion(CompletionRequest::new("Hello")),
+                Dispatch::new(EffectId::from_raw(1), true),
+            )
+            .await
+            .into_outcome()
+            .await
+            .unwrap_err();
+        assert_eq!(error.http_status, Some(401), "{wire:?}: {error:?}");
+        assert!(!error.retryable, "{wire:?}");
+    }
+    server.abort();
+}
+
+tokio::task_local! {
+    pub(super) static CONTENT_PROGRESS: mpsc::UnboundedSender<()>;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Stall {
+    FirstContent,
+    Idle,
+    HardCap,
+    Cancel,
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_wires_enforce_first_content_idle_hard_cap_and_local_cancellation() {
+    use axum::body::Body;
+    use std::convert::Infallible;
+    use tokio::time::advance;
+
+    for wire in WIRES {
+        for stall in [
+            Stall::FirstContent,
+            Stall::Idle,
+            Stall::HardCap,
+            Stall::Cancel,
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+            let (opened, mut receiver) = mpsc::unbounded_channel();
+            let router = Router::new().fallback(post(move || async move {
+                let (frames, stream) =
+                    futures::channel::mpsc::unbounded::<Result<String, Infallible>>();
+                opened.send(frames).unwrap();
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }));
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let start = tokio::time::Instant::now();
+            let (progress, mut received) = mpsc::unbounded_channel();
+            let run = tokio::spawn(CONTENT_PROGRESS.scope(progress, async move {
+                wire.handler(&endpoint)
+                    .handle(
+                        completion(CompletionRequest::new("Hello")),
+                        Dispatch::new(EffectId::from_raw(1), true),
+                    )
+                    .await
+                    .into_outcome()
+                    .await
+            }));
+            // Keep the virtual clock stationary while loopback I/O is pending.
+            let opening = std::time::Instant::now();
+            let frames = loop {
+                if let Ok(frames) = receiver.try_recv() {
+                    break frames;
+                }
+                assert!(
+                    !run.is_finished() && opening.elapsed() < Duration::from_secs(5),
+                    "{wire:?} did not open"
+                );
+                tokio::task::yield_now().await;
+            };
+            let send = |frame: Value| {
+                frames
+                    .unbounded_send(Ok(format!("data: {frame}\n\n")))
+                    .unwrap()
+            };
+            if matches!(wire, Wire::Messages) {
+                send(
+                    json!({"type":"message_start","message":{"type":"message","id":"msg_1","role":"assistant","content":[],"usage":{"input_tokens":8}}}),
+                );
+                send(
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                );
+            }
+            let expiry = match stall {
+                Stall::FirstContent => 300,
+                Stall::Idle => 120,
+                Stall::HardCap => 3600,
+                Stall::Cancel => 1,
+            };
+            let mut elapsed = 0;
+            loop {
+                if matches!(stall, Stall::HardCap)
+                    || (elapsed == 0 && !matches!(stall, Stall::FirstContent))
+                {
+                    send(wire.draft());
+                    // Advance only after WholeCompletions reset the idle deadline.
+                    let sent = std::time::Instant::now();
+                    while received.try_recv().is_err() {
+                        assert!(
+                            !run.is_finished() && sent.elapsed() < Duration::from_secs(5),
+                            "{wire:?} {stall:?} did not consume the frame at {elapsed}s"
+                        );
+                        tokio::task::yield_now().await;
+                    }
+                }
+                assert!(!run.is_finished(), "{wire:?} {stall:?} at {elapsed}s");
+                if elapsed == expiry - 1 {
+                    break;
+                }
+                let step = (expiry - 1 - elapsed).min(90);
+                advance(Duration::from_secs(step)).await;
+                elapsed += step;
+            }
+            if matches!(stall, Stall::Cancel) {
+                run.abort();
+                assert!(run.await.is_err_and(|error| error.is_cancelled()));
+            } else {
+                advance(Duration::from_secs(1)).await;
+                let error = run.await.unwrap().unwrap_err();
+                assert_eq!(
+                    start.elapsed(),
+                    Duration::from_secs(expiry),
+                    "{wire:?} {stall:?}"
+                );
+                assert_eq!(error.kind, ErrorKind::Timeout, "{wire:?} {stall:?}");
+                assert!(error.retryable);
+            }
+            let closing = std::time::Instant::now();
+            while !frames.is_closed() {
+                assert!(
+                    closing.elapsed() < Duration::from_secs(5),
+                    "{wire:?} {stall:?} transport leaked"
+                );
+                tokio::task::yield_now().await;
+            }
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_can_end_with_only_a_tool_and_no_usage_or_done_sentinel() {
+    let chunk = json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+        "index":0,"type":"function","id":"read_1","function":{"name":"read","arguments":"{}"}
+    }]},"finish_reason":"tool_calls"}]});
+    let (_, result) = Wire::Chat
+        .request(CompletionRequest::new("Hello"), &[chunk])
+        .await;
+    let response = result.unwrap();
+    assert_eq!(
+        response.tool_calls().next().unwrap().function.name.as_str(),
+        "read"
+    );
+    assert!(response.text().is_empty());
+    assert_eq!(response.usage.total_tokens, None);
+}
+
+#[tokio::test]
+async fn messages_without_tools_drop_tool_choice_and_end_on_the_stop_reason() {
+    let frames = [
+        json!({"type":"message_start","message":{"type":"message","id":"msg_1","role":"assistant","content":[],"usage":{"input_tokens":8}}}),
+        json!({"type":"ping"}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"consider"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}),
+    ];
+    let request = CompletionRequest::new("Hello").tool_choice(ToolChoice::None);
+    let (wire, result) = Wire::Messages.request(request, &frames).await;
+    assert!(wire.get("tool_choice").is_none() && wire.get("tools").is_none());
+    let response = result.unwrap();
+    assert_eq!(response.reasoning(), "consider");
+    assert_eq!(response.usage.input_tokens, Some(8));
+    assert_eq!(response.usage.output_tokens, Some(4));
+    assert_eq!(response.stop(), StopReason::Stop);
+}
+
+#[tokio::test]
+async fn truncated_messages_and_responses_arguments_remain_ineligible_for_execution() {
+    let partial = r#"{"path":"note.txt""#;
+    let messages = [
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"read","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":partial}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"}}),
+    ];
+    let item = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"read","arguments":partial,"status":"incomplete"});
+    let responses = [
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":partial}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[item]}}),
+    ];
+    for (wire, frames) in [
+        (Wire::Messages, messages.as_slice()),
+        (Wire::Responses, &responses),
+        (Wire::Custom, &responses),
+    ] {
+        let (_, result) = wire.request(CompletionRequest::new("Hello"), frames).await;
+        let response = result.unwrap();
+        assert_eq!(response.stop(), StopReason::Length);
+        let call = response.tool_calls().next().unwrap();
+        assert_eq!(call.function.invalid_arguments.as_deref(), Some(partial));
+        assert!(rig_core::tool::feedback::arguments_refusal(&json!({}), call).is_some());
+    }
+}
+
+#[tokio::test]
+async fn responses_replay_native_reasoning_and_preserve_usage_within_the_origin() {
+    let reasoning = json!({"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"consider"}],"encrypted_content":"opaque"});
+    let frames = [json!({"type":"response.completed","response":{
+        "id":"resp_1","status":"completed","output":[reasoning, {"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}],
+        "usage":{"input_tokens":7,"output_tokens":4,"total_tokens":11}
+    }})];
+    for wire in [Wire::Responses, Wire::Custom] {
+        let (_, result) = wire.request(CompletionRequest::new("Hello"), &frames).await;
+        let response = result.unwrap();
+        assert_eq!(response.text(), "answer");
+        assert_eq!(response.reasoning(), "consider");
+        assert_eq!(response.usage.total_tokens, Some(11));
+        if matches!(wire, Wire::Custom) {
+            assert_eq!(
+                response.origin.provider,
+                format!("custom/{}/1", Uuid::nil())
+            );
+        }
+        let request = CompletionRequest::new("Hello")
+            .message(response.message().unwrap())
+            .message(rig_core::message::Message::user("Again"));
+        let (replay, result) = wire.request(request, &frames).await;
+        result.unwrap();
+        assert!(
+            replay["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == "rs_1" && item["encrypted_content"] == "opaque")
+        );
+    }
 }
 
 #[tokio::test]

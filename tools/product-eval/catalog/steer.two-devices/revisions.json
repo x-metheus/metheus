@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "revisions": [
+    {
+      "id": "steer.two-devices",
+      "revision": 1,
+      "case": {
+        "version": 1,
+        "sha256": "ff0a915d1f1a55bb9988a14a4cde46f63d8947e07359ced31021de6d5832298f"
+      },
+      "fixture": {
+        "version": 1,
+        "sha256": "6c00079d2832cbb5ba968aea9c6ac5e14640c337b799147dedc0fb65b9e91406"
+      },
+      "script": {
+        "version": 1,
+        "sha256": "0955e6c3bf92c33969a1b1d00d23623596b7670168faba9dfa11ad28fc0b3f9f"
+      },
+      "rubric": {
+        "version": 1,
+        "sha256": "83196c088fb9de7a8475ec461d386ca8c2171e972d968560170526d1482821c6"
+      }
+    }
+  ]
+}

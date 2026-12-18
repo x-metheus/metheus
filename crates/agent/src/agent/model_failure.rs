@@ -57,7 +57,8 @@ mod tests {
     fn infrastructure_failures_without_status_allow_retry_unless_refused() {
         for mut error in [
             ErrorReport::new(ErrorKind::Http, "fixture"),
-            ErrorReport::new(ErrorKind::Timeout, "fixture"),
+            ErrorReport::new(ErrorKind::Timeout, "fixture").with_retryable(true),
+            rig_core::serve::stream_truncated(),
             ErrorReport::new(ErrorKind::Response, "fixture").with_retryable(true),
             ErrorReport::new(ErrorKind::ProviderResponse, "fixture").with_retryable(true),
         ] {

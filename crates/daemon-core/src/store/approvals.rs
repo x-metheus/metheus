@@ -9,12 +9,16 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Store, card_responses, events, notifications};
-use crate::approvals::{Check, Decision, EVENT, Event, ReviewRequest, Settings, Source, Status};
+use crate::approvals::{
+    Authorization, Check, Decision, EVENT, Event, ReviewMessage, ReviewOutcome, ReviewRequest,
+    Settings, Source, Status,
+};
 use crate::settings::ModelAdmissionSnapshot;
 
 use crate::activity_problems;
 
 pub(super) struct Pending {
+    root_wait: Option<events::RootWait>,
     revision: Option<i64>,
     check: Check,
     response: oneshot::Sender<Decision>,
@@ -113,6 +117,16 @@ fn record(db: &Connection, event: &Event) -> Result<()> {
     events::append(db, event.bot, EVENT, serde_json::to_string(event)?)?;
     super::timeline::publish_item(db, event.bot, position, true)
 }
+
+// Message IDs are allocated monotonically at admission. A queued chat already
+// counts even though it has no turn ID. A retry must not import completed turns.
+const SUBSEQUENT_CHAT: &str = "SELECT m.id, m.text, d.sender
+    FROM messages m JOIN conversation_work w ON w.message_id = m.id
+    LEFT JOIN desktop_work d ON d.message_id = m.id
+    WHERE m.bot_id = ?1 AND m.id > ?2 AND m.role = ?3
+      AND w.status IN ('queued', 'running') AND w.retry_leader IS NULL
+      AND NOT EXISTS (SELECT 1 FROM card_responses WHERE message_id = m.id)
+    ORDER BY m.id";
 
 fn review_request(db: &Connection, source: Source) -> Result<Option<ReviewRequest>> {
     if let Source::User(message) = source
@@ -213,6 +227,24 @@ impl Store {
         .await
     }
 
+    pub async fn subsequent_chat(&self, bot: Uuid, after: i64) -> Result<Vec<ReviewMessage>> {
+        self.run(move |db| {
+            let mut statement = db.connection.prepare_cached(SUBSEQUENT_CHAT)?;
+            let rows = statement.query_map(
+                params![bot.as_bytes(), after, super::Role::User as i64],
+                |row| {
+                    Ok(ReviewMessage {
+                        message_id: row.get(0)?,
+                        text: row.get(1)?,
+                        device: row.get::<_, Option<[u8; 16]>>(2)?.map(Uuid::from_bytes),
+                    })
+                },
+            )?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     pub async fn approval_is_current(
         &self,
         reviewed_revision: Option<i64>,
@@ -236,23 +268,37 @@ impl Store {
         mut event: Event,
         reviewed_revision: i64,
         check: Check,
-    ) -> Result<bool> {
+        generation: Option<i64>,
+    ) -> Result<ReviewOutcome> {
         let filesystem_current = check.filesystem_is_current().await?;
-        let allowed = self
+        let outcome = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let stale = stale_reason(&tx, Some(reviewed_revision), &check, filesystem_current)?;
                 let allowed = stale.is_none();
                 if let Some(reason) = stale {
                     mark_stale(&mut event, reason);
+                } else if let Some(after) = generation
+                    && tx.prepare_cached(SUBSEQUENT_CHAT)?.exists(params![
+                        event.bot.as_bytes(),
+                        after,
+                        super::Role::User as i64
+                    ])?
+                {
+                    // No event or reservation for the stale decision. Review again outside SQLite.
+                    return Ok(ReviewOutcome::NewInput);
                 }
                 record(&tx, &event)?;
                 tx.commit()?;
-                Ok(allowed)
+                Ok(ReviewOutcome::Settled(
+                    allowed.then_some(Authorization::Automatic(reviewed_revision)),
+                ))
             })
             .await?;
-        self.events_changed();
-        Ok(allowed)
+        if matches!(outcome, ReviewOutcome::Settled(_)) {
+            self.events_changed();
+        }
+        Ok(outcome)
     }
 
     pub async fn record_pending_approval(
@@ -263,6 +309,11 @@ impl Store {
         response: oneshot::Sender<Decision>,
     ) -> Result<bool> {
         let id = event.id;
+        let root_wait = if matches!(event.status, Status::Pending) {
+            self.root_wait(event.bot, events::RootBlockerKind::Approval, id)
+        } else {
+            None
+        };
         let filesystem_current = check.filesystem_is_current().await?;
         let recorded = self
             .run(move |db| {
@@ -288,9 +339,15 @@ impl Store {
                 record(&tx, &event)?;
                 tx.commit()?;
                 if recorded {
+                    if let Some(wait) = &root_wait
+                        && !response.is_closed()
+                    {
+                        wait.activate();
+                    }
                     db.pending_approvals.insert(
                         id,
                         Pending {
+                            root_wait,
                             revision: reviewed_revision,
                             check,
                             response,
@@ -358,6 +415,7 @@ impl Store {
             record(&tx, &event)?;
             tx.commit()?;
             let live = db.pending_approvals.remove(&id).expect("approval held by database lock");
+            drop(live.root_wait);
             if !matches!(event.status, Status::Stale) {
                 let _ = live.response.send(decision);
             }

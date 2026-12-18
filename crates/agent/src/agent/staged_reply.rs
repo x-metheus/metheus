@@ -75,6 +75,10 @@ impl StagedReply {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
     pub(super) fn for_turn(&self, turn: u64) -> Option<&ReplyParts> {
         (self.turn == turn).then_some(&self.parts)
     }

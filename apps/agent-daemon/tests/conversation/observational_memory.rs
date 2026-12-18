@@ -106,6 +106,45 @@ async fn tool_discovery_stays_out_of_observational_memory() {
 }
 
 #[tokio::test]
+async fn an_unsent_draft_stays_out_of_observations_and_later_turns() {
+    let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let client = http_client();
+    let daemon = start_memory_daemon(&db, &provider).await;
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let notes = "sample notes ".repeat(225);
+    let mut first = ReplyStream::new(daemon.send(&client, id, &notes).await);
+    let call = provider.next().await;
+    let mut correction = ReplyStream::new(daemon.send(&client, id, "Use the new title.").await);
+    call.text("Old title: Juniper").await;
+    let continued = provider.next().await;
+    assert_eq!(
+        continued.chat_messages()[1]["content"],
+        "[Unsent draft. The user never saw this reply.]\nOld title: Juniper"
+    );
+    chat_reply(continued, &mut first, "New title: Cypress").await;
+    assert_eq!(
+        correction.expect("committed").await["text"],
+        "New title: Cypress"
+    );
+
+    let mut next = ReplyStream::new(daemon.send(&client, id, "Continue.").await);
+    let (observer, chat) = observation_and_chat(&mut provider).await;
+    let history = chat.body["messages"].to_string();
+    for text in [transcript_sent_to_observer(&observer), &history] {
+        assert!(text.contains("Use the new title."));
+        assert!(text.contains("New title: Cypress"));
+        assert!(!text.contains("Juniper"));
+        assert!(!text.contains("Unsent draft"));
+    }
+    observer.text("Title changed to Cypress.").await;
+    chat_reply(chat, &mut next, "Done.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn an_oversized_active_turn_fails_before_dispatch() {
     let mut provider = Provider::start().await;
     let directory = tempfile::tempdir().unwrap();
@@ -486,8 +525,10 @@ async fn raw_backstop_waits_for_a_slow_observer_even_when_history_fits() {
             .await
             .is_err()
     );
+    super::activity_status::expect_running_dispatch(&db, true).await;
     observer.text("Recorded label G-17.").await;
     let chat = provider.next().await;
+    super::activity_status::expect_running_dispatch(&db, false).await;
     assert!(system_prompt(&chat).contains("Recorded label G-17."));
     let raw = chat.body["messages"].to_string();
     assert_eq!(raw.matches(tail.trim_end()).count(), 1);

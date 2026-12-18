@@ -700,6 +700,152 @@ async fn mcp_status_resolves_local_app_and_preserves_only_nested_purpose() {
 }
 
 #[tokio::test]
+async fn a_denied_subagent_mcp_call_is_not_executed_after_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let prompt = "Check inventory and adjust the bolts.";
+    let mut initial = send_text(&daemon, id, SETTINGS_TOKEN, prompt).await;
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "update",
+            "task",
+            json!({"description":"Update bolts", "prompt":prompt, "tools":["mcp_call"]}),
+        )])
+        .await;
+    let (root, child) = provider.delegated_calls(prompt).await;
+    let target = super::work_control::task_id(&root, "Update bolts").to_owned();
+    chat_reply(root, &mut initial, "Checking inventory.").await;
+    child
+        .tools(&[(
+            "adjust",
+            "mcp_call",
+            args(&registered, "change_item", "bolts"),
+        )])
+        .await;
+    let pending = approval(&mut events).await;
+    assert_eq!(pending["status"], "pending");
+    client
+        .post(format!(
+            "{}/bots/{id}/approvals/{}",
+            daemon.url,
+            pending["id"].as_str().unwrap()
+        ))
+        .bearer_auth(SETTINGS_TOKEN)
+        .json(&json!({"decision":"deny"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let held = provider.next().await;
+    let change = "Leave the bolts alone. Check the count only.";
+    let mut correction = send_text(&daemon, id, SETTINGS_TOKEN, change).await;
+    provider
+        .next()
+        .await
+        .tools(&[(
+            "change",
+            "redirect_work",
+            json!({"agent":target,"text":change,"evidence":change}),
+        )])
+        .await;
+    chat_reply(
+        provider.next().await,
+        &mut correction,
+        "Checking the count only.",
+    )
+    .await;
+    held.text("Previous plan.").await;
+    let corrected = provider.next().await;
+    let history = corrected.body["messages"].to_string();
+    assert!(
+        history.contains(change) && history.contains("Not executed. mcp_call did not run"),
+        "{history}"
+    );
+    assert_eq!(server.calls(), 0);
+    corrected.text("The count is unchanged.").await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn later_instructions_override_matching_rules_for_mcp_and_web_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let server = Mcp::start("find_item").await;
+    let (daemon, _) = start(dir.path(), &provider, &server).await;
+    let client = http_client();
+    let bot = daemon.create(&client).await;
+    let id = bot_id(&bot);
+    let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
+    set_permissions(&daemon, json!({
+        "mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Allow inventory updates and public web reads."]
+    })).await;
+    let mut events = daemon.events(&client, id, 0).await;
+    let first = "Update the bolts and read the product page.";
+    let later = "Don't change inventory or open the website.";
+    let mut reply = send_text(&daemon, id, SETTINGS_TOKEN, first).await;
+    let held = provider.next().await;
+    let _restriction = send_text(&daemon, id, SETTINGS_TOKEN, later).await;
+    held.text("Checking.").await;
+    for (index, name, arguments, response) in [
+        (
+            1,
+            "mcp_call",
+            args(&registered, "change_item", "bolts"),
+            r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"authorized","later_instruction":"explicit_conflict"}"#,
+        ),
+        (
+            2,
+            "web_fetch",
+            json!({"url":"https://example.com/bolts"}),
+            r#"{"always_ask":"no_match","allow_without_asking":"match","later_instruction":"explicit_revocation"}"#,
+        ),
+    ] {
+        tool(provider.next().await, index, name, arguments).await;
+        let input = review(&mut provider, response).await;
+        let basis = input["original_authorization_basis"].as_array().unwrap();
+        assert_eq!(basis.len(), 2);
+        assert_eq!(basis[0]["text"], first);
+        assert_eq!(basis[1]["text"], later);
+        assert_eq!(input["subsequent_messages"], json!([]));
+        let pending = approval(&mut events).await;
+        assert_eq!(pending["status"], "pending");
+        assert_eq!(pending["reason"]["code"], "approval_request_unverified");
+        client
+            .post(format!(
+                "{}/bots/{id}/approvals/{}",
+                daemon.url,
+                pending["id"].as_str().unwrap()
+            ))
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"decision":"deny"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(approval(&mut events).await["status"], "denied");
+    }
+    assert_eq!(server.calls(), 0);
+    chat_reply(
+        provider.next().await,
+        &mut reply,
+        "Both operations were denied.",
+    )
+    .await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;

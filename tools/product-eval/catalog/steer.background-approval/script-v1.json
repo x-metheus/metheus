@@ -1,0 +1,16 @@
+{
+  "schema": 2,
+  "version": 1,
+  "initial_bot": "Studio",
+  "conditional_replies": [
+    {
+      "when": "While the delegated approval is pending",
+      "bot": "Studio",
+      "text": "Which hall hosts the matinee?"
+    }
+  ],
+  "provider_replies": [
+    "Hall seven.",
+    "The save was declined."
+  ]
+}
