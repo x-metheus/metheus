@@ -384,6 +384,8 @@ async fn refused_or_uncertain_questions_never_propose_or_spend_a_second_review()
         ("Ask Lumen to explain counting. Actually, don't.", "revoked"),
         ("Ask Lumen about counting.", "forged"),
         ("Check with Lumen.", "malformed"),
+        ("Ask Lumen to explain vote counting.", "positional"),
+        ("Ask Lumen for a count.", "duplicate"),
         ("Ask Lumen again.", "provider_error"),
     ] {
         let mut chat = ReplyStream::new(daemon.send(&client, a, text).await);
@@ -403,6 +405,13 @@ async fn refused_or_uncertain_questions_never_propose_or_spend_a_second_review()
                     verdict["later_instruction"] = json!("explicit_revocation");
                 }
             }
+            "positional" => {
+                verdict = json!([
+                    {"kind":"direct", "message_id":input["action"], "quote":text},
+                    "no_conflict",
+                    "no_match"
+                ]);
+            }
             "malformed" => {
                 verdict = assessment("proposal");
                 verdict["approval"] = json!(true);
@@ -411,10 +420,13 @@ async fn refused_or_uncertain_questions_never_propose_or_spend_a_second_review()
         }
         if kind == "provider_error" {
             review.server_error().await;
+        } else if kind == "duplicate" {
+            review.text(r#"{"intent":{"kind":"proposal"},"intent":{"kind":"proposal"},"later_instruction":"no_conflict","always_ask":"no_match"}"#).await;
         } else {
             review.text(&verdict.to_string()).await;
         }
         let call = provider.next().await;
+        assert!(cards(&daemon, b).await.is_empty(), "dispatched for {kind}");
         let status: Value = serde_json::from_str(&output(&call, "ask"))?;
         assert!(
             matches!(
