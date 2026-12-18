@@ -25,7 +25,6 @@ mod archive;
 pub use archive::checked_archive;
 pub(super) use archive::{ODS, PPTX, XLS, XLSX, checked_office_archive};
 mod cleanup;
-pub(super) use cleanup::{retire_original, unlink};
 mod format;
 mod prompt;
 mod submissions;

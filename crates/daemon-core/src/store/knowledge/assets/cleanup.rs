@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::Result;
 use cap_std::fs::Dir;
 use chrono::Utc;
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use super::{Asset, original};
@@ -43,6 +43,11 @@ impl Store {
                 tokio::select! {
                     _ = store.shutdown().wait_for_request() => return,
                     _ = tokio::time::sleep(HOUR) => {}
+                    // Coalesce failures, including a file that stays locked across sweeps.
+                    _ = async {
+                        store.library_cleanup.notified().await;
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    } => {}
                 }
                 if let Err(error) = store.expire_uploads().await {
                     crate::logging::failure(
@@ -57,14 +62,16 @@ impl Store {
     }
 
     async fn expire_uploads(&self) -> Result<()> {
+        let mut result = Ok(());
         for bot in self.library_bots().await? {
             if let Err(error) = self.knowledge_index(bot).sweep(Sweep::Expired).await
                 && !error.is::<LibraryBotUnavailable>()
             {
-                return Err(error);
+                // A failed stage cleanup must not starve other Bots' retries.
+                result = Err(error);
             }
         }
-        Ok(())
+        result
     }
 }
 
@@ -83,6 +90,7 @@ impl BotLibrary {
 
     async fn sweep(&self, sweep: Sweep) -> Result<bool> {
         let bot = self.bot;
+        let index = self.clone();
         self.store.with_library_state(bot, move |main, db, assets, _| {
             let cutoff = match sweep {
                 Sweep::Expired => (Utc::now() - chrono::Duration::days(1)).timestamp_millis(),
@@ -92,6 +100,17 @@ impl BotLibrary {
             let pending = main.prepare("SELECT asset_id FROM pending_library_submissions WHERE bot_id = ?1")?
                 .query_map([bot.as_bytes()], |row| row.get(0).map(Uuid::from_bytes))?
                 .collect::<rusqlite::Result<HashSet<_>>>()?;
+            if !matches!(sweep, Sweep::Cancel(_)) {
+                let retired = db.prepare(
+                    "SELECT a.asset_id FROM library_assets a JOIN documents d ON d.asset_id = a.asset_id
+                     WHERE a.bot_id = ?1 AND d.bot_id = ?1 AND d.removed_from_library = 1 AND a.byte_size > 0
+                     AND NOT EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id)"
+                )?.query_map([bot.as_bytes()], |row| row.get(0).map(Uuid::from_bytes))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for id in retired {
+                    index.retire_original(main, db, assets, id);
+                }
+            }
             let tx = db.transaction()?;
             let candidates = tx.prepare(
                 "SELECT a.asset_id FROM library_assets a WHERE a.bot_id = ?1 AND a.upload_key IS NOT NULL
@@ -111,19 +130,19 @@ impl BotLibrary {
             // the next startup can identify, never a dangling committed record.
             if matches!(sweep, Sweep::Startup) {
                 let dir = assets()?;
+                // Only interrupted publications and discarded stages have no row.
+                // Retrying tombstones here too could turn a locked file into a startup error.
                 let mut known = db.prepare(
-                    "SELECT EXISTS(SELECT 1 FROM library_assets a
-                     LEFT JOIN documents d ON d.bot_id = a.bot_id AND d.asset_id = a.asset_id
-                     WHERE a.bot_id = ?1 AND a.asset_id = ?2 AND (d.id IS NULL OR d.removed_from_library = 0
-                         OR EXISTS (SELECT 1 FROM document_messages WHERE document_id = d.document_id)))"
+                    "SELECT EXISTS(SELECT 1 FROM library_assets WHERE bot_id = ?1 AND asset_id = ?2)"
                 )?;
                 for entry in dir.entries()? {
                     let entry = entry?;
                     let name = entry.file_name();
                     let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".original"))
                         .and_then(|s| Uuid::parse_str(s).ok()) else { continue };
-                    if name == original(id).as_str() && entry.file_type()?.is_file() && !pending.contains(&id)
-                        && !known.query_row(params![bot.as_bytes(), id.as_bytes()], |row| row.get::<_, bool>(0))? {
+                    if name == original(id).as_str() && !pending.contains(&id)
+                        && !known.query_row(params![bot.as_bytes(), id.as_bytes()], |row| row.get::<_, bool>(0))?
+                        && entry.file_type()?.is_file() {
                         unlink(&dir, id)?;
                     }
                 }
@@ -134,30 +153,33 @@ impl BotLibrary {
             Ok(!removed.is_empty())
         }).await
     }
-}
 
-/// Keep the tombstone's asset identity and upload key so a delayed retry cannot
-/// republish the document. Release the quota in the same transaction, but leave
-/// the file intact until commit. Startup finishes any interrupted unlink.
-pub(in crate::store::knowledge) fn retire_original(
-    main: &rusqlite::Connection,
-    tx: &Transaction<'_>,
-    bot: Uuid,
-    asset: Option<Uuid>,
-    directory: &dyn Fn() -> io::Result<Dir>,
-) -> Result<Option<(Dir, Uuid)>> {
-    let Some(id) = asset else { return Ok(None) };
-    if Asset::find(main, tx, bot, id)?.is_some() {
-        return Ok(None);
+    /// A committed tombstone keeps its upload key. Its byte count remains charged
+    /// until unlink succeeds, even across a crash between unlink and the UPDATE.
+    pub(in crate::store::knowledge) fn retire_original(
+        &self,
+        main: &Connection,
+        db: &Connection,
+        directory: &dyn Fn() -> io::Result<Dir>,
+        id: Uuid,
+    ) {
+        let result = Asset::find(main, db, self.bot, id).and_then(|owner| {
+            if owner.is_none() {
+                unlink(&directory()?, id)?;
+                db.execute(
+                    "UPDATE library_assets SET byte_size = 0 WHERE bot_id = ?1 AND asset_id = ?2",
+                    params![self.bot.as_bytes(), id.as_bytes()],
+                )?;
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            self.store.library_cleanup.notify_one();
+        }
     }
-    tx.execute(
-        "UPDATE library_assets SET byte_size = 0 WHERE bot_id = ?1 AND asset_id = ?2",
-        params![bot.as_bytes(), id.as_bytes()],
-    )?;
-    Ok(Some((directory()?, id)))
 }
 
-pub(in crate::store::knowledge) fn unlink(dir: &Dir, id: Uuid) -> io::Result<()> {
+fn unlink(dir: &Dir, id: Uuid) -> io::Result<()> {
     match dir.remove_file(original(id)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
