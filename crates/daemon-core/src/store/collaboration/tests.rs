@@ -1,5 +1,6 @@
 use super::*;
 mod answer;
+mod reports;
 mod review;
 use crate::conversation_writer::{self, ConversationWriter};
 use crate::recall::Recall;
@@ -882,7 +883,14 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
         })
     };
     assert_eq!(session.apply(accept(stale)).await, Err(Rejection::Stale));
-    let accepted = session.apply(accept(current)).await.unwrap();
+    // Commit only B's transaction. Simulate a crash before the writer can
+    // observe the result and schedule delivery.
+    let accepted = session
+        .store
+        .apply_collaboration(accept(current))
+        .await?
+        .0
+        .unwrap();
     assert_eq!(accepted.progress.state, State::PendingDelivery);
     for bot in [request.scope.sender, request.scope.recipient] {
         let item = native_item(&session.store, bot).await?;
@@ -903,13 +911,20 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
     assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;
 
-    let session = Session::open(file.path()).await?;
-    assert_eq!(
-        session.store.pending_collaboration_deliveries().await?,
-        [request.id]
-    );
+    let mut session = Session::open(file.path()).await?;
+    let wake = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(command) = session.runtime.recv().await {
+            if let RuntimeCommand::Collaboration(wake) = command {
+                return wake;
+            }
+        }
+        panic!("writer stopped before delivery")
+    })
+    .await?;
+    assert_eq!(wake.work.request, request.id);
+    assert_eq!(wake.work.phase, Phase::Report);
     assert_eq!(session.apply(accept(current)).await, Err(Rejection::Stale));
-    let delivered = session.apply(Command::Deliver(request.id)).await.unwrap();
+    let delivered = session.store.collaboration(request.id).await?.unwrap();
     assert_eq!(delivered.progress.state, State::Queued(Phase::Report));
     assert!(delivered.progress.delivered_at.is_some());
     assert_eq!(
@@ -964,7 +979,7 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
         assert_eq!(
             item["collaboration"]["progress"],
             serde_json::json!({
-                "status":"completed", "text":"A two-thirds vote is required.", "citations":[],
+                "status":"completed", "text":"A two-thirds vote is required.", "citations":[], "extraction_methods":[],
                 "report":{"status":"stopped", "reason":"uncertain"}
             })
         );
@@ -1114,6 +1129,10 @@ async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope(
             id: doc.id,
             revision: doc.document_revision
         })
+    );
+    assert_eq!(
+        native_item(&session.store, sender).await?["collaboration"]["source"]["title"],
+        "vote.md"
     );
     input.source = None;
     assert_eq!(

@@ -796,7 +796,7 @@ struct Conversations {
     roots: HashMap<Uuid, Entity>,
     pending: mpsc::UnboundedReceiver<RuntimeCommand>,
     deferred: VecDeque<RuntimeCommand>,
-    collaborations: HashMap<Uuid, collaboration::RunningAnswer>,
+    collaborations: HashMap<Uuid, collaboration::RunningTurn>,
     settled: Vec<(Entity, Vec<i64>)>,
 }
 

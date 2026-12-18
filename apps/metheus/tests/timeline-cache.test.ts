@@ -66,10 +66,10 @@ test("settled collaboration references remain revocable when a desktop reconnect
   const timeline = new TimelineCache(memoryTimelineCacheStore(), () => 21).forBot(key);
   const card: ConversationItem = { kind: "collaboration", position: "9", settled: true, collaboration: {
     id: "request", version: 9, direction: "incoming", sender: "sender", recipient: key.bot, originatingMessage: 1,
-    task: "Read the minutes", output: "answer", source: { documentId: "minutes", documentRevision: 3 }, deadline: 1000,
+    task: "Read the minutes", output: "answer", source: { title: "Board minutes", documentId: "minutes", documentRevision: 3 }, deadline: 1000,
     budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 },
       report: { calls: 1, outputTokens: 768 } },
-    progress: { status: "completed", text: "Approved", citations: [], report: { status: "reported" } },
+    progress: { status: "completed", text: "Approved", citations: [], extraction_methods: [], report: { status: "reported" } },
   } };
   await timeline.saveSnapshot({ items: [message(5), card, message(11)], unsettled: [], hasEarlier: false });
   expect(await timeline.readBefore("12", 10)).toEqual({ items: [message(11)], hasEarlier: true });

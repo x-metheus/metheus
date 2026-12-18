@@ -85,6 +85,7 @@ pub(super) fn transition(
             (response.attempt.request, State::Claimed(response.attempt))
         }
         Command::Deliver(id) => (id, State::PendingDelivery),
+        Command::Publish(ref report) => (report.attempt.request, State::Claimed(report.attempt)),
         Command::Reserve(attempt)
         | Command::Release(attempt)
         | Command::Propose(Proposal(attempt))
@@ -120,10 +121,23 @@ pub(super) fn transition(
             });
             save(tx, &mut request)?;
         }
-        Command::Accept(response)
+        Command::Accept(mut response)
             if response.attempt.phase == Phase::Answer
-                && request.progress.reserved(Phase::Answer) =>
+                && request
+                    .progress
+                    .calls
+                    .iter()
+                    .any(|call| call.attempt == response.attempt) =>
         {
+            if !response.answer.verify(
+                tx,
+                library,
+                &request.scope,
+                request.progress.source_title.as_deref(),
+            )? {
+                stop(tx, &mut request, Reason::Failed)?;
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            }
             work_status(tx, &request, "completed")?;
             request.progress.answer = Some(AnswerReceipt {
                 attempt: response.attempt,
@@ -134,8 +148,64 @@ pub(super) fn transition(
             save(tx, &mut request)?;
         }
         Command::Deliver(_) => {
+            let progress = &mut request.progress;
+            let valid = if let Some(receipt) = &mut progress.answer {
+                receipt.attempt.request == id
+                    && receipt.attempt.phase == Phase::Answer
+                    && progress
+                        .calls
+                        .iter()
+                        .any(|call| call.attempt == receipt.attempt)
+                    && receipt.answer.verify(
+                        tx,
+                        library,
+                        &request.scope,
+                        progress.source_title.as_deref(),
+                    )?
+            } else {
+                false
+            };
+            if !valid {
+                stop(tx, &mut request, Reason::Failed)?;
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            }
             request.progress.delivered_at = Some(now);
             enqueue(tx, &mut request, Phase::Report)?;
+        }
+        Command::Publish(report)
+            if report.attempt.phase == Phase::Report
+                && request.progress.delivered_at.is_some()
+                && request
+                    .progress
+                    .calls
+                    .iter()
+                    .any(|call| call.attempt == report.attempt) =>
+        {
+            use crate::store::{Reply, ReplyOrigin, settle_reply};
+            // The attribution is authoritative. Never interpret the model's
+            // narration as citations, cards, tools or delegated work.
+            let name: String = tx.query_row(
+                "SELECT name FROM bots WHERE id=?1",
+                [request.scope.recipient.as_bytes()],
+                |row| row.get(0),
+            )?;
+            let name = if content::safe_label(&name) {
+                name
+            } else {
+                request.scope.recipient.to_string()
+            };
+            let reply = Reply::from(format!("{name} — {}", report.text));
+            let (_, message) = settle_reply(
+                tx,
+                library,
+                request.scope.sender,
+                &reply,
+                ReplyOrigin::CollaborationReport(report.attempt.id),
+            )?
+            .ok_or_else(|| anyhow::anyhow!("empty Collaboration report"))?;
+            work_status(tx, &request, "completed")?;
+            request.progress.state = State::Reported { message };
+            save(tx, &mut request)?;
         }
         Command::Fail(_, reason) => stop(tx, &mut request, reason)?,
         Command::Propose(Proposal(attempt))

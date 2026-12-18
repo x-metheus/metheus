@@ -1476,6 +1476,7 @@ enum ReplyOrigin {
     Chat(Uuid),
     Interim(ReplySegment, ReplyEntryId),
     DelegatedReport(Uuid),
+    CollaborationReport(Uuid),
     ScheduledTask,
 }
 
@@ -1564,7 +1565,9 @@ fn settle_reply(
             }),
             None,
         ),
-        ReplyOrigin::DelegatedReport(id) => (id, None, Some(true)),
+        ReplyOrigin::DelegatedReport(id) | ReplyOrigin::CollaborationReport(id) => {
+            (id, None, Some(true))
+        }
         ReplyOrigin::ScheduledTask => (Uuid::new_v4(), None, Some(true)),
     };
     let data = serde_json::to_string(&TurnEvent {
@@ -1579,7 +1582,9 @@ fn settle_reply(
     timeline::publish_item(tx, bot, position, true)?;
     match origin {
         ReplyOrigin::Chat(_) | ReplyOrigin::Interim(..) => {}
-        ReplyOrigin::ScheduledTask | ReplyOrigin::DelegatedReport(_) => {
+        ReplyOrigin::ScheduledTask
+        | ReplyOrigin::DelegatedReport(_)
+        | ReplyOrigin::CollaborationReport(_) => {
             notifications::append_background_result(tx, bot, reply.parts.background_summary())?;
         }
     }

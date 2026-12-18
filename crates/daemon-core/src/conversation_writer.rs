@@ -1,6 +1,6 @@
 //! Ordered write coordinator bridging HTTP requests, SQLite storage, and the Agent runtime.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc as sync};
@@ -767,6 +767,7 @@ pub struct WriterCtx<'store> {
     live: HashSet<Uuid>,
     watches: Watches,
     wakes: Wakes,
+    deliveries: VecDeque<Uuid>,
     recall: Recall,
 }
 
@@ -781,6 +782,15 @@ impl WriterCtx<'_> {
             .await
             .map_err(log_storage_error)?;
         if let Some(schedule) = schedule {
+            // Acceptance is durable even if its caller or this writer disappears
+            // before the separate delivery transaction runs.
+            if let Ok(request) = &outcome {
+                match request.progress.state {
+                    collaboration::State::PendingDelivery => self.deliveries.push_back(request.id),
+                    collaboration::State::Reported { .. } => self.recall.history_changed(),
+                    _ => {}
+                }
+            }
             let (new, stopped) = self.wakes.reconcile(schedule);
             for wake in new {
                 let _ = self.runtime.submit(RuntimeCommand::Collaboration(wake));
@@ -855,6 +865,13 @@ pub async fn run(
         live: HashSet::new(),
         watches,
         wakes: Wakes::default(),
+        deliveries: match store.pending_collaboration_deliveries().await {
+            Ok(ids) => ids.into(),
+            Err(error) => {
+                log_storage_error(error);
+                return;
+            }
+        },
         recall,
     };
     ctx.recall.history_changed();
@@ -919,9 +936,21 @@ pub async fn run(
     const INITIAL_RETRY: Duration = Duration::from_millis(100);
     let mut retry_at = None;
     let mut backoff = INITIAL_RETRY;
+    let mut deliver_at = tokio::time::Instant::now();
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
+            _ = tokio::time::sleep_until(deliver_at), if !stopping && !ctx.deliveries.is_empty() => {
+                if let Some(id) = ctx.deliveries.pop_front()
+                    && ctx.transition(collaboration::Command::Deliver(id)).await.is_err()
+                {
+                    // Only a local storage error can retry. Stale or revoked
+                    // receipts have already been resolved by the writer.
+                    ctx.deliveries.push_back(id);
+                    deliver_at = tokio::time::Instant::now() + INITIAL_RETRY;
+                }
+                continue;
+            }
             (request, deadline) = ctx.wakes.next(), if !stopping => {
                 if let Err(error) = store.expire_collaboration(request, deadline).await {
                     log_storage_error(error);

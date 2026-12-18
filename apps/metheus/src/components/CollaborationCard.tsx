@@ -1,5 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BotIcon, ChevronDownIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -110,6 +110,7 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
 }) {
   const { locale } = useDisplayLanguage();
   const { card, scope, connected } = props;
+  const { progress } = card;
   const sender = bots?.find(bot => bot.id === card.sender);
   const recipient = bots?.find(bot => bot.id === card.recipient);
   const outgoing = card.direction === "outgoing";
@@ -144,23 +145,31 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
     return citation.botId === card.recipient && citation.documentId === card.source?.documentId &&
       citation.documentRevision === card.source.documentRevision && citation.documentRevision > 0;
   }
-  // Only a matching reference in the recipient's current projection can open a preview.
-  const selected = requested && !outgoing && available && card.progress.status === "completed"
-    ? card.progress.citations.findIndex(citation => authorizedReference(citation) && replaceEqualDeep(citation, requested) === citation) : -1;
+  // Keep the original citation for navigation and a stable display source for the preview dialog.
+  const references = useMemo(() => progress.status === "completed" ? progress.citations.map((citation, index) => ({
+    citation,
+    source: citation.title ? citation : { ...citation, title: citation.documentId },
+    method: progress.extraction_methods?.[index] ?? "unknown",
+  })) : [], [progress]);
+  const selected = requested && !outgoing && available
+    ? references.findIndex(({ citation }) => authorizedReference(citation) && replaceEqualDeep(citation, requested) === citation) : -1;
   useLayoutEffect(() => {
     if (requested) setMissingCitation(selected < 0);
   }, [requested, selected]);
-  function reference(citation: LibraryCitation, index: number) {
+  function reference({ citation, source, method }: (typeof references)[number], index: number) {
     const matches = authorizedReference(citation);
-    if (matches && !outgoing && available) {
-      return <LibraryPreviews key={JSON.stringify([scope, index, citation])} scope={scope} botId={card.recipient}
-        requested={selected === index ? citation : undefined}><LibraryPreviewTrigger source={citation} /></LibraryPreviews>;
-    }
-    const label = [citation.title, sourceLocation(locale, citation.locator)].filter(Boolean).join(" · ");
-    return <Button key={index} size="xs" variant="secondary" disabled={!matches || !canNavigate || !outgoing}
-      className="h-auto max-w-full whitespace-normal" onClick={() => void open(citation)}>
-      {matches ? label : translate(locale, "library.unavailable")}
-    </Button>;
+    return <li key={index} className="flex min-w-0 flex-wrap items-center gap-1 [&>button]:mx-0">
+      {matches && !outgoing && available
+        ? <LibraryPreviews key={JSON.stringify([scope, index, citation])} scope={scope} botId={card.recipient}
+            requested={selected === index ? source : undefined}><LibraryPreviewTrigger source={source} /></LibraryPreviews>
+        : <Button size="xs" variant="secondary" disabled={!matches || !canNavigate || !outgoing}
+            className="h-auto max-w-full whitespace-normal" onClick={() => void open(citation)}>
+            <bdi className="min-w-0 wrap-anywhere">{matches
+              ? [source.title, sourceLocation(locale, citation.locator)].filter(Boolean).join(" · ")
+              : translate(locale, "library.unavailable")}</bdi>
+          </Button>}
+      {matches && <span className="text-xs text-muted-foreground">{translate(locale, `collaboration.extraction.${method}`)}</span>}
+    </li>;
   }
   return <Item role="group" variant="outline" size="sm" aria-label={`${direction} · ${peerId}`}>
     <ItemContent className="min-w-0 gap-2 wrap-anywhere">
@@ -169,19 +178,23 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
       <p role="status" className="font-medium">{statusLabel(locale, card)}</p>
       {!outgoing && <p>{translate(locale, "collaboration.outgoing", { bot: recipient?.name ?? unknown })} · <bdi>{card.recipient}</bdi></p>}
       <p>{translate(locale, `collaboration.${card.output}`)} · <bdi className="whitespace-pre-wrap">{card.task}</bdi></p>
-      {card.source && <p><bdi>{card.source.documentId}</bdi> · {translate(locale, "collaboration.revision", {
-        revision: card.source.documentRevision.toLocaleString(locale),
-      })}</p>}
+      {card.source && <p>
+        {card.source.title && <><bdi>{card.source.title}</bdi> · </>}
+        <bdi>{card.source.documentId}</bdi> · {translate(locale, "collaboration.revision", {
+          revision: card.source.documentRevision.toLocaleString(locale),
+        })}
+      </p>}
       <p>{translate(locale, "collaboration.destination", { bot: sender?.name ?? unknown })} · <bdi>{card.sender}</bdi></p>
       <Limits card={card} />
-      {card.progress.status === "completed" && <Collapsible defaultOpen={!outgoing}>
+      {progress.status === "completed" && <Collapsible defaultOpen={!outgoing}>
+        {references.some(({ method }) => method !== "parser") && <p className="mb-2">{translate(locale, "collaboration.checkFigures")}</p>}
         <CollapsibleTrigger render={<Button variant="secondary" size="sm" />}>
           {translate(locale, "collaboration.view")}<ChevronDownIcon data-icon="inline-end" />
         </CollapsibleTrigger>
         <CollapsibleContent className="flex min-w-0 flex-col gap-2 pt-2">
           <p className="font-medium">{translate(locale, "collaboration.response", { bot: recipient?.name ?? unknown })} · <bdi>{card.recipient}</bdi></p>
-          <blockquote dir="auto" className="border-s-2 ps-3 whitespace-pre-wrap">{card.progress.text}</blockquote>
-          <div className="flex min-w-0 flex-wrap gap-1">{card.progress.citations.map(reference)}</div>
+          <blockquote dir="auto" className="border-s-2 ps-3 whitespace-pre-wrap">{progress.text}</blockquote>
+          {references.length > 0 && <ul className="flex min-w-0 flex-col gap-2">{references.map(reference)}</ul>}
         </CollapsibleContent>
       </Collapsible>}
       {card.deadline !== null && <Button size="sm" variant="outline" className="h-auto max-w-full self-start whitespace-normal"

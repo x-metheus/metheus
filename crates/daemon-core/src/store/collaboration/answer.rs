@@ -1,14 +1,14 @@
 //! A claimed Answer can read one exact revision. Preserve the binding from
 //! each supplied passage to its local citation until the response is accepted.
+use super::content::{concise, copied};
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
 use metheus_protocol::library::LibraryCitation;
 use serde_json::json;
 
 const EVIDENCE_BYTES: usize = 12 * 1024;
-const ANSWER_CHARS: usize = 1024;
 
-pub struct AnswerContext {
+pub struct TurnContext {
     attempt: Attempt,
     model: ModelAdmissionSnapshot,
     duties: String,
@@ -24,6 +24,51 @@ struct Passage {
 }
 
 impl Store {
+    /// Read only the attributed delivery. Never build a chat history or open
+    /// the other Bot's document as the sender.
+    pub async fn collaboration_report(&self, attempt: Attempt) -> Result<Option<TurnContext>> {
+        self.run(move |db| {
+            let main = &db.connection;
+            let Some(request) = load(main, attempt.request)? else {
+                return Ok(None);
+            };
+            if attempt.phase != Phase::Report
+                || request.progress.state != State::Claimed(attempt)
+                || request.progress.delivered_at.is_none()
+                || request.progress.reserved(Phase::Report)
+                || invalidated(main, &mut db.library, &db.settings, &request)?.is_some()
+            {
+                return Ok(None);
+            }
+            let Some(model) = db.settings.admission_snapshot() else {
+                return Ok(None);
+            };
+            let Some(receipt) = request.progress.answer else {
+                return Ok(None);
+            };
+            let duties = main.query_row(
+                "SELECT COALESCE(duties, '') FROM bots WHERE id=?1",
+                [request.scope.sender.as_bytes()],
+                |row| row.get(0),
+            )?;
+            let input = json!({
+                "recipient": request.scope.recipient, "task": request.scope.task,
+                "output": request.scope.output, "answer": receipt.answer.text,
+                "extraction_methods": receipt.answer.provenance(),
+            })
+            .to_string();
+            Ok(Some(TurnContext {
+                attempt,
+                model,
+                duties,
+                input,
+                output: request.scope.budget.report_tokens,
+                passages: Vec::new(),
+            }))
+        })
+        .await
+    }
+
     pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<AnswerContext>> {
         let Some((scope, model, duties)) = self
             .run(move |db| {
@@ -117,7 +162,7 @@ struct Response {
     references: Vec<usize>,
 }
 
-impl AnswerContext {
+impl TurnContext {
     pub fn model(&self) -> &ModelAdmissionSnapshot {
         &self.model
     }
@@ -134,6 +179,16 @@ impl AnswerContext {
     /// Reference numbers are local to this attempt. The provider never supplies
     /// titles, locators, ownership, approval decisions or delivery metadata.
     pub fn finish(self, text: &str) -> Command {
+        if self.attempt.phase == Phase::Report {
+            let text = text.trim();
+            if !concise(text) {
+                return Command::Fail(self.attempt, Reason::Failed);
+            }
+            return Command::Publish(ValidatedReport {
+                attempt: self.attempt,
+                text: text.to_owned(),
+            });
+        }
         let Some(answer) = self.validate(text) else {
             return Command::Fail(self.attempt, Reason::Failed);
         };
@@ -144,16 +199,16 @@ impl AnswerContext {
     }
 
     fn validate(&self, text: &str) -> Option<Answer> {
+        // Serde also accepts positional arrays for a struct. Require named
+        // fields so a malformed completion cannot become a valid receipt.
+        if !text.trim_start().starts_with('{') {
+            return None;
+        }
         let response: Response = serde_json::from_str(text).ok()?;
         let answer = response.answer.trim();
-        if answer.is_empty()
-            || answer.chars().count() > ANSWER_CHARS
-            || answer.chars().any(char::is_control)
-            || answer.contains("[[")
-            || answer.contains("://")
-            || answer.contains("data:")
+        if !concise(answer)
             || response.references.is_empty() != self.passages.is_empty()
-            || self.passages.iter().any(|p| answer.contains(p.text.trim()))
+            || self.passages.iter().any(|p| copied(answer, &p.text))
         {
             return None;
         }

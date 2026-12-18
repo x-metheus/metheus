@@ -374,6 +374,13 @@ impl Store {
                     |row| Ok(source_title(row.get_ref(0)?.as_str()?)),
                 )?)
             })?;
+            // The verified selection also goes into a tool-free intent review.
+            // Omit transfer handles even if a title was renamed to contain one.
+            let title = if crate::store::collaboration::safe_label(&title) {
+                title
+            } else {
+                String::new()
+            };
             Ok(Some(ObservedDocument {
                 title,
                 alternatives,
