@@ -57,6 +57,9 @@ impl Session {
             recall,
             Default::default(),
         ));
+        // Unlike production admission, origin writes directly to the Store.
+        // Its transient queued message must never enter startup recovery.
+        writer.wait_until_ready().await?;
         Ok(Self {
             store,
             writer,
@@ -1236,14 +1239,16 @@ async fn foreground_order_distinguishes_chat_on_either_side_of_an_answer() -> Re
     );
     session.interrupt().await;
     let mut restored = Session::open(file.path()).await?;
+    // Recovery must already have submitted the ordered queue before the
+    // fixture can admit any new messages directly into the Store.
     assert!(
-        matches!(restored.runtime.recv().await, Some(RuntimeCommand::Recover(source)) if source.bot == recipient && source.message_id == first)
+        matches!(restored.runtime.try_recv()?, RuntimeCommand::Recover(source) if source.bot == recipient && source.message_id == first)
     );
     assert!(
-        matches!(restored.runtime.recv().await, Some(RuntimeCommand::Collaboration(wake)) if wake.work == *work)
+        matches!(restored.runtime.try_recv()?, RuntimeCommand::Collaboration(wake) if wake.work == *work)
     );
     assert!(
-        matches!(restored.runtime.recv().await, Some(RuntimeCommand::Recover(source)) if source.bot == recipient && source.message_id == last)
+        matches!(restored.runtime.try_recv()?, RuntimeCommand::Recover(source) if source.bot == recipient && source.message_id == last)
     );
     restored.close().await;
     Ok(())

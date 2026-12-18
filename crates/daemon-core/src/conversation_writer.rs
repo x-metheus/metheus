@@ -126,6 +126,20 @@ pub fn channel() -> (
 }
 
 impl ConversationWriter {
+    /// Commands run only after the complete startup queue has been submitted.
+    #[cfg(test)]
+    pub(crate) async fn wait_until_ready(&self) -> anyhow::Result<()> {
+        self.request_raw(|ready| {
+            ConversationCommand::run(move |_| {
+                Box::pin(async move {
+                    let _ = ready.send(());
+                })
+            })
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("writer startup failed: {error:?}"))
+    }
+
     pub fn drain(&self) {
         let _ = self.0.send(ConversationCommand::Drain);
     }
