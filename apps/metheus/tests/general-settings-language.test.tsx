@@ -1625,6 +1625,38 @@ test("collaboration keeps delivered responses on report failure and cancels unde
   });
 });
 
+test("collaboration group cancellation stops outstanding follow-ups and retains both delivered responses", async () => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const first: Collaboration = { ...delivered, progress: { ...delivered.progress, report: { status: "running" } } };
+  const second: Collaboration = { ...delivered, id: "another", recipient: "other",
+    progress: { ...delivered.progress, text: "Another response.", report: { status: "queued" } } };
+  const sent: unknown[] = [];
+  const events = conversationEvents();
+  await withCollaboration([first, second], {
+    "/bots": [planner, partner, { ...partner, id: "other" }], "/bots/planner/events": events.open,
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    const group = "Cancel all requests for this message";
+    const controls = (label: string) => [...browser.document.querySelectorAll<BrowserButton>("button")].filter(b => b.textContent === label);
+    expect(controls("Cancel follow-up")).toHaveLength(2);
+    expect(controls(group)).toHaveLength(2);
+    await act(async () => controls(group)[0]!.click());
+    expect(sent).toEqual([{ version: 10, action: "cancel_group" }]);
+    await act(async () => {
+      for (const [i, card] of [first, second].entries()) {
+        events.send("item", { kind: "collaboration", position: String(i + 3), settled: true,
+          collaboration: { ...card, version: 11, progress: { ...card.progress, report: { status: "stopped", reason: "cancelled" } } } }, i + 2);
+      }
+      events.send("item", { kind: "collaboration", position: "3", settled: false, collaboration: first }, 2);
+    });
+    expect(controls(group)).toHaveLength(0);
+    expect(controls("Cancel follow-up")).toHaveLength(0);
+    await act(async () => controls("View response").forEach(button => button.click()));
+    expect(browser.document.body.textContent).toContain("Two votes.");
+    expect(browser.document.body.textContent).toContain("Another response.");
+  });
+});
+
 function retiredResponse(): Collaboration {
   if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
   return { ...delivered, version: 11, referencesUnavailable: true, source: null,

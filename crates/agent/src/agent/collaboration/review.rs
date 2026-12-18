@@ -10,6 +10,7 @@ use metheus_daemon_core::{
         collaboration::{Assessment, Attempt, Command, Intent, Output, Reason, Review, State},
     },
 };
+use metheus_protocol::Object;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::timeout};
@@ -114,7 +115,7 @@ pub(super) async fn assess(
     let Ok(Ok(text)) = response else {
         return (Command::Fail(attempt, Reason::Uncertain), false);
     };
-    let Ok(verdict) = serde_json::from_str::<Verdict>(&text) else {
+    let Ok(Object(verdict)) = serde_json::from_str::<Object<Verdict>>(&text) else {
         return (Command::Fail(attempt, Reason::Uncertain), false);
     };
     let clarify = matches!(verdict.intent, Classification::Ambiguous {});

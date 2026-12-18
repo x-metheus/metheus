@@ -56,6 +56,11 @@ function Limits({ card }: { card: Collaboration }) {
   </details>;
 }
 
+export function hasActiveCollaborationWork({ progress, referencesUnavailable }: Collaboration) {
+  if (referencesUnavailable || progress.status === "stopped") return false;
+  return progress.status !== "completed" || progress.report.status === "queued" || progress.report.status === "running";
+}
+
 function Decisions({ card, connected, scope, isCurrent, openGroup }: Props) {
   const { locale } = useDisplayLanguage();
   const [error, setError] = useState<DisplayProblem>();
@@ -83,8 +88,7 @@ function Decisions({ card, connected, scope, isCurrent, openGroup }: Props) {
       setError(problemFromError(cause));
     }
   }
-  const finished = card.referencesUnavailable || card.progress.status === "stopped" || (card.progress.status === "completed" &&
-    (card.progress.report.status === "reported" || card.progress.report.status === "stopped"));
+  const finished = !hasActiveCollaborationWork(card);
   if (finished && !openGroup) return null;
   return <>
     <div className="flex flex-wrap gap-2">

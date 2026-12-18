@@ -123,12 +123,7 @@ fn cancel_group(tx: &Transaction<'_>, request: Request) -> Result<Outcome> {
     for id in ids {
         let mut member =
             load(tx, id)?.ok_or_else(|| anyhow::anyhow!("missing Collaboration Request"))?;
-        if member.progress.delivered_at.is_none()
-            && !matches!(
-                member.progress.state,
-                State::Stopped(_) | State::Reported { .. }
-            )
-        {
+        if !member.progress.state.is_settled() {
             attempts::stop(tx, &mut member, Reason::Cancelled)?;
         }
     }

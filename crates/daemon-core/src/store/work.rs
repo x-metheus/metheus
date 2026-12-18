@@ -610,8 +610,12 @@ impl Store {
                         "DELETE FROM conversation_delegations WHERE message_id = ?1",
                         [message_id],
                     )?;
+                    // The writer appends Recover at admission. Move every member to
+                    // the same end of the durable queue, including non-leaders
+                    // checked by claimable. Keep message IDs and desktop ownership.
                     tx.execute(
-                        "UPDATE conversation_work SET status = 'queued', problem = NULL, retry_leader = ?2,
+                        "UPDATE conversation_work SET work_id = (SELECT max(work_id) + 1 FROM conversation_work),
+                         status = 'queued', problem = NULL, retry_leader = ?2,
                          awaiting_first_dispatch = 0 WHERE message_id = ?1",
                         params![message_id, leader],
                     )?;

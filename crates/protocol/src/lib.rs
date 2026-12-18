@@ -11,8 +11,11 @@ pub mod collaboration;
 pub mod conversation;
 pub mod diagnostics;
 pub mod library;
+mod object;
 pub mod operation;
 pub mod target_device;
+
+pub use object::Object;
 
 /// Retrieval used for a Recall or Library query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]

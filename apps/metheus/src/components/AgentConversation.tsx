@@ -32,7 +32,7 @@ import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
-import { CollaborationCard, type OpenCollaboration } from "./CollaborationCard.tsx";
+import { CollaborationCard, hasActiveCollaborationWork, type OpenCollaboration } from "./CollaborationCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { TranscriptionApproval } from "./TranscriptionDialog.tsx";
 import { ConversationInput } from "./ConversationInput.tsx";
@@ -259,10 +259,9 @@ export function ConversationRows({ session, bot, bots, scope, onSource, onCollab
 
   const openGroups = new Set<number>();
   for (const row of [...timeline, ...pending]) {
-    if (row.kind !== "collaboration" || row.collaboration.direction !== "outgoing" || row.collaboration.referencesUnavailable ||
+    if (row.kind !== "collaboration" || row.collaboration.direction !== "outgoing" ||
       !bots?.some(bot => bot.id === row.collaboration.recipient)) continue;
-    const { progress, originatingMessage } = row.collaboration;
-    if (progress.status !== "completed" && progress.status !== "stopped") openGroups.add(originatingMessage);
+    if (hasActiveCollaborationWork(row.collaboration)) openGroups.add(row.collaboration.originatingMessage);
   }
 
   function renderPart(part: (typeof timeline)[number]) {

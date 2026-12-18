@@ -32,6 +32,63 @@ async fn reporting(path: &std::path::Path) -> Result<(Session, Work)> {
 }
 
 #[tokio::test]
+async fn group_closure_fences_unpublished_reports_and_replays_on_either_desktop() -> Result<()> {
+    for stage in ["queued", "running", "published"] {
+        let file = tempfile::NamedTempFile::new()?;
+        let (session, work) = reporting(file.path()).await?;
+        let first = pair(&session.store).await?;
+        let second = pair(&session.store).await?;
+        let mut late = None;
+        if stage != "queued" {
+            let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
+            let report = session.store.collaboration_report(current).await?.unwrap();
+            session.apply(Command::Reserve(current)).await.unwrap();
+            let publish = report.finish("A runoff is possible.");
+            if stage == "published" {
+                session.apply(publish).await.unwrap();
+            } else {
+                late = Some(publish);
+            }
+        }
+        let before = session.store.collaboration(work.request).await?.unwrap();
+        let cancel = |desktop| {
+            Command::Act(PairedAction {
+                desktop,
+                bot: work.bot,
+                request: work.request,
+                version: before.version,
+                action: Action::CancelGroup,
+            })
+        };
+        let after = session.apply(cancel(first)).await.unwrap();
+        if stage == "published" {
+            assert!(matches!(before.progress.state, State::Reported { .. }));
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(after.version, before.version + 1);
+            assert_eq!(after.progress.state, State::Stopped(Reason::Cancelled));
+            assert_eq!(after.progress.answer, before.progress.answer);
+            assert_eq!(after.progress.calls, before.progress.calls);
+        }
+        if let Some(publish) = late {
+            assert_eq!(session.apply(publish).await, Err(Rejection::Stale));
+        }
+        assert_eq!(session.apply(cancel(second)).await, Ok(after.clone()));
+        session.interrupt().await;
+        let session = Session::open(file.path()).await?;
+        assert_eq!(session.apply(cancel(first)).await, Ok(after));
+        assert!(session.store.collaboration_queue().await?.is_empty());
+        let chat = session.store.conversation(work.bot).await?.unwrap();
+        assert_eq!(
+            chat.messages.len(),
+            if stage == "published" { 2 } else { 1 }
+        );
+        session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn report_reservation_rechecks_model_and_authority_after_preparation() -> Result<()> {
     for revoke in [false, true] {
         let file = tempfile::NamedTempFile::new()?;

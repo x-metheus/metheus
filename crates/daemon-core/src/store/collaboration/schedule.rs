@@ -54,10 +54,7 @@ impl Store {
                     return Ok(false);
                 };
                 if request.progress.deadline != Some(deadline)
-                    || matches!(
-                        request.progress.state,
-                        State::Stopped(_) | State::Reported { .. }
-                    )
+                    || request.progress.state.is_settled()
                 {
                     return Ok(false);
                 }

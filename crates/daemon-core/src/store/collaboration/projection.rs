@@ -126,10 +126,7 @@ impl Request {
             deadline: self.progress.deadline,
             progress: self.visible_progress()?,
         };
-        let settled = matches!(
-            self.progress.state,
-            State::Reported { .. } | State::Stopped(_)
-        );
+        let settled = self.progress.state.is_settled();
         if item.references_unavailable {
             tx.execute(
                 "DELETE FROM conversation_events WHERE bot_id IN (?1, ?2) AND name='item'

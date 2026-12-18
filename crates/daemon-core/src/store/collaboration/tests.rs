@@ -1246,6 +1246,100 @@ async fn foreground_order_distinguishes_chat_on_either_side_of_an_answer() -> Re
 }
 
 #[tokio::test]
+async fn retrying_a_steer_moves_the_whole_batch_behind_an_admitted_answer() -> Result<()> {
+    use crate::store::work::{QueuedWork, Retry, Settlement, TurnFailure};
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("Sender".into()).await?.id;
+    let bot = session.store.create_bot("Reader".into()).await?.id;
+    let first = session.origin(bot, sender).await?;
+    let desktop = pair(&session.store).await?;
+    let input = MessageInput::Text {
+        request_id: Some(Uuid::new_v4()),
+        text: "Include last quarter too".into(),
+        submissions: vec![],
+    };
+    let Admission::Accepted { message_id, .. } = session
+        .store
+        .accept_message(bot, input, Some(desktop), History::Live)
+        .await?
+    else {
+        anyhow::bail!("steer refused")
+    };
+    let steer = UserMessageSource { bot, message_id };
+    session
+        .store
+        .start_work(bot, first.turn, vec![steer], vec![])
+        .await?;
+    session
+        .store
+        .fail_work(
+            bot,
+            first.turn,
+            Settlement::default(),
+            TurnFailure::ProviderUnavailable,
+        )
+        .await?;
+    let input = session.origin(sender, bot).await?;
+    let proposal = session.apply(Command::Submit(input)).await.unwrap();
+    session.apply(approve(&proposal)).await.unwrap();
+    assert_eq!(
+        session.writer.retry_work(steer).await.unwrap(),
+        Retry::Queued
+    );
+    assert_eq!(
+        session
+            .writer
+            .retry_work(UserMessageSource {
+                bot,
+                message_id: first.action
+            })
+            .await
+            .unwrap(),
+        Retry::Unavailable
+    );
+    session.interrupt().await;
+
+    let session = Session::open(file.path()).await?;
+    let queue = session.store.ordered_queue().await?;
+    let [
+        QueuedWork::Collaboration(answer),
+        QueuedWork::Message(leader),
+    ] = queue.as_slice()
+    else {
+        anyhow::bail!("unexpected recovery order {queue:?}")
+    };
+    assert_eq!(answer.request, proposal.id);
+    assert_eq!(leader.message_id, message_id);
+    assert!(session.store.pending_dispatch(bot).await?.is_none());
+    let retry = session
+        .store
+        .load_queued(*leader, History::Restore)?
+        .unwrap();
+    assert!(
+        matches!(retry.admission, Admission::Accepted { desktop: Some(id), .. } if id == desktop)
+    );
+    assert_eq!(
+        retry.continuation.unwrap().messages,
+        [first.action, message_id]
+    );
+    // An earlier position for even the non-leader member blocks this claim.
+    let owner = attempt(session.apply(Command::Claim(*answer)).await.unwrap());
+    session
+        .apply(Command::Fail(owner, Reason::Failed))
+        .await
+        .unwrap();
+    let mut started = session
+        .store
+        .start_work(bot, Uuid::new_v4(), vec![*leader], vec![])
+        .await?;
+    started.sort_unstable();
+    assert_eq!(started, [first.action, message_id]);
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn group_cancel_signals_running_and_waiting_targets_and_fences_late_workers() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let mut session = Session::open(file.path()).await?;
