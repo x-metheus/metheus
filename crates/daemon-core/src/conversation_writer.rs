@@ -12,6 +12,7 @@ use tokio::sync::{SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+mod collaboration_wakes;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
 use crate::logging::agent_wait;
@@ -29,13 +30,14 @@ use crate::store::scheduled_tasks::{
     WebhookPendingFull, events::Event as TriggerEvent,
 };
 use crate::store::work::{
-    Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
+    QueuedWork, Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
 };
 use crate::store::{
     ActiveExecution, Admission, CardRejection, History, MessageInput, Receipt, Reply, ReplySegment,
     Store, TurnEvent,
 };
 use crate::stream_event::StreamEvent;
+use collaboration_wakes::Wakes;
 
 /// Domain failure returned by [`ConversationWriter`] across its seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,16 +499,26 @@ impl ConversationWriter {
         self.request(|reply| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
-                    let result = ctx
-                        .store
-                        .apply_collaboration(command)
-                        .await
-                        .map_err(log_storage_error);
-                    let _ = reply.send(result);
+                    let _ = reply.send(ctx.transition(command).await);
                 })
             })
         })
         .await
+    }
+
+    /// Called from the exclusive Agent pass, like `started`. Only acquiring the
+    /// foreground slot is synchronous. Evidence and inference run independently.
+    pub fn claim_collaboration(
+        &self,
+        work: collaboration::Work,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        self.request_blocking("claim_collaboration", |reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let _ = reply.send(ctx.transition(collaboration::Command::Claim(work)).await);
+                })
+            })
+        })
     }
 
     pub async fn retry_work(&self, source: UserMessageSource) -> Result<Retry, WriterError> {
@@ -754,10 +766,32 @@ pub struct WriterCtx<'store> {
     runtime: Arc<dyn RuntimeSubmit>,
     live: HashSet<Uuid>,
     watches: Watches,
+    wakes: Wakes,
     recall: Recall,
 }
 
 impl WriterCtx<'_> {
+    async fn transition(
+        &mut self,
+        command: collaboration::Command,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        let (outcome, schedule) = self
+            .store
+            .apply_collaboration(command)
+            .await
+            .map_err(log_storage_error)?;
+        if let Some(schedule) = schedule {
+            let (new, stopped) = self.wakes.reconcile(schedule);
+            for wake in new {
+                let _ = self.runtime.submit(RuntimeCommand::Collaboration(wake));
+            }
+            if stopped {
+                let _ = self.runtime.submit(RuntimeCommand::RecheckWork);
+            }
+        }
+        Ok(outcome)
+    }
+
     fn send_schedule_change(
         &self,
         change: Change,
@@ -820,19 +854,39 @@ pub async fn run(
         runtime,
         live: HashSet::new(),
         watches,
+        wakes: Wakes::default(),
         recall,
     };
     ctx.recall.history_changed();
-    let queued = match ctx.store.recovery_queue().await {
+    let mut wakes = match ctx.store.collaboration_schedule().await {
+        Ok(schedule) => ctx.wakes.reconcile(schedule).0,
+        Err(error) => {
+            log_storage_error(error);
+            return;
+        }
+    };
+    let queued = match ctx.store.ordered_queue().await {
         Ok(queued) => queued,
         Err(error) => {
             log_storage_error(error);
             return;
         }
     };
-    for source in queued {
-        ctx.live.insert(source.bot);
-        if ctx.runtime.submit(RuntimeCommand::Recover(source)).is_err() {
+    for item in queued {
+        let command = match item {
+            QueuedWork::Message(source) => {
+                ctx.live.insert(source.bot);
+                RuntimeCommand::Recover(source)
+            }
+            QueuedWork::Collaboration(work) => {
+                let Some(wake) = wakes.pop_front().filter(|wake| wake.work == work) else {
+                    tracing::error!(error_code = "collaboration_recovery_order");
+                    return;
+                };
+                RuntimeCommand::Collaboration(wake)
+            }
+        };
+        if ctx.runtime.submit(command).is_err() {
             return;
         }
     }
@@ -868,6 +922,15 @@ pub async fn run(
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
+            (request, deadline) = ctx.wakes.next(), if !stopping => {
+                if let Err(error) = store.expire_collaboration(request, deadline).await {
+                    log_storage_error(error);
+                    return;
+                }
+                ctx.wakes.remove(request);
+                let _ = ctx.runtime.submit(RuntimeCommand::RecheckWork);
+                continue;
+            }
             command = commands.recv() => command,
             _ = async {
                 let released = store.scheduled_pauses.released.notified();

@@ -876,6 +876,7 @@ async fn acceptance_and_delivery_survive_separate_crashes_without_repeating_answ
             answer: Answer {
                 text: "A two-thirds vote is required.".into(),
                 citations: vec![],
+                extraction_methods: vec![],
             },
         })
     };
@@ -1014,6 +1015,7 @@ async fn busy_recipient_keeps_order_and_cancel_invalidates_a_paid_attempt() -> R
         answer: Answer {
             text: "Late".into(),
             citations: vec![],
+            extraction_methods: vec![],
         },
     });
     assert_eq!(session.apply(late).await, Err(Rejection::Stale));
@@ -1188,6 +1190,110 @@ async fn foreground_order_distinguishes_chat_on_either_side_of_an_answer() -> Re
             .message_count,
         2
     );
+    session.interrupt().await;
+    let mut restored = Session::open(file.path()).await?;
+    assert!(
+        matches!(restored.runtime.recv().await, Some(RuntimeCommand::Recover(source)) if source.bot == recipient && source.message_id == first)
+    );
+    assert!(
+        matches!(restored.runtime.recv().await, Some(RuntimeCommand::Collaboration(wake)) if wake.work == *work)
+    );
+    assert!(
+        matches!(restored.runtime.recv().await, Some(RuntimeCommand::Recover(source)) if source.bot == recipient && source.message_id == last)
+    );
+    restored.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_cancel_signals_running_and_waiting_targets_and_fences_late_workers() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let mut session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("Sender".into()).await?.id;
+    let first = session.store.create_bot("First".into()).await?.id;
+    let second = session.store.create_bot("Second".into()).await?.id;
+    let desktop = pair(&session.store).await?;
+    let mut input = session.origin(sender, first).await?;
+    for recipient in [first, second] {
+        input.recipient = recipient;
+        let proposal = session.apply(Command::Submit(input.clone())).await.unwrap();
+        session.apply(approve(&proposal)).await.unwrap();
+    }
+    let RuntimeCommand::Collaboration(first) = session.runtime.try_recv()? else {
+        anyhow::bail!("missing first wake")
+    };
+    let RuntimeCommand::Collaboration(second) = session.runtime.try_recv()? else {
+        anyhow::bail!("missing second wake")
+    };
+    let claim = attempt(session.apply(Command::Claim(first.work)).await.unwrap());
+    let paid = session.apply(Command::Reserve(claim)).await.unwrap();
+    assert!(!first.stopped() && !second.stopped());
+    session
+        .writer
+        .collaboration_action(desktop, sender, paid.id, paid.version, Action::CancelGroup)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first.stopped() && second.stopped());
+    assert_eq!(
+        session.apply(Command::Claim(second.work)).await,
+        Err(Rejection::Stale)
+    );
+    assert_eq!(
+        session.apply(Command::Fail(claim, Reason::Uncertain)).await,
+        Err(Rejection::Stale)
+    );
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_expiry_keeps_the_reservation_and_signals_the_worker() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let mut session = Session::open(file.path()).await?;
+    let request = queued(&session).await?;
+    let RuntimeCommand::Collaboration(mut wake) = session.runtime.try_recv()? else {
+        anyhow::bail!("missing answer wake")
+    };
+    let claim = attempt(session.apply(Command::Claim(wake.work)).await.unwrap());
+    let paid = session.apply(Command::Reserve(claim)).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(600)).await;
+    wake.cancelled().await;
+    let timed_out = session.store.collaboration(request.id).await?.unwrap();
+    assert_eq!(timed_out.progress.state, State::Stopped(Reason::TimedOut));
+    assert_eq!(timed_out.progress.calls, paid.progress.calls);
+    assert_eq!(
+        session.apply(Command::Fail(claim, Reason::Failed)).await,
+        Err(Rejection::Stale)
+    );
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queued_answer_times_out_without_an_idle_recipient_or_new_input() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let mut session = Session::open(file.path()).await?;
+    let request = queued(&session).await?;
+    let RuntimeCommand::Collaboration(mut wake) = session.runtime.recv().await.unwrap() else {
+        anyhow::bail!("missing answer wake")
+    };
+    assert_eq!(wake.work.request, request.id);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(600)).await;
+    wake.cancelled().await;
+    assert_eq!(
+        session
+            .store
+            .collaboration(request.id)
+            .await?
+            .unwrap()
+            .progress
+            .state,
+        State::Stopped(Reason::TimedOut)
+    );
+    assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;
     Ok(())
 }
@@ -1320,6 +1426,10 @@ async fn proposals_stay_unsent_and_duplicate_decisions_commit_one_recoverable_an
         crate::store::work::Retry::NotFound
     );
     assert!(restarted.store.recovery_queue().await?.is_empty());
+    let RuntimeCommand::Collaboration(wake) = restarted.runtime.recv().await.unwrap() else {
+        anyhow::bail!("missing recovered collaboration")
+    };
+    assert_eq!(wake.work, queue[0]);
     assert!(restarted.runtime.try_recv().is_err());
     let repeat = restarted.origin(sender, recipient).await?;
     assert_ne!(

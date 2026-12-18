@@ -3,7 +3,8 @@
 use std::process::ExitCode;
 
 use futures::future::BoxFuture;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::attachments::PromptAttachment;
@@ -22,6 +23,7 @@ pub enum RuntimeCommand {
     },
     Message(TurnRequest),
     Recover(UserMessageSource),
+    Collaboration(CollaborationWake),
     ArmScheduled {
         task: Uuid,
         bot: Uuid,
@@ -61,6 +63,25 @@ impl RuntimeCommand {
             let _ = reply.send(Err(WriterError::RuntimeUnavailable));
         }
         RuntimeUnavailable
+    }
+}
+
+/// A wake carries no prompt, model authority or permission to send. The writer
+/// closes the signal when this work is cancelled, replaced or settled.
+#[derive(Clone)]
+pub struct CollaborationWake {
+    pub work: crate::store::collaboration::Work,
+    pub deadline: Instant,
+    pub(crate) signal: watch::Receiver<()>,
+}
+
+impl CollaborationWake {
+    pub fn stopped(&self) -> bool {
+        self.signal.has_changed().is_err() || Instant::now() >= self.deadline
+    }
+
+    pub async fn cancelled(&mut self) {
+        let _ = self.signal.changed().await;
     }
 }
 

@@ -85,6 +85,65 @@ pub(crate) async fn override_model(
 }
 
 #[tokio::test]
+async fn bounded_text_limits_the_wire_and_rejects_an_incomplete_stream() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (send, mut received) = mpsc::unbounded_channel();
+    let redirected = send.clone();
+    let router = Router::new().route("/responses", post(move |Json(body): Json<Value>| async move {
+        use axum::response::IntoResponse;
+        let wire = body.to_string();
+        send.send(body).unwrap();
+        if wire.contains("redirect me") {
+            return axum::response::Redirect::temporary("/destination").into_response();
+        }
+        if wire.contains("unavailable") {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        ([("content-type", "text/event-stream")], "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\"}\n\n").into_response()
+    })).route("/destination", post(move || async move { redirected.send(json!("resend")).unwrap(); }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let file = tempfile::NamedTempFile::new()?;
+    let db = schema::open(file.path())?;
+    let id = Uuid::new_v4();
+    db.execute("INSERT INTO provider_configurations(id,name,base_url,model,api_key) VALUES (?1,'Text',?2,'gpt-4.1-mini','fixture')",params![id.as_bytes(),endpoint])?;
+    db.execute(
+        "INSERT INTO current_provider_configuration VALUES (1,?1)",
+        [id.as_bytes()],
+    )?;
+    let snapshot = Settings::load(&db)?.admission_snapshot().unwrap();
+    assert!(
+        super::bounded_text(&snapshot, "instruction", &"x".repeat(5_000_000), 256)
+            .await
+            .is_err()
+    );
+    assert!(
+        super::bounded_text(&snapshot, "instruction", "only this", 256)
+            .await
+            .is_err()
+    );
+    let request = received.try_recv()?;
+    assert_eq!(request["stream"], true);
+    assert_eq!(request["max_output_tokens"], 256);
+    assert_eq!(request["store"], false);
+    assert!(request.to_string().contains("only this"));
+    assert!(request.to_string().contains("instruction"));
+    assert!(request.get("tools").is_none());
+    assert!(received.try_recv().is_err());
+    for input in ["redirect me", "unavailable"] {
+        assert!(
+            super::bounded_text(&snapshot, "instruction", input, 768)
+                .await
+                .is_err()
+        );
+        assert_eq!(received.try_recv()?["max_output_tokens"], 768);
+        assert!(received.try_recv().is_err());
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn transcription_sends_one_bounded_image_and_no_chat_or_tools() -> anyhow::Result<()> {
     use metheus_daemon_core::store::knowledge::transcription::Vision;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

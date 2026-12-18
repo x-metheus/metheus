@@ -9,11 +9,15 @@ use uuid::Uuid;
 use super::{Store, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
+mod answer;
+pub use answer::AnswerContext;
 mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
 mod projection;
+mod schedule;
 pub(super) use attempts::restart;
+pub(crate) use schedule::Scheduled;
 mod review;
 pub use review::{Assessed, Assessment, Intent, Question, Review, Root, Start};
 #[cfg(test)]
@@ -195,6 +199,9 @@ pub enum Authority {
 pub struct Answer {
     pub text: String,
     pub citations: Vec<metheus_protocol::library::LibraryCitation>,
+    /// In citation order. Keep extraction provenance through pending delivery.
+    #[serde(default)]
+    pub extraction_methods: Vec<String>,
 }
 
 /// The response validator owns construction. Receipt storage cannot validate
@@ -334,8 +341,11 @@ impl Store {
             .collect())
     }
 
-    pub(crate) async fn apply_collaboration(&self, command: Command) -> Result<Outcome> {
-        let (outcome, changed) = self
+    pub(crate) async fn apply_collaboration(
+        &self,
+        command: Command,
+    ) -> Result<(Outcome, Option<Vec<Scheduled>>)> {
+        let (outcome, schedule) = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let before = tx.total_changes();
@@ -357,17 +367,18 @@ impl Store {
                     // Replays return a receipt without writing. Group closure can
                     // change siblings while leaving the returned receipt intact.
                     let changed = tx.total_changes() != before;
+                    let schedule = changed.then(|| schedule::active(&tx)).transpose()?;
                     tx.commit()?;
-                    Ok((result, changed))
+                    Ok((result, schedule))
                 } else {
-                    Ok((result, false))
+                    Ok((result, None))
                 }
             })
             .await?;
-        if changed {
+        if schedule.is_some() {
             self.events_changed();
         }
-        Ok(outcome)
+        Ok((outcome, schedule))
     }
 }
 

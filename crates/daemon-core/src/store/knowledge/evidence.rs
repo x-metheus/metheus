@@ -134,6 +134,17 @@ fn title(doc: &Document) -> String {
         .collect()
 }
 
+fn citation(bot_id: Uuid, doc: &Document, locator: LibraryLocator) -> LibraryCitation {
+    LibraryCitation {
+        after_utf16: 0,
+        bot_id,
+        document_id: doc.id,
+        document_revision: doc.document_revision,
+        title: title(doc),
+        locator,
+    }
+}
+
 fn metadata(doc: &Document) -> Value {
     // Even a web URL can contain a signed path, query string or userinfo.
     let origin = doc
@@ -155,6 +166,10 @@ fn metadata(doc: &Document) -> Value {
 }
 
 impl ChunkHit {
+    pub(in crate::store) fn citation(&self, bot: Uuid, doc: &Document) -> LibraryCitation {
+        citation(bot, doc, self.locator(doc))
+    }
+
     pub(super) fn locator(&self, doc: &Document) -> LibraryLocator {
         // The index stores physical page and presentation slide in one column.
         let slides = doc.media_type.as_deref() == Some(super::assets::PPTX);
@@ -208,14 +223,7 @@ impl LibraryEvidence {
         doc: &Document,
         locator: LibraryLocator,
     ) -> Option<String> {
-        self.register(ReplyReference::Citation(LibraryCitation {
-            after_utf16: 0,
-            bot_id,
-            document_id: doc.id,
-            document_revision: doc.document_revision,
-            title: title(doc),
-            locator,
-        }))
+        self.register(ReplyReference::Citation(citation(bot_id, doc, locator)))
     }
 
     pub(super) fn issue_source(
