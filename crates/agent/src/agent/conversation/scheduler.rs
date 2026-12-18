@@ -392,8 +392,8 @@ impl Conversations {
                 .roots
                 .get(&bot)
                 .is_some_and(|&root| TurnKind::foreground(world, root).is_some());
-        // No ordinary start on the far side of this item can be coalesced
-        // with an earlier input in Rig's next Start pass.
+        // Later inputs may neither steer an earlier turn nor coalesce with
+        // an earlier pending input in Rig's next Start pass.
         block.block_starts = true;
         block.collaboration = true;
         // Only Answer has a settlement path here. A Report requires the
@@ -438,7 +438,6 @@ impl Conversations {
             .and_then(|&root| TurnKind::foreground(world, root).map(|kind| (root, kind)));
         if self.collaborations.contains_key(&bot)
             || blocked.get(&bot).is_some_and(|block| block.collaboration)
-                && !active.is_some_and(|(root, _)| world.get::<ActiveTurn>(root).is_some())
         {
             self.deferred.push_back(command);
             return Ok(None);

@@ -371,6 +371,8 @@ async fn busy_recipient_answers_once_from_the_selected_revision_then_releases_ch
     session.fixture.send(session.fixture.request(81));
     session.fixture.rig.app.update();
     let id = session.queue(Some(doc)).await;
+    // The later chat must not steer the earlier turn across a queued Answer.
+    session.fixture.send(session.fixture.request(82));
     session.fixture.rig.app.update();
     assert_eq!(
         session.request(id).await.progress.state,
@@ -405,7 +407,7 @@ async fn busy_recipient_answers_once_from_the_selected_revision_then_releases_ch
     ] {
         assert!(!wire.contains(excluded));
     }
-    session.fixture.send(session.fixture.request(82));
+    session.fixture.send(session.fixture.request(83));
     session.fixture.rig.app.update();
     assert!(
         session
@@ -439,7 +441,7 @@ async fn busy_recipient_answers_once_from_the_selected_revision_then_releases_ch
     })
     .await
     .unwrap();
-    assert_eq!(session.fixture.inputs(), [82]);
+    assert_eq!(session.fixture.inputs(), [82, 83]);
     let request = session.request(id).await;
     assert_eq!(request.progress.state, State::PendingDelivery);
     let answer = request.progress.answer.unwrap().answer;
