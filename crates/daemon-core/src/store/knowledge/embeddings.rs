@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use rusqlite::params;
 
+use super::jobs::WorkerPermit;
 use super::{BotLibrary, Document, IndexResult, JobProgress, PreparedIndex, Stage, Store};
 use crate::embedder::{Availability, DIMENSIONS, Embedder};
 
@@ -93,8 +94,8 @@ impl Store {
                 let mut pending = Vec::new();
                 for library in libraries {
                     let result = library
-                        .run_job(Stage::Embed, None, |doc, _| {
-                            library.embed_batch(doc, provider.clone())
+                        .run_job(Stage::Embed, None, |doc, permit| {
+                            library.embed_batch(doc, provider.clone(), permit)
                         })
                         .await;
                     match result {
@@ -136,6 +137,7 @@ impl BotLibrary {
         &self,
         doc: Document,
         provider: Arc<dyn EmbeddingProvider>,
+        permit: WorkerPermit,
     ) -> Result<IndexResult> {
         let bot = self.bot;
         let budget = self.chunk_budget();
@@ -148,6 +150,7 @@ impl BotLibrary {
             }).await?;
             if !rows.is_empty() {
                 return tokio::task::spawn_blocking(move || {
+                    let _slot = permit;
                     super::chunks::repartition(rows, budget)
                 })
                 .await?;

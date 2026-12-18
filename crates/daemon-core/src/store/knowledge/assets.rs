@@ -13,10 +13,11 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use url::Url;
 use uuid::Uuid;
 
+use super::jobs::WorkerPermit;
 use super::markdown::{ChunkBudget, parse_docx, parse_pptx, spreadsheet};
 use super::{
-    AssetOrigin, BotLibrary, Document, IndexResult, KnowledgeIndex, Stage, TEXT_PARSER_VERSION,
-    insert_document, pdf, prepare_markdown,
+    AssetOrigin, BotLibrary, Document, IndexResult, JobProgress, KnowledgeIndex, Stage,
+    TEXT_PARSER_VERSION, insert_document, pdf, prepare_markdown,
 };
 use crate::attachments::{Metadata, Stored, decode_static_image, image_format};
 
@@ -296,22 +297,34 @@ impl BotLibrary {
             IMAGE_VERSION => Parser::Image,
             _ => return Ok(()),
         };
-        let budget = self.chunk_budget();
         let mut worker = self.clone();
         worker.job_document = Some(id);
         if document.parse_status == super::ParseStatus::Pending {
-            worker
-                .run_next(Stage::Parse, version, |doc| async move {
-                    match parser {
-                        Parser::Blocking(parse) => {
-                            let bytes = self.document_bytes(&doc).await?;
-                            tokio::task::spawn_blocking(move || parse(&doc, &bytes, budget)).await?
-                        }
-                        Parser::Pdf => pdf::prepare(self.document_bytes(&doc).await?, budget).await,
-                        Parser::Image => Ok(IndexResult::NeedsOcr),
-                    }
-                })
-                .await?;
+            let progress = match parser {
+                Parser::Blocking(parse) => worker.run_blocking_parser(version, parse).await?,
+                Parser::Pdf => {
+                    worker
+                        .run_job(
+                            Stage::Parse,
+                            Some(version.to_owned()),
+                            |doc, permit| async move {
+                                let bytes = self.document_bytes(&doc, Some(permit.clone())).await?;
+                                pdf::prepare(bytes, self.chunk_budget(), permit).await
+                            },
+                        )
+                        .await?
+                }
+                Parser::Image => {
+                    worker
+                        .run_next(Stage::Parse, version, |_| async {
+                            Ok(IndexResult::NeedsOcr)
+                        })
+                        .await?
+                }
+            };
+            if progress == JobProgress::Discarded {
+                return Ok(());
+            }
         }
         if matches!(version, pdf::VERSION | IMAGE_VERSION) {
             worker
@@ -323,7 +336,32 @@ impl BotLibrary {
         Ok(())
     }
 
-    pub(super) async fn document_bytes(&self, doc: &Document) -> Result<Vec<u8>> {
+    pub(super) async fn run_blocking_parser(
+        &self,
+        version: &str,
+        parse: impl FnOnce(&Document, &[u8], ChunkBudget) -> Result<IndexResult> + Send + 'static,
+    ) -> Result<JobProgress> {
+        let budget = self.chunk_budget();
+        self.run_job(
+            Stage::Parse,
+            Some(version.to_owned()),
+            |doc, permit| async move {
+                let bytes = self.document_bytes(&doc, Some(permit.clone())).await?;
+                tokio::task::spawn_blocking(move || {
+                    let _slot = permit;
+                    parse(&doc, &bytes, budget)
+                })
+                .await?
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn document_bytes(
+        &self,
+        doc: &Document,
+        worker: Option<WorkerPermit>,
+    ) -> Result<Vec<u8>> {
         if doc.storage_mode == "workspace_link" {
             let (id, revision, bot) = (doc.id, doc.document_revision, self.bot);
             let bytes = self
@@ -337,6 +375,7 @@ impl BotLibrary {
             let format =
                 Format::for_file(doc.filename.as_deref().context("missing filename")?, None)?;
             return tokio::task::spawn_blocking(move || {
+                let _slot = worker;
                 format.verify(&bytes)?;
                 Ok(bytes)
             })
@@ -373,7 +412,7 @@ impl BotLibrary {
         if doc.storage_mode != "workspace_link" {
             return Ok(None);
         }
-        let bytes = self.document_bytes(&doc).await?;
+        let bytes = self.document_bytes(&doc, None).await?;
         ensure!(bytes.len() <= MAX_IMAGE_BYTES, "linked image exceeds limit");
         Ok(self
             .visual_source(id, revision)

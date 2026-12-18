@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 use super::{BotLibrary, Document, SELECT_DOCUMENT, Store, read_document};
 
+/// Share the job's slot with synchronous work that can outlive cancellation.
+pub(super) type WorkerPermit = Arc<OwnedSemaphorePermit>;
+
 impl Store {
     pub(super) async fn library_bots(&self) -> Result<Vec<Uuid>> {
         self.run(|db| {
@@ -161,7 +164,7 @@ impl BotLibrary {
         process: F,
     ) -> Result<JobProgress>
     where
-        F: FnOnce(Document, Arc<OwnedSemaphorePermit>) -> Fut + Send,
+        F: FnOnce(Document, WorkerPermit) -> Fut + Send,
         Fut: Future<Output = Result<IndexResult>> + Send,
     {
         // A synchronous native call may outlive cancellation. Let it retain
