@@ -112,7 +112,36 @@ async fn restored_outbox_checks_the_bound_workspace_before_scheduling_a_report()
         if changed {
             std::fs::remove_file(root.join("vote.md"))?;
         }
-        let session = Minutes::start(&case.directory, &case.home, Some(root)).await?;
+        let store = Minutes::recover(&case.directory, &case.home, Some(root)).await?;
+        let session = if changed {
+            // Hold the retirement transaction before COMMIT. The same writer
+            // barrier used by the HTTP listeners must remain pending.
+            let (entered, blocked) = tokio::sync::oneshot::channel();
+            let (release, proceed) = std::sync::mpsc::channel();
+            store
+                .run(move |db| {
+                    let mut entered = Some(entered);
+                    db.connection.commit_hook(Some(move || {
+                        if let Some(entered) = entered.take() {
+                            let _ = entered.send(());
+                            return proceed.recv_timeout(Duration::from_secs(3)).is_err();
+                        }
+                        false
+                    }));
+                    Ok(())
+                })
+                .await?;
+            let mut startup = std::pin::pin!(Session::start(store));
+            tokio::select! {
+                _ = &mut startup => panic!("writer returned before retirement"),
+                result = timeout(Duration::from_secs(3), blocked) => result??,
+            }
+            assert!(futures::poll!(&mut startup).is_pending());
+            release.send(())?;
+            startup.await?
+        } else {
+            Session::start(store).await?
+        };
         let mut events = session.store.watch_events();
         let saved = timeout(Duration::from_secs(3), async {
             loop {

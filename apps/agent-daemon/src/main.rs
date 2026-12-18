@@ -26,7 +26,7 @@ use metheus_daemon_core::{
 };
 use metheus_daemon_instance::{DaemonHome, LockedDaemonHome};
 use ring::digest;
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
 
@@ -220,16 +220,15 @@ fn serve(
     let connection = schema::open(&instance.database)?;
     let knowledge = schema::open_knowledge(&instance.knowledge_database)?;
     let runtime = Runtime::new().context("http_runtime_failed")?;
-    let listener = runtime
-        .block_on(TcpListener::bind(SocketAddrV4::new(
-            Ipv4Addr::LOCALHOST,
-            instance.config.listen_port,
-        )))
+    // MCP needs the assigned loopback port while building the runtime. Reserve
+    // it without accepting connections until the writer has recovered.
+    let socket = TcpSocket::new_v4().context("http_bind_failed")?;
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true).context("http_bind_failed")?;
+    socket
+        .bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, instance.config.listen_port).into())
         .context("http_bind_failed")?;
-    let address = listener.local_addr().context("http_address_failed")?;
-    let remote = remote
-        .map(|config| runtime.block_on(remote::Listener::bind(config)))
-        .transpose()?;
+    let address = socket.local_addr().context("http_address_failed")?;
     let mut store = Store::recover_on_startup(connection, knowledge, key_source)
         .map_err(schema::OpenError::OpenFailed)?;
     if let Ok(bytes) = std::env::var("METHEUS_LIBRARY_QUOTA_BYTES") {
@@ -359,6 +358,29 @@ fn serve(
             updates,
         },
     );
+    // Restored commands queue on the runtime port before the foreground loop
+    // starts. Neither HTTP audience may observe projections until this succeeds.
+    let conversation_loop = runtime.spawn(conversation_writer::run(
+        store.clone(),
+        agent.submit.clone(),
+        agent.planner,
+        commands,
+        recall,
+        conversation_writer::ConversationStartup {
+            workspace,
+            runs,
+            profiles: Some(profiles),
+        },
+    ));
+    runtime.block_on(conversations.wait_until_ready())?;
+    let remote = remote
+        .map(|config| runtime.block_on(remote::Listener::bind(config)))
+        .transpose()?;
+    let listener = {
+        let _runtime = runtime.enter();
+        // Match the TcpListener backlog on supported platforms.
+        socket.listen(128).context("http_bind_failed")?
+    };
     let shutdown = store.shutdown().clone();
     #[cfg(unix)]
     listen_for_shutdown(&runtime, shutdown.clone()).context("shutdown_signal_failed")?;
@@ -381,19 +403,7 @@ fn serve(
             .layer(axum::Extension(mcp.clone()));
         runtime.spawn(listener.serve(router, http_closed.clone()))
     });
-    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, agent.submit.clone()));
-    let conversation_loop = runtime.spawn(conversation_writer::run(
-        store.clone(),
-        agent.submit,
-        agent.planner,
-        commands,
-        recall,
-        conversation_writer::ConversationStartup {
-            workspace,
-            runs,
-            profiles: Some(profiles),
-        },
-    ));
+    let subscriptions = runtime.spawn(mcp::resources::watch(mcp, agent.submit));
     let updates =
         checker.map(|checker| runtime.spawn(checker.run(home.clone(), started_at.into())));
     let mut server = axum::serve(listener, router)

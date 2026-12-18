@@ -19,11 +19,11 @@ struct Minutes {
 }
 
 impl Minutes {
-    async fn start(
+    async fn recover(
         directory: &tempfile::TempDir,
         home: &metheus_daemon_instance::LockedDaemonHome,
         workspace: Option<std::path::PathBuf>,
-    ) -> Result<Session> {
+    ) -> Result<Store> {
         use crate::store::{schema, vault};
         let store = Store::recover_on_startup(
             schema::open(&directory.path().join("main.db"))?,
@@ -32,7 +32,7 @@ impl Minutes {
         )?;
         store.recover_library_deletions(home).await?;
         store.bind_library_workspace(workspace).await?;
-        Session::start(store).await
+        Ok(store)
     }
 
     async fn open() -> Result<Self> {
@@ -40,7 +40,7 @@ impl Minutes {
         let home = metheus_daemon_instance::DaemonHome::at(directory.path())?.lock()?;
         std::fs::File::create(directory.path().join("main.db"))?;
         std::fs::File::create(directory.path().join("knowledge.db"))?;
-        let session = Self::start(&directory, &home, None).await?;
+        let session = Session::start(Self::recover(&directory, &home, None).await?).await?;
         let sender = session.store.create_bot("Sender".into()).await?.id;
         let recipient = session.store.create_bot("Reader".into()).await?.id;
         Ok(Self {
@@ -94,7 +94,8 @@ impl Minutes {
             .unwrap();
         self.session.close().await;
         drop(self.owner);
-        self.session = Self::start(&self.directory, &self.home, None).await?;
+        let store = Self::recover(&self.directory, &self.home, None).await?;
+        self.session = Session::start(store).await?;
         self.owner = self.session.store.knowledge_index(self.recipient);
         let work = self.session.store.collaboration_queue().await?[0];
         Ok((self, work))

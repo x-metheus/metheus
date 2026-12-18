@@ -126,9 +126,9 @@ pub fn channel() -> (
 }
 
 impl ConversationWriter {
-    /// Commands run only after the complete startup queue has been submitted.
-    #[cfg(test)]
-    pub(crate) async fn wait_until_ready(&self) -> anyhow::Result<()> {
+    /// Wait for restored projections, pending deliveries and the ordered queue
+    /// to be loaded. If recovery stops the writer, the reply channel closes.
+    pub async fn wait_until_ready(&self) -> anyhow::Result<()> {
         self.request_raw(|ready| {
             ConversationCommand::run(move |_| {
                 Box::pin(async move {

@@ -18,7 +18,7 @@ async fn upload(daemon: &Daemon, token: &str, bot: &str, name: &str) -> anyhow::
     Ok(())
 }
 
-async fn search(
+pub(super) async fn search(
     provider: &mut Provider,
     query: &str,
 ) -> anyhow::Result<(ProviderCall, Vec<Value>)> {
@@ -35,7 +35,7 @@ async fn search(
     Ok((root, serde_json::from_value(hits)?))
 }
 
-fn ask(hit: &Value, task: &str) -> Value {
+pub(super) fn ask(hit: &Value, task: &str) -> Value {
     json!({"recipient":hit["bot_id"], "source_link":hit["source_link"], "output":"summary", "task":task})
 }
 
