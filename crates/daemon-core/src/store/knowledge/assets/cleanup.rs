@@ -112,26 +112,30 @@ impl BotLibrary {
                 }
             }
             let tx = db.transaction()?;
-            let candidates = tx.prepare(
-                "SELECT a.asset_id FROM library_assets a WHERE a.bot_id = ?1 AND a.upload_key IS NOT NULL
-                 AND a.created_at <= ?2 AND (?3 IS NULL OR a.asset_id = ?3)
+            let mut stages = tx.prepare(
+                "SELECT a.asset_id FROM library_assets a WHERE a.bot_id = ?1 AND a.byte_size > 0
+                 AND (a.upload_key IS NULL OR a.created_at <= ?2) AND (?3 IS NULL OR a.asset_id = ?3)
                  AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.asset_id = a.asset_id)"
             )?.query_map(params![bot.as_bytes(), cutoff, target.as_ref().map(Uuid::as_bytes)], |row| row.get(0).map(Uuid::from_bytes))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut removed = Vec::new();
-            for id in candidates {
-                if !pending.contains(&id) {
-                    tx.execute("DELETE FROM library_assets WHERE bot_id = ?1 AND asset_id = ?2", params![bot.as_bytes(), id.as_bytes()])?;
-                    removed.push(id);
-                }
+            stages.retain(|id| !pending.contains(id));
+            // Clearing the key revokes access and releases the receipt before unlink.
+            // Keep only the charge and identity until the worker can remove the file.
+            let mut discarded = false;
+            for id in &stages {
+                discarded |= tx.execute(
+                    "UPDATE library_assets SET upload_key = NULL, filename = '', media_type = '', content_hash = x''
+                     WHERE bot_id = ?1 AND asset_id = ?2 AND upload_key IS NOT NULL",
+                    params![bot.as_bytes(), id.as_bytes()],
+                )? != 0;
             }
             tx.commit()?;
-            // Always retire the row first. A crash here leaves only a file that
-            // the next startup can identify, never a dangling committed record.
+            for id in stages {
+                index.retire_original(main, db, assets, id);
+            }
             if matches!(sweep, Sweep::Startup) {
                 let dir = assets()?;
-                // Only interrupted publications and discarded stages have no row.
-                // Retrying tombstones here too could turn a locked file into a startup error.
+                // Only interrupted publications have no row.
                 let mut known = db.prepare(
                     "SELECT EXISTS(SELECT 1 FROM library_assets WHERE bot_id = ?1 AND asset_id = ?2)"
                 )?;
@@ -143,15 +147,37 @@ impl BotLibrary {
                     if name == original(id).as_str() && !pending.contains(&id)
                         && !known.query_row(params![bot.as_bytes(), id.as_bytes()], |row| row.get::<_, bool>(0))?
                         && entry.file_type()?.is_file() {
-                        unlink(&dir, id)?;
+                        // A sharing violation can also deny metadata. Reserve the
+                        // upload limit in that case until cleanup succeeds.
+                        let size = entry.metadata().map_or(super::MAX_DOCUMENT_BYTES as u64, |m| m.len());
+                        index.discard_unpublished(db, &dir, id, size)?;
                     }
                 }
-            } else if !removed.is_empty() {
-                let dir = assets()?;
-                for &id in &removed { unlink(&dir, id)?; }
             }
-            Ok(!removed.is_empty())
+            Ok(discarded)
         }).await
+    }
+
+    /// A failed publication has no asset row. If unlink is blocked, give the
+    /// worker the same durable, inaccessible charge as a discarded stage.
+    pub(super) fn discard_unpublished(
+        &self,
+        db: &Connection,
+        dir: &Dir,
+        id: Uuid,
+        size: u64,
+    ) -> Result<()> {
+        if unlink(dir, id).is_err() {
+            // An interrupted write can leave an empty file. Reserve at least one
+            // byte because zero denotes a completed unlink.
+            db.execute(
+                "INSERT INTO library_assets(asset_id, bot_id, filename, media_type, byte_size, content_hash, created_at)
+                 VALUES (?1, ?2, '', '', ?3, x'', ?4)",
+                params![id.as_bytes(), self.bot.as_bytes(), size.max(1), Utc::now().timestamp_millis()],
+            )?;
+            self.store.library_cleanup.notify_one();
+        }
+        Ok(())
     }
 
     /// A committed tombstone keeps its upload key. Its byte count remains charged
@@ -166,10 +192,19 @@ impl BotLibrary {
         let result = Asset::find(main, db, self.bot, id).and_then(|owner| {
             if owner.is_none() {
                 unlink(&directory()?, id)?;
-                db.execute(
-                    "UPDATE library_assets SET byte_size = 0 WHERE bot_id = ?1 AND asset_id = ?2",
-                    params![self.bot.as_bytes(), id.as_bytes()],
+                let asset = params![self.bot.as_bytes(), id.as_bytes()];
+                // A discarded stage has no document or receipt to preserve.
+                let discarded = db.execute(
+                    "DELETE FROM library_assets WHERE bot_id = ?1 AND asset_id = ?2 AND upload_key IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM documents WHERE asset_id = ?2)",
+                    asset,
                 )?;
+                if discarded == 0 {
+                    db.execute(
+                        "UPDATE library_assets SET byte_size = 0 WHERE bot_id = ?1 AND asset_id = ?2",
+                        asset,
+                    )?;
+                }
             }
             Ok(())
         });

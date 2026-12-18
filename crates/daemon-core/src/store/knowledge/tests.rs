@@ -661,6 +661,10 @@ fn block_unlink(dir: &tempfile::TempDir, bot: Uuid, asset: Uuid) -> Result<std::
         .join(crate::instance::LIBRARY_ASSETS)
         .join(bot.to_string())
         .join(format!("{asset}.original"));
+    obstruct_original(path)
+}
+
+fn obstruct_original(path: std::path::PathBuf) -> Result<std::path::PathBuf> {
     std::fs::rename(&path, path.with_extension("held"))?;
     std::fs::create_dir(&path)?;
     Ok(path)
@@ -833,6 +837,145 @@ async fn pdf_oversize_content_is_rejected_before_text_or_rendering() -> Result<(
 }
 
 #[tokio::test]
+async fn cancelled_stage_releases_its_key_but_holds_quota_until_service_retry() -> Result<()> {
+    let (dir, _home, mut owner) = private_library().await?;
+    owner.store.recover_uploads().await?;
+    let content = b"Unsent";
+    owner.store.library_quota = 2 * content.len() as u64;
+    let upload = |key| {
+        let mut upload = stage("notes.txt");
+        upload.key = key;
+        owner.upload(upload, futures::stream::iter([Ok::<_, ()>(content)]))
+    };
+    let key = Uuid::new_v4();
+    let cancelled = upload(key).await?.asset_id;
+    let original = block_unlink(&dir, owner.bot, cancelled)?;
+    assert!(owner.discard_staged(cancelled).await?);
+    assert!(!owner.discard_staged(cancelled).await?);
+    assert!(owner.asset(cancelled).await?.is_none());
+    let fresh = upload(key).await?.asset_id;
+    assert_ne!(fresh, cancelled);
+    assert_eq!(upload(key).await?.asset_id, fresh);
+    assert!(matches!(
+        upload(Uuid::new_v4()).await.unwrap_err().downcast_ref(),
+        Some(assets::UploadError::Quota)
+    ));
+    release_and_wait_for_retry(&original).await?;
+    let next = upload(Uuid::new_v4()).await?.asset_id;
+    assert_eq!(owner.asset(fresh).await?.unwrap().content, content);
+    // Repeating cancellation and retrying other cleanup must leave this path alone.
+    std::fs::write(&original, b"replacement")?;
+    assert!(!owner.discard_staged(cancelled).await?);
+    let blocked = block_unlink(&dir, owner.bot, next)?;
+    assert!(owner.discard_staged(next).await?);
+    release_and_wait_for_retry(&blocked).await?;
+    assert_eq!(std::fs::read(original)?, b"replacement");
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_publication_retries_a_locked_original_without_returning_a_receipt() -> Result<()> {
+    use anyhow::Context;
+    let (dir, _home, mut owner) = private_library().await?;
+    owner.store.recover_uploads().await?;
+    let content = b"Unsent";
+    owner.store.library_quota = content.len() as u64;
+    let files = dir
+        .path()
+        .join(crate::instance::LIBRARY_ASSETS)
+        .join(owner.bot.to_string());
+    let (blocked, mut path) = oneshot::channel();
+    owner
+        .store
+        .with_library(owner.bot, move |db, _, _| {
+            let mut once = Some(blocked);
+            db.commit_hook(Some(move || {
+                let Some(blocked) = once.take() else {
+                    return false;
+                };
+                // Reject the SQL commit after sync and obstruct the rollback unlink.
+                let block = || {
+                    let entry = std::fs::read_dir(&files)?
+                        .next()
+                        .context("missing original")??;
+                    obstruct_original(entry.path())
+                };
+                let _ = blocked.send(block());
+                true
+            }));
+            Ok(())
+        })
+        .await?;
+    let key = Uuid::new_v4();
+    let upload = || {
+        let mut upload = stage("draft.txt");
+        upload.key = key;
+        owner.upload(upload, futures::stream::iter([Ok::<_, ()>(content)]))
+    };
+    assert!(upload().await.is_err());
+    let path = path.try_recv()??;
+    assert!(matches!(
+        upload().await.unwrap_err().downcast_ref(),
+        Some(assets::UploadError::Quota)
+    ));
+    release_and_wait_for_retry(&path).await?;
+    upload().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_stages_retry_independently_without_discarding_recent_uploads() -> Result<()> {
+    let (dir, _home, mut owner) = private_library().await?;
+    owner.store.recover_uploads().await?;
+    let content = b"Unsent";
+    owner.store.library_quota = 3 * content.len() as u64;
+    let upload = || {
+        owner.upload(
+            stage("draft.txt"),
+            futures::stream::iter([Ok::<_, ()>(content)]),
+        )
+    };
+    let mut expired = [upload().await?.asset_id, upload().await?.asset_id];
+    expired.sort();
+    let [locked, ready] = expired;
+    let bot = owner.bot;
+    owner
+        .store
+        .with_library(bot, move |db, _, _| {
+            db.execute(
+                "UPDATE library_assets SET created_at = 0 WHERE bot_id = ?1",
+                [bot.as_bytes()],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let recent = upload().await?.asset_id;
+    let blocked = block_unlink(&dir, bot, locked)?;
+    let other = blocked.with_file_name(format!("{ready}.original"));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3601)).await;
+    tokio::time::resume();
+    timeout(DEADLINE, async {
+        while owner.asset(ready).await?.is_some() {
+            tokio::task::yield_now().await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert!(!other.try_exists()?);
+    assert!(owner.asset(locked).await?.is_none());
+    upload().await?;
+    assert!(matches!(
+        upload().await.unwrap_err().downcast_ref(),
+        Some(assets::UploadError::Quota)
+    ));
+    release_and_wait_for_retry(&blocked).await?;
+    upload().await?;
+    assert_eq!(owner.asset(recent).await?.unwrap().content, content);
+    Ok(())
+}
+
+#[tokio::test]
 async fn staged_cleanup_protects_submission_intent_and_published_files() -> Result<()> {
     use futures::stream;
     let (dir, _home, owner) = private_library().await?;
@@ -840,6 +983,8 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
     let body = || stream::iter(data.chunks(7).map(Ok::<_, ()>));
     let pending = owner.upload(stage("reserved.pdf"), body()).await?.asset_id;
     let abandoned = owner.upload(stage("unused.pdf"), body()).await?.asset_id;
+    let locked = owner.upload(stage("locked.pdf"), body()).await?.asset_id;
+    let blocked = block_unlink(&dir, owner.bot, locked)?;
     let mut upload = stage("direct.pdf");
     upload.target = metheus_protocol::library::UploadTarget::Library;
     let committed = owner.upload(upload, body()).await?.asset_id;
@@ -855,11 +1000,23 @@ async fn staged_cleanup_protects_submission_intent_and_published_files() -> Resu
         .join(bot.to_string());
     let partial = files.join(format!("{}.original", Uuid::new_v4()));
     std::fs::write(&partial, b"interrupted publication")?;
+    #[cfg(windows)]
+    let reader = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&partial)?
+    };
     assert!(!owner.discard_staged(pending).await?);
     assert!(!owner.discard_staged(committed).await?);
     owner.store.recover_uploads().await?;
-    assert!(!partial.exists());
+    #[cfg(windows)]
+    drop(reader);
     assert!(owner.asset(abandoned).await?.is_none());
+    assert!(owner.asset(locked).await?.is_none());
+    release_and_wait_for_retry(&blocked).await?;
+    assert!(!partial.try_exists()?);
     for id in [pending, committed] {
         assert_eq!(
             owner.store.attachment(bot, id).await?.unwrap().content,
@@ -950,10 +1107,13 @@ async fn failed_and_cancelled_workspace_snapshots_release_the_private_stage() ->
 #[tokio::test]
 async fn failed_reply_transactions_discard_private_files_without_publishing() -> Result<()> {
     use crate::store::{Reply, ReplyParts, work::Settlement};
-    let (dir, home, owner) = private_library().await?;
+    let (dir, home, mut owner) = private_library().await?;
+    owner.store.recover_uploads().await?;
     let other = owner.store.create_bot("Other".into()).await?.id;
     let workspace = dir.path().join("workspace");
-    std::fs::write(workspace.join("report.csv"), "BMI,weight\n22,70")?;
+    let content = "BMI,weight\n22,70";
+    owner.store.library_quota = content.len() as u64;
+    std::fs::write(workspace.join("report.csv"), content)?;
     owner
         .store
         .with_connection(|db| {
@@ -975,6 +1135,9 @@ async fn failed_reply_transactions_discard_private_files_without_publishing() ->
             .join(owner.bot.to_string())
             .join(format!("{id}.original"));
         assert!(path.exists());
+        if bot == owner.bot {
+            block_unlink(&dir, bot, id)?;
+        }
         let reply = Reply {
             text: "Report".into(),
             parts: ReplyParts {
@@ -996,12 +1159,30 @@ async fn failed_reply_transactions_discard_private_files_without_publishing() ->
         };
         assert!(format!("{error:#}").contains(expected), "{error:#}");
         timeout(DEADLINE, async {
-            while path.exists() {
+            while !matches!(owner.asset(id).await, Ok(None)) {
                 tokio::task::yield_now().await;
             }
         })
         .await?;
-        assert!(owner.asset(id).await?.is_none());
+        if bot == owner.bot {
+            let upload = || {
+                owner.upload(
+                    stage("new.csv"),
+                    futures::stream::iter([Ok::<_, ()>(content)]),
+                )
+            };
+            assert!(matches!(
+                upload().await.unwrap_err().downcast_ref(),
+                Some(assets::UploadError::Quota)
+            ));
+            release_and_wait_for_retry(&path).await?;
+            upload().await?;
+        }
+        assert!(!path.try_exists()?);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("report.csv"))?,
+            content
+        );
         assert!(
             owner
                 .store

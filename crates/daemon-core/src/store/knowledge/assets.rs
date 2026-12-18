@@ -209,7 +209,9 @@ impl BotLibrary {
                     insert_document(&tx, &index, format.document(document, id, title, AssetOrigin::LibraryUpload))?;
                 }
             }
-            publish(directory()?, id, &bytes, || {
+            let dir = directory()?;
+            let file = create_original(&dir, id)?;
+            let result = write_original(&dir, file, &bytes).and_then(|()| {
                 ensure!(!request.is_closed(), "upload cancelled");
                 if receipt.document_id.is_some() {
                     commit(tx)?;
@@ -217,7 +219,11 @@ impl BotLibrary {
                     tx.commit()?;
                 }
                 Ok(())
-            })?;
+            });
+            if let Err(error) = result {
+                index.discard_unpublished(db, &dir, id, receipt.byte_size.into())?;
+                return Err(error);
+            }
             if let Some(id) = receipt.document_id {
                 index.dispatch_private([id]);
             }
@@ -512,10 +518,8 @@ impl Asset {
     }
 }
 
-/// Never overwrite another file. Retire a new file on any write, sync or SQL
-/// failure. Startup reclaims the same name if the process dies before commit.
-fn publish(dir: Dir, id: Uuid, bytes: &[u8], commit: impl FnOnce() -> Result<()>) -> Result<()> {
-    let name = original(id);
+/// Only a successful exclusive create gives rollback ownership of this path.
+fn create_original(dir: &Dir, id: Uuid) -> std::io::Result<cap_std::fs::File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -523,19 +527,16 @@ fn publish(dir: Dir, id: Uuid, bytes: &[u8], commit: impl FnOnce() -> Result<()>
         use cap_std::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = dir.open_with(&name, &options)?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        #[cfg(unix)]
-        dir.open(".")?.sync_all()?;
-        commit()
-    })();
-    if result.is_err() {
-        dir.remove_file(name)?;
-    }
-    result
+    dir.open_with(original(id), &options)
+}
+
+fn write_original(_dir: &Dir, mut file: cap_std::fs::File, bytes: &[u8]) -> Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    #[cfg(unix)]
+    _dir.open(".")?.sync_all()?;
+    Ok(())
 }
 
 fn original(id: Uuid) -> String {
