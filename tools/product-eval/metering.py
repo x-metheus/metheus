@@ -1,6 +1,6 @@
 """A closed, synthetic Responses Provider. No configurable upstream or live mode."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from http.client import HTTPConnection, HTTPException
 import json
@@ -52,9 +52,9 @@ def _serve(workload, handle, lease=None):
                         os.close(fd)
                     workers.notify_all()
 
-        def busy(self):
+        def busy(self, timeout=0.025):
             with workers:
-                return not workers.wait_for(lambda: not active, timeout=0.025)
+                return not workers.wait_for(lambda: not active, timeout=timeout)
 
     class Handler(api.CompletionHandler):
         def do_POST(self):
@@ -222,15 +222,37 @@ class Meter:
                 if observation is not None:
                     observation["finished"] = time.monotonic()
 
+        admission = threading.Lock() if self.observe_memory else nullcontext()
+        accepting = True
+
+        @contextmanager
+        def memory_process(command, env, observe):
+            nonlocal accepting
+            with start(command, env, observe) as child:
+                with admission:
+                    accepting = True
+                yield child
+                # A notebook turn can commit while a worker is still receiving its reply.
+                # Close admission before normal stop or restart. In-flight dispatches keep
+                # their original absolute deadlines and cancellation watchers.
+                with admission:
+                    accepting = False
+                if provider.busy(timeout=self.seconds):
+                    self.ledger.cancel("cleanup")
+                    raise Refused("memory requests still active at Daemon stop")
+
         def forward(handler, data, request, kind):
             role = {"main": self.role, "observer": "observation", "reflector": "reflection"}[kind]
             self._route(role)
             inputs, outputs = _tokens(data), request["max_completion_tokens"]
             attempt = uuid4().hex
-            hold = self.ledger.reserve(attempt, self.trial_id, role, spend_nanos=_charge(inputs, outputs),
-                                       input_tokens=inputs, output_tokens=outputs, seconds=self.seconds,
-                                       turns=int(role == "main"), tool_calls=int(role == "tool") + bool(request["tools"]),
-                                       request_sha256=digest(json.loads(data)))
+            with admission:
+                if not accepting:
+                    raise Refused("memory phase closed")
+                hold = self.ledger.reserve(attempt, self.trial_id, role, spend_nanos=_charge(inputs, outputs),
+                                           input_tokens=inputs, output_tokens=outputs, seconds=self.seconds,
+                                           turns=int(role == "main"), tool_calls=int(role == "tool") + bool(request["tools"]),
+                                           request_sha256=digest(json.loads(data)))
             phase = "continuation" if request["messages"][-1]["role"] == "tool" else "request"
             self._dispatch(handler, server.server_port, data, hold, record, phase, request["model"])
 
@@ -241,7 +263,8 @@ class Meter:
             try:
                 with _serve(self.workload, peer, lease) as server, _serve(self.workload, forward, lease) as provider:
                     provider.home = self.ledger.directory / row["home"]
-                    provider.process_factory = partial(recovery.daemon_process, self.ledger, row, lease)
+                    start = partial(recovery.daemon_process, self.ledger, row, lease)
+                    provider.process_factory = memory_process if self.observe_memory else start
                     try:
                         yield provider
                     except KeyboardInterrupt:

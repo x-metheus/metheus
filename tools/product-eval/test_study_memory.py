@@ -4,12 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from threading import Event
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import time
 import unittest
 
 import budget
+import cases_compression
+import catalog
 import evidence
 from memory_observations import MemoryRequests
 import plan
@@ -131,6 +134,41 @@ class MemoryStudy(unittest.TestCase):
         self.assertIn("corrected", row["memory"]["missing"])
         self.assertNotIn("corrected", row["memory"]["scenarios"])
         self.assertEqual(study.recover(self.out)["rows"], summary["rows"])
+
+    @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
+    def test_final_reflection_settles_after_the_foreground_history_finishes(self):
+        manifest = plan.prepare(study_memory.matrix_profile())
+        ledger = budget.Ledger.create(self.out.with_suffix(".db"), manifest)
+        context = SimpleNamespace(ledger=ledger, planned=manifest["planned"][0])
+        packet = catalog.load_case(cases_compression.SMALLER)
+        spec = next(spec for spec in study_memory.controls() if spec.name == "batch")
+        trial = {"counts": {"committed": 0}}
+        held, foreground, interrupted = Event(), Event(), Event()
+        attempts = []
+
+        def record(channel, kind, **row):
+            if kind == "worker_input" and row["role"] == "reflector" and trial["counts"]["committed"] >= spec.count:
+                # The private Bot committed once before the notebook. Hold only the final turn's
+                # real peer reply across foreground completion, well inside its ticket deadline.
+                held.set()
+                foreground.wait(2)
+                interrupted.wait(0.25)
+            elif kind == "ledger":
+                self.assertTrue(held.wait(2))
+                foreground.set()
+            elif kind == "attempt":
+                attempts.append(row)
+                if row["outcome"] != "completed":
+                    interrupted.set()
+
+        cases_compression.history(packet, DAEMON, record, trial, spec,
+                                  controlled=lambda *args: study_memory.endpoint(context, *args))
+        self.assertTrue(foreground.is_set())
+        state = ledger.snapshot()
+        self.assertIsNone(state["stop"])
+        self.assertEqual(state["sessions"][0]["cleanup"], "reclaimed")
+        self.assertCountEqual([a["attempt_id"] for a in state["attempts"]],
+                              [a["attempt_id"] for a in attempts if a["status"] == "settled" and a["receipt"]["usage"]])
 
     @unittest.skipUnless(LINUX_DAEMON, "requires the Linux fixture Daemon")
     def test_diagnostic_matches_histories_and_checks_policy_at_the_wire(self):
