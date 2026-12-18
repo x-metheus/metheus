@@ -477,6 +477,8 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
         .await?;
     for response in [
         serde_json::json!({"answer":"VOTING remains open until Friday, at noon and attending shareholders must submit one signed ballot per share.", "references":[1]}),
+        serde_json::json!({"answer":"See “/home/reader/vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"详见（../vote.md）。","references":[1]}),
         serde_json::json!({"answer":"Friday.","references":[1,1]}),
         serde_json::json!({"answer":"Friday.","references":[{"id":1,"page":5}]}),
         serde_json::json!({"answer":"Friday.","references":[]}),

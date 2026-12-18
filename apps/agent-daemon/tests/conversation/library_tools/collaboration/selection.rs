@@ -40,6 +40,66 @@ fn ask(hit: &Value, task: &str) -> Value {
 }
 
 #[tokio::test]
+async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start_for_model(
+        dir.path(),
+        &provider,
+        super::super::super::FULL_CONTEXT_MODEL,
+    )
+    .await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+    let b = daemon.create(&client).await;
+    let (a, b) = (bot_id(&a), bot_id(&b));
+    upload(&daemon, &token, b, "ballot.md").await?;
+    let mut chat = ReplyStream::new(
+        daemon
+            .send_as(&client, a, "Ask Lumen to summarize ballot.md.", &token)
+            .await,
+    );
+    let (mut root, hits) = search(&mut provider, "ballot.md").await?;
+    let hit = &hits[0];
+    for (id, task) in [
+        ("absolute", r#"Summarize "/home/user/ballot.md"."#),
+        ("parent", "Résumé de «../ballot.md»"),
+        ("current", "请总结：./ballot.md。"),
+        ("home", "「~/ballot.md」を要約して"),
+        ("drive", r"Summarize C:\Work\ballot.md"),
+    ] {
+        root.tools(&[(id, "ask_bot", ask(hit, task))]).await;
+        root = provider.next().await;
+        assert_ne!(root.body["max_tokens"], 256, "spent a review on {id}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&output(&root, id))?["status"],
+            "refused",
+            "{id}"
+        );
+    }
+    for bot in [a, b] {
+        assert!(cards(&daemon, bot).await.is_empty());
+    }
+    let allowed = "Summarize the 2/3 threshold in “ballot.md” on 2026/05/20.";
+    root.tools(&[("offer", "ask_bot", ask(hit, allowed))]).await;
+    let review = provider.next().await;
+    assert_eq!(review_input(&review)["task"], allowed);
+    review.text(&assessment("proposal").to_string()).await;
+    let receipt = provider.next().await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&output(&receipt, "offer"))?["status"],
+        "awaiting_approval"
+    );
+    chat_reply(receipt, &mut chat, "Please confirm.").await;
+    assert_eq!(cards(&daemon, a).await.len(), 1);
+    assert!(cards(&daemon, b).await.is_empty());
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn either_live_marker_requires_clarification_before_review() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut provider = Provider::start().await;
