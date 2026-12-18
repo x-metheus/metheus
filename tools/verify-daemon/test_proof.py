@@ -49,6 +49,34 @@ class ProofTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 proof.seal(self.directory, studies=False)
 
+    def test_full_archive_requires_graphical_stage_and_rechecks_its_counts(self):
+        graphical = 'test-bot-screen-graphical'
+        stages = {}
+        for name in proof.verify.required_stages('pr'):
+            log = self.directory / f'{name}.log'
+            if name == 'eval-check':
+                log.write_text('Ran 1 test in 0.01s\nOK\n')
+            elif name.endswith('-tests'):
+                log.write_text('1 pass\n')
+            else:
+                log.write_text('test result: ok. 1 passed; 0 failed; 0 ignored;\n')
+            stages[name] = dict(status='passed', exit_code=0, log=log.name, artifact={})
+            if proof.verify.counts_tests(name):
+                stages[name].update(proof.verify.log_counts(log, name))
+        report = dict(plan='pr', status='passed', revision='abc', end_revision='abc', dirty=False,
+                      end_dirty=False, checks=stages)
+        summary = self.directory / 'summary.json'
+        result = stages.pop(graphical)
+        summary.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'Missing verification stages.*' + graphical):
+            proof.verify_stages(self.directory, 'abc', loopback=False)
+        stages[graphical] = result
+        summary.write_text(json.dumps(report))
+        proof.verify_stages(self.directory, 'abc', loopback=False)
+        (self.directory / result['log']).write_text('test result: ok. 0 passed; 0 failed; 0 ignored;\n')
+        with self.assertRaisesRegex(ValueError, 'Invalid test counts.*' + graphical):
+            proof.verify_stages(self.directory, 'abc', loopback=False)
+
     def test_refuse_linked_evidence(self):
         try:
             (self.directory / 'alias').symlink_to(self.log)

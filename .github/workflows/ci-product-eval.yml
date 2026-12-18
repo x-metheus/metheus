@@ -67,7 +67,7 @@ jobs:
           PROFILE
             probe_namespaces
           fi
-      - run: mise run verify-preflight
+      - run: mise run verify-preflight -- --eval-only
       - run: mise run test-verifier-loopback
         env:
           METHEUS_EVAL_BASE: ${{ github.event.pull_request.base.sha || github.sha }}

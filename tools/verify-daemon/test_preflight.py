@@ -30,6 +30,8 @@ class PreflightTest(unittest.TestCase):
         self.mock(preflight, "__file__", new=str(self.root / "tools/verify-daemon/preflight.py"))
         self.mock(sys, "platform", new="linux")
         self.mock(preflight, "_runtime", return_value=RUNTIME)
+        self.which = self.mock(preflight.shutil, "which", side_effect=lambda tool: tool)
+        self.policy = self.mock(Path, "read_bytes", return_value=b'{}')
         self.cargo = self.mock(target_lock, 'cargo_target', return_value=self.root / 'target')
         self.network = self.mock(preflight, "_network", return_value="net:[1]")
         self.access = self.mock(os, "access", return_value=True)
@@ -39,9 +41,9 @@ class PreflightTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def report(self, expected):
+    def report(self, expected, *args):
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(preflight.main(), expected)
+            self.assertEqual(preflight.main(list(args)), expected)
         return json.loads(output.getvalue())
 
     def test_supported_host_checks_system_runtime_inside_private_namespace(self):
@@ -61,12 +63,39 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(options["stdin"], subprocess.DEVNULL)
         self.assertEqual(set(options["env"]), {"HOME", "PATH", "LANG"})
 
-    def test_non_linux_only_excludes_full_offline_suite(self):
-        with patch.object(sys, "platform", "darwin"):
-            reasons = self.report(2)["unavailable"]
-        self.assertEqual(set(reasons), {"eval-offline"})
-        self.assertIn("Linux", reasons["eval-offline"])
+    def test_non_linux_excludes_linux_stages_without_probing_graphical_tools(self):
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform), patch.object(sys, "platform", platform):
+                reasons = self.report(2)["unavailable"]
+                self.assertEqual(set(reasons), {"eval-offline", "test-bot-screen-graphical"})
+                for reason in reasons.values():
+                    self.assertIn("Linux", reason)
+        self.which.assert_not_called()
         self.run.assert_not_called()
+
+    def test_missing_graphical_executable_only_blocks_graphical_tests(self):
+        for missing in ("Xtigervnc", "openbox", "/usr/bin/openbox", "xdotool", "xdpyinfo", "xmessage",
+                        "/usr/lib/chromium/chromium"):
+            with self.subTest(missing=missing):
+                self.which.side_effect = lambda tool: None if tool == missing else tool
+                reasons = self.report(2)["unavailable"]
+                self.assertEqual(set(reasons), {"test-bot-screen-graphical"})
+                self.assertIn(missing, reasons["test-bot-screen-graphical"])
+
+    def test_chromium_requires_the_repository_policy_as_json(self):
+        self.policy.side_effect = [b'{ "a": 1 }', b'{"a":1}']
+        self.report(0)
+        for installed in (FileNotFoundError(), PermissionError(), b'invalid', b'{"a":2}'):
+            with self.subTest(installed=installed):
+                self.policy.side_effect = [installed, b'{"a":1}']
+                reasons = self.report(2)["unavailable"]
+                self.assertIn("/etc/chromium/policies/managed/metheus.json", reasons["test-bot-screen-graphical"])
+
+    def test_evaluation_ci_only_requires_evaluation_prerequisites(self):
+        self.report(0, "--eval-only")
+        self.which.assert_not_called()
+        self.access.side_effect = lambda path, mode: path != preflight.BWRAP
+        self.assertIn("eval-offline", self.report(2, "--eval-only")["unavailable"])
 
     def test_common_failures_take_precedence_over_partial_support(self):
         preflight._runtime.return_value = {**RUNTIME, "python": "3.9.6", "python_supported": False}

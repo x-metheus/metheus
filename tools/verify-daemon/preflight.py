@@ -1,9 +1,11 @@
 """Report verification prerequisites without installing tools or running a trial."""
 
+import argparse
 from contextlib import closing
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -18,6 +20,8 @@ FROM json_each('[{"id":1}]')
 BWRAP = "/usr/bin/bwrap"
 PYTHON = "/usr/bin/python3"
 CA = "/etc/ssl/certs/ca-certificates.crt"
+CHROMIUM = "/usr/lib/chromium/chromium"
+CHROMIUM_POLICY = Path("/etc/chromium/policies/managed/metheus.json")
 SQLITE_REQUIREMENT = "SQLite 3.44+ with JSON and aggregate ORDER BY support"
 
 
@@ -124,8 +128,25 @@ def _sqlite_storage(directory):
         return False
 
 
-def probe():
-    """Return common errors and the reasons individual evaluation stages cannot run."""
+def _graphical():
+    if sys.platform != "linux":
+        return "The Bot Screen graphical tests require Linux."
+    # The process-group fixture wraps openbox and execs its absolute path.
+    tools = ("Xtigervnc", "openbox", "/usr/bin/openbox", "xdotool", "xdpyinfo", "xmessage", CHROMIUM)
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        return "Missing graphical executables: " + ", ".join(missing)
+    expected = Path(__file__).resolve().parents[2] / "apps/bot-screen-executor/chromium-policy.json"
+    try:
+        if json.loads(CHROMIUM_POLICY.read_bytes()) == json.loads(expected.read_bytes()):
+            return None
+    except (OSError, ValueError):
+        pass
+    return f"Provide {CHROMIUM_POLICY} matching {expected}."
+
+
+def probe(*, eval_only=False):
+    """Return common errors and the reasons individual verification stages cannot run."""
     info = {"platform": sys.platform, **_runtime()}
     errors = []
     unavailable = {}
@@ -155,11 +176,15 @@ def probe():
         unavailable.update({"eval-check": reason, "eval-offline": reason})
     if reason := _confined(info):
         unavailable["eval-offline"] = reason
+    if not eval_only and (reason := _graphical()):
+        unavailable["test-bot-screen-graphical"] = reason
     return {"info": info, "errors": errors, "unavailable": unavailable}
 
 
-def main():
-    report = probe()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--eval-only", action="store_true", help="Probe only evaluation prerequisites")
+    report = probe(eval_only=parser.parse_args(argv).eval_only)
     print(json.dumps(report, indent=2, sort_keys=True))
     if report["errors"]:
         return 1

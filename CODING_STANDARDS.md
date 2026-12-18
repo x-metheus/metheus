@@ -5,6 +5,7 @@ Judgment-call invariants not fully enforceable by CI, types, or tests.
 ## Shared Behavior
 
 - Trace a production call through each new abstraction. The layer claiming to select a target, authorize an operation or resolve state must own that decision. Flag callers that already made it, pass-through layers with no independent contract, and parallel copies of the same mutable state. Protocol translation, cancellation and lifetime management can each justify a boundary.
+- Represent authorization and revocation as typed decisions grounded in authored evidence. For literal commands, define the accepted grammar and how to handle ambiguity in the approved spec, then test those boundaries.
 
 ## Connection & Lifecycle Boundaries
 
