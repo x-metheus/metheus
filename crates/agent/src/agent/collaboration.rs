@@ -68,6 +68,10 @@ pub(super) struct AskArguments {
 }
 
 impl AskArguments {
+    pub fn valid(raw: &str) -> bool {
+        serde_json::from_str::<metheus_protocol::Object<Ask>>(raw).is_ok()
+    }
+
     pub fn observe(&mut self, event: &StreamEvent) {
         match event {
             StreamEvent::Start {
@@ -107,7 +111,8 @@ impl AskArguments {
                 Some(Value::String(text)) if text.is_empty() => streamed(),
                 Some(value) => value.as_str(),
             },
-            // Messages retains only the normalized input map.
+            // CheckedInputs has checked announced input before Rig synthesizes
+            // a fragment from its map. Real input_json_delta text wins in Rig.
             Some("tool_use") => streamed(),
             // Chat keeps the original text nested in the function.
             Some("function") | None => item.pointer("/function/arguments")?.as_str(),
@@ -127,7 +132,7 @@ impl AskArguments {
                 .native_item()
                 .and_then(|item| self.original(&call.id, item))
                 .unwrap_or_default();
-            if serde_json::from_str::<metheus_protocol::Object<Ask>>(raw).is_err() {
+            if !Self::valid(raw) {
                 // Use Rig's ordinary argument refusal before the tool can run.
                 let invalid = raw.to_owned();
                 if let AssistantContent::ToolCall(call) = &mut Arc::make_mut(response).choice[index]

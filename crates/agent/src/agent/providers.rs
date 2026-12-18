@@ -1,6 +1,7 @@
 //! Rig transports and model connections for configured providers.
 
 mod bounded;
+mod messages;
 mod responses;
 pub(super) use bounded::bounded_text;
 mod transcription;
@@ -465,7 +466,10 @@ fn builtin_with_http(
             // Rig supplies catalog limits. Messages requires a limit for gateway aliases too.
             wire.default_max_tokens.get_or_insert(1024);
             let accepts = wire.accepts(model_id);
-            (Model::new(wire, http).into(), accepts)
+            (
+                Model::new(wire, messages::CheckedInputs(http)).into(),
+                accepts,
+            )
         }
     };
     Ok(model_connection(

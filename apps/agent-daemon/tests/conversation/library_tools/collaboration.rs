@@ -6,6 +6,8 @@ mod delivery;
 mod interruption;
 #[path = "collaboration/lifecycle.rs"]
 mod lifecycle;
+#[path = "collaboration/messages.rs"]
+mod messages;
 #[path = "collaboration/ordering.rs"]
 mod ordering;
 #[path = "collaboration/storage.rs"]
@@ -38,7 +40,11 @@ fn isolated_input(call: &super::ProviderCall, tokens: u64) -> Value {
             .or_else(|| call.body["max_completion_tokens"].as_u64()),
         Some(tokens)
     );
-    assert_eq!(call.chat_messages().len(), 1);
+    if call.uri.path() == super::super::MESSAGES_PATH {
+        assert_eq!(call.body["messages"].as_array().unwrap().len(), 1);
+    } else {
+        assert_eq!(call.chat_messages().len(), 1);
+    }
     let content = &call.last_message()["content"];
     serde_json::from_str(
         content
