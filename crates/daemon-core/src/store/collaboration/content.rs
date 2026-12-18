@@ -18,7 +18,11 @@ static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
         | \b(?:download|asset|file|attachment|access|api|bearer|token|handle|signature)(?:[_-]?(?:id|url|token|key|handle))?\s*[=:]
         | [a-z0-9_+-]{32,} | [a-z0-9_-]+\.[a-z]{2,}[/\?]
         | (?:[a-z0-9+/]{4}\s*){12,}={0,2}
-        | (?:[\p{N}.,%+-]+\s*[,;，； ]\s*){6,}[\p{N}]
+        # Seven consecutive numeric cells. In verbose mode a literal space
+        # disappears even inside a character class. Match Unicode whitespace.
+        | (?: [+−-]? [.,]? \pN+ (?:[.,]\pN+)* [%％]?
+              (?: \s* [,;，；] \s* | \s+ )
+          ){6,} [+−-]? [.,]? \pN
     ").expect("valid transfer pattern")
 });
 
