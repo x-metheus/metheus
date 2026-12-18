@@ -71,10 +71,7 @@ pub(super) fn apply(
     if replay == Some(true) {
         return Ok(Ok(request));
     }
-    if replay.is_some()
-        || request.version != version
-        || (!sent && request.progress.state != State::Proposed)
-    {
+    if replay.is_some() || request.version != version {
         return Ok(Err(Rejection::Stale));
     }
     let result = match action {

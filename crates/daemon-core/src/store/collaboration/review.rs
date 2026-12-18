@@ -199,88 +199,93 @@ impl Store {
         root: Root,
         question: Question,
     ) -> Result<Result<Start, Rejection>> {
-        self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let Some(messages) = authored(&tx, &root)? else {
-                return Ok(Err(Rejection::InvalidOrigin));
-            };
-            let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
-                return Ok(Err(Rejection::InvalidOrigin));
-            };
-            let subsequent = approvals::subsequent_chat(&tx, root.action.bot, last.message_id)?;
-            // A retried turn may predate a later, already settled withdrawal.
-            // Do not import historical chat to fill a gap in the review input.
-            let count: usize = tx.query_row(
-                "SELECT count(*) FROM messages m JOIN conversation_work w ON m.id=w.message_id
+        let outcome = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let Some(messages) = authored(&tx, &root)? else {
+                    return Ok(Err(Rejection::InvalidOrigin));
+                };
+                let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
+                    return Ok(Err(Rejection::InvalidOrigin));
+                };
+                let subsequent = approvals::subsequent_chat(&tx, root.action.bot, last.message_id)?;
+                // A retried turn may predate a later, already settled withdrawal.
+                // Do not import historical chat to fill a gap in the review input.
+                let count: usize = tx.query_row(
+                    "SELECT count(*) FROM messages m JOIN conversation_work w ON m.id=w.message_id
                  WHERE m.bot_id=?1 AND m.role=0 AND m.id>=?2
                    AND NOT EXISTS (SELECT 1 FROM card_responses WHERE message_id=m.id)",
-                params![root.action.bot.as_bytes(), first.message_id],
-                |row| row.get(0),
-            )?;
-            if count != messages.len() + subsequent.len() {
-                return Ok(Err(Rejection::InvalidOrigin));
-            }
-            for message in &subsequent {
-                if let Some(device) = message.device
-                    && !actions::paired(&tx, device)?
-                {
+                    params![root.action.bot.as_bytes(), first.message_id],
+                    |row| row.get(0),
+                )?;
+                if count != messages.len() + subsequent.len() {
                     return Ok(Err(Rejection::InvalidOrigin));
                 }
-            }
-            let input = Submission {
-                turn: root.turn,
-                action: root.action.message_id,
-                recipient: question.recipient,
-                task: question.task,
-                output: question.output,
-                source: question.source,
-                budget: Budget::for_model(&db.settings),
-                intake: Intake::Review,
-                devices: messages
-                    .iter()
-                    .chain(&subsequent)
-                    .filter_map(|m| m.device)
-                    .collect(),
-            };
-            let request = match submit(&tx, &mut db.library, &db.settings, input)? {
-                Ok(request) => request,
-                Err(reason) => return Ok(Err(reason)),
-            };
-            let State::Claimed(attempt) = request.progress.state else {
-                return Ok(Ok(Start::Existing(Box::new(request))));
-            };
-            if attempt.phase != Phase::Review || request.progress.reserved(Phase::Review) {
-                return Ok(Ok(Start::Existing(Box::new(request))));
-            }
-            let recipient_name = tx.query_row(
-                "SELECT name FROM bots WHERE id=?1",
-                [request.scope.recipient.as_bytes()],
-                |row| row.get(0),
-            )?;
-            let always_ask = approvals::settings(&tx)?.1.always_ask;
-            let Some(model) = db.settings.admission_snapshot() else {
-                return Ok(Err(Rejection::Unavailable));
-            };
-            let result = attempts::transition(
-                &tx,
-                &mut db.library,
-                &db.settings,
-                Command::Reserve(attempt),
-            )?;
-            tx.commit()?;
-            Ok(result.map(|request| {
-                Start::Review(Box::new(Review {
-                    request,
-                    messages,
-                    subsequent,
+                for message in &subsequent {
+                    if let Some(device) = message.device
+                        && !actions::paired(&tx, device)?
+                    {
+                        return Ok(Err(Rejection::InvalidOrigin));
+                    }
+                }
+                let input = Submission {
                     turn: root.turn,
-                    recipient_name,
-                    always_ask,
-                    model,
+                    action: root.action.message_id,
+                    recipient: question.recipient,
+                    task: question.task,
+                    output: question.output,
+                    source: question.source,
+                    budget: Budget::for_model(&db.settings),
+                    intake: Intake::Review,
+                    devices: messages
+                        .iter()
+                        .chain(&subsequent)
+                        .filter_map(|m| m.device)
+                        .collect(),
+                };
+                let request = match submit(&tx, &mut db.library, &db.settings, input)? {
+                    Ok(request) => request,
+                    Err(reason) => return Ok(Err(reason)),
+                };
+                let State::Claimed(attempt) = request.progress.state else {
+                    return Ok(Ok(Start::Existing(Box::new(request))));
+                };
+                if attempt.phase != Phase::Review || request.progress.reserved(Phase::Review) {
+                    return Ok(Ok(Start::Existing(Box::new(request))));
+                }
+                let recipient_name = tx.query_row(
+                    "SELECT name FROM bots WHERE id=?1",
+                    [request.scope.recipient.as_bytes()],
+                    |row| row.get(0),
+                )?;
+                let always_ask = approvals::settings(&tx)?.1.always_ask;
+                let Some(model) = db.settings.admission_snapshot() else {
+                    return Ok(Err(Rejection::Unavailable));
+                };
+                let result = attempts::transition(
+                    &tx,
+                    &mut db.library,
+                    &db.settings,
+                    Command::Reserve(attempt),
+                )?;
+                tx.commit()?;
+                Ok(result.map(|request| {
+                    Start::Review(Box::new(Review {
+                        request,
+                        messages,
+                        subsequent,
+                        turn: root.turn,
+                        recipient_name,
+                        always_ask,
+                        model,
+                    }))
                 }))
-            }))
-        })
-        .await
+            })
+            .await?;
+        if matches!(outcome, Ok(Start::Review(_)) | Err(Rejection::Stopped(_))) {
+            self.events_changed();
+        }
+        Ok(outcome)
     }
 }
 

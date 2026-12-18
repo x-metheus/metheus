@@ -330,6 +330,35 @@ async fn revoked_input_and_changed_permissions_or_target_invalidate_pending_work
 }
 
 #[tokio::test]
+async fn only_the_sender_can_cancel_a_reserved_review_and_fence_its_result() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("A".into()).await?.id;
+    let recipient = session.store.create_bot("B".into()).await?.id;
+    let desktop = pair(&session.store).await?;
+    let (action, review) = begin(&session, sender, recipient, desktop).await?;
+    let request = review.request();
+    let decide = async |bot, action| {
+        session
+            .writer
+            .collaboration_action(desktop, bot, request.id, request.version, action)
+            .await
+            .unwrap()
+    };
+    assert!(decide(recipient, Action::Cancel).await.is_err());
+    assert!(decide(sender, Action::Approve).await.is_err());
+    let cancelled = decide(sender, Action::Cancel).await.unwrap();
+    assert_eq!(cancelled.progress.state, State::Stopped(Reason::Cancelled));
+    assert_eq!(
+        session.apply(review.finish(direct(action))).await,
+        Err(Rejection::Stale)
+    );
+    assert!(session.store.collaboration_queue().await?.is_empty());
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn retry_cannot_skip_a_later_settled_withdrawal() -> Result<()> {
     use crate::store::work::{Retry, Settlement, TurnFailure};
     let file = tempfile::NamedTempFile::new()?;
@@ -458,6 +487,7 @@ async fn ordered_authored_chat_is_the_only_input_for_one_scoped_review() -> Resu
     }
     let authored = vec![action, steer];
     assert!(begin(authored.clone(), question(sender)).await.is_err());
+    let mut events = session.store.watch_events();
     let Start::Review(review) = begin(authored.clone(), question(recipient)).await.unwrap() else {
         anyhow::bail!("missing review")
     };
@@ -474,6 +504,8 @@ async fn ordered_authored_chat_is_the_only_input_for_one_scoped_review() -> Resu
             ("Just the most important change", Some(second))
         ]
     );
+    assert!(events.has_changed()?);
+    events.borrow_and_update();
     let request = review.request().clone();
     assert_eq!(request.scope.sender, sender);
     assert_eq!(request.scope.action, action.message_id);
@@ -483,6 +515,7 @@ async fn ordered_authored_chat_is_the_only_input_for_one_scoped_review() -> Resu
     assert!(
         matches!(begin(authored.clone(), question(recipient)).await, Ok(Start::Existing(saved)) if *saved == request)
     );
+    assert!(!events.has_changed()?);
     let mut changed = question(recipient);
     changed.task = "Send the original".into();
     assert!(matches!(
