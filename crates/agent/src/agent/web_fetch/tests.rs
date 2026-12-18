@@ -353,6 +353,7 @@ async fn only_an_explicit_web_snapshot_survives_page_changes_and_restart() -> an
             let (next, event) = pending_approval(&store, bot, cursor).await;
             cursor = next;
             assert_eq!(event.tool, tool);
+            assert_eq!(json!(event.target), "public_web");
             assert!(event.operation.contains(url));
             assert!(
                 store
