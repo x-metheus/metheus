@@ -1,3 +1,5 @@
+#![cfg(feature = "test-util")]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
