@@ -83,7 +83,7 @@ impl AskArguments {
         }
     }
 
-    pub fn validate(mut self, response: &mut Arc<CompletionResponse>) {
+    pub fn validate(self, response: &mut Arc<CompletionResponse>) {
         for index in 0..response.choice.len() {
             let Some(call) = response.choice[index].as_tool_call() else {
                 continue;
@@ -91,13 +91,22 @@ impl AskArguments {
             if call.function.name.as_ref() != NAME || call.function.invalid_arguments.is_some() {
                 continue;
             }
-            // Rig numbers parts by their position in the completed choice.
-            let raw = self.0.remove(&index).unwrap_or_default();
-            if serde_json::from_str::<metheus_protocol::Object<Ask>>(&raw).is_err()
-                && let AssistantContent::ToolCall(call) = &mut Arc::make_mut(response).choice[index]
-            {
+            // Responses can restate the complete arguments without emitting
+            // new deltas. Rig keeps that final item alongside the folded call.
+            let raw = response.choice[index]
+                .native_item()
+                .and_then(|item| item.get("arguments"))
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .or_else(|| self.0.get(&index).map(String::as_str))
+                .unwrap_or_default();
+            if serde_json::from_str::<metheus_protocol::Object<Ask>>(raw).is_err() {
                 // Use Rig's ordinary argument refusal before the tool can run.
-                call.function.invalid_arguments = Some(raw);
+                let invalid = raw.to_owned();
+                if let AssistantContent::ToolCall(call) = &mut Arc::make_mut(response).choice[index]
+                {
+                    call.function.invalid_arguments = Some(invalid);
+                }
             }
         }
     }

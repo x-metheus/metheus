@@ -738,6 +738,44 @@ async fn messages_without_tools_drop_tool_choice_and_end_on_the_stop_reason() {
 }
 
 #[tokio::test]
+async fn ask_bot_checks_the_completed_arguments_even_when_responses_restates_them() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"South","recipient":"North","task":"Explain the result","output":"answer"}"#;
+    for (raw, refused) in [(valid, false), (duplicate, true)] {
+        let messages = [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"ask_bot","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":raw}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        ];
+        let mut item = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"ask_bot","arguments":"","status":"in_progress"});
+        let start = json!({"type":"response.output_item.added","output_index":0,"item":item});
+        item["arguments"] = json!(raw);
+        item["status"] = json!("completed");
+        let responses = [
+            start,
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":valid}),
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
+            json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[item]}}),
+        ];
+        for (wire, frames) in [
+            (Wire::Messages, &messages),
+            (Wire::Responses, &responses),
+            (Wire::Custom, &responses),
+        ] {
+            let (_, result) = wire.request(CompletionRequest::new("Hello"), frames).await;
+            let response = result.unwrap();
+            let call = response.tool_calls().next().unwrap();
+            assert_eq!(
+                call.function.invalid_arguments.is_some(),
+                refused,
+                "{wire:?}: {raw}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn truncated_messages_and_responses_arguments_remain_ineligible_for_execution() {
     let partial = r#"{"path":"note.txt""#;
     let messages = [
