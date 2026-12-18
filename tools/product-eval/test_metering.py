@@ -378,6 +378,16 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         hold, = state["attempts"]
         self.assertEqual((hold["status"], hold["evidence"]), ("released", "saved"))
 
+    def test_writer_timeout_before_reservation_does_not_cancel_the_study(self):
+        meter = self.start()
+        with meter.serve(self.respond, self.record) as provider:
+            with self.ledger.dispatch():
+                self.assertEqual(send(provider), (503, []))
+            self.assertEqual(meter.received_ids, [])
+            self.assertEqual(self.ledger.snapshot()["attempts"], [])
+            self.assertEqual(send(provider)[0], 200)
+        self.assertEqual(len(meter.received_ids), 1)
+
     def test_persistent_writer_retains_unsent_hold_for_recovery(self):
         meter = self.start()
         with self.after_reservation(meter) as (resume, pending), self.ledger.dispatch():
@@ -430,6 +440,27 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertEqual(event["outcome"], "timeout")
         self.assertLess(event["finished_ns"] - hold["deadline_ns"], 500_000_000)
         self.assertEqual(self.ledger.snapshot()["stop"]["reason"], "timeout")
+
+    def test_writer_timeout_after_first_frame_closes_stream_without_a_second_status(self):
+        self.start()
+        meter = metering.Meter(self.ledger, self.trial, seconds=1, fault="stall")
+        with meter.serve(self.respond, self.record) as provider:
+            client = HTTPConnection("127.0.0.1", provider.server_port, timeout=5)
+            try:
+                client.request("POST", "/v1/responses", json.dumps(REQUEST))
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.readline(), b"event: response.output_item.added\n")
+                    with self.ledger.dispatch():
+                        self.assertTrue(response.readline().startswith(b"data: "))
+                        self.assertEqual(response.read(), b"\n")
+                        self.assertFalse(self.ledger.active(self.trial))
+            finally:
+                client.close()
+        state = self.ledger.recover()
+        self.assertEqual(state["stop"]["reason"], "timeout")
+        self.assertEqual(state["stop"]["pending"], meter.received_ids)
+        self.assertGreater(state["unresolved_nanos"], 0)
 
     def test_unfinished_whole_response_keeps_the_reservation_without_delivering_a_reply(self):
         self.start()
@@ -518,6 +549,41 @@ with meter.serve(crash, lambda channel, kind, **fields: print(kind, file=sys.std
         self.assertEqual(meter.received_ids, [hold["attempt_id"]])
         self.assertEqual(hold["status"], "unresolved")
         self.assertEqual(self.ledger.snapshot()["reserved_nanos"], hold["spend_nanos"])
+
+    def test_drop_during_writer_contention_closes_other_workers_before_503(self):
+        self.start(concurrency=2)
+        meter = metering.Meter(self.ledger, self.trial, fault="drop")
+        other = budget.Ledger(self.path, self.manifest)
+        second = metering.Meter(other, self.trial)
+        accepted, drop = threading.Event(), threading.Event()
+
+        def pause_at_peer(request, kind):
+            accepted.set()
+            self.assertTrue(drop.wait(5))
+            return self.respond(request, kind)
+
+        with meter.serve(pause_at_peer, self.record) as provider, second.serve(self.respond, self.record) as worker, \
+                ThreadPoolExecutor(1) as pool:
+            first = pool.submit(send, provider)
+            self.assertTrue(accepted.wait(3))
+            with other.dispatch():
+                drop.set()
+                self.assertEqual(first.result(timeout=4), (503, []))
+                active = other.active(self.trial)
+            self.assertEqual(send(worker, dict(REQUEST, instructions="different task")), (403, []))
+            self.assertFalse(active)
+        state = budget.Ledger(self.path, self.manifest).snapshot()
+        hold, = state["attempts"]
+        self.assertEqual(meter.received_ids, [hold["attempt_id"]])
+        self.assertEqual(second.received_ids, [])
+        self.assertEqual(state["stop"]["reason"], "disconnect")
+        self.assertEqual(state["stop"]["pending"], meter.received_ids)
+        self.assertEqual((hold["status"], hold["evidence"]), ("reserved", "pending"))
+        self.assertGreater(state["reserved_nanos"], 0)
+        recovered = budget.Ledger.recover_saved(self.path, self.manifest)
+        self.assertEqual(recovered["stop"], state["stop"])
+        self.assertEqual(recovered["unresolved_nanos"], state["reserved_nanos"])
+        self.assertEqual(recovered["attempts"][0]["evidence"], "missing")
 
     def test_drop_closes_admission_before_a_distinct_request_can_follow_the_502(self):
         self.start(concurrency=2)

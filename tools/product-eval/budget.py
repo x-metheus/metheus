@@ -99,8 +99,9 @@ class Ledger:
 
     def __init__(self, path, manifest, *, clock_ns=time.monotonic_ns, _recovery_only=False):
         self._clock_ns = clock_ns
-        self.directory = Path(path).resolve().parent
-        self._uri = Path(path).resolve().as_uri() + "?mode=rw"
+        path = Path(path).resolve()
+        self.directory = path.parent
+        self._uri = path.as_uri() + "?mode=rw"
         manifest = deepcopy(manifest)
         self._sha = plan.frozen_digest(manifest) if _recovery_only else plan.validate(manifest)
         self._inputs = None if _recovery_only else manifest["runner_inputs"]
@@ -110,8 +111,10 @@ class Ledger:
         self._trials = {t["trial_id"]: t["arm"] for t in manifest["planned"] if not t["unavailable"]}
         self._priced = {(r["arm"], r["role"]) for r in manifest["estimate"]["roles"]
                         if r["total_nanos"] is not None}
-        with self._transaction() as db:
+        with self._transaction(read_only=True) as db:
             self._started_ns, = db.execute("SELECT started_ns FROM study").fetchone()
+        identity = digest([path.name, self._sha, self._started_ns])
+        self._stop_path = self.directory / f".stop-{identity}.json"
 
     @contextmanager
     def _transaction(self, *, metered_admission=False, read_only=False):
@@ -128,6 +131,12 @@ class Ledger:
                 raise WriterTimeout("study ledger busy") from error
             if db.execute("SELECT manifest_sha256 FROM study").fetchone() != (self._sha,):
                 raise Refused("study plan mismatch")
+            if not read_only and self._stop_requested() and not self._stop(db):
+                # Freeze pending IDs under the writer lock before any subsequent
+                # admission or settlement. A refused transaction may roll back,
+                # so the intent stays beside the ledger permanently.
+                intent = json.loads(self._stop_path.read_bytes())
+                self._cancel(db, intent["reason"], intent["at_ns"])
             try:
                 yield db
             except Exhausted:
@@ -158,18 +167,35 @@ class Ledger:
         row = db.execute("SELECT record FROM stop").fetchone()
         return json.loads(row[0]) if row else None
 
+    def _stop_requested(self):
+        # Monitors need only the presence of an intent, even if it is damaged.
+        try:
+            self._stop_path.lstat()
+        except FileNotFoundError:
+            return False
+        return True
+
     def cancel(self, reason="operator"):
         """Permanently close dispatch for every role. Keep the first cause and all liabilities."""
         if reason not in {"operator", "timeout", "exhausted", "recovery", "daemon_exit", "evidence", "cleanup",
                           "disconnect", "completed"}:
             raise ValueError("unknown study stop reason")
-        with self._transaction() as db:
-            self._cancel(db, reason)
+        try:
+            with self._transaction() as db:
+                self._cancel(db, reason)
+        except WriterTimeout:
+            # Publish once without the busy writer. Never replay the transaction
+            # or report success while its liabilities still need recovery.
+            try:
+                save(self._stop_path, {"reason": reason, "at_ns": self._clock_ns()})
+            except FileExistsError:
+                pass  # Another worker already published the first cause.
+            raise
 
-    def _cancel(self, db, reason):
+    def _cancel(self, db, reason, at_ns=None):
         if not self._stop(db):
             attempts = self._snapshot(db)["attempts"]
-            stop = {"reason": reason, "at_ns": self._clock_ns(),
+            stop = {"reason": reason, "at_ns": self._clock_ns() if at_ns is None else at_ns,
                     "pending": [a["attempt_id"] for a in attempts if a["status"] in _HELD]}
             db.execute("INSERT INTO stop VALUES (?)", (json.dumps(stop),))
 
@@ -178,7 +204,7 @@ class Ledger:
         try:
             # Monitors need one committed snapshot, not the writer slot held by dispatch.
             with self._transaction(read_only=True) as db:
-                if self._stop(db):
+                if self._stop(db) or self._stop_requested():
                     return False
                 starts = (json.loads(row[0]) for row in db.execute("SELECT record FROM attempts ORDER BY rowid"))
                 first = next((a["reserved_ns"] for a in starts if a["trial_id"] == trial_id), None)
@@ -187,7 +213,7 @@ class Ledger:
                         and (first is None or first <= now < first + self._limits["task_seconds"] * _SECOND)):
                     return True
             self.cancel("timeout")
-        except (Refused, sqlite3.Error):
+        except (Refused, OSError, sqlite3.Error):
             pass  # Cannot prove this scope still permits work.
         return False
 
