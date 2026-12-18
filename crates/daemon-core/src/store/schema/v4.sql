@@ -1,3 +1,10 @@
+-- Keep the cap and cancellation even if a recipient is later deleted.
+CREATE TABLE collaboration_groups (
+    action INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets INTEGER NOT NULL CHECK (targets BETWEEN 1 AND 3),
+    closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1))
+) STRICT;
+
 -- One target per originating user action. The immutable scope and lifecycle
 -- stay private to the Conversation store, outside messages and Recall.
 CREATE TABLE collaboration_requests (
@@ -7,6 +14,7 @@ CREATE TABLE collaboration_requests (
     recipient BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     scope TEXT NOT NULL CHECK (json_valid(scope)),
     progress TEXT NOT NULL CHECK (json_valid(progress)),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
     UNIQUE (action, recipient),
     FOREIGN KEY (sender, action) REFERENCES messages(bot_id, id) ON DELETE CASCADE,
     CHECK (sender <> recipient)
@@ -14,6 +22,15 @@ CREATE TABLE collaboration_requests (
 CREATE INDEX collaboration_by_state ON collaboration_requests(json_extract(progress, '$.state.kind'));
 CREATE INDEX collaboration_by_recipient ON collaboration_requests(recipient);
 CREATE INDEX collaboration_by_sender ON collaboration_requests(sender, action);
+
+-- A lost paired reply can be retried against the original displayed version.
+CREATE TABLE collaboration_actions (
+    request BLOB NOT NULL REFERENCES collaboration_requests(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    bot BLOB NOT NULL,
+    decision TEXT NOT NULL,
+    PRIMARY KEY (request, version)
+) STRICT;
 
 -- Work order no longer requires a fabricated message. Existing message-based
 -- consumers and child foreign keys see only work with a real message_id.

@@ -1,9 +1,24 @@
 use super::*;
+mod review;
 use crate::conversation_writer::{self, ConversationWriter};
 use crate::recall::Recall;
 use crate::runtime_port::{RuntimeCommand, test_support::NoPlanning};
 use crate::store::{Admission, History, MessageInput, work::UserMessageSource};
 use tokio::sync::mpsc;
+
+async fn pair(store: &Store) -> Result<Uuid> {
+    use ring::digest::{SHA256, digest};
+    let code = digest(&SHA256, Uuid::new_v4().as_bytes());
+    let token = digest(&SHA256, Uuid::new_v4().as_bytes());
+    store
+        .issue_pairing_code(code, "Laptop".into(), 1, 3)
+        .await?;
+    Ok(store
+        .exchange_pairing_code(code, token, None, 2)
+        .await?
+        .unwrap()
+        .id)
+}
 
 struct Session {
     store: Store,
@@ -55,6 +70,7 @@ impl Session {
     }
 
     async fn origin(&self, sender: Uuid, recipient: Uuid) -> Result<Submission> {
+        let desktop = pair(&self.store).await?;
         let input = MessageInput::Text {
             request_id: Some(Uuid::new_v4()),
             text: "Ask the other Bot about the vote".into(),
@@ -62,7 +78,7 @@ impl Session {
         };
         let Admission::Accepted { message_id, .. } = self
             .store
-            .accept_message(sender, input, None, History::Live)
+            .accept_message(sender, input, Some(desktop), History::Live)
             .await?
         else {
             anyhow::bail!("chat refused")
@@ -88,12 +104,262 @@ impl Session {
             source: None,
             budget: Budget::default(),
             intake: Intake::Proposal,
+            devices: vec![desktop],
         })
     }
 
     async fn apply(&self, command: Command) -> Result<Request, Rejection> {
         self.writer.collaborate(command).await.unwrap()
     }
+}
+
+#[tokio::test]
+async fn paired_decisions_bind_visible_participant_version_and_replay() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("Sender".into()).await?.id;
+    let recipient = session.store.create_bot("Reader".into()).await?.id;
+    let input = session.origin(sender, recipient).await?;
+    let proposal = session.apply(Command::Submit(input)).await.unwrap();
+    assert_eq!(proposal.version, 1);
+    let first = pair(&session.store).await?;
+    let second = pair(&session.store).await?;
+    let act = async |desktop, bot, version, action| {
+        session
+            .writer
+            .collaboration_action(desktop, bot, proposal.id, version, action)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))
+    };
+    assert!(act(first, recipient, 1, Action::Approve).await?.is_err());
+    assert!(act(first, recipient, 1, Action::Cancel).await?.is_err());
+    assert!(act(first, sender, 0, Action::Approve).await?.is_err());
+    let (one, two) = tokio::join!(
+        act(first, sender, 1, Action::Approve),
+        act(second, sender, 1, Action::Approve)
+    );
+    let sent = one?.unwrap();
+    assert_eq!(sent.version, 2);
+    assert_eq!(two?, Ok(sent.clone()));
+    assert_eq!(session.store.collaboration_queue().await?.len(), 1);
+    assert_eq!(
+        act(first, sender, 1, Action::Decline).await?,
+        Err(Rejection::Stale)
+    );
+    session.store.revoke_device(first, 4).await?;
+    assert!(act(first, sender, 1, Action::Approve).await?.is_err());
+    assert!(act(first, sender, 2, Action::Cancel).await?.is_err());
+    assert!(
+        act(second, Uuid::new_v4(), 2, Action::Cancel)
+            .await?
+            .is_err()
+    );
+    let cancelled = act(second, recipient, 2, Action::Cancel).await?.unwrap();
+    assert_eq!(cancelled.version, 3);
+    assert_eq!(cancelled.progress.state, State::Stopped(Reason::Cancelled));
+    assert_eq!(
+        act(second, recipient, 2, Action::Cancel).await?,
+        Ok(cancelled)
+    );
+    assert!(session.store.collaboration_queue().await?.is_empty());
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_limits_and_closure_survive_restart_and_late_requests() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("Sender".into()).await?.id;
+    let first = session.store.create_bot("First".into()).await?.id;
+    let second = session.store.create_bot("Second".into()).await?.id;
+    let third = session.store.create_bot("Third".into()).await?.id;
+    let fourth = session.store.create_bot("Fourth".into()).await?.id;
+    let desktop = pair(&session.store).await?;
+    let mut input = session.origin(sender, first).await?;
+    let first_request = session.apply(Command::Submit(input.clone())).await.unwrap();
+    let sent = session
+        .writer
+        .collaboration_action(desktop, sender, first_request.id, 1, Action::Approve)
+        .await
+        .unwrap()
+        .unwrap();
+    input.recipient = second;
+    let other = session.apply(Command::Submit(input.clone())).await.unwrap();
+    let closed = session
+        .writer
+        .collaboration_action(desktop, sender, sent.id, sent.version, Action::CancelGroup)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed.progress.state, State::Stopped(Reason::Cancelled));
+    assert_eq!(
+        session
+            .store
+            .collaboration(other.id)
+            .await?
+            .unwrap()
+            .progress
+            .state,
+        State::Stopped(Reason::Cancelled)
+    );
+    input.recipient = third;
+    assert!(session.apply(Command::Submit(input.clone())).await.is_err());
+    let mut repeat = session.origin(sender, first).await?;
+    for recipient in [first, second, third] {
+        repeat.recipient = recipient;
+        let proposed = session
+            .apply(Command::Submit(repeat.clone()))
+            .await
+            .unwrap();
+        let declined = session
+            .writer
+            .collaboration_action(desktop, sender, proposed.id, 1, Action::Decline)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(declined.progress.state, State::Stopped(Reason::Declined));
+    }
+    repeat.recipient = fourth;
+    assert!(
+        session
+            .apply(Command::Submit(repeat.clone()))
+            .await
+            .is_err()
+    );
+    session.close().await;
+    let session = Session::open(file.path()).await?;
+    let another = pair(&session.store).await?;
+    assert_eq!(
+        session
+            .writer
+            .collaboration_action(another, sender, sent.id, sent.version, Action::CancelGroup)
+            .await
+            .unwrap(),
+        Ok(closed)
+    );
+    assert!(session.store.collaboration_queue().await?.is_empty());
+    for mut resumed in [input, repeat] {
+        resumed.turn = Uuid::new_v4();
+        let source = UserMessageSource {
+            bot: sender,
+            message_id: resumed.action,
+        };
+        assert_eq!(
+            session.store.retry(source).await?,
+            crate::store::work::Retry::Queued
+        );
+        session
+            .store
+            .start_work(sender, resumed.turn, vec![source], vec![])
+            .await?;
+        assert_eq!(
+            session.apply(Command::Submit(resumed)).await,
+            Err(Rejection::Conflict)
+        );
+    }
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_remaining_targets_from_a_finished_card_is_idempotent() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("Sender".into()).await?.id;
+    let first = session.store.create_bot("First".into()).await?.id;
+    let second = session.store.create_bot("Second".into()).await?.id;
+    let desktop = pair(&session.store).await?;
+    let mut input = session.origin(sender, first).await?;
+    let proposal = session.apply(Command::Submit(input.clone())).await.unwrap();
+    let sent = session.apply(approve(&proposal)).await.unwrap();
+    let work = session.store.collaboration_queue().await?[0];
+    let owner = attempt(session.apply(Command::Claim(work)).await.unwrap());
+    let failed = session
+        .apply(Command::Fail(owner, Reason::Failed))
+        .await
+        .unwrap();
+    input.recipient = second;
+    let pending = session.apply(Command::Submit(input)).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            session
+                .writer
+                .collaboration_action(
+                    desktop,
+                    sender,
+                    sent.id,
+                    failed.version,
+                    Action::CancelGroup
+                )
+                .await
+                .unwrap(),
+            Ok(failed.clone())
+        );
+    }
+    let stopped = session.store.collaboration(pending.id).await?.unwrap();
+    assert_eq!(stopped.version, 2);
+    assert_eq!(stopped.progress.state, State::Stopped(Reason::Cancelled));
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn even_trusted_submissions_respect_limits_and_current_pairing() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let sender = session.store.create_bot("A".into()).await?.id;
+    let recipient = session.store.create_bot("B".into()).await?.id;
+    let input = session.origin(sender, recipient).await?;
+    for budget in [
+        Budget {
+            review_tokens: 257,
+            ..Budget::default()
+        },
+        Budget {
+            answer_tokens: 1537,
+            ..Budget::default()
+        },
+        Budget {
+            report_tokens: 769,
+            ..Budget::default()
+        },
+        Budget {
+            duration_ms: 600_001,
+            ..Budget::default()
+        },
+        Budget {
+            answer_tokens: 0,
+            ..Budget::default()
+        },
+    ] {
+        let mut changed = input.clone();
+        changed.budget = budget;
+        assert_eq!(
+            session.apply(Command::Submit(changed)).await,
+            Err(Rejection::Unavailable)
+        );
+    }
+    for task in ["  ".into(), "x".repeat(1025)] {
+        let mut changed = input.clone();
+        changed.task = task;
+        assert_eq!(
+            session.apply(Command::Submit(changed)).await,
+            Err(Rejection::Unavailable)
+        );
+    }
+    let proposal = session.apply(Command::Submit(input)).await.unwrap();
+    let forged = Command::Decide(Box::new(Decision {
+        request: proposal.id,
+        scope: proposal.scope,
+        authority: Authority::Paired {
+            desktop: Uuid::new_v4(),
+        },
+    }));
+    assert!(session.apply(forged).await.is_err());
+    assert!(session.store.collaboration_queue().await?.is_empty());
+    session.close().await;
+    Ok(())
 }
 
 async fn queued(session: &Session) -> Result<Request> {
@@ -452,7 +718,7 @@ async fn authorization_rechecks_the_selected_revision_and_rejects_changed_scope(
         .await?;
     assert_eq!(
         session.apply(approve(&proposal)).await,
-        Err(Rejection::Unavailable)
+        Err(Rejection::Stopped(Reason::SourceUnavailable))
     );
     assert!(session.store.collaboration_queue().await?.is_empty());
     session.close().await;
@@ -551,7 +817,7 @@ fn approve(request: &Request) -> Command {
         request: request.id,
         scope: request.scope.clone(),
         authority: Authority::Paired {
-            desktop: Uuid::new_v4(),
+            desktop: request.scope.policy.devices[0],
         },
     }))
 }

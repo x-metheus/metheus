@@ -448,6 +448,47 @@ impl ConversationWriter {
         .await
     }
 
+    /// Freeze a root question and reserve at most one intent review. A replay
+    /// returns the current receipt without permission to call the reviewer.
+    pub async fn begin_collaboration(
+        &self,
+        root: collaboration::Root,
+        question: collaboration::Question,
+    ) -> Result<Result<collaboration::Start, collaboration::Rejection>, WriterError> {
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .begin_collaboration(root, question)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = reply.send(result);
+                })
+            })
+        })
+        .await
+    }
+
+    /// Apply a decision from the authenticated desktop on its displayed card.
+    pub async fn collaboration_action(
+        &self,
+        desktop: Uuid,
+        bot: Uuid,
+        request: Uuid,
+        version: i64,
+        action: collaboration::Action,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        self.collaborate(collaboration::Command::Act(collaboration::PairedAction {
+            desktop,
+            bot,
+            request,
+            version,
+            action,
+        }))
+        .await
+    }
+
     /// Return only after the transition and any new work commit together.
     pub async fn collaborate(
         &self,
