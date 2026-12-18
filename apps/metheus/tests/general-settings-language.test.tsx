@@ -1625,6 +1625,46 @@ test("collaboration keeps delivered responses on report failure and cancels unde
   });
 });
 
+function retiredResponse(): Collaboration {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  return { ...delivered, version: 11, referencesUnavailable: true, source: null,
+    progress: { ...delivered.progress, citations: [], extraction_methods: ["os_ocr"] } };
+}
+
+test.each([
+  ["en", "View response", "Go to Planner", "References are no longer available.", "Extracted text may contain errors"],
+  ["zh-Hans", "查看回复", "前往 Planner", "引用来源已不可用。", "提取的文本可能有误"],
+  ["zh-Hant", "查看回覆", "前往 Planner", "引用來源已無法使用。", "擷取的文字可能有誤"],
+  ["ja", "回答を表示", "Planner に移動", "参照先は利用できなくなりました。", "抽出したテキストに誤りがある可能性があります"],
+])("collaboration retains the historical response and extraction warning after revocation in %s", async (language, view, go, unavailable, caution) => {
+  await withCollaboration([retiredResponse()], {}, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(buttonText(browser, go!).disabled).toBe(true);
+    expect(card.textContent).toContain(unavailable!);
+    expect(card.textContent).toContain(caution!);
+    await act(async () => buttonText(browser, view!).click());
+    expect(card.textContent).toContain("Two votes. <button>Approve</button>");
+    expect(card.textContent).not.toContain("Minutes");
+    expect(card.textContent).not.toContain("Voting amendments");
+  }, language);
+});
+
+test("collaboration revocation disables individual actions but leaves the latest group decision for a sibling", async () => {
+  const other = { ...partner, id: "other" };
+  const sent: unknown[] = [];
+  await withCollaboration([{ ...proposal, referencesUnavailable: true }, { ...dispatched, id: "second", recipient: other.id }], {
+    "/bots": [planner, partner, other],
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(card.textContent).not.toContain("Voting amendments");
+    const actions = [...card.querySelectorAll<BrowserButton>("button")].filter(button => !button.disabled);
+    expect(actions.map(button => button.textContent)).toEqual(["Cancel all requests for this message"]);
+    await act(async () => actions[0]!.click());
+    expect(sent).toEqual([{ version: 7, action: "cancel_group" }]);
+  });
+});
+
 const destination = { id: "vote", botId: partner.id, botName: partner.name, messageId: null };
 const destinationPath = "/bots/planner/collaborations/vote/destination";
 const partnerSnapshot = { ...plannerConversation, bot: partner, work: [], hasEarlier: true, items: [
@@ -1804,6 +1844,131 @@ test("collaboration refuses a substituted destination and disables unavailable o
   });
 });
 
+function conversationEvents() {
+  let stream: ReadableStreamDefaultController<Uint8Array>;
+  return {
+    open: () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      { headers: { "content-type": "text/event-stream" } }),
+    send(event: string, data: unknown, id?: number) {
+      const cursor = id === undefined ? "" : `id: ${id}\n`;
+      stream.enqueue(new TextEncoder().encode(`${cursor}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    },
+  };
+}
+
+test.each(["item", "Bot list", "unrelated link"])("a live %s replacement preserves only current discovery navigation", async update => {
+  const other = { ...planner, id: "other", name: "Records" };
+  const peer = { ...partner, name: "Archivist" };
+  const removed = { id: "removed", botId: peer.id, botName: peer.name, messageId: 22 };
+  const kept = { id: "kept", botId: other.id, botName: other.name, messageId: 19 };
+  const reply = { id: 2, role: "assistant", text: "Found two results." };
+  const previous = { kind: "message", position: "2", settled: true, message: { ...reply, sourceLinks: [removed, kept] } };
+  const pending = Promise.withResolvers<typeof removed>();
+  const events = conversationEvents();
+  const shared = conversationEvents();
+  let bots = [planner, peer, other];
+  let opens = 0;
+  await withCollaboration([], {
+    "/bots": () => bots, "/bots/other/credential-requests": [],
+    "/bots/planner": { ...plannerConversation, work: [], items: [previous,
+      { kind: "collaboration", position: "3", settled: true, collaboration: delivered }] },
+    "/bots/planner/events": events.open, "/conversations/events": shared.open,
+    "/bots/planner/messages/2/sources/removed": () => pending.promise,
+    "/bots/partner": () => { opens++; return partnerSnapshot; },
+  }, async browser => {
+    const text = () => browser.document.body.textContent;
+    await act(async () => buttonText(browser, "Open conversation with Archivist").click());
+    if (update !== "Bot list") {
+      await act(async () => {
+        const sourceLinks = update === "item" ? [kept] : [removed];
+        events.send("item", { ...previous, message: { ...reply, sourceLinks } }, 4);
+        events.send("item", previous, 3);
+      });
+    } else {
+      bots = [planner, other];
+      await act(async () => shared.send("caught_up", null));
+      await waitForText(text, "Bot unavailable");
+      expect(text()).not.toContain("Voting amendments");
+    }
+    await act(async () => pending.resolve(removed));
+    if (update === "unrelated link") {
+      await waitForText(text, "Recently on partner");
+      expect(opens).toBe(1);
+      return;
+    }
+    expect(opens).toBe(0);
+    expect(text()).not.toContain("Open conversation with Archivist");
+    expect(text()).toContain("Open conversation with Records");
+    expect(text()).toContain("Found two results.");
+  });
+});
+
+test.each(["loading", "visible"])("paired collaboration revocation closes a %s preview and keeps the response on both sides after reconnect", async state => {
+  const bots = [planner, partner];
+  const outgoing = conversationEvents();
+  const incoming = conversationEvents();
+  const pending = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  let current = delivered;
+  let reads = 0;
+  let signal: AbortSignal | null | undefined;
+  const item = (direction: Collaboration["direction"], response = current) => ({ kind: "collaboration", position: "3", settled: true,
+    collaboration: { ...response, direction } });
+  await withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 21 },
+    "/bots/planner": () => ({ ...plannerConversation, work: [], items: [item("outgoing")] }),
+    "/bots/partner": () => ({ ...plannerConversation, bot: partner, work: [], items: [item("incoming")] }),
+    "/bots/planner/events": outgoing.open, "/bots/partner/events": incoming.open,
+    "/bots/partner/library/doc": { bot_id: partner.id, item: libraryFile },
+    "POST /bots/partner/library/doc/preview": (options: RequestInit) => {
+      reads++;
+      signal = options.signal;
+      started.resolve();
+      return pending.promise;
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    Reflect.deleteProperty(browser.Element.prototype, "animate");
+    const text = () => browser.document.body.textContent;
+    await start(["en"]);
+    await waitForText(text, "Minutes · Terms");
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    await started.promise;
+    if (state === "visible") {
+      await act(async () => pending.resolve("Verified voting terms"));
+      await waitForText(text, "Verified voting terms");
+    }
+    expect(browser.document.querySelector('[role="dialog"]')).not.toBeNull();
+    current = retiredResponse();
+    await act(async () => {
+      outgoing.send("item", item("outgoing"), 3);
+      incoming.send("item", item("incoming"), 3);
+      outgoing.send("item", item("outgoing", delivered), 4);
+      incoming.send("item", item("incoming", delivered), 4);
+    });
+    if (state === "loading") {
+      expect(signal?.aborted).toBe(true);
+      await act(async () => pending.resolve("Verified voting terms"));
+    }
+    function checkHistory() {
+      expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+      expect(text()).not.toContain("Verified voting terms");
+      expect(text()).not.toContain("Minutes · Terms");
+      expect(text().match(/References are no longer available/g)).toHaveLength(2);
+      expect(text().match(/Extracted text may contain errors/g)).toHaveLength(2);
+      expect(text().match(/Response delivered/g)).toHaveLength(2);
+      expect(text().match(/may have been charged/g)).toHaveLength(2);
+      expect(text()).toContain("Two votes.");
+      expect(reads).toBe(1);
+    }
+    checkHistory();
+    await start(["en"]);
+    await waitForText(text, "References are no longer available");
+    checkHistory();
+  }, <TooltipProvider>{bots.map(bot => <AgentConversationView key={bot.id} bot={bot} bots={bots} scope={scope}
+    feed={createConversationFeed()} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>, 21);
+});
+
 test("another desktop superseding a collaboration proposal wins over old events and a delayed approval failure", async () => {
   const reply = Promise.withResolvers<Response>();
   let stream!: ReadableStreamDefaultController<Uint8Array>;
@@ -1866,6 +2031,36 @@ test("two collaboration desktop sessions converge after a competing action and r
     expect(text()).not.toContain("Check the Conversation for updates");
   }, <TooltipProvider>{feeds.map((feed, index) => <AgentConversationView key={index} bot={planner} bots={bots} scope={scope}
     feed={feed} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>, 21);
+});
+
+test("collaboration revocation during citation paging wins over the old recipient page", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const loading = Promise.withResolvers<void>();
+  const events = conversationEvents();
+  let reads = 0;
+  await withCollaboration([delivered], {
+    [destinationPath]: destination, "/bots/partner": partnerSnapshot, "/bots/partner/events": events.open,
+    "/bots/partner/timeline": () => { loading.resolve(); return pending.promise; },
+    "/bots/partner/library/doc": () => { reads++; return { bot_id: partner.id, item: libraryFile }; },
+  }, async browser => {
+    const item = (card: Collaboration) => ({ kind: "collaboration", position: "2", settled: true,
+      collaboration: { ...card, direction: "incoming" } });
+    await act(async () => buttonText(browser, "View response").click());
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    await loading.promise;
+    await act(async () => {
+      events.send("item", item(retiredResponse()), 2);
+      events.send("item", item(delivered), 3);
+    });
+    await act(async () => pending.resolve({ hasEarlier: false, items: [item(delivered)] }));
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "References are no longer available");
+    expect(buttonText(browser, "Go to Planner").disabled).toBe(true);
+    expect(text()).toContain("Two votes.");
+    expect(text()).not.toContain("Minutes · Terms");
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(reads).toBe(0);
+  });
 });
 
 test("collaboration opening details during paging cancels a pending citation preview", async () => {

@@ -56,7 +56,7 @@ function Limits({ card }: { card: Collaboration }) {
   </details>;
 }
 
-function Decisions({ card, connected, scope, isCurrent, recipient, openGroup }: Props & { recipient: boolean }) {
+function Decisions({ card, connected, scope, isCurrent, openGroup }: Props) {
   const { locale } = useDisplayLanguage();
   const [error, setError] = useState<DisplayProblem>();
   const [busy, setBusy] = useState(false);
@@ -67,6 +67,7 @@ function Decisions({ card, connected, scope, isCurrent, recipient, openGroup }: 
   const disabled = busy || !connected || !isCurrentConnection(scope);
   async function decide(action: CollaborationAction) {
     if (active.current || disabled || !isCurrentConnection(scope) || !isCurrent(card)) return;
+    if (card.referencesUnavailable && action !== "cancel_group") return;
     active.current = true;
     setBusy(true);
     setError(undefined);
@@ -82,13 +83,13 @@ function Decisions({ card, connected, scope, isCurrent, recipient, openGroup }: 
       setError(problemFromError(cause));
     }
   }
-  const finished = card.progress.status === "stopped" || (card.progress.status === "completed" &&
+  const finished = card.referencesUnavailable || card.progress.status === "stopped" || (card.progress.status === "completed" &&
     (card.progress.report.status === "reported" || card.progress.report.status === "stopped"));
   if (finished && !openGroup) return null;
   return <>
     <div className="flex flex-wrap gap-2">
-      {proposal && <>
-        <Button size="sm" disabled={disabled || !recipient} onClick={() => void decide("approve")}>{translate(locale, "collaboration.approve")}</Button>
+      {proposal && !finished && <>
+        <Button size="sm" disabled={disabled} onClick={() => void decide("approve")}>{translate(locale, "collaboration.approve")}</Button>
         <Button size="sm" variant="outline" disabled={disabled} onClick={() => void decide("decline")}>{translate(locale, "collaboration.decline")}</Button>
       </>}
       {!finished && <Button size="sm" variant="outline" disabled={disabled} onClick={() => void decide("cancel")}>
@@ -121,7 +122,8 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
   const [navigation, setNavigation] = useState<"busy" | "unavailable">();
   const [missingCitation, setMissingCitation] = useState(false);
   const active = useRef<AbortController | null>(null);
-  const available = connected && !!peer && isCurrentConnection(scope);
+  const unavailable = card.referencesUnavailable || (bots !== undefined && !peer);
+  const available = connected && !unavailable && !!peer && isCurrentConnection(scope);
   useLayoutEffect(() => {
     setNavigation(undefined);
     return () => active.current?.abort();
@@ -146,11 +148,14 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
       citation.documentRevision === card.source.documentRevision && citation.documentRevision > 0;
   }
   // Keep the original citation for navigation and a stable display source for the preview dialog.
-  const references = useMemo(() => progress.status === "completed" ? progress.citations.map((citation, index) => ({
+  const references = useMemo(() => available && progress.status === "completed" ? progress.citations.map((citation, index) => ({
     citation,
     source: citation.title ? citation : { ...citation, title: citation.documentId },
     method: progress.extraction_methods?.[index] ?? "unknown",
-  })) : [], [progress]);
+  })) : [], [available, progress]);
+  // Revocation removes citations, but the extraction history still describes the answer.
+  const uncertain = progress.status === "completed" && (!progress.extraction_methods?.length ||
+    progress.extraction_methods.length < progress.citations.length || progress.extraction_methods.some(method => method !== "parser"));
   const selected = requested && !outgoing && available
     ? references.findIndex(({ citation }) => authorizedReference(citation) && replaceEqualDeep(citation, requested) === citation) : -1;
   useLayoutEffect(() => {
@@ -178,7 +183,7 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
       <p role="status" className="font-medium">{statusLabel(locale, card)}</p>
       {!outgoing && <p>{translate(locale, "collaboration.outgoing", { bot: recipient?.name ?? unknown })} · <bdi>{card.recipient}</bdi></p>}
       <p>{translate(locale, `collaboration.${card.output}`)} · <bdi className="whitespace-pre-wrap">{card.task}</bdi></p>
-      {card.source && <p>
+      {available && card.source && <p>
         {card.source.title && <><bdi>{card.source.title}</bdi> · </>}
         <bdi>{card.source.documentId}</bdi> · {translate(locale, "collaboration.revision", {
           revision: card.source.documentRevision.toLocaleString(locale),
@@ -187,7 +192,7 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
       <p>{translate(locale, "collaboration.destination", { bot: sender?.name ?? unknown })} · <bdi>{card.sender}</bdi></p>
       <Limits card={card} />
       {progress.status === "completed" && <Collapsible defaultOpen={!outgoing}>
-        {references.some(({ method }) => method !== "parser") && <p className="mb-2">{translate(locale, "collaboration.checkFigures")}</p>}
+        {uncertain && <p className="mb-2">{translate(locale, "collaboration.checkFigures")}</p>}
         <CollapsibleTrigger render={<Button variant="secondary" size="sm" />}>
           {translate(locale, "collaboration.view")}<ChevronDownIcon data-icon="inline-end" />
         </CollapsibleTrigger>
@@ -201,8 +206,9 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
         disabled={!canNavigate} onClick={() => void open()}>
         <bdi className="min-w-0 wrap-anywhere">{peer ? translate(locale, "collaboration.go", { bot: peer.name }) : unknown}</bdi>
       </Button>}
-      {(navigation === "unavailable" || missingCitation) && <p role="status">{translate(locale, "library.unavailable")}</p>}
-      <Decisions key={JSON.stringify([scope, connected, card.version])} {...props} recipient={!!recipient} />
+      {unavailable ? <p role="status">{translate(locale, "collaboration.referencesUnavailable")}</p>
+        : (navigation === "unavailable" || missingCitation) && <p role="status">{translate(locale, "library.unavailable")}</p>}
+      {peer && <Decisions key={JSON.stringify([scope, connected, card.version])} {...props} />}
     </ItemContent>
   </Item>;
 }

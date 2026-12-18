@@ -135,6 +135,7 @@ export const en = {
   "collaboration.response": "Response from {bot}",
   "collaboration.go": "Go to {bot}",
   "collaboration.unavailable": "Bot unavailable",
+  "collaboration.referencesUnavailable": "References are no longer available.",
   "library.title": "Library",
   "library.upload": "Upload file",
   "library.remove": "Remove",

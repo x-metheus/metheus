@@ -210,6 +210,11 @@ export type Collaboration = {
 	task: string,
 	output: CollaborationOutput,
 	source: CollaborationSource | null,
+	/**
+	 *  The participant or authorized source is gone. Disable navigation and
+	 *  show an unavailable reference even when its private details were erased.
+	 */
+	referencesUnavailable?: boolean,
 	budget: CollaborationBudget,
 	/**  Unix milliseconds, absent until dispatch. */
 	deadline: number | null,
@@ -250,7 +255,10 @@ export type CollaborationOutput = "answer" | "summary";
 
 /**  The follow-up can fail independently of successful delivery. */
 export type CollaborationProgress = { status: "reviewing" } | { status: "awaiting_approval" } | { status: "queued" } | { status: "running" } | { status: "pending_delivery" } | { status: "completed"; text: string; citations: LibraryCitation[];
-/**  Parallel to citations. Older events may omit this field. */
+/**
+ *  In citation order. Retained for uncertainty warnings when references
+ *  become unavailable and citations are erased. Older events may omit it.
+ */
 extraction_methods: CollaborationExtraction[]; report: CollaborationReport } | { status: "stopped"; reason: CollaborationReason };
 
 /**  Safe outcomes without provider, model or credential details. */

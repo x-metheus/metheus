@@ -137,6 +137,7 @@ export const zhHans = {
   "collaboration.response": "来自 {bot} 的回复",
   "collaboration.go": "前往 {bot}",
   "collaboration.unavailable": "Bot 不可用",
+  "collaboration.referencesUnavailable": "引用来源已不可用。",
   "library.title": "资料库",
   "library.upload": "上传文件",
   "library.remove": "移除",

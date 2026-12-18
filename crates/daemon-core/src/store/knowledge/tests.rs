@@ -131,7 +131,7 @@ pub(in crate::store) async fn upload_and_parse(
     wait_for_parse(owner, receipt.document_id.unwrap()).await
 }
 
-async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
+pub(in crate::store) async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
     timeout(DEADLINE, async {
         loop {
             let (_, doc) = owner.document(id).await?.unwrap();

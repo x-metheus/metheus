@@ -137,6 +137,7 @@ export const zhHant = {
   "collaboration.response": "來自 {bot} 的回覆",
   "collaboration.go": "前往 {bot}",
   "collaboration.unavailable": "Bot 無法使用",
+  "collaboration.referencesUnavailable": "引用來源已無法使用。",
   "library.title": "資料庫",
   "library.upload": "上傳檔案",
   "library.remove": "移除",

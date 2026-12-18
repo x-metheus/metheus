@@ -243,8 +243,10 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const queryClient = useQueryClient();
   const { expectedOrigin: baseUrl } = scope;
   const lists = useBotLists(scope, current => {
-    if (cacheAvailable && isCurrentConnection(scope)) {
-      const ids = new Set(current.map(({ id }) => id));
+    if (!isCurrentConnection(scope)) return;
+    const ids = new Set(current.map(({ id }) => id));
+    for (const id of feeds.keys()) if (!ids.has(id)) feeds.delete(id);
+    if (cacheAvailable) {
       removeCardDrafts((origin, id) => origin === baseUrl && !ids.has(id));
       void desktopTimelineCache.removeMissingBots(baseUrl, ids, () => isCurrentConnection(scope)).catch(error => {
         console.warn("Could not remove cached Conversations for missing Bots.", error);
@@ -458,16 +460,20 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
               const origin = activeWorkspace.current;
               const peer = card.direction === "outgoing" ? card.recipient : card.sender;
               const current = () => !controller.signal.aborted && isCurrentConnection(scope) && origin === activeWorkspace.current &&
-                origin?.botId === bot.id && feed.collaborations.get(card.id)?.collaboration === card;
+                origin?.botId === bot.id && !card.referencesUnavailable && feed.collaborations.get(card.id)?.collaboration === card;
               if (!current() || card.deadline === null || peer === bot.id || (citation && citation.botId !== peer)) return;
               const link = await agentDaemon.collaborationDestination(bot.id, card.id, controller.signal, scope);
               if (!current() || link.id !== card.id || link.botId !== peer || link.messageId !== null) return;
               return { bot: peer, messageId: `collaboration-${card.id}`, ...(citation && { citation }) };
             })}
             onSource={(controller, message, link) => navigate(controller, async () => {
+              const origin = activeWorkspace.current;
+              const matches = (source: typeof link) => source.id === link.id && source.botId === link.botId && source.messageId === link.messageId;
+              const linked = () => !controller.signal.aborted && isCurrentConnection(scope) && origin === activeWorkspace.current &&
+                origin?.botId === bot.id && feed.messages.get(message)?.sourceLinks?.some(matches);
+              if (!linked() || link.botId === bot.id) return;
               const current = await agentDaemon.sourceLink(bot.id, message, link.id, controller.signal, scope);
-              if (activeWorkspace.current?.botId !== bot.id || current.id !== link.id || current.botId !== link.botId
-                || current.messageId !== link.messageId || current.botId === bot.id) return;
+              if (!linked() || !matches(current)) return;
               return { bot: current.botId, messageId: current.messageId?.toString() };
             })}
             unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}

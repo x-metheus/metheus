@@ -87,6 +87,7 @@ export interface ConversationFeed {
   placements: Map<number | string, ItemPlacement>;
   before?: string;
   timelineRequest?: TimelineRequest;
+  earlierSourceLinks: Map<string, Set<string>>;
   timelineError?: DisplayProblem;
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
@@ -137,6 +138,7 @@ export function createConversationFeed(drafts?: ConversationFeed["drafts"]): Con
     cursor: "0",
     messages: new Map(),
     placements: new Map(),
+    earlierSourceLinks: new Map(),
     cardOutcomes: new Map(),
     cardSubmissions: new Map(),
     cardResponseFeedback: new Map(),
@@ -215,8 +217,11 @@ export function applyConversationFrame(
       if (!item && wireItem.kind === "collaboration") return false;
       recordItem?.(wireItem);
       const outsidePage = feed.before !== undefined && BigInt(wireItem.position) < BigInt(feed.before);
-      if (outsidePage) feed.timelineRequest?.items.set(wireItem.position, wireItem);
+      if (outsidePage && wireItem.kind !== "collaboration") feed.timelineRequest?.items.set(wireItem.position, wireItem);
       if (!item) return false;
+      if (outsidePage && item.kind === "message" && item.message.role === "assistant") {
+        feed.earlierSourceLinks.set(item.position, new Set(item.message.sourceLinks?.map(link => link.id)));
+      }
       const failedId = feed.error?.messageId;
       const clearedError = failedId !== undefined && item.kind === "message" && (
         (item.message.id === failedId && !item.work) || itemWork(item).some(work =>
@@ -226,7 +231,12 @@ export function applyConversationFrame(
       // A settled item outside the page will be shown in its place when paged in.
       const id = timelineItemId(item);
       if (!feed.placements.has(id)) {
-        if (outsidePage && item.settled) return clearedError;
+        if (outsidePage && item.settled) {
+          // A replacement may precede its page by several requests. Keep the version
+          // without placing it until the matching position enters loaded history.
+          if (item.kind === "collaboration") feed.collaborations.set(item.collaboration.id, item);
+          return clearedError;
+        }
         if (!outsidePage) activity?.recordArrival(id);
       }
       placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
@@ -359,6 +369,7 @@ export function reconcileConversationSnapshot(
   else delete feed.before;
   feed.messages.clear();
   feed.placements.clear();
+  feed.earlierSourceLinks.clear();
   feed.cardOutcomes.clear();
   feed.work.clear();
   feed.approvals.clear();
@@ -396,7 +407,15 @@ export async function loadEarlierTimelinePage(
     const page = cached ?? await fetchPage(before, timelinePageSize, request.controller.signal);
     if (request.controller.signal.aborted) return;
     // Keep item updates delivered while the older page was in flight.
-    const items = page.items.map(item => request.items.get(item.position) ?? item);
+    const items = page.items.map(row => {
+      const item = request.items.get(row.position) ?? row;
+      // A saved discovery link may also have been retired before this request began.
+      const retained = feed.earlierSourceLinks.get(row.position);
+      feed.earlierSourceLinks.delete(row.position);
+      if (!retained || !("message" in item) || !item.message.sourceLinks) return item;
+      const sourceLinks = item.message.sourceLinks.filter(link => retained.has(link.id));
+      return { ...item, message: { ...item.message, sourceLinks } };
+    });
     if (!cached) void cache?.savePage(before, { ...page, items });
     for (const wire of items) {
       const item = decodeTimelineItem(wire, feed);

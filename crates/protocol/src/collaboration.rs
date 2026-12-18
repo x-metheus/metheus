@@ -25,6 +25,10 @@ pub struct Collaboration {
     pub task: String,
     pub output: CollaborationOutput,
     pub source: Option<CollaborationSource>,
+    /// The participant or authorized source is gone. Disable navigation and
+    /// show an unavailable reference even when its private details were erased.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub references_unavailable: bool,
     pub budget: CollaborationBudget,
     /// Unix milliseconds, absent until dispatch.
     #[specta(type = Option<Number>)]
@@ -100,7 +104,8 @@ pub enum CollaborationProgress {
     Completed {
         text: String,
         citations: Vec<LibraryCitation>,
-        /// Parallel to citations. Older events may omit this field.
+        /// In citation order. Retained for uncertainty warnings when references
+        /// become unavailable and citations are erased. Older events may omit it.
         #[serde(default)]
         extraction_methods: Vec<CollaborationExtraction>,
         report: CollaborationReport,

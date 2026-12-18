@@ -10,7 +10,7 @@ use metheus_protocol::library::SourceLink;
 use rusqlite::Transaction;
 use uuid::Uuid;
 
-use super::{Answer, Library, Output, Phase, Reason, Request, State, Store, load};
+use super::{Answer, Output, Phase, Reason, Request, State, Store, load};
 use crate::store::timeline;
 
 impl From<Reason> for CollaborationReason {
@@ -29,7 +29,8 @@ impl From<Reason> for CollaborationReason {
 
 impl Answer {
     pub(super) fn provenance(&self) -> Vec<CollaborationExtraction> {
-        (0..self.citations.len())
+        // Revocation erases locators but keeps extraction uncertainty.
+        (0..self.citations.len().max(self.extraction_methods.len()))
             .map(
                 |index| match self.extraction_methods.get(index).map(String::as_str) {
                     Some("parser") => CollaborationExtraction::Parser,
@@ -103,15 +104,19 @@ impl Request {
             recipient: scope.recipient,
             originating_message: scope.action,
             task: scope.task.clone(),
+            references_unavailable: self.progress.references_unavailable,
             output: match scope.output {
                 Output::Answer => CollaborationOutput::Answer,
                 Output::Summary => CollaborationOutput::Summary,
             },
-            source: scope.source.map(|source| CollaborationSource {
-                title: self.progress.source_title.clone(),
-                document_id: source.id,
-                document_revision: source.revision,
-            }),
+            source: scope
+                .source
+                .filter(|_| !self.progress.references_unavailable)
+                .map(|source| CollaborationSource {
+                    title: self.progress.source_title.clone(),
+                    document_id: source.id,
+                    document_revision: source.revision,
+                }),
             budget: CollaborationBudget {
                 duration_ms: budget.duration_ms,
                 review: limit(budget.review_tokens),
@@ -125,6 +130,17 @@ impl Request {
             self.progress.state,
             State::Reported { .. } | State::Stopped(_)
         );
+        if item.references_unavailable {
+            tx.execute(
+                "DELETE FROM conversation_events WHERE bot_id IN (?1, ?2) AND name='item'
+                 AND json_extract(data,'$.collaboration.id')=?3",
+                rusqlite::params![
+                    scope.sender.as_bytes(),
+                    scope.recipient.as_bytes(),
+                    self.id.to_string()
+                ],
+            )?;
+        }
         timeline::publish_collaboration(tx, scope.sender, &item, settled)?;
         if self.progress.dispatched_at.is_some() {
             item.direction = CollaborationDirection::Incoming;
@@ -132,6 +148,60 @@ impl Request {
         }
         Ok(())
     }
+}
+
+/// A proposal never shown to the recipient must not create a new item there.
+/// Update only existing survivor items and discard all superseded projections.
+pub(in crate::store) fn retire_participant(tx: &Transaction<'_>, deleted: Uuid) -> Result<()> {
+    let cards = tx.prepare(
+        "SELECT bot_id, data FROM conversation_timeline WHERE kind='collaboration'
+         AND bot_id<>?1 AND ?2 IN (json_extract(data,'$.sender'), json_extract(data,'$.recipient'))",
+    )?.query_map(rusqlite::params![deleted.as_bytes(), deleted.to_string()], |row| {
+        Ok((Uuid::from_bytes(row.get(0)?), row.get::<_, String>(1)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if cards.is_empty() {
+        return Ok(());
+    }
+    // One pass for all targets, including every intermediate progress version.
+    tx.execute(
+        "DELETE FROM conversation_events WHERE name='item'
+         AND ?1 IN (json_extract(data,'$.collaboration.sender'), json_extract(data,'$.collaboration.recipient'))",
+        [deleted.to_string()],
+    )?;
+    for (bot, data) in cards {
+        let mut item: Collaboration = serde_json::from_str(&data)?;
+        item.version += 1;
+        item.references_unavailable = true;
+        item.source = None;
+        let reason = CollaborationReason::SourceUnavailable;
+        match &mut item.progress {
+            CollaborationProgress::Completed {
+                citations,
+                extraction_methods,
+                report,
+                ..
+            } => {
+                if extraction_methods.is_empty() {
+                    extraction_methods.resize(citations.len(), CollaborationExtraction::Unknown);
+                }
+                citations.clear();
+                if matches!(
+                    report,
+                    CollaborationReport::Running | CollaborationReport::Queued
+                ) {
+                    *report = CollaborationReport::Stopped { reason };
+                }
+            }
+            progress => {
+                item.task.clear();
+                if !matches!(progress, CollaborationProgress::Stopped { .. }) {
+                    *progress = CollaborationProgress::Stopped { reason };
+                }
+            }
+        }
+        timeline::publish_collaboration(tx, bot, &item, true)?;
+    }
+    Ok(())
 }
 
 impl Store {
@@ -147,11 +217,10 @@ impl Store {
             let Some(request) = load(main, id)? else {
                 return Ok(None);
             };
-            let scope = request.scope;
+            let scope = &request.scope;
             if request.progress.dispatched_at.is_none()
                 || ![scope.sender, scope.recipient].contains(&bot)
-                || !Library::is_live(main, scope.sender)?
-                || !Library::is_live(main, scope.recipient)?
+                || !request.authorized(main, &mut db.library)?
             {
                 return Ok(None);
             }

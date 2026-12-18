@@ -137,6 +137,7 @@ export const ja = {
   "collaboration.response": "{bot} からの回答",
   "collaboration.go": "{bot} に移動",
   "collaboration.unavailable": "Bot を利用できません",
+  "collaboration.referencesUnavailable": "参照先は利用できなくなりました。",
   "library.title": "ライブラリ",
   "library.upload": "ファイルをアップロード",
   "library.remove": "削除",

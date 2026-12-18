@@ -76,6 +76,26 @@ test("settled collaboration references remain revocable when a desktop reconnect
   expect(await timeline.readBefore("11", 10)).toBeUndefined();
 });
 
+test("ordinary discovery links require fresh history even after an older desktop cached the settled message", async () => {
+  const store = memoryTimelineCacheStore();
+  const timeline = new TimelineCache(store, () => 21).forBot(key);
+  const reply = { id: 9, role: "assistant", text: "Found the decision." } as const;
+  const linked: ConversationItem = { kind: "message", position: "9", settled: true, message: { ...reply,
+    sourceLinks: [{ id: "saved", botId: "peer", botName: "Records", messageId: 7 }] } };
+  await timeline.savePage("12", { items: [message(5), linked, message(11)], hasEarlier: false });
+  expect(await timeline.readBefore("12", 10)).toEqual({ items: [message(11)], hasEarlier: true });
+  expect(await timeline.readBefore("11", 10)).toBeUndefined();
+
+  await store.withBot({ ...key, daemon: `21:${key.daemon}` }, "readwrite", async tx => {
+    await tx.remember({ item: linked, cachedAt: 1 });
+    tx.saveRanges([{ start: 0n, end: 11n }]);
+  });
+  expect(await timeline.readBefore("11", 10)).toBeUndefined();
+  const redacted = { ...linked, message: reply };
+  await timeline.saveLive("11", redacted);
+  expect(await timeline.readBefore("11", 10)).toEqual({ items: [message(5), redacted], hasEarlier: false });
+});
+
 test("startup and Bot list cleanup remove history for missing pairings and Bots", async () => {
   const store = memoryTimelineCacheStore();
   const cache = new TimelineCache(store, protocolVersion);

@@ -259,7 +259,8 @@ export function ConversationRows({ session, bot, bots, scope, onSource, onCollab
 
   const openGroups = new Set<number>();
   for (const row of [...timeline, ...pending]) {
-    if (row.kind !== "collaboration" || row.collaboration.direction !== "outgoing") continue;
+    if (row.kind !== "collaboration" || row.collaboration.direction !== "outgoing" || row.collaboration.referencesUnavailable ||
+      !bots?.some(bot => bot.id === row.collaboration.recipient)) continue;
     const { progress, originatingMessage } = row.collaboration;
     if (progress.status !== "completed" && progress.status !== "stopped") openGroups.add(originatingMessage);
   }
@@ -309,7 +310,7 @@ export function ConversationRows({ session, bot, bots, scope, onSource, onCollab
         const work = session.work.get(message.id);
         return <TimelineItem key={message.id} messageId={String(message.id)} live={live} id={String(message.id)} tabIndex={-1}
           className="relative rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-          <ConversationMessage message={message} onSource={onSource} attachmentContext={{
+          <ConversationMessage message={message} bots={bots} onSource={onSource} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
@@ -437,7 +438,8 @@ function SourceButton({ context, message, link, onSource }: {
   </>;
 }
 
-export function ConversationMessage({ message, children, attachmentContext, onSource }: {
+export function ConversationMessage({ message, children, attachmentContext, bots, onSource }: {
+  bots?: AgentBot[] | undefined;
   onSource?: OpenSource | undefined;
   message: AgentMessage | { role: "assistant"; text: string };
   children?: ReactNode;
@@ -458,7 +460,8 @@ export function ConversationMessage({ message, children, attachmentContext, onSo
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
-      {!fromUser && onSource && attachmentContext && "id" in message && message.sourceLinks?.map(link =>
+      {!fromUser && onSource && attachmentContext?.connected && "id" in message && message.sourceLinks?.map(link =>
+        (!bots || bots.some(bot => bot.id === link.botId)) &&
         <SourceButton key={link.id} context={attachmentContext} message={message.id} link={link} onSource={onSource} />)}
       {children}
     </MessageContent>

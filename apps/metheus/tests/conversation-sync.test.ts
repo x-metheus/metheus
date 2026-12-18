@@ -147,6 +147,60 @@ test("collaboration sync keeps native positions, ignores stale decisions and rec
   expect(applyConversationFrame(feed, itemFrame("29", proposal))).toBe(false);
 });
 
+test("collaboration revocation outside loaded history wins over stale updates across page boundaries on both sides", async () => {
+  for (const direction of ["incoming", "outgoing"] as const) {
+    const feed = createConversationFeed();
+    const recent = { ...messageSnapshot([]), hasEarlier: true, items: [timelineMessage(9)] };
+    reconcileConversationSnapshot(feed, recent);
+    const delivered = {
+      kind: "collaboration", position: "3", settled: true, collaboration: {
+        id: "request", version: 8, direction, sender: direction === "outgoing" ? bot.id : "other",
+        recipient: direction === "incoming" ? bot.id : "other", originatingMessage: 1, task: "Compare", output: "summary",
+        source: { title: "Private title", documentId: "doc", documentRevision: 1 }, deadline: 123456,
+        budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 }, report: { calls: 1, outputTokens: 768 } },
+        progress: { status: "completed", text: "Approved", citations: [], extraction_methods: ["vlm"], report: { status: "reported" } },
+      },
+    } satisfies ConversationItem;
+    const removed = { ...delivered, collaboration: { ...delivered.collaboration, source: null, referencesUnavailable: true, version: 9 } };
+    const gap = Promise.withResolvers<ConversationTimelinePage>();
+    const loading = loadEarlierTimelinePage(feed, () => gap.promise);
+    applyConversationFrame(feed, itemFrame("22", removed));
+    gap.resolve({ items: [timelineMessage(7)], hasEarlier: true });
+    await loading;
+    expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+    expect(selectConversationTimeline(feed)).toHaveLength(2);
+    applyConversationFrame(feed, itemFrame("23", delivered));
+    await loadEarlierTimelinePage(feed, async () => ({ items: [delivered], hasEarlier: false }));
+    expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "collaboration", collaboration: removed.collaboration });
+  }
+});
+
+test("discovery redactions before and during paging remove only retired links and survive reconnect", async () => {
+  const feed = createConversationFeed();
+  const gone = { id: "gone", botId: "removed", botName: "Past", messageId: 5 };
+  const kept = { id: "current", botId: "active", botName: "Present", messageId: 8 };
+  const reply: AgentMessage = { id: 3, role: "assistant", text: "Two results." };
+  const previous = { ...reply, sourceLinks: [gone, kept] };
+  const current = { ...reply, sourceLinks: [kept] };
+  const recent = { ...messageSnapshot([]), hasEarlier: true, items: [timelineMessage(9)] };
+  reconcileConversationSnapshot(feed, recent);
+  applyConversationFrame(feed, messageFrame("24", "3", current));
+  applyConversationFrame(feed, messageFrame("23", "3", previous));
+  const stale = { items: [{ ...timelineMessage(3), message: previous }], hasEarlier: false };
+  await loadEarlierTimelinePage(feed, async () => stale);
+  expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "message", message: current });
+  reconcileConversationSnapshot(feed, { ...recent, cursor: "25" });
+  const page = Promise.withResolvers<ConversationTimelinePage>();
+  const loading = loadEarlierTimelinePage(feed, () => page.promise);
+  applyConversationFrame(feed, messageFrame("26", "3", reply));
+  page.resolve(stale);
+  await loading;
+  expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "message", message: reply });
+  reconcileConversationSnapshot(feed, messageSnapshot([reply], "27"));
+  applyConversationFrame(feed, messageFrame("26", "1", previous));
+  expect(selectConversationTimeline(feed)).toEqual([{ kind: "message", message: reply }]);
+});
+
 function inLanguage(content: ReactNode, language: string) {
   return createElement(DisplayLanguageProvider, { preferredLanguages: [language], children: content });
 }

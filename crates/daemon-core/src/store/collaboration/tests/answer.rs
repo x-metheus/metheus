@@ -1,4 +1,5 @@
 use super::*;
+mod links;
 use crate::store::knowledge::{
     BotLibrary, EmbeddingProvider, KnowledgeIndex, TEXT_PARSER_VERSION, tests::upload_and_parse,
 };
@@ -13,18 +14,33 @@ struct Minutes {
     owner: BotLibrary,
     sender: Uuid,
     recipient: Uuid,
-    _home: metheus_daemon_instance::LockedDaemonHome,
-    _directory: tempfile::TempDir,
+    home: metheus_daemon_instance::LockedDaemonHome,
+    directory: tempfile::TempDir,
 }
 
 impl Minutes {
+    async fn start(
+        directory: &tempfile::TempDir,
+        home: &metheus_daemon_instance::LockedDaemonHome,
+        workspace: Option<std::path::PathBuf>,
+    ) -> Result<Session> {
+        use crate::store::{schema, vault};
+        let store = Store::recover_on_startup(
+            schema::open(&directory.path().join("main.db"))?,
+            schema::open_knowledge(&directory.path().join("knowledge.db"))?,
+            vault::KeySource::Fixture,
+        )?;
+        store.recover_library_deletions(home).await?;
+        store.bind_library_workspace(workspace).await?;
+        Session::start(store).await
+    }
+
     async fn open() -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let home = metheus_daemon_instance::DaemonHome::at(directory.path())?.lock()?;
-        let path = directory.path().join("main.db");
-        std::fs::File::create(&path)?;
-        let session = Session::open(&path).await?;
-        session.store.recover_library_deletions(&home).await?;
+        std::fs::File::create(directory.path().join("main.db"))?;
+        std::fs::File::create(directory.path().join("knowledge.db"))?;
+        let session = Self::start(&directory, &home, None).await?;
         let sender = session.store.create_bot("Sender".into()).await?.id;
         let recipient = session.store.create_bot("Reader".into()).await?.id;
         Ok(Self {
@@ -32,8 +48,8 @@ impl Minutes {
             session,
             sender,
             recipient,
-            _home: home,
-            _directory: directory,
+            home,
+            directory,
         })
     }
 
@@ -61,6 +77,205 @@ impl Minutes {
             self.session.apply(Command::Claim(work)).await.unwrap(),
         ))
     }
+
+    async fn delivered(mut self) -> Result<(Self, Work)> {
+        let doc = upload_and_parse(&self.owner, "vote-private.md", MINUTES.into()).await?;
+        let current = self
+            .claim(doc.id, "When do ballots close?", Output::Answer)
+            .await?;
+        let store = &self.session.store;
+        let turn = store.collaboration_answer(current).await?.unwrap();
+        self.session.apply(Command::Reserve(current)).await.unwrap();
+        let accept = turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#);
+        store.apply_collaboration(accept).await?.0.unwrap();
+        self.session
+            .apply(Command::Deliver(current.request))
+            .await
+            .unwrap();
+        self.session.close().await;
+        drop(self.owner);
+        self.session = Self::start(&self.directory, &self.home, None).await?;
+        self.owner = self.session.store.knowledge_index(self.recipient);
+        let work = self.session.store.collaboration_queue().await?[0];
+        Ok((self, work))
+    }
+}
+
+#[tokio::test]
+async fn lost_authority_or_revision_interrupts_reporting_and_disables_history_on_both_sides()
+-> Result<()> {
+    for cause in [
+        "removed",
+        "revision",
+        "permission",
+        "device",
+        "after_report",
+    ] {
+        let (mut case, work) = Minutes::open().await?.delivered().await?;
+        let session = &mut case.session;
+        let RuntimeCommand::Collaboration(mut wake) = session.runtime.recv().await.unwrap() else {
+            anyhow::bail!("missing recovery wake")
+        };
+        let claim = attempt(session.apply(Command::Claim(work)).await.unwrap());
+        let turn = session.store.collaboration_report(claim).await?.unwrap();
+        let running = session.apply(Command::Reserve(claim)).await.unwrap();
+        let doc = running.scope.source.unwrap();
+        let mut publish = Some(turn.finish("Vote before Friday."));
+        if cause == "after_report" {
+            session.apply(publish.take().unwrap()).await.unwrap();
+        }
+        let store = &session.store;
+        let mut changes = store.watch_events();
+        match cause {
+            "revision" => {
+                case.owner
+                    .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+                    .await?;
+            }
+            "device" => {
+                store
+                    .revoke_device(running.scope.policy.devices[0], 42)
+                    .await?;
+            }
+            "permission" => {
+                store
+                    .save_bot_permissions(crate::approvals::Settings::new(
+                        crate::approvals::Mode::AutomaticReview,
+                        vec!["Check before sharing".into()],
+                        vec![],
+                    ))
+                    .await?;
+            }
+            _ => {
+                case.owner.remove(doc.id).await?;
+            }
+        }
+        if cause != "after_report" {
+            timeout(Duration::from_secs(2), wake.cancelled()).await?;
+        }
+        for bot in [case.sender, case.recipient] {
+            assert!(
+                store
+                    .collaboration_destination(bot, work.request)
+                    .await?
+                    .is_none()
+            );
+            let item = timeout(Duration::from_secs(2), async {
+                loop {
+                    let item = native_item(store, bot).await.unwrap();
+                    if item["collaboration"]["referencesUnavailable"] == true {
+                        break item;
+                    }
+                    changes.changed().await.unwrap();
+                }
+            })
+            .await?;
+            let progress = &item["collaboration"]["progress"];
+            assert_eq!(progress["status"], "completed");
+            assert_eq!(progress["text"], "Friday is the deadline.");
+            assert_eq!(progress["citations"], serde_json::json!([]));
+            assert_eq!(
+                progress["extraction_methods"],
+                serde_json::json!(["parser"])
+            );
+            if cause == "after_report" {
+                assert_eq!(progress["report"]["status"], "reported");
+            } else {
+                assert_eq!(progress["report"]["reason"], "source_unavailable");
+            }
+            assert!(
+                store
+                    .events_after(bot, 0)
+                    .await?
+                    .iter()
+                    .all(|event| !event.data.contains("vote-private.md")
+                        && !event.data.contains("Election"))
+            );
+        }
+        if let Some(late) = publish {
+            assert_eq!(session.apply(late).await, Err(Rejection::Stale));
+        }
+        case.session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deletion_preserves_delivery_and_actual_report_outcome_without_private_references()
+-> Result<()> {
+    for stage in ["queued", "running", "reported"] {
+        for delete_sender in [false, true] {
+            let (case, work) = Minutes::open().await?.delivered().await?;
+            let store = &case.session.store;
+            let (deleted, survivor) = if delete_sender {
+                (case.sender, case.recipient)
+            } else {
+                (case.recipient, case.sender)
+            };
+            let mut late = None;
+            if stage != "queued" {
+                let claim = attempt(case.session.apply(Command::Claim(work)).await.unwrap());
+                let turn = store.collaboration_report(claim).await?.unwrap();
+                case.session.apply(Command::Reserve(claim)).await.unwrap();
+                let publish = turn.finish("The deadline falls on Friday.");
+                if stage == "reported" {
+                    case.session.apply(publish).await.unwrap();
+                } else {
+                    late = Some(publish);
+                }
+            }
+            let before = native_item(store, survivor).await?;
+            let source = &before["collaboration"]["source"];
+            assert_eq!(source["title"], "vote-private.md");
+            assert!(store.delete_bot(deleted).await?);
+            if let Some(publish) = late {
+                assert_eq!(case.session.apply(publish).await, Err(Rejection::Stale));
+            }
+            let item = native_item(store, survivor).await?;
+            let card = &item["collaboration"];
+            assert_eq!(item["position"], before["position"]);
+            assert_eq!(item["settled"], true);
+            assert_eq!(card["progress"]["status"], "completed");
+            assert_eq!(card["progress"]["text"], "Friday is the deadline.");
+            assert_eq!(
+                card["progress"]["report"]["status"],
+                if stage == "reported" {
+                    "reported"
+                } else {
+                    "stopped"
+                }
+            );
+            assert_eq!(card["referencesUnavailable"], true);
+            assert!(card["source"].is_null());
+            assert_eq!(card["progress"]["citations"], serde_json::json!([]));
+            assert_eq!(
+                card["progress"]["extraction_methods"],
+                serde_json::json!(["parser"])
+            );
+            assert!(
+                store
+                    .collaboration_destination(survivor, work.request)
+                    .await?
+                    .is_none()
+            );
+            let events = store.events_after(survivor, 0).await?;
+            for secret in [
+                "vote-private.md",
+                source["documentId"].as_str().unwrap(),
+                "Election",
+            ] {
+                assert!(events.iter().all(|event| !event.data.contains(secret)));
+            }
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|event| event.data.contains("deadline falls")),
+                stage == "reported" && !delete_sender
+            );
+            case.session.close().await;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -491,29 +706,45 @@ async fn a_complete_short_source_needs_no_query_embedding() -> Result<()> {
 
 #[tokio::test]
 async fn a_source_changed_during_local_embedding_cannot_supply_passages() -> Result<()> {
-    let case = Minutes::open().await?;
-    let (queries, mut observed) = mpsc::unbounded_channel();
-    let resume = std::sync::Arc::new(tokio::sync::Notify::new());
-    let store = case.session.store.clone().with_library_embeddings(Vectors {
-        queries,
-        resume: Some(resume.clone()),
-    });
-    let doc = upload_and_parse(&case.owner, "vote.md", MINUTES.into()).await?;
-    case.embed(&store, doc.id).await?;
-    let attempt = case.claim(doc.id, "Ballots", Output::Answer).await?;
-    let change = async {
-        assert_eq!(observed.recv().await.as_deref(), Some("Ballots"));
-        case.owner
-            .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
-            .await
-            .unwrap();
-        resume.notify_one();
-    };
-    let (context, ()) = timeout(Duration::from_secs(10), async {
-        tokio::join!(store.collaboration_answer(attempt), change)
-    })
-    .await?;
-    assert!(context?.is_none());
-    case.session.close().await;
+    for cause in ["source", "pairing", "sender"] {
+        let case = Minutes::open().await?;
+        let (queries, mut observed) = mpsc::unbounded_channel();
+        let resume = std::sync::Arc::new(tokio::sync::Notify::new());
+        let store = case.session.store.clone().with_library_embeddings(Vectors {
+            queries,
+            resume: Some(resume.clone()),
+        });
+        let doc = upload_and_parse(&case.owner, "vote.md", MINUTES.into()).await?;
+        case.embed(&store, doc.id).await?;
+        let attempt = case.claim(doc.id, "Ballots", Output::Answer).await?;
+        let change = async {
+            assert_eq!(observed.recv().await.as_deref(), Some("Ballots"));
+            match cause {
+                "source" => {
+                    case.owner
+                        .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+                        .await
+                        .unwrap();
+                }
+                "pairing" => {
+                    let request = store.collaboration(attempt.request).await.unwrap().unwrap();
+                    store
+                        .revoke_device(request.scope.policy.devices[0], 5)
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    assert!(store.delete_bot(case.sender).await.unwrap());
+                }
+            }
+            resume.notify_one();
+        };
+        let (context, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(store.collaboration_answer(attempt), change)
+        })
+        .await?;
+        assert!(context?.is_none(), "{cause}");
+        case.session.close().await;
+    }
     Ok(())
 }

@@ -4,7 +4,7 @@ use super::*;
 #[tokio::test]
 async fn cancelling_or_losing_a_reserved_report_preserves_delivery_without_resending()
 -> anyhow::Result<()> {
-    for cancel in [true, false] {
+    for reason in ["cancelled", "source_unavailable", "uncertain"] {
         let dir = tempfile::tempdir()?;
         let mut provider = Provider::start().await;
         let (daemon, _) =
@@ -42,10 +42,25 @@ async fn cancelling_or_losing_a_reserved_report_preserves_delivery_without_resen
             .await;
         let report = provider.next().await;
         assert_eq!(isolated_input(&report, 768)["answer"], text);
-        if cancel {
-            let item = cards(&daemon, a).await.pop().unwrap();
-            decide(&daemon, &item, &token, "cancel").await?;
-            report.cancelled().await;
+        match reason {
+            "cancelled" => {
+                let item = cards(&daemon, a).await.pop().unwrap();
+                decide(&daemon, &item, &token, "cancel").await?;
+                report.cancelled().await;
+            }
+            "source_unavailable" => {
+                host_tools::set_permissions(
+                    &daemon,
+                    json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]}),
+                )
+                .await;
+                report.cancelled().await;
+                for bot in [a, bot_id(&b)] {
+                    let item = cards(&daemon, bot).await.pop().unwrap();
+                    assert_eq!(item["referencesUnavailable"], true);
+                }
+            }
+            _ => {} // Simulate a crash with the reserved report still in flight.
         }
         daemon.stop().await;
         let daemon = Daemon::start_with_model(
@@ -57,10 +72,7 @@ async fn cancelling_or_losing_a_reserved_report_preserves_delivery_without_resen
         let result = wait_for_report(&daemon, a, &proposal["id"], "stopped").await;
         assert_eq!(result["text"], text);
         assert_eq!(result["status"], "completed");
-        assert_eq!(
-            result["report"]["reason"],
-            if cancel { "cancelled" } else { "uncertain" }
-        );
+        assert_eq!(result["report"]["reason"], reason);
         let mut next = ReplyStream::new(daemon.send(&client, a, "Change topic.").await);
         let call = provider.next().await;
         assert!(!call.body.to_string().contains(text));

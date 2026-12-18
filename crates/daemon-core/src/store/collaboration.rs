@@ -15,11 +15,15 @@ mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
 mod content;
+mod lifecycle;
 pub(super) use content::safe_label;
+pub(crate) use lifecycle::Recheck;
 mod projection;
+pub(super) use projection::retire_participant;
 mod schedule;
 pub(super) use attempts::restart;
 pub(crate) use schedule::Scheduled;
+pub(super) use schedule::active;
 mod review;
 pub use review::{Assessed, Assessment, Intent, Question, Review, Root, Start};
 #[cfg(test)]
@@ -236,6 +240,8 @@ pub struct Progress {
     /// Frozen public display metadata, outside the immutable authorization key.
     #[serde(default)]
     pub source_title: Option<String>,
+    #[serde(default)]
+    pub references_unavailable: bool,
     pub answer: Option<AnswerReceipt>,
     pub delivered_at: Option<i64>,
 }
@@ -430,32 +436,13 @@ fn load(db: &Connection, id: Uuid) -> Result<Option<Request>> {
     .transpose()
 }
 
-fn available(db: &Connection, library: &mut Library, scope: &Scope) -> Result<bool> {
-    if scope.sender == scope.recipient
-        || !Library::is_live(db, scope.sender)?
-        || !Library::is_live(db, scope.recipient)?
-        || !scope.policy.current(db, scope.recipient)?
-    {
-        return Ok(false);
-    }
-    let Some(doc) = scope.source else {
-        return Ok(true);
-    };
-    super::knowledge::current_source(db, library, scope.recipient, doc.id, doc.revision)
-}
-
 fn invalidated(
     db: &Connection,
     library: &mut Library,
     settings: &Settings,
     request: &Request,
 ) -> Result<Option<Reason>> {
-    if let Some(Authority::Paired { desktop }) = request.progress.authority
-        && !actions::paired(db, desktop)?
-    {
-        return Ok(Some(Reason::SourceUnavailable));
-    }
-    if !available(db, library, &request.scope)? {
+    if !request.authorized(db, library)? {
         return Ok(Some(Reason::SourceUnavailable));
     }
     if Model::current(settings).as_ref() != Some(&request.scope.model)
@@ -534,7 +521,8 @@ fn submit(
     }
     if !content::concise(&scope.task)
         || !scope.budget.within(Budget::for_model(settings))
-        || !available(tx, library, &scope)?
+        || !scope.permitted(tx)?
+        || !scope.current_source(tx, library)?
     {
         return Ok(Err(Rejection::Unavailable));
     }
@@ -562,6 +550,7 @@ fn submit(
         deadline: None,
         calls: vec![],
         source_title,
+        references_unavailable: false,
         answer: None,
         delivered_at: None,
     };
@@ -598,6 +587,11 @@ fn decide(
     };
     if request.scope != decision.scope {
         return Ok(Err(Rejection::Conflict));
+    }
+    // A change notification can retire the exact scope before its pending
+    // review/approval returns. Preserve the reason in either ordering.
+    if request.progress.state == State::Stopped(Reason::SourceUnavailable) {
+        return Ok(Err(Rejection::Stopped(Reason::SourceUnavailable)));
     }
     let current = match decision.authority {
         Authority::Paired { desktop } => {
