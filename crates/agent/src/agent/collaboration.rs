@@ -13,8 +13,8 @@ use metheus_daemon_core::store::{
 };
 use rig_core::{
     completion::CompletionResponse,
-    message::AssistantContent,
-    streaming::StreamEvent,
+    message::{AssistantContent, CallId},
+    streaming::{Part, StreamEvent},
     tool::{Scope, ToolExecutionError, ToolOutput, ToolResult},
 };
 use rig_harness::prelude::{
@@ -62,7 +62,10 @@ struct Ask {
 /// Rig normalizes tool arguments to a map, losing duplicate fields and
 /// unwrapping quoted objects. Keep only ask_bot's original JSON until Done.
 #[derive(Default)]
-pub(super) struct AskArguments(HashMap<usize, String>);
+pub(super) struct AskArguments {
+    streaming: HashMap<Part, String>,
+    completed: HashMap<CallId, String>,
+}
 
 impl AskArguments {
     pub fn observe(&mut self, event: &StreamEvent) {
@@ -72,11 +75,21 @@ impl AskArguments {
                 name: Some(name),
                 ..
             } if name.as_ref() == NAME => {
-                self.0.insert(part.index(), String::new());
+                self.streaming.insert(*part, String::new());
             }
             StreamEvent::Arguments { part, json } => {
-                if let Some(raw) = self.0.get_mut(&part.index()) {
+                if let Some(raw) = self.streaming.get_mut(part) {
                     raw.push_str(json);
+                }
+            }
+            StreamEvent::End { part, content } => {
+                // Rig may move reasoning ahead of earlier parts in the final
+                // choice. End binds the part to Rig's unique execution ID.
+                if let Some(raw) = self.streaming.remove(part)
+                    && let Some(call) = content.as_tool_call()
+                    && call.function.name.as_ref() == NAME
+                {
+                    self.completed.insert(call.id.clone(), raw);
                 }
             }
             _ => {}
@@ -91,15 +104,27 @@ impl AskArguments {
             if call.function.name.as_ref() != NAME || call.function.invalid_arguments.is_some() {
                 continue;
             }
-            // Responses can restate the complete arguments without emitting
-            // new deltas. Rig keeps that final item alongside the folded call.
-            let raw = response.choice[index]
-                .native_item()
-                .and_then(|item| item.get("arguments"))
+            // Responses can replace deltas without streaming the replacement.
+            // Chat keeps the original text nested in the function. Messages
+            // keeps only a map, so it needs the matching streamed text.
+            let streamed = self.completed.get(&call.id).map(String::as_str);
+            let item = response.choice[index].native_item();
+            let raw = match item
+                .and_then(|item| item.get("type"))
                 .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .or_else(|| self.0.get(&index).map(String::as_str))
-                .unwrap_or_default();
+            {
+                Some("function_call") => match item.and_then(|item| item.get("arguments")) {
+                    None | Some(Value::Null) => streamed,
+                    Some(Value::String(text)) if text.is_empty() => streamed,
+                    Some(value) => value.as_str(),
+                },
+                Some("tool_use") => streamed,
+                Some("function") | None => item
+                    .and_then(|item| item.pointer("/function/arguments"))
+                    .and_then(Value::as_str),
+                _ => None,
+            }
+            .unwrap_or_default();
             if serde_json::from_str::<metheus_protocol::Object<Ask>>(raw).is_err() {
                 // Use Rig's ordinary argument refusal before the tool can run.
                 let invalid = raw.to_owned();
