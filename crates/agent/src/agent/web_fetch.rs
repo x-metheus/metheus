@@ -30,6 +30,7 @@ use metheus_daemon_core::read_retry::{ReadRetry, transient_http, transient_statu
 use metheus_daemon_core::store::Store;
 
 pub(super) const NAME: &str = "web_fetch";
+const APPROVAL_TARGET: &str = "public_web";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -132,7 +133,7 @@ impl Call {
             }),
             bot: self.bot,
             source: self.source,
-            target: "Public Web".into(),
+            target: APPROVAL_TARGET.into(),
             tool: super::library::save::NAME.into(),
             operation: format!("Save a private snapshot of {url} in this Bot's Library."),
             arguments: ReviewArguments::WebSnapshot {
@@ -209,7 +210,7 @@ impl Call {
             display: None,
             bot: self.bot,
             source: self.source,
-            target: "Public Web".into(),
+            target: APPROVAL_TARGET.into(),
             tool: NAME.to_owned(),
             operation: url.to_string(),
             arguments: ReviewArguments::PublicWeb(json!({"url": url.as_str()})),
