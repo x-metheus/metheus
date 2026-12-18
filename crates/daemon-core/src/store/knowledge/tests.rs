@@ -192,28 +192,27 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
     use super::SourceSelection;
     let (_dir, _home, owner) = private_library().await?;
     let doc = upload_and_parse(&owner, "records.md", b"private".to_vec()).await?;
-    upload_and_parse(&owner, "records.md", b"other".to_vec()).await?;
     let store = &owner.store;
     let reader = store.create_bot("Viewer".into()).await?.id;
     let foreign = store.create_bot("Foreign".into()).await?.id;
+    let search = async |evidence: &LibraryEvidence| {
+        store
+            .search_library_provenance(
+                crate::recall::RecallScope {
+                    bot_id: reader,
+                    through: i64::MAX,
+                },
+                "records",
+                LibraryFilter::All,
+                evidence,
+            )
+            .await
+    };
     let evidence = LibraryEvidence::default();
-    let hits = store
-        .search_library_provenance(
-            crate::recall::RecallScope {
-                bot_id: reader,
-                through: i64::MAX,
-            },
-            "records",
-            LibraryFilter::All,
-            &evidence,
-        )
-        .await?;
+    let hits = search(&evidence).await?;
     let hits = hits["hits"].as_array().unwrap();
-    assert_eq!(hits.len(), 2);
-    let hit = hits
-        .iter()
-        .find(|hit| hit["document_id"] == doc.id.to_string())
-        .unwrap();
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
     let marker = hit["source_link"].as_str().unwrap();
     let link = Uuid::parse_str(
         marker
@@ -223,6 +222,7 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
     let live = || SourceSelection::Live {
         evidence: evidence.clone(),
         link,
+        authored_owner: None,
     };
     let observed = store
         .collaboration_source(reader, owner.bot, live())
@@ -231,7 +231,6 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
     assert_eq!(observed.document_id(), doc.id);
     assert_eq!(observed.revision(), doc.document_revision);
     assert_eq!(observed.title(), "records.md");
-    assert!(observed.has_alternatives());
     assert!(
         store
             .collaboration_source(foreign, owner.bot, live())
@@ -252,6 +251,7 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
                 SourceSelection::Live {
                     evidence: evidence.clone(),
                     link: Uuid::new_v4(),
+                    authored_owner: None,
                 }
             )
             .await?
@@ -264,6 +264,7 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
                 owner.bot,
                 SourceSelection::Live {
                     evidence: LibraryEvidence::default(),
+                    authored_owner: None,
                     link
                 }
             )
@@ -293,14 +294,28 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
             .await?
             .is_none()
     );
-    let other = hits
-        .iter()
-        .find(|hit| hit["document_id"] != doc.id.to_string())
-        .unwrap()["source_link"]
-        .as_str()
-        .unwrap();
-    let mut ambiguous = crate::store::Reply::from(format!("Which record?{marker}{other}"));
-    ambiguous.parts.evidence = evidence.clone();
+    upload_and_parse(&owner, "records.md", b"other".to_vec()).await?;
+    let alternatives = LibraryEvidence::default();
+    let hits = search(&alternatives).await?;
+    let hits = hits["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let first = hits[0]["source_link"].as_str().unwrap();
+    let second = hits[1]["source_link"].as_str().unwrap();
+    for authored_owner in [None, Some(owner.bot)] {
+        let selection = SourceSelection::Live {
+            evidence: alternatives.clone(),
+            link: Uuid::parse_str(first.trim_start_matches("[[source:").trim_end_matches("]]"))?,
+            authored_owner,
+        };
+        assert!(
+            store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?
+                .is_none()
+        );
+    }
+    let mut ambiguous = crate::store::Reply::from(format!("Which record?{first}{second}"));
+    ambiguous.parts.evidence = alternatives;
     store
         .commit_reply(reader, Uuid::new_v4(), ambiguous, None, Default::default())
         .await?;

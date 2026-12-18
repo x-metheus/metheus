@@ -344,7 +344,11 @@ impl Ask {
                 else {
                     return Ok(None);
                 };
-                Some(SourceSelection::Live { evidence, link })
+                Some(SourceSelection::Live {
+                    evidence,
+                    link,
+                    authored_owner: authored_id,
+                })
             }
         };
         let id = self.recipient.parse::<Uuid>().ok();
@@ -366,9 +370,6 @@ impl Ask {
             else {
                 return Ok(None);
             };
-            if doc.has_alternatives() {
-                return Ok(None);
-            }
             Some(doc)
         } else {
             None

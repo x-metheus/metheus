@@ -182,7 +182,11 @@ impl Session {
                 .collaboration_source(
                     self.sender,
                     recipient,
-                    SourceSelection::Live { evidence, link },
+                    SourceSelection::Live {
+                        evidence,
+                        link,
+                        authored_owner: None,
+                    },
                 )
                 .await
                 .unwrap()

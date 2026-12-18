@@ -526,7 +526,7 @@ fn submit(
         .map(str::to_owned);
     let source = match input.source {
         Some(doc) if doc.reader == sender && doc.owner == input.recipient => Some(Document {
-            id: doc.document,
+            id: doc.document_id(),
             revision: doc.revision(),
         }),
         Some(_) => return Ok(Err(Rejection::Unavailable)),

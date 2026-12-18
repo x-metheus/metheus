@@ -1,0 +1,106 @@
+//! A source marker selects an observation. Only the user's action can resolve a tie.
+use super::super::{ProviderCall, attachments};
+use super::*;
+use uuid::Uuid;
+
+async fn upload(daemon: &Daemon, token: &str, bot: &str, name: &str) -> anyhow::Result<()> {
+    let url = format!("{}/bots/{bot}", daemon.url);
+    let client = http_client();
+    let receipt: Value = attachments::upload(&client, &url, token, "library", Uuid::new_v4(), name)
+        .body(format!("Voting closes at noon. Record {}.", Uuid::new_v4()))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let doc = serde_json::from_value(receipt["document_id"].clone())?;
+    attachments::wait_for_parse(&client, token, &url, doc, "ready").await?;
+    Ok(())
+}
+
+async fn search(
+    provider: &mut Provider,
+    query: &str,
+) -> anyhow::Result<(ProviderCall, Vec<Value>)> {
+    let first = provider.next().await;
+    let call = load_native(provider, first, "library_search").await;
+    call.tools(&[(
+        "find",
+        "library_search",
+        json!({"scope":"source_bot", "query":query}),
+    )])
+    .await;
+    let root = provider.next().await;
+    let hits = serde_json::from_str::<Value>(&output(&root, "find"))?["hits"].take();
+    Ok((root, serde_json::from_value(hits)?))
+}
+
+fn ask(hit: &Value, task: &str) -> Value {
+    json!({"recipient":hit["bot_id"], "source_link":hit["source_link"], "output":"summary", "task":task})
+}
+
+#[tokio::test]
+async fn either_live_marker_requires_clarification_before_review() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start_for_model(
+        dir.path(),
+        &provider,
+        super::super::super::FULL_CONTEXT_MODEL,
+    )
+    .await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+    let left = daemon.create(&client).await;
+    let right = daemon.create(&client).await;
+    let other = daemon.create_with(&client, json!({"name":"Horizon"})).await;
+    let (a, left, right, other) = (bot_id(&a), bot_id(&left), bot_id(&right), bot_id(&other));
+    for owner in [left, right, other] {
+        upload(&daemon, &token, owner, "ballot.md").await?;
+    }
+    let mut chat = ReplyStream::new(
+        daemon
+            .send_as(&client, a, "Ask Lumen to summarize ballot.md.", &token)
+            .await,
+    );
+    let (mut root, hits) = search(&mut provider, "ballot.md").await?;
+    assert_eq!(hits.len(), 3);
+    for (id, owner) in [("left", left), ("right", right)] {
+        let hit = hits.iter().find(|hit| hit["bot_id"] == owner).unwrap();
+        root.tools(&[(id, "ask_bot", ask(hit, "Summarize the ballot."))])
+            .await;
+        root = provider.next().await;
+        assert_ne!(root.body["max_tokens"], 256, "spent a review on {id}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&output(&root, id))?["status"],
+            "clarify"
+        );
+    }
+    chat_reply(root, &mut chat, "Which Lumen?").await;
+    for bot in [a, left, right, other] {
+        assert!(cards(&daemon, bot).await.is_empty());
+    }
+    for (owner, instruction) in [
+        (left, format!("Ask Lumen ({left}) to summarize ballot.md.")),
+        (other, "Ask Horizon about ballot.md.".to_owned()),
+    ] {
+        let mut chat = ReplyStream::new(daemon.send_as(&client, a, &instruction, &token).await);
+        let (root, hits) = search(&mut provider, "ballot.md").await?;
+        let hit = hits.iter().find(|hit| hit["bot_id"] == owner).unwrap();
+        root.tools(&[("offer", "ask_bot", ask(hit, "Summarize the ballot."))])
+            .await;
+        let review = provider.next().await;
+        assert_eq!(review_input(&review)["recipient"]["id"], owner);
+        review.text(&assessment("proposal").to_string()).await;
+        let receipt = provider.next().await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&output(&receipt, "offer"))?["status"],
+            "awaiting_approval"
+        );
+        chat_reply(receipt, &mut chat, "Please confirm.").await;
+    }
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    Ok(())
+}
