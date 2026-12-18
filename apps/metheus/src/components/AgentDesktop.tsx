@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
-  closeBotDetails, consumeNotificationTarget, openSettings, restoreSelectedBot, selectBot, setBotAction, switchSpace, useAppUi, useNotificationTarget,
+  closeBotDetails, consumeNotificationTarget, openBotDetails, openSettings, restoreSelectedBot, selectBot, setBotAction, switchSpace, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
 } from "../lib/appUiStore.ts";
 import { conversationFeed, receiveCredentialRequest, type ConversationFeed } from "../lib/conversationSession.ts";
@@ -419,6 +419,11 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const create = () => { if (!unconfiguredSettings) setBotAction({ kind: "create" }); };
 
   const rename = useSidebarRename(action?.kind === "rename" ? action : undefined, lists);
+  function openDetails(tab?: typeof details.tab) {
+    if (!bot) return;
+    cancelNavigation();
+    openBotDetails(bot.id, tab);
+  }
   const navigation = {
     lists, select, credentialRequests, rename,
     switchSpace: (id: string | undefined) => {
@@ -429,7 +434,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   return <TranscriptionApprovalProvider><ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
       previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
-    details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
+    details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} openDetails={openDetails} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
       save={patch => lists.saveBot(bot.id, patch)} />}
     content={<div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-col empty:hidden max-md:titlebar-overlay:pt-12">
@@ -444,7 +449,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
           {syncProblem && <ProblemDisplay problem={syncProblem} />}
         </div>
         <div className="relative min-h-0 flex-1">
-          <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} detailsButton={detailsButton} />
+          <ConversationTopChrome bot={bot} avatarFrame={avatarFrame} sidebarButton={sidebarButton} detailsButton={detailsButton} openDetails={openDetails} />
           {bot && feed ? <AgentConversationView key={bot.id} bot={bot} scope={scope} feed={feed} cache={cache}
             onSource={(controller, message, link) => navigate(controller, async () => {
               const current = await agentDaemon.sourceLink(bot.id, message, link.id, controller.signal, scope);
