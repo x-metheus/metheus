@@ -62,6 +62,20 @@ test("live items extend coverage through skipped positions and leave a hole for 
   expect(await timeline.readBefore("16", 30)).toEqual({ items: [first, settled, final], hasEarlier: false });
 });
 
+test("settled collaboration references remain revocable when a desktop reconnects", async () => {
+  const timeline = new TimelineCache(memoryTimelineCacheStore(), () => 21).forBot(key);
+  const card: ConversationItem = { kind: "collaboration", position: "9", settled: true, collaboration: {
+    id: "request", version: 9, direction: "incoming", sender: "sender", recipient: key.bot, originatingMessage: 1,
+    task: "Read the minutes", output: "answer", source: { documentId: "minutes", documentRevision: 3 }, deadline: 1000,
+    budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 },
+      report: { calls: 1, outputTokens: 768 } },
+    progress: { status: "completed", text: "Approved", citations: [], report: { status: "reported" } },
+  } };
+  await timeline.saveSnapshot({ items: [message(5), card, message(11)], unsettled: [], hasEarlier: false });
+  expect(await timeline.readBefore("12", 10)).toEqual({ items: [message(11)], hasEarlier: true });
+  expect(await timeline.readBefore("11", 10)).toBeUndefined();
+});
+
 test("startup and Bot list cleanup remove history for missing pairings and Bots", async () => {
   const store = memoryTimelineCacheStore();
   const cache = new TimelineCache(store, protocolVersion);

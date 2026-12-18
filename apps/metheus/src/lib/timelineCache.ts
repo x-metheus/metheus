@@ -169,7 +169,8 @@ export class TimelineCache {
       const writes: Promise<void>[] = [];
       const cachedAt = this.now();
       for (const item of items) {
-        if (item.settled) {
+        // A delivered answer can still lose its references while the desktop is offline.
+        if (item.settled && item.kind !== "collaboration") {
           writes.push(tx.remember({ item, cachedAt }));
         } else {
           const position = BigInt(item.position);
