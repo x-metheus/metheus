@@ -2,15 +2,15 @@
 
 use anyhow::Result;
 use metheus_protocol::collaboration::{
-    Collaboration, CollaborationBudget, CollaborationDirection, CollaborationLimit,
-    CollaborationOutput, CollaborationProgress, CollaborationReason, CollaborationReport,
-    CollaborationSource,
+    Collaboration, CollaborationBudget, CollaborationDirection, CollaborationExtraction,
+    CollaborationLimit, CollaborationOutput, CollaborationProgress, CollaborationReason,
+    CollaborationReport, CollaborationSource,
 };
 use metheus_protocol::library::SourceLink;
 use rusqlite::Transaction;
 use uuid::Uuid;
 
-use super::{Library, Output, Phase, Reason, Request, State, Store, load};
+use super::{Answer, Library, Output, Phase, Reason, Request, State, Store, load};
 use crate::store::timeline;
 
 impl From<Reason> for CollaborationReason {
@@ -24,6 +24,21 @@ impl From<Reason> for CollaborationReason {
             Reason::Uncertain => Self::Uncertain,
             Reason::Failed => Self::Failed,
         }
+    }
+}
+
+impl Answer {
+    pub(super) fn provenance(&self) -> Vec<CollaborationExtraction> {
+        (0..self.citations.len())
+            .map(
+                |index| match self.extraction_methods.get(index).map(String::as_str) {
+                    Some("parser") => CollaborationExtraction::Parser,
+                    Some("os_ocr") => CollaborationExtraction::OsOcr,
+                    Some("vlm") => CollaborationExtraction::Vlm,
+                    _ => CollaborationExtraction::Unknown,
+                },
+            )
+            .collect()
     }
 }
 
@@ -51,6 +66,7 @@ impl Request {
             return Ok(CollaborationProgress::Completed {
                 text: receipt.answer.text.clone(),
                 citations: receipt.answer.citations.clone(),
+                extraction_methods: receipt.answer.provenance(),
                 report,
             });
         }
@@ -92,6 +108,7 @@ impl Request {
                 Output::Summary => CollaborationOutput::Summary,
             },
             source: scope.source.map(|source| CollaborationSource {
+                title: self.progress.source_title.clone(),
                 document_id: source.id,
                 document_revision: source.revision,
             }),

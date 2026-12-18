@@ -1,0 +1,143 @@
+use super::super::super::{DEADLINE, FULL_CONTEXT_MODEL, subagent_reports};
+use super::*;
+
+#[tokio::test]
+async fn three_targets_keep_independent_outcomes_and_one_report_across_restart()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start_for_model(dir.path(), &provider, FULL_CONTEXT_MODEL).await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Approver").await;
+    let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+    let a = bot_id(&a);
+    let mut chat = ReplyStream::new(
+        daemon
+            .send_as(
+                &client,
+                a,
+                "What are my voting options? Private-root-81",
+                &token,
+            )
+            .await,
+    );
+    let mut root = provider.next().await;
+    let mut counts = [0; 3];
+    for (name, tool) in [("Birch", "first"), ("Cedar", "second"), ("Dawn", "third")] {
+        let bot = daemon.create_with(&client, json!({"name":name})).await;
+        root.tools(&[(
+            tool,
+            "ask_bot",
+            json!({"recipient":bot_id(&bot), "task":"Describe a voting option", "output":"answer"}),
+        )])
+        .await;
+        let review = provider.next().await;
+        counts[0] += 1;
+        assert_eq!(review_input(&review)["recipient"]["id"], bot_id(&bot));
+        review.text(&assessment("proposal").to_string()).await;
+        root = provider.next().await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&output(&root, tool))?["status"],
+            "awaiting_approval"
+        );
+    }
+    chat_reply(root, &mut chat, "Please review these requests.").await;
+    let requests = cards(&daemon, a).await;
+    assert_eq!(requests.len(), 3);
+    let mut calls = Vec::new();
+    for proposal in &requests {
+        assert_eq!(
+            proposal["originatingMessage"],
+            requests[0]["originatingMessage"]
+        );
+        decide(&daemon, proposal, &token, "approve").await?;
+        let call = provider.next().await;
+        counts[1] += 1;
+        assert_eq!(isolated_input(&call, 1536)["sender"], a);
+        assert!(!call.body.to_string().contains("Private-root-81"));
+        calls.push(call);
+    }
+    let cancelled = calls.pop().unwrap();
+    let active = cards(&daemon, a).await;
+    let last = active
+        .iter()
+        .find(|c| c["id"] == requests[2]["id"])
+        .unwrap();
+    decide(&daemon, last, &token, "cancel").await?;
+    cancelled.cancelled().await;
+    calls
+        .pop()
+        .unwrap()
+        .text(r#"{"answer":"Made up","references":[5]}"#)
+        .await;
+    let answer = "An independent second round is possible. Hidden-input-27";
+    calls
+        .pop()
+        .unwrap()
+        .text(&json!({"answer":answer,"references":[]}).to_string())
+        .await;
+    let report = provider.next().await;
+    counts[2] += 1;
+    let input = isolated_input(&report, 768);
+    assert_eq!(input["answer"], answer);
+    assert_eq!(input["recipient"], requests[0]["recipient"]);
+    assert!(!report.body.to_string().contains("Private-root-81"));
+    let published = "A runoff is an option.";
+    report.text(published).await;
+    wait_for_report(&daemon, a, &requests[0]["id"], "reported").await;
+    let results = tokio::time::timeout(DEADLINE, async {
+        loop {
+            let items = cards(&daemon, a).await;
+            if items
+                .iter()
+                .filter(|item| item["progress"]["status"] == "stopped")
+                .count()
+                == 2
+            {
+                break items;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    for (index, reason) in [(1, "failed"), (2, "cancelled")] {
+        let result = results
+            .iter()
+            .find(|item| item["id"] == requests[index]["id"])
+            .unwrap();
+        assert_eq!(
+            result["progress"],
+            json!({"status":"stopped", "reason":reason})
+        );
+    }
+    daemon.stop().await;
+    let daemon = Daemon::start_with_model(
+        &dir.path().join("conversation/.metheus/metheus.sqlite3"),
+        &provider,
+        FULL_CONTEXT_MODEL,
+    )
+    .await;
+    assert_eq!(cards(&daemon, a).await, results);
+    for request in &requests {
+        let incoming = cards(&daemon, request["recipient"].as_str().unwrap()).await;
+        assert_eq!(incoming.len(), 1);
+        let other = results
+            .iter()
+            .find(|item| item["id"] == request["id"])
+            .unwrap();
+        assert_eq!(incoming[0]["progress"], other["progress"]);
+    }
+    let mut next = ReplyStream::new(daemon.send(&client, a, "Any updates?").await);
+    let call = provider.next().await;
+    subagent_reports::assert_collaboration_separate(
+        &daemon.snapshot(&client, a).await,
+        &call,
+        "Hidden-input-27",
+        published,
+    );
+    chat_reply(call, &mut next, "Done.").await;
+    daemon.stop().await;
+    assert_eq!(counts, [3, 3, 1]);
+    assert!(provider.calls.try_recv().is_err());
+    Ok(())
+}

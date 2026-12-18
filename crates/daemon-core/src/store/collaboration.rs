@@ -10,10 +10,11 @@ use super::{Store, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
 mod answer;
-pub use answer::AnswerContext;
+pub use answer::{TurnContext, TurnContext as AnswerContext};
 mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
+mod content;
 mod projection;
 mod schedule;
 pub(super) use attempts::restart;
@@ -211,6 +212,12 @@ pub struct ValidatedAnswer {
     pub(crate) answer: Answer,
 }
 
+/// Only a tool-free reporting turn can produce a publishable reply.
+pub struct ValidatedReport {
+    attempt: Attempt,
+    text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerReceipt {
     pub attempt: Attempt,
@@ -225,6 +232,9 @@ pub struct Progress {
     pub dispatched_at: Option<i64>,
     pub deadline: Option<i64>,
     pub calls: Vec<Call>,
+    /// Frozen public display metadata, outside the immutable authorization key.
+    #[serde(default)]
+    pub source_title: Option<String>,
     pub answer: Option<AnswerReceipt>,
     pub delivered_at: Option<i64>,
 }
@@ -296,6 +306,7 @@ pub enum Command {
     Propose(Proposal),
     Accept(ValidatedAnswer),
     Deliver(Uuid),
+    Publish(ValidatedReport),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,6 +486,12 @@ fn submit(
     let Some(model) = Model::current(settings) else {
         return Ok(Err(Rejection::Unavailable));
     };
+    let source_title = input
+        .source
+        .as_ref()
+        .map(ObservedDocument::title)
+        .filter(|title| content::safe_label(title))
+        .map(str::to_owned);
     let source = match input.source {
         Some(doc) if doc.reader == sender && doc.owner == input.recipient => Some(Document {
             id: doc.document,
@@ -514,8 +531,7 @@ fn submit(
             Err(Rejection::Conflict)
         });
     }
-    if scope.task.trim().is_empty()
-        || scope.task.chars().count() > MAX_TASK_CHARS
+    if !content::concise(&scope.task)
         || !scope.budget.within(Budget::for_model(settings))
         || !available(tx, library, &scope)?
     {
@@ -544,6 +560,7 @@ fn submit(
         dispatched_at: None,
         deadline: None,
         calls: vec![],
+        source_title,
         answer: None,
         delivered_at: None,
     };

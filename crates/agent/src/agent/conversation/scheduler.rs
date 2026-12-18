@@ -396,9 +396,7 @@ impl Conversations {
         // an earlier pending input in Rig's next Start pass.
         block.block_starts = true;
         block.collaboration = true;
-        // Only Answer has a settlement path here. A Report requires the
-        // delivery owner's publication transaction before it can be claimed.
-        if !occupied && wake.work.phase == Phase::Answer {
+        if !occupied && matches!(wake.work.phase, Phase::Answer | Phase::Report) {
             let writer = &world.resource::<super::Writer>().0;
             match writer.claim_collaboration(wake.work) {
                 Ok(Ok(request)) => {

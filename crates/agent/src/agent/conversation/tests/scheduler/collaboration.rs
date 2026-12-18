@@ -442,8 +442,10 @@ async fn busy_recipient_answers_once_from_the_selected_revision_then_releases_ch
     .await
     .unwrap();
     assert_eq!(session.fixture.inputs(), [82, 83]);
-    let request = session.request(id).await;
-    assert_eq!(request.progress.state, State::PendingDelivery);
+    // A's originating turn is still busy. Delivery is durable, narration waits.
+    let request = session.wait_for(id, State::Queued(Phase::Report)).await;
+    assert!(request.progress.delivered_at.is_some());
+    assert_eq!(request.progress.calls.len(), 2);
     let answer = request.progress.answer.unwrap().answer;
     assert_eq!(answer.text, "A majority must vote in favor.");
     assert_eq!(answer.citations[0].document_id, doc);

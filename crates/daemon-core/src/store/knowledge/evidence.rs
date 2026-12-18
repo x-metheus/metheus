@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator, SourceLink};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
@@ -193,6 +193,43 @@ impl ChunkHit {
 }
 
 impl LibraryEvidence {
+    /// Recheck a foreign receipt without binding any reference to the sender.
+    /// The caller has already verified the owner's revision and workspace.
+    pub(in crate::store) fn verify_passages(
+        main: &Connection,
+        library: &mut Library,
+        owner: Uuid,
+        id: Uuid,
+        revision: i64,
+        citations: &[LibraryCitation],
+        methods: &[String],
+    ) -> Result<bool> {
+        use super::read::{CHUNK_COLUMNS, read_chunk};
+        library.access(main, owner, |db, _, _| {
+            let Some(document) = readable_document(db, owner, id, Some(revision))? else {
+                return Ok(false);
+            };
+            let mut statement = db.prepare_cached(&format!(
+                "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id=?1 AND chunk_index=?2"
+            ))?;
+            let mut seen = std::collections::HashSet::new();
+            for (position, citation) in citations.iter().enumerate() {
+                let Some(index) = citation.locator.chunk_index else { return Ok(false) };
+                if citation.bot_id != owner || citation.document_id != id
+                    || citation.document_revision != revision || !seen.insert(index) {
+                    return Ok(false);
+                }
+                let Some(chunk) = statement.query_row(params![id.as_bytes(), index],
+                    |row| read_chunk(row, id, 0.0)).optional()? else { return Ok(false) };
+                if chunk.locator(&document) != citation.locator
+                    || methods.get(position).is_some_and(|method| method != chunk.extraction_method.as_str()) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+    }
+
     /// A model-selected marker does not prove that the user picked one of
     /// several documents. Repeated hits for the same revision count once.
     pub(super) fn has_alternatives(&self, selected: &ReplyReference) -> bool {

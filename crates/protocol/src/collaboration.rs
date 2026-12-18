@@ -49,9 +49,12 @@ pub enum CollaborationOutput {
 }
 
 /// A revision in the recipient's Library. Confers no access.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CollaborationSource {
+    /// Observed public title. Use the stable identity when unavailable.
+    #[serde(default)]
+    pub title: Option<String>,
     pub document_id: Uuid,
     #[specta(type = Number)]
     pub document_revision: i64,
@@ -75,6 +78,16 @@ pub struct CollaborationLimit {
     pub output_tokens: u32,
 }
 
+/// How the cited passage was obtained. Missing provenance requires caution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CollaborationExtraction {
+    Parser,
+    OsOcr,
+    Vlm,
+    Unknown,
+}
+
 /// The follow-up can fail independently of successful delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -87,6 +100,9 @@ pub enum CollaborationProgress {
     Completed {
         text: String,
         citations: Vec<LibraryCitation>,
+        /// Parallel to citations. Older events may omit this field.
+        #[serde(default)]
+        extraction_methods: Vec<CollaborationExtraction>,
         report: CollaborationReport,
     },
     Stopped {

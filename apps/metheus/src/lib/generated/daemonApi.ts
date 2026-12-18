@@ -236,6 +236,9 @@ export type CollaborationDecision = {
 /**  Relative to the current Conversation. */
 export type CollaborationDirection = "outgoing" | "incoming";
 
+/**  How the cited passage was obtained. Missing provenance requires caution. */
+export type CollaborationExtraction = "parser" | "os_ocr" | "vlm" | "unknown";
+
 /**  Maximum calls and requested output per call. */
 export type CollaborationLimit = {
 	calls: number,
@@ -246,7 +249,9 @@ export type CollaborationLimit = {
 export type CollaborationOutput = "answer" | "summary";
 
 /**  The follow-up can fail independently of successful delivery. */
-export type CollaborationProgress = { status: "reviewing" } | { status: "awaiting_approval" } | { status: "queued" } | { status: "running" } | { status: "pending_delivery" } | { status: "completed"; text: string; citations: LibraryCitation[]; report: CollaborationReport } | { status: "stopped"; reason: CollaborationReason };
+export type CollaborationProgress = { status: "reviewing" } | { status: "awaiting_approval" } | { status: "queued" } | { status: "running" } | { status: "pending_delivery" } | { status: "completed"; text: string; citations: LibraryCitation[];
+/**  Parallel to citations. Older events may omit this field. */
+extraction_methods: CollaborationExtraction[]; report: CollaborationReport } | { status: "stopped"; reason: CollaborationReason };
 
 /**  Safe outcomes without provider, model or credential details. */
 export type CollaborationReason = "declined" | "cancelled" | "timed_out" | "source_unavailable" | "model_changed" | "uncertain" | "failed";
@@ -256,6 +261,8 @@ export type CollaborationReport = { status: "queued" } | { status: "running" } |
 
 /**  A revision in the recipient's Library. Confers no access. */
 export type CollaborationSource = {
+	/**  Observed public title. Use the stable identity when unavailable. */
+	title: string | null,
 	documentId: string,
 	documentRevision: number,
 };
