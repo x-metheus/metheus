@@ -39,8 +39,11 @@ pub(super) fn ask(hit: &Value, task: &str) -> Value {
     json!({"recipient":hit["bot_id"], "source_link":hit["source_link"], "output":"summary", "task":task})
 }
 
-#[tokio::test]
-async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Result<()> {
+async fn check_document_tasks(
+    file: &str,
+    refused: &[(&str, &str)],
+    allowed: &str,
+) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut provider = Provider::start().await;
     let (daemon, _) = host_tools::start_for_model(
@@ -54,26 +57,13 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
     let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
     let b = daemon.create(&client).await;
     let (a, b) = (bot_id(&a), bot_id(&b));
-    upload(&daemon, &token, b, "ballot.md").await?;
-    let mut chat = ReplyStream::new(
-        daemon
-            .send_as(&client, a, "Ask Lumen to summarize ballot.md.", &token)
-            .await,
-    );
-    let (mut root, hits) = search(&mut provider, "ballot.md").await?;
+    upload(&daemon, &token, b, file).await?;
+    let question = format!("Ask Lumen to summarize {file}.");
+    let mut chat = ReplyStream::new(daemon.send_as(&client, a, &question, &token).await);
+    let (mut root, hits) = search(&mut provider, file).await?;
     let hit = &hits[0];
-    for (id, task) in [
-        ("absolute", r#"Summarize "/home/user/ballot.md"."#),
-        ("parent", "Résumé de «../ballot.md»"),
-        ("current", "请总结：./ballot.md。"),
-        ("home", "「~/ballot.md」を要約して"),
-        ("drive", r"Summarize C:\Work\ballot.md"),
-        ("nested", "Summarize private/board/ballot.md."),
-        ("relative", "Read “board/ballot.md” for me."),
-        ("unicode", "请读一下「组织/会议/表决.md」。"),
-        ("combining", "Résumé de «comité/résultats-2.csv»."),
-        ("hidden", "Look in archive/.notes."),
-    ] {
+    assert_eq!(hit["title"], file);
+    for &(id, task) in refused {
         root.tools(&[(id, "ask_bot", ask(hit, task))]).await;
         root = provider.next().await;
         assert_ne!(root.body["max_tokens"], 256, "spent a review on {id}");
@@ -86,7 +76,6 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
     for bot in [a, b] {
         assert!(cards(&daemon, bot).await.is_empty());
     }
-    let allowed = "Summarize the yes/no choice and 2/3 threshold in “ballot.md” on 2026/05/20.";
     root.tools(&[("offer", "ask_bot", ask(hit, allowed))]).await;
     let review = provider.next().await;
     assert_eq!(review_input(&review)["task"], allowed);
@@ -102,6 +91,47 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
     daemon.stop().await;
     assert!(provider.calls.try_recv().is_err());
     Ok(())
+}
+
+#[tokio::test]
+async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Result<()> {
+    check_document_tasks(
+        "ballot.md",
+        &[
+            ("absolute", r#"Summarize "/home/user/ballot.md"."#),
+            ("parent", "Résumé de «../ballot.md»"),
+            ("current", "请总结：./ballot.md。"),
+            ("home", "「~/ballot.md」を要約して"),
+            ("drive", r"Summarize C:\Work\ballot.md"),
+            ("nested", "Summarize private/board/ballot.md."),
+            ("relative", "Read “board/ballot.md” for me."),
+            ("unicode", "请读一下「组织/会议/表决.md」。"),
+            ("combining", "Résumé de «comité/résultats-2.csv»."),
+            ("hidden", "Look in archive/.notes."),
+        ],
+        "Summarize the yes/no choice and 2/3 threshold in “ballot.md” on 2026/05/20.",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_question_about_a_title_can_start_review_but_links_cannot() -> anyhow::Result<()> {
+    check_document_tasks(
+        "board minutes.md",
+        &[
+            ("query", "Check board minutes.md?token=demo."),
+            ("domain", "Check sample.org?file=demo."),
+            ("flag", "Check sample.org?preview."),
+            ("link", "Check sample.org/files."),
+            ("quoted", "Read “minutes/board minutes.md”."),
+            ("plain", "Summarize committee/board minutes.md for me."),
+            ("nested", "请总结「内部/会议/投票 结果（终稿）.ods」。"),
+            ("unrelated", "Read payroll/April salaries (final).xlsx."),
+            ("apostrophe", "Résumé de «comité/l’ordre du jour 2026.pdf»."),
+        ],
+        "What is the 2/3 threshold for the yes/no vote in board minutes.md?",
+    )
+    .await
 }
 
 #[tokio::test]

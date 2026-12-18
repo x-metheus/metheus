@@ -563,6 +563,8 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
         serde_json::json!({"answer":"VOTING remains open until Friday, at noon and attending shareholders must submit one signed ballot per share.", "references":[1]}),
         serde_json::json!({"answer":"See “/home/reader/vote.md”.","references":[1]}),
         serde_json::json!({"answer":"See “board/vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"See “board/annual general vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"See agenda/draft minutes (v2).pdf.","references":[1]}),
         serde_json::json!({"answer":"详见（../vote.md）。","references":[1]}),
         serde_json::json!({"answer":"Friday.","references":[1,1]}),
         serde_json::json!({"answer":"Friday.","references":[{"id":1,"page":5}]}),
@@ -575,11 +577,25 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
             .collaboration_answer(attempt)
             .await?
             .unwrap();
-        assert!(matches!(
-            turn.finish(&response.to_string()),
-            Command::Fail(_, Reason::Failed)
-        ));
+        assert!(
+            matches!(
+                turn.finish(&response.to_string()),
+                Command::Fail(_, Reason::Failed)
+            ),
+            "{response}"
+        );
     }
+    let turn = case
+        .session
+        .store
+        .collaboration_answer(attempt)
+        .await?
+        .unwrap();
+    let prose = json!({"answer":"The yes/no vote in vote.md? It closes Friday.", "references":[1]});
+    assert!(matches!(
+        turn.finish(&prose.to_string()),
+        Command::Accept(_)
+    ));
     case.session.close().await;
     Ok(())
 }
