@@ -10,8 +10,8 @@ use metheus_daemon_instance::LockedDaemonHome;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
+use crate::embedder::Unavailable;
 use crate::network;
-use crate::recall::Unavailable;
 
 const PINNED_SOURCE: &str = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78";
 const MANIFEST: &str = include_str!("../recall-model.sha256");
@@ -22,6 +22,17 @@ const BUNDLE_OVERRIDE: &str = "METHEUS_AGENT_RECALL_BUNDLE_DIR";
 pub struct ModelLocation {
     pub(crate) directory: PathBuf,
     pub(crate) download: bool,
+}
+
+impl ModelLocation {
+    /// Point directly to a verified local model directory without downloading.
+    #[must_use]
+    pub fn local(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            download: false,
+        }
+    }
 }
 
 /// Reports whether Recall assets are configured outside the default bundle lookup.
