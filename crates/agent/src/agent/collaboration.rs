@@ -96,6 +96,25 @@ impl AskArguments {
         }
     }
 
+    // A native item belongs to this exact call. Rig can drop it for an
+    // ambiguous provider ID, in which case a restatement cannot be ruled out.
+    fn original<'a>(&'a self, id: &CallId, item: &'a Value) -> Option<&'a str> {
+        let streamed = || self.completed.get(id).map(String::as_str);
+        match item.get("type").and_then(Value::as_str) {
+            // Responses may replace the deltas without streaming a correction.
+            Some("function_call") => match item.get("arguments") {
+                None | Some(Value::Null) => streamed(),
+                Some(Value::String(text)) if text.is_empty() => streamed(),
+                Some(value) => value.as_str(),
+            },
+            // Messages retains only the normalized input map.
+            Some("tool_use") => streamed(),
+            // Chat keeps the original text nested in the function.
+            Some("function") | None => item.pointer("/function/arguments")?.as_str(),
+            _ => None,
+        }
+    }
+
     pub fn validate(self, response: &mut Arc<CompletionResponse>) {
         for index in 0..response.choice.len() {
             let Some(call) = response.choice[index].as_tool_call() else {
@@ -104,27 +123,10 @@ impl AskArguments {
             if call.function.name.as_ref() != NAME || call.function.invalid_arguments.is_some() {
                 continue;
             }
-            // Responses can replace deltas without streaming the replacement.
-            // Chat keeps the original text nested in the function. Messages
-            // keeps only a map, so it needs the matching streamed text.
-            let streamed = self.completed.get(&call.id).map(String::as_str);
-            let item = response.choice[index].native_item();
-            let raw = match item
-                .and_then(|item| item.get("type"))
-                .and_then(Value::as_str)
-            {
-                Some("function_call") => match item.and_then(|item| item.get("arguments")) {
-                    None | Some(Value::Null) => streamed,
-                    Some(Value::String(text)) if text.is_empty() => streamed,
-                    Some(value) => value.as_str(),
-                },
-                Some("tool_use") => streamed,
-                Some("function") | None => item
-                    .and_then(|item| item.pointer("/function/arguments"))
-                    .and_then(Value::as_str),
-                _ => None,
-            }
-            .unwrap_or_default();
+            let raw = response.choice[index]
+                .native_item()
+                .and_then(|item| self.original(&call.id, item))
+                .unwrap_or_default();
             if serde_json::from_str::<metheus_protocol::Object<Ask>>(raw).is_err() {
                 // Use Rig's ordinary argument refusal before the tool can run.
                 let invalid = raw.to_owned();

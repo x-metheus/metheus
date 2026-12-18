@@ -780,6 +780,35 @@ async fn chat_checks_each_ask_bot_call_even_when_reasoning_arrives_last() {
 }
 
 #[tokio::test]
+async fn chat_rejects_an_ask_with_lost_identity_without_affecting_the_other_tools() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let calls = json!([
+        {"index":0,"id":"same","type":"function","function":{"name":"read","arguments":"{}"}},
+        {"index":1,"id":"same","type":"function","function":{"name":"ask_bot","arguments":valid}},
+        {"index":2,"id":"distinct","type":"function","function":{"name":"ask_bot","arguments":valid}}
+    ]);
+    let frame =
+        json!({"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+    let (_, result) = Wire::Chat
+        .request(CompletionRequest::new("Hello"), &[frame])
+        .await;
+    let response = result.unwrap();
+    let decisions: Vec<_> = response
+        .tool_calls()
+        .map(|call| {
+            (
+                call.function.name.as_str(),
+                call.function.invalid_arguments.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [("read", false), ("ask_bot", true), ("ask_bot", false)]
+    );
+}
+
+#[tokio::test]
 async fn ask_bot_checks_the_completed_arguments_even_when_responses_restates_them() {
     let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
     let duplicate = r#"{"recipient":"South","recipient":"North","task":"Explain the result","output":"answer"}"#;
