@@ -831,6 +831,27 @@ async fn messages_checks_the_original_announced_input_before_normalization() {
 }
 
 #[tokio::test]
+async fn messages_checks_each_announced_input_in_a_whole_reply_frame() {
+    let frame = concat!(
+        r#"{"type":"message","role":"assistant","stop_reason":"tool_use","content":["#,
+        r#"{"type":"tool_use","id":"a","name":"ask_bot","input":{"recipient":"North","recipient":"South","task":"Explain","output":"answer"}},"#,
+        r#"{"type":"tool_use","id":"b","name":"read","input":{"path":"notes"}},"#,
+        r#"{"type":"tool_use","id":"c","name":"ask_bot","input":{"recipient":"West","task":"Explain","output":"answer"}}]}"#,
+    );
+    let (_, result) = Wire::Messages
+        .request(CompletionRequest::new("Hello"), &[frame])
+        .await;
+    let response = result.unwrap();
+    let calls: Vec<_> = response.tool_calls().collect();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].function.invalid_arguments.is_some());
+    assert_eq!(calls[1].function.arguments["path"], "notes");
+    assert!(calls[1].function.invalid_arguments.is_none());
+    assert_eq!(calls[2].function.arguments["recipient"], "West");
+    assert!(calls[2].function.invalid_arguments.is_none());
+}
+
+#[tokio::test]
 async fn messages_keeps_unrelated_inputs_and_rejects_ambiguous_ask_identity() {
     let input = json!({"recipient":"North", "task":"Explain the result", "output":"answer"});
     let mut frames = Vec::new();

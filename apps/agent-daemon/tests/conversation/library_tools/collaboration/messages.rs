@@ -1,6 +1,39 @@
 use super::super::super::{ANTHROPIC_KEY, MESSAGES_PATH, put_settings};
 use super::*;
 
+// Leave the announced input raw, including duplicate fields.
+fn announcement(input: &str) -> String {
+    format!(r#"{{"type":"tool_use","id":"first","name":"ask_bot","input":{input}}}"#)
+}
+
+fn whole(input: &str) -> String {
+    let block = announcement(input);
+    format!(
+        r#"data: {{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{block}]}}"#
+    ) + "\n\n"
+}
+
+fn blocks(input: &str, streamed: Option<&str>) -> String {
+    let block = announcement(input);
+    let mut body =
+        format!(r#"data: {{"type":"content_block_start","index":0,"content_block":{block}}}"#)
+            + "\n\n";
+    let mut frames = vec![json!({"type":"content_block_stop","index":0})];
+    if let Some(raw) = streamed {
+        frames.push(json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"second","name":"ask_bot","input":{}}}));
+        let (start, end) = raw.split_at(7);
+        for fragment in ["", start, end] {
+            frames.push(json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":fragment}}));
+        }
+        frames.push(json!({"type":"content_block_stop","index":1}));
+    }
+    frames.push(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}));
+    for frame in frames {
+        body.push_str(&format!("data: {frame}\n\n"));
+    }
+    body
+}
+
 #[tokio::test]
 async fn messages_reviews_only_unambiguous_announcements_and_deltas() -> anyhow::Result<()> {
     const MODEL: &str = "claude-haiku-4-5";
@@ -25,11 +58,13 @@ async fn messages_reviews_only_unambiguous_announcements_and_deltas() -> anyhow:
     let token = host_tools::pair(&daemon, &client, "Reader").await;
     let cedar = daemon.create_with(&client, json!({"name":"Cedar"})).await;
     let harbor = daemon.create_with(&client, json!({"name":"Harbor"})).await;
-    for (announced, streamed, expect_review) in [
-        (DUPLICATE, None, false),
-        (VALID, None, true),
-        (DUPLICATE, Some(VALID), true),
-        (VALID, Some(DUPLICATE), true),
+    for (body, expect_review) in [
+        (whole(DUPLICATE), false),
+        (whole(VALID), true),
+        (blocks(DUPLICATE, None), false),
+        (blocks(VALID, None), true),
+        (blocks(DUPLICATE, Some(VALID)), true),
+        (blocks(VALID, Some(DUPLICATE)), true),
     ] {
         let sender = daemon.create_with(&client, json!({"name":"Atlas"})).await;
         let a = bot_id(&sender);
@@ -56,22 +91,6 @@ async fn messages_reviews_only_unambiguous_announcements_and_deltas() -> anyhow:
                 .any(|tool| tool["name"] == "ask_bot")
         );
         call.assert_request(MESSAGES_PATH, MODEL, ANTHROPIC_KEY);
-        let mut body = format!(
-            "data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"first\",\"name\":\"ask_bot\",\"input\":{announced}}}}}\n\n"
-        );
-        let mut frames = vec![json!({"type":"content_block_stop","index":0})];
-        if let Some(raw) = streamed {
-            frames.push(json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"second","name":"ask_bot","input":{}}}));
-            let (start, end) = raw.split_at(7);
-            for fragment in ["", start, end] {
-                frames.push(json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":fragment}}));
-            }
-            frames.push(json!({"type":"content_block_stop","index":1}));
-        }
-        frames.push(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}));
-        for frame in frames {
-            body.push_str(&format!("data: {frame}\n\n"));
-        }
         call.sse().await.send(Ok(body)).await.unwrap();
         if expect_review {
             let review = provider.next().await;
