@@ -26,6 +26,26 @@ test("Library save consent distinguishes one-time copies from ongoing reads in e
   expect(labels.size).toBe(12);
 });
 
+test.each([
+  ["en", "Public Web"], ["zh-Hans", "公开网络"], ["zh-Hant", "公開網路"], ["ja", "公開ウェブ"],
+])("localizes pending and settled web snapshot targets in %s", (locale, label) => {
+  const render = (approval: BotApproval) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
+    preferredLanguages: [locale], children: createElement(ConversationApproval, {
+      approval, disabled: false, respond: async () => true,
+    }),
+  }));
+  const url = "https://example.org/report";
+  for (const status of ["pending", "allowed"] as const) {
+    const approval = { id: "save", bot: "bot", botName: "Editor", target: "Public Web", tool: "library_save",
+      operation: "fallback", status, reason: "Ask" };
+    const markup = render({ ...approval, display: { kind: "web_snapshot", url } });
+    expect(markup).toContain(label);
+    expect(markup).toContain(url);
+    if (locale !== "en") expect(markup).not.toContain(approval.target);
+    expect(render(approval)).toContain(approval.target);
+  }
+});
+
 test("historical Bot Computer operations retain localized details in every catalog", () => {
   const approval = {
     id: "historical", bot: "bot", botName: "Editor", target: "bot_computer", tool: "bot_computer_write",

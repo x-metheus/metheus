@@ -612,6 +612,7 @@ export const ja = {
   "conversation.approval.transcribe": "{provider} / {model} で {filename} を画像から文字起こしします。全 {total} ページのうち {selected} を選択しました。ホスト外に送信するページ画像は {count} 枚（{send}）です。入出力は合計で最大 {tokens} トークンです。試行済みのページ（{retry}）は再度課金される場合があります。文書 {document}、リビジョン {revision}、Bot {bot}。",
   "conversation.approval.workspace_snapshot": "Agent ワークスペースの {path} を一度だけ読み取り、この Bot のライブラリに非公開のコピーを保存します。",
   "conversation.approval.workspace_link": "ライブラリでリンクを切断または削除するまで、この Bot が Agent ワークスペースの {path} を継続的に読み取ることを許可します。今後このパスで置き換えられたファイルも対象です。",
+  "conversation.approval.publicWeb": "公開ウェブ",
   "conversation.approval.web_snapshot": "{url} を一度だけ取得し、この Bot のライブラリに非公開のコピーを保存します。",
   "conversation.approval.attach": "Agent ワークスペースからこの会話に {paths} を送信する",
   "conversation.approval.windows": "ウィンドウのタイトルを一覧表示する",

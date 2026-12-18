@@ -1724,6 +1724,8 @@ async function withSourceNavigation(run: (fixture: {
     "/bots/planner/messages/9/sources/a": () => { lookups.push("a"); return one.promise; },
     "/bots/planner/messages/10/sources/b": () => { lookups.push("b"); return two.promise; },
     "/bots/anna": () => snapshot(anna, 27), "/bots/bob": () => snapshot(bob, 33),
+    "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
+    "/bots/planner/library": libraryPage,
   }, async (browser, start) => {
     initializeConnection(await daemonBootstrap());
     // Use Motion's JS fallback for Happy DOM when navigating away.
@@ -1792,6 +1794,56 @@ test.each(["Work", "Planner"])("choosing %s in the sidebar supersedes a pending 
     expect(opens).toEqual([]);
     expect(source.disabled).toBe(false);
     if (name === "Work") expect(choice.getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+test("opening Bot details supersedes a pending notification but a later source still opens", async () => {
+  await withSourceNavigation(async ({ browser, text, opens, notify, finishRefresh, resolveAnna }) => {
+    await notify("bob");
+    const details = await waitForSettingsElement(browser, 'button[aria-label="Bot details"]') as BrowserButton;
+    await act(async () => details.click());
+    await finishRefresh();
+    expect(opens).toEqual([]);
+    await act(async () => buttonText(browser, "Open conversation with Anna").click());
+    await act(async () => resolveAnna());
+    await waitForText(text, "Original Anna");
+    expect(opens).toEqual(["anna"]);
+  });
+});
+
+test.each([{ active: false }, { active: true }])("choosing the Library tab protects a new upload from a late source lookup (already active $active)", async ({ active }) => {
+  await withSourceNavigation(async ({ browser, opens, lookups, resolveAnna }) => {
+    const details = await waitForSettingsElement(browser, 'button[aria-label="Bot details"]') as BrowserButton;
+    await act(async () => details.click());
+    const library = buttonText(browser, "Library");
+    if (active) await act(async () => library.click());
+    const source = buttonText(browser, "Open conversation with Anna");
+    await act(async () => source.click());
+    expect(lookups).toEqual(["a"]);
+    const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
+    await act(async () => library.click());
+    const picker = drawer.querySelector<BrowserInput>('input[type="file"]')!;
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof commands.uploadDaemonAttachment>>>();
+    const upload = spyOn(commands, "uploadDaemonAttachment").mockReturnValue(pending.promise);
+    const cancel = spyOn(commands, "cancelDaemonRequest").mockResolvedValue({ status: "ok", data: null });
+    try {
+      await act(async () => {
+        Object.defineProperty(picker, "files", { value: draftFileTransfer(browser, "notes.txt").files });
+        picker.dispatchEvent(new browser.Event("change", { bubbles: true }));
+      });
+      expect(upload.mock.calls[0]?.[1]).toMatchObject({ botId: "planner", target: "library" });
+      await act(async () => resolveAnna());
+      expect(opens).toEqual([]);
+      expect(cancel).not.toHaveBeenCalledWith(upload.mock.calls[0]![0]);
+      expect(source.disabled).toBe(false);
+      expect(picker.isConnected).toBe(true);
+    } finally {
+      await act(async () => pending.resolve({ status: "ok", data: { connectionGeneration: "0", status: 200, outcome: { kind: "success", value: {
+        asset_id: "asset", document_id: "doc", filename: "notes.txt", byte_size: 1, media_type: "text/plain",
+      } } } }));
+      upload.mockRestore();
+      cancel.mockRestore();
+    }
   });
 });
 

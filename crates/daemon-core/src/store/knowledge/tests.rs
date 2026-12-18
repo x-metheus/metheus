@@ -1321,6 +1321,60 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
 }
 
 #[tokio::test]
+async fn deleted_bots_keep_worker_slots_until_blocking_parsers_return() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
+    let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
+    upload(&other, ParseStatus::NeedsOcr).await?;
+    let mut workers = Vec::new();
+    let mut parsers = Vec::new();
+    for _ in 0..WORKER_LIMIT {
+        let doc = upload_and_parse(&owner, "notes.txt", b"Private notes".to_vec()).await?;
+        owner
+            .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+            .await?;
+        let index = owner.clone();
+        let (started, running) = oneshot::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        workers.push(tokio::spawn(async move {
+            index
+                .run_blocking_parser(TEXT_PARSER_VERSION, move |doc, bytes, budget| {
+                    started.send(()).unwrap();
+                    paused.recv_timeout(DEADLINE)?;
+                    chunks::prepare_text(doc.filename.as_deref().unwrap(), bytes, budget)
+                })
+                .await
+        }));
+        timeout(DEADLINE, running).await??;
+        parsers.push(resume);
+    }
+
+    assert!(timeout(DEADLINE, store.delete_bot(owner.bot)).await??);
+    for worker in workers {
+        assert_eq!(timeout(DEADLINE, worker).await???, JobProgress::Discarded);
+    }
+    assert_eq!(store.library_workers.available_permits(), 0);
+    let mut next =
+        std::pin::pin!(other.run_next(Stage::Ocr, "pdf-v1", |_| async { Ok(IndexResult::Ready) }));
+    assert!(futures::poll!(&mut next).is_pending());
+    parsers.pop().unwrap().send(())?;
+    assert!(matches!(
+        timeout(DEADLINE, next).await??,
+        JobProgress::Published(_)
+    ));
+    for resume in parsers {
+        resume.send(())?;
+    }
+    let _all = timeout(
+        DEADLINE,
+        store.library_workers.acquire_many(WORKER_LIMIT as u32),
+    )
+    .await??;
+    assert!(owner.search_chunks("Private", 1).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn all_bots_share_worker_capacity_and_stages_advance_independently() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let store = Store::open(file.path())?;

@@ -610,6 +610,7 @@ export const en = {
   "conversation.approval.transcribe": "Visually transcribe {filename} with {provider} / {model}. Selected pages {selected} of {total}. Send {count} page images off this host ({send}). Maximum {tokens} input and output tokens combined. Previously attempted pages ({retry}) may cost extra. Document {document}, revision {revision}, Bot {bot}.",
   "conversation.approval.workspace_snapshot": "Read {path} from the Agent Workspace once and save a private copy in this Bot’s Library.",
   "conversation.approval.workspace_link": "Allow this Bot to keep reading {path} in the Agent Workspace, including future replacements at this path, until you disconnect or remove the link from its Library.",
+  "conversation.approval.publicWeb": "Public Web",
   "conversation.approval.web_snapshot": "Fetch {url} once and save a private copy in this Bot’s Library.",
   "conversation.approval.attach": "Send {paths} from the Agent Workspace to this Conversation",
   "conversation.approval.windows": "List window titles",

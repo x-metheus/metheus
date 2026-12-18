@@ -53,15 +53,23 @@ impl BotLibrary {
         F: FnOnce(Document) -> Fut + Send,
         Fut: Future<Output = Result<Vec<u8>>> + Send,
     {
-        self.run_next(Stage::Parse, TEXT_PARSER_VERSION, |document| async move {
-            let filename = document
-                .filename
-                .clone()
-                .context("missing source filename")?;
-            let bytes = read(document).await?;
-            let budget = self.chunk_budget();
-            tokio::task::spawn_blocking(move || prepare_text(&filename, &bytes, budget)).await?
-        })
+        self.run_job(
+            Stage::Parse,
+            Some(TEXT_PARSER_VERSION.to_owned()),
+            |document, permit| async move {
+                let filename = document
+                    .filename
+                    .clone()
+                    .context("missing source filename")?;
+                let bytes = read(document).await?;
+                let budget = self.chunk_budget();
+                tokio::task::spawn_blocking(move || {
+                    let _slot = permit;
+                    prepare_text(&filename, &bytes, budget)
+                })
+                .await?
+            },
+        )
         .await
     }
 }

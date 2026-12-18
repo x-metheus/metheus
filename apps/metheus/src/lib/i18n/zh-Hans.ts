@@ -612,6 +612,7 @@ export const zhHans = {
   "conversation.approval.transcribe": "使用 {provider} / {model} 对 {filename} 进行视觉转录。共 {total} 页，已选第 {selected} 页。将从主机发送 {count} 张页面图像（{send}）。输入和输出合计最多 {tokens} 个令牌。重试之前尝试过的页面（{retry}）可能会再次收费。文档 {document}，修订版 {revision}，Bot {bot}。",
   "conversation.approval.workspace_snapshot": "仅读取一次 Agent 工作区中的 {path}，并将私有副本保存到此 Bot 的资料库。",
   "conversation.approval.workspace_link": "允许此 Bot 持续读取 Agent 工作区中的 {path}，包括今后替换到该路径的文件，直到你在资料库中断开或移除链接。",
+  "conversation.approval.publicWeb": "公开网络",
   "conversation.approval.web_snapshot": "仅获取一次 {url}，并将私有副本保存到此 Bot 的资料库。",
   "conversation.approval.attach": "将 Agent 工作区中的 {paths} 发送到此对话",
   "conversation.approval.windows": "列出窗口标题",

@@ -12,6 +12,7 @@ use rusqlite::params;
 use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 
+use super::jobs::WorkerPermit;
 use super::markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
 use super::{BotLibrary, IndexResult, PreparedIndex, chunks::prepare_chunks, clear_chunks};
 
@@ -32,6 +33,7 @@ static PDF_WORKERS: Semaphore = Semaphore::const_new(super::WORKER_LIMIT);
 
 async fn process<T: Send + 'static>(
     bytes: Vec<u8>,
+    worker: Option<WorkerPermit>,
     work: impl FnOnce(&PdfDocument, usize, oneshot::Sender<()>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     ensure!(bytes.len() <= MAX_DOCUMENT_BYTES, "PDF exceeds input limit");
@@ -40,6 +42,7 @@ async fn process<T: Send + 'static>(
         let permit = PDF_WORKERS.acquire().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let _slot = worker;
             ensure!(!cancel.is_closed(), "PDF processing cancelled");
             let pdf = PdfDocument::from_bytes(bytes)?;
             let count = pdf.page_count()?;
@@ -75,6 +78,17 @@ impl BotLibrary {
         revision: i64,
         page_number: u32,
     ) -> Result<Option<Vec<u8>>> {
+        self.render_pdf_page_with_worker(id, revision, page_number, None)
+            .await
+    }
+
+    pub(super) async fn render_pdf_page_with_worker(
+        &self,
+        id: Uuid,
+        revision: i64,
+        page_number: u32,
+        worker: Option<WorkerPermit>,
+    ) -> Result<Option<Vec<u8>>> {
         let _permit = self.store.library_transfers.acquire().await?;
         let Some(doc) = self.visual_source(id, revision).await? else {
             return Ok(None);
@@ -82,18 +96,26 @@ impl BotLibrary {
         if doc.media_type.as_deref() != Some("application/pdf") {
             return Ok(None);
         }
-        let bytes = self.document_bytes(&doc).await?;
-        let png = self.render_pdf(bytes, page_number, PAGE_EDGE).await?;
+        let bytes = self.document_bytes(&doc, worker.clone()).await?;
+        let png = self
+            .render_pdf(bytes, page_number, PAGE_EDGE, worker)
+            .await?;
         Ok(self.visual_source(id, revision).await?.map(|_| png))
     }
 
     pub(super) async fn pdf_thumbnail(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
-        self.render_pdf(bytes, 1, THUMBNAIL_EDGE).await
+        self.render_pdf(bytes, 1, THUMBNAIL_EDGE, None).await
     }
 
-    async fn render_pdf(&self, bytes: Vec<u8>, page_number: u32, edge: u32) -> Result<Vec<u8>> {
+    async fn render_pdf(
+        &self,
+        bytes: Vec<u8>,
+        page_number: u32,
+        edge: u32,
+        worker: Option<WorkerPermit>,
+    ) -> Result<Vec<u8>> {
         let mut deleted = self.store.watch_library_deletion(self.bot).await?;
-        let render = process(bytes, move |pdf, count, cancel| {
+        let render = process(bytes, worker, move |pdf, count, cancel| {
             ensure!(
                 (1..=count).contains(&(page_number as usize)),
                 "invalid PDF page"
@@ -160,8 +182,12 @@ impl BotLibrary {
     }
 }
 
-pub(super) async fn prepare(bytes: Vec<u8>, budget: ChunkBudget) -> Result<IndexResult> {
-    process(bytes, move |pdf, count, cancel| {
+pub(super) async fn prepare(
+    bytes: Vec<u8>,
+    budget: ChunkBudget,
+    permit: WorkerPermit,
+) -> Result<IndexResult> {
+    process(bytes, Some(permit), move |pdf, count, cancel| {
         prepare_pages(pdf, count, cancel, budget)
     })
     .await

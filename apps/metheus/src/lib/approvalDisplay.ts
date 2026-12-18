@@ -11,6 +11,7 @@ function location(locale: Locale, place: TransferLocation) {
 }
 
 export function approvalTargetLabel(locale: Locale, { target, display, tool }: BotApproval) {
+  if (display?.kind === "web_snapshot") return translate(locale, "conversation.approval.publicWeb");
   if (display?.kind === "transfer") {
     const sources = display.sources.map(source => location(locale, source));
     return `${new Intl.ListFormat(locale).format(sources)} → ${location(locale, display.destination)}`;

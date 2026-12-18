@@ -57,7 +57,7 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
         <DisplayLanguageProvider preferredLanguages={[language]}>
           <ChooseJapanese />
           {content ?? <SidebarProvider>
-            <BotDetails key={id} edits={edits} details={{ botId: id, tab: "overview" }} scope={connection} bot={{ id, name: id, duties: null, allowAutonomousTaskCreation: true }}
+            <BotDetails key={id} edits={edits} openDetails={() => {}} details={{ botId: id, tab: "overview" }} scope={connection} bot={{ id, name: id, duties: null, allowAutonomousTaskCreation: true }}
               save={async () => {}} reload={() => {}} />
           </SidebarProvider>}
         </DisplayLanguageProvider>

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
-use tokio::sync::OwnedSemaphorePermit;
 
+use super::jobs::WorkerPermit;
 use super::markdown::{ExtractionMethod, Locator, MarkdownSection};
 use super::{BotLibrary, Document, IndexResult, PreparedIndex, chunks::prepare_append, pdf};
 use crate::attachments::image_format;
@@ -35,7 +35,7 @@ impl BotLibrary {
     pub(super) async fn prepare_ocr(
         &self,
         doc: Document,
-        permit: Arc<OwnedSemaphorePermit>,
+        permit: WorkerPermit,
     ) -> Result<IndexResult> {
         let Some(recognize) = &self.store.library_ocr else {
             return Ok(IndexResult::OcrUnavailable);
@@ -61,10 +61,10 @@ impl BotLibrary {
         for &page in &pages {
             let bytes = match page {
                 Some(number) => self
-                    .render_pdf_page(doc.id, revision, number)
+                    .render_pdf_page_with_worker(doc.id, revision, number, Some(permit.clone()))
                     .await?
                     .context("PDF page no longer available")?,
-                None => self.document_bytes(&doc).await?,
+                None => self.document_bytes(&doc, Some(permit.clone())).await?,
             };
             let recognize = recognize.clone();
             let slot = permit.clone();
