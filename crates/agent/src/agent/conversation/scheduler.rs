@@ -15,8 +15,9 @@ use super::{
     ToolFreeSummary, TurnDelivery, UserMessageOrigin, command_bot,
 };
 use metheus_daemon_core::logging::agent_wait;
-use metheus_daemon_core::runtime_port::{RuntimeCommand, TurnRequest};
+use metheus_daemon_core::runtime_port::{CollaborationWake, RuntimeCommand, TurnRequest};
 use metheus_daemon_core::settings::ModelAdmissionSnapshot;
+use metheus_daemon_core::store::collaboration::{Phase, Rejection, State};
 use metheus_daemon_core::store::{Admission, work::RecoveredTurn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,12 +144,17 @@ fn release_at(world: &mut World, root: Entity, now: Instant) {
             })
         })
     });
-    let foreground = TurnKind::foreground(world, root);
+    let occupied = TurnKind::foreground(world, root).is_some()
+        || world.get::<BotAgent>(root).is_some_and(|bot| {
+            world
+                .get_resource::<Conversations>()
+                .is_some_and(|c| c.collaborations.contains_key(&bot.0))
+        });
     let mut bot = world.entity_mut(root);
     let mut standalone = None;
     if !chat {
         let mut reports = bot.get_mut::<DeferredReports>().expect("pending reports");
-        if foreground.is_some() {
+        if occupied {
             // Even at the maximum, wait for the end of the foreground turn.
             reports.quiet_since = None;
             bot.remove::<(WakeAt, Due)>();
@@ -280,6 +286,7 @@ pub(super) enum Target {
 #[derive(Default)]
 pub(super) struct Block {
     block_starts: bool,
+    collaboration: bool,
     card: CardNote,
 }
 
@@ -357,13 +364,63 @@ impl Conversations {
                         blocked.entry(request.bot).or_default();
                     }
                 }
-                RuntimeCommand::Recover(_) | RuntimeCommand::Message(_) => {
+                RuntimeCommand::Recover(_)
+                | RuntimeCommand::Message(_)
+                | RuntimeCommand::Collaboration(_) => {
                     blocked.remove(&command_bot(command));
                 }
                 _ => {}
             }
         }
         blocked
+    }
+
+    pub(super) fn schedule_collaboration(
+        &mut self,
+        world: &mut World,
+        wake: CollaborationWake,
+        blocked: &mut HashMap<Uuid, Block>,
+    ) {
+        if wake.stopped() {
+            return;
+        }
+        let bot = wake.work.bot;
+        let block = blocked.entry(bot).or_default();
+        let occupied = block.block_starts
+            || self.collaborations.contains_key(&bot)
+            || self
+                .roots
+                .get(&bot)
+                .is_some_and(|&root| TurnKind::foreground(world, root).is_some());
+        // No ordinary start on the far side of this item can be coalesced
+        // with an earlier input in Rig's next Start pass.
+        block.block_starts = true;
+        block.collaboration = true;
+        // Only Answer has a settlement path here. A Report requires the
+        // delivery owner's publication transaction before it can be claimed.
+        if !occupied && wake.work.phase == Phase::Answer {
+            let writer = &world.resource::<super::Writer>().0;
+            match writer.claim_collaboration(wake.work) {
+                Ok(Ok(request)) => {
+                    if let State::Claimed(attempt) = request.progress.state {
+                        self.collaborations
+                            .insert(bot, super::collaboration::start(world, wake, attempt));
+                    }
+                    return;
+                }
+                Ok(Err(Rejection::Busy)) => (),
+                Ok(Err(_)) => {
+                    block.block_starts = false;
+                    block.collaboration = false;
+                    return;
+                }
+                Err(_) => {
+                    world.write_message(rig_harness::AppExit::error());
+                    return;
+                }
+            }
+        }
+        self.deferred.push_back(RuntimeCommand::Collaboration(wake));
     }
 
     /// Decide and publish one input at a time in the exclusive delivery system.
@@ -379,6 +436,13 @@ impl Conversations {
             .roots
             .get(&bot)
             .and_then(|&root| TurnKind::foreground(world, root).map(|kind| (root, kind)));
+        if self.collaborations.contains_key(&bot)
+            || blocked.get(&bot).is_some_and(|block| block.collaboration)
+                && !active.is_some_and(|(root, _)| world.get::<ActiveTurn>(root).is_some())
+        {
+            self.deferred.push_back(command);
+            return Ok(None);
+        }
         // A queued retry orders new starts. Steering uses the existing turn.
         let command = match (active, command) {
             (Some((root, TurnKind::InteractiveChat)), RuntimeCommand::Message(request))

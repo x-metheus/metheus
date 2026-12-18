@@ -295,7 +295,7 @@ pub enum QueuedWork {
     Collaboration(Work),
 }
 
-fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedWork> {
+pub(super) fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedWork> {
     let phase = match row.get_ref(2)?.as_str()? {
         "message" => return Ok(QueuedWork::Message(read_source(row)?)),
         "answer" => Phase::Answer,
@@ -461,6 +461,7 @@ impl Store {
         }).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn recovery_queue(&self) -> Result<Vec<UserMessageSource>> {
         Ok(self
             .ordered_queue()

@@ -1,6 +1,8 @@
 //! Rig transports and model connections for configured providers.
 
+mod bounded;
 mod responses;
+pub(super) use bounded::bounded_text;
 mod transcription;
 pub use transcription::VisualTranscription;
 #[cfg(test)]

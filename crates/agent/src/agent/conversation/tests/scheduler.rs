@@ -1,5 +1,6 @@
 //! Exercise the runtime port against Rig's real Inbox and a held model call.
 use super::*;
+mod collaboration;
 mod replacement;
 
 use frames::Frames;
@@ -18,6 +19,12 @@ impl Fixture {
         let home = steer::RecoveryHome::new();
         let store = home.open();
         let bot = store.create_bot("Labels".into()).await.unwrap().id;
+        let fixture = Self::from_store(home, store, bot);
+        fixture.configure("gpt-4o").await;
+        fixture
+    }
+
+    fn from_store(home: steer::RecoveryHome, store: Store, bot: Uuid) -> Self {
         let (commands, pending) = mpsc::unbounded_channel();
         let mut rig = Frames::new();
         let root = rig.root;
@@ -32,20 +39,19 @@ impl Fixture {
                 roots: HashMap::from([(bot, root)]),
                 pending,
                 deferred: VecDeque::new(),
+                collaborations: HashMap::new(),
                 settled: Vec::new(),
             })
             .add_observer(on_delivery)
             .add_systems(PreUpdate, deliver);
         crate::agent::conversation::scheduler::install_steer_order(&mut rig.app);
-        let fixture = Self {
+        Self {
             rig,
             commands,
             store,
             bot,
             _home: home,
-        };
-        fixture.configure("gpt-4o").await;
-        fixture
+        }
     }
 
     async fn configure(&self, model: &str) {

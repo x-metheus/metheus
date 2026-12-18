@@ -1,0 +1,174 @@
+//! A claimed Answer can read one exact revision. Preserve the binding from
+//! each supplied passage to its local citation until the response is accepted.
+use super::*;
+use crate::settings::ModelAdmissionSnapshot;
+use crate::store::knowledge::ReadTarget;
+use metheus_protocol::library::LibraryCitation;
+use serde_json::json;
+
+const EVIDENCE_BYTES: usize = 12 * 1024;
+const ANSWER_CHARS: usize = 1024;
+
+pub struct AnswerContext {
+    attempt: Attempt,
+    model: ModelAdmissionSnapshot,
+    duties: String,
+    input: String,
+    output: u32,
+    passages: Vec<Passage>,
+}
+
+struct Passage {
+    citation: LibraryCitation,
+    method: String,
+    text: String,
+}
+
+impl Store {
+    pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<AnswerContext>> {
+        let Some((scope, model, duties)) = self
+            .run(move |db| {
+                let main = &db.connection;
+                let Some(request) = load(main, attempt.request)? else {
+                    return Ok(None);
+                };
+                if attempt.phase != Phase::Answer
+                    || request.progress.state != State::Claimed(attempt)
+                    || request.progress.reserved(Phase::Answer)
+                    || invalidated(main, &mut db.library, &db.settings, &request)?.is_some()
+                {
+                    return Ok(None);
+                }
+                let Some(model) = db.settings.admission_snapshot() else {
+                    return Ok(None);
+                };
+                let duties: String = main.query_row(
+                    "SELECT COALESCE(duties, '') FROM bots WHERE id=?1",
+                    [request.scope.recipient.as_bytes()],
+                    |row| row.get(0),
+                )?;
+                Ok(Some((request.scope, model, duties)))
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut passages = Vec::new();
+        let mut evidence = Vec::new();
+        let mut more = false;
+        if let Some(source) = scope.source {
+            let library = self.knowledge_index(scope.recipient);
+            let Some(page) = library
+                .read_chunks(source.id, Some(source.revision), ReadTarget::Start)
+                .await?
+            else {
+                return Ok(None);
+            };
+            more = page.more;
+            let mut remaining = EVIDENCE_BYTES;
+            for chunk in page.chunks {
+                let citation = chunk.citation(scope.recipient, &page.document);
+                let method = chunk.extraction_method.as_str().to_owned();
+                let mut text = chunk.text;
+                if text.len() > remaining {
+                    text.truncate(text.floor_char_boundary(remaining));
+                    more = true;
+                }
+                if text.trim().is_empty() {
+                    continue;
+                }
+                remaining -= text.len();
+                evidence
+                    .push(json!({"id": passages.len() + 1, "text": text, "extraction": method}));
+                passages.push(Passage {
+                    citation,
+                    method,
+                    text,
+                });
+            }
+            if passages.is_empty() {
+                return Ok(None);
+            }
+        }
+        let input = json!({
+            "sender": scope.sender, "task": scope.task, "output": scope.output,
+            "evidence": evidence, "additional_content_omitted": more,
+        })
+        .to_string();
+        Ok(Some(AnswerContext {
+            attempt,
+            model,
+            duties,
+            input,
+            output: scope.budget.answer_tokens,
+            passages,
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Response {
+    answer: String,
+    references: Vec<usize>,
+}
+
+impl AnswerContext {
+    pub fn model(&self) -> &ModelAdmissionSnapshot {
+        &self.model
+    }
+    pub fn duties(&self) -> &str {
+        &self.duties
+    }
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+    pub fn output(&self) -> u32 {
+        self.output
+    }
+
+    /// Reference numbers are local to this attempt. The provider never supplies
+    /// titles, locators, ownership, approval decisions or delivery metadata.
+    pub fn finish(self, text: &str) -> Command {
+        let Some(answer) = self.validate(text) else {
+            return Command::Fail(self.attempt, Reason::Failed);
+        };
+        Command::Accept(ValidatedAnswer {
+            attempt: self.attempt,
+            answer,
+        })
+    }
+
+    fn validate(&self, text: &str) -> Option<Answer> {
+        let response: Response = serde_json::from_str(text).ok()?;
+        let answer = response.answer.trim();
+        if answer.is_empty()
+            || answer.chars().count() > ANSWER_CHARS
+            || answer.chars().any(char::is_control)
+            || answer.contains("[[")
+            || answer.contains("://")
+            || answer.contains("data:")
+            || response.references.is_empty() != self.passages.is_empty()
+            || self.passages.iter().any(|p| answer.contains(p.text.trim()))
+        {
+            return None;
+        }
+        let mut citations = Vec::new();
+        let mut extraction_methods = Vec::new();
+        for id in response.references {
+            let passage = self.passages.get(id.checked_sub(1)?)?;
+            let mut citation = passage.citation.clone();
+            citation.after_utf16 = answer.encode_utf16().count().try_into().ok()?;
+            if citations.contains(&citation) {
+                return None;
+            }
+            citations.push(citation);
+            extraction_methods.push(passage.method.clone());
+        }
+        Some(Answer {
+            text: answer.to_owned(),
+            citations,
+            extraction_methods,
+        })
+    }
+}
