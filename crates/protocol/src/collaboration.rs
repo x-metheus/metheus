@@ -57,7 +57,6 @@ pub enum CollaborationOutput {
 #[serde(rename_all = "camelCase")]
 pub struct CollaborationSource {
     /// Observed public title. Use the stable identity when unavailable.
-    #[serde(default)]
     pub title: Option<String>,
     pub document_id: Uuid,
     #[specta(type = Number)]
@@ -82,9 +81,9 @@ pub struct CollaborationLimit {
     pub output_tokens: u32,
 }
 
-/// How the cited passage was obtained. Missing provenance requires caution.
+/// How the cited passage was obtained. Unknown must be stated explicitly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
+#[serde(remote = "Self", rename_all = "snake_case")]
 pub enum CollaborationExtraction {
     Parser,
     OsOcr,
@@ -92,9 +91,22 @@ pub enum CollaborationExtraction {
     Unknown,
 }
 
+impl Serialize for CollaborationExtraction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CollaborationExtraction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        Self::deserialize(String::deserialize(deserializer)?.into_deserializer())
+    }
+}
+
 /// The follow-up can fail independently of successful delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "status", rename_all = "snake_case")]
 pub enum CollaborationProgress {
     Reviewing,
     AwaitingApproval,
@@ -105,14 +117,38 @@ pub enum CollaborationProgress {
         text: String,
         citations: Vec<LibraryCitation>,
         /// In citation order. Retained for uncertainty warnings when references
-        /// become unavailable and citations are erased. Older events may omit it.
-        #[serde(default)]
+        /// become unavailable and citations are erased.
         extraction_methods: Vec<CollaborationExtraction>,
         report: CollaborationReport,
     },
     Stopped {
         reason: CollaborationReason,
     },
+}
+
+impl Serialize for CollaborationProgress {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CollaborationProgress {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let progress = Self::deserialize(deserializer)?;
+        if let Self::Completed {
+            citations,
+            extraction_methods,
+            ..
+        } = &progress
+            && !citations.is_empty()
+            && citations.len() != extraction_methods.len()
+        {
+            return Err(serde::de::Error::custom(
+                "each citation requires an extraction method",
+            ));
+        }
+        Ok(progress)
+    }
 }
 
 /// Status of the originating Bot's follow-up.

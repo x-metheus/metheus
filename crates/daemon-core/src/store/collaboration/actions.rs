@@ -54,7 +54,7 @@ pub(super) fn apply(
     if !paired(tx, desktop)? || !Library::is_live(tx, bot)? {
         return Ok(Err(Rejection::Unavailable));
     }
-    let Some(request) = load(tx, id)? else {
+    let Some(mut request) = load(tx, id)? else {
         return Ok(Err(Rejection::Stale));
     };
     let sender = request.scope.sender == bot;
@@ -86,18 +86,20 @@ pub(super) fn apply(
                 authority: Authority::Paired { desktop },
             },
         )?,
-        Action::Decline | Action::Cancel => attempts::invalidate(
-            tx,
-            Stop {
-                request: id,
-                reason: if action == Action::Decline {
-                    Reason::Declined
-                } else {
-                    Reason::Cancelled
-                },
-            },
-            deadlines,
-        )?,
+        Action::Decline | Action::Cancel => {
+            let state = request.progress.state;
+            if state.is_settled() || (action == Action::Decline && state != State::Proposed) {
+                return Ok(Err(Rejection::Stale));
+            }
+            let reason = if action == Action::Decline {
+                Reason::Declined
+            } else {
+                Reason::Cancelled
+            };
+            let reason = request.stop_reason(deadlines, reason);
+            attempts::stop(tx, &mut request, reason)?;
+            Ok(request)
+        }
         Action::CancelGroup => cancel_group(tx, request, deadlines)?,
     };
     if result.is_ok() {

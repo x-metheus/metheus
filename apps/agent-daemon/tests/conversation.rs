@@ -17,7 +17,7 @@ use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
@@ -125,6 +125,7 @@ struct Daemon {
     url: String,
     stdout: JoinHandle<Vec<u8>>,
     stderr: JoinHandle<Vec<u8>>,
+    diagnostics: broadcast::Sender<Vec<u8>>,
 }
 
 impl Daemon {
@@ -176,11 +177,25 @@ impl Daemon {
 
     async fn try_launch(mut command: Command) -> Result<Self, String> {
         let mut child = ManagedChild(command.spawn().expect("start Agent Daemon binary"));
-        let mut stderr = child.0.stderr.take().expect("daemon stderr is piped");
+        let stderr = child.0.stderr.take().expect("daemon stderr is piped");
+        let (diagnostics, _) = broadcast::channel(64);
+        let lines = diagnostics.clone();
         let stderr = tokio::task::spawn_blocking(move || {
+            let mut reader = BufReader::new(stderr);
             let mut logs = Vec::new();
-            stderr.read_to_end(&mut logs).expect("read daemon stderr");
-            logs
+            loop {
+                let start = logs.len();
+                if reader
+                    .read_until(b'\n', &mut logs)
+                    .expect("read daemon stderr")
+                    == 0
+                {
+                    return logs;
+                }
+                if lines.receiver_count() > 0 {
+                    let _ = lines.send(logs[start..].to_vec());
+                }
+            }
         });
         let stdout = child.0.stdout.take().expect("daemon stdout is piped");
         // Even serial launches of the debug binary can take more than 15s on
@@ -233,6 +248,7 @@ impl Daemon {
             url,
             stdout,
             stderr,
+            diagnostics,
         })
     }
 

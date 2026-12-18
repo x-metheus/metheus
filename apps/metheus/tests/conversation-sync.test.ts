@@ -147,21 +147,43 @@ test("collaboration sync keeps native positions, ignores stale decisions and rec
   expect(applyConversationFrame(feed, itemFrame("29", proposal))).toBe(false);
 });
 
+function deliveredItem(direction: "incoming" | "outgoing") {
+  const recipient = direction === "incoming" ? bot.id : "other";
+  return {
+    kind: "collaboration", position: "3", settled: true, collaboration: {
+      id: "request", version: 8, direction, sender: direction === "outgoing" ? bot.id : "other",
+      recipient, originatingMessage: 1, task: "Compare", output: "summary",
+      source: { title: "Private title", documentId: "doc", documentRevision: 1 }, deadline: 123456,
+      budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 }, report: { calls: 1, outputTokens: 768 } },
+      progress: { status: "completed", text: "Approved", citations: [{
+        botId: recipient, documentId: "doc", documentRevision: 1, afterUtf16: 8, title: "Private title",
+        locator: { chunkIndex: 0, sectionPath: null, pageNumber: null, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null },
+      }], extraction_methods: ["vlm"], report: { status: "reported" } },
+    },
+  } satisfies ConversationItem;
+}
+
+test("collaboration sync rejects invalid live provenance before it can displace a valid card", () => {
+  for (const methods of [undefined, [], [""], ["parser", "vlm"], ["unsupported"]]) {
+    const delivered = deliveredItem("incoming");
+    const invalid = JSON.parse(JSON.stringify(delivered));
+    invalid.collaboration.progress.extraction_methods = methods;
+    const feed = createConversationFeed();
+    reconcileConversationSnapshot(feed, messageSnapshot([]));
+    expect(applyConversationFrame(feed, itemFrame("22", invalid))).toBe(false);
+    expect(selectConversationTimeline(feed)).toEqual([]);
+    expect(applyConversationFrame(feed, itemFrame("23", delivered))).toBe(true);
+  }
+});
+
 test("collaboration revocation outside loaded history wins over stale updates across page boundaries on both sides", async () => {
   for (const direction of ["incoming", "outgoing"] as const) {
     const feed = createConversationFeed();
     const recent = { ...messageSnapshot([]), hasEarlier: true, items: [timelineMessage(9)] };
     reconcileConversationSnapshot(feed, recent);
-    const delivered = {
-      kind: "collaboration", position: "3", settled: true, collaboration: {
-        id: "request", version: 8, direction, sender: direction === "outgoing" ? bot.id : "other",
-        recipient: direction === "incoming" ? bot.id : "other", originatingMessage: 1, task: "Compare", output: "summary",
-        source: { title: "Private title", documentId: "doc", documentRevision: 1 }, deadline: 123456,
-        budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 }, report: { calls: 1, outputTokens: 768 } },
-        progress: { status: "completed", text: "Approved", citations: [], extraction_methods: ["vlm"], report: { status: "reported" } },
-      },
-    } satisfies ConversationItem;
-    const removed = { ...delivered, collaboration: { ...delivered.collaboration, source: null, referencesUnavailable: true, version: 9 } };
+    const delivered = deliveredItem(direction);
+    const removed = { ...delivered, collaboration: { ...delivered.collaboration, source: null, referencesUnavailable: true, version: 9,
+      progress: { ...delivered.collaboration.progress, citations: [] } } };
     const gap = Promise.withResolvers<ConversationTimelinePage>();
     const loading = loadEarlierTimelinePage(feed, () => gap.promise);
     applyConversationFrame(feed, itemFrame("22", removed));

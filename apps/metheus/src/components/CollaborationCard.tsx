@@ -155,11 +155,10 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
   const references = useMemo(() => available && progress.status === "completed" ? progress.citations.map((citation, index) => ({
     citation,
     source: citation.title ? citation : { ...citation, title: citation.documentId },
-    method: progress.extraction_methods?.[index] ?? "unknown",
+    method: progress.extraction_methods[index]!,
   })) : [], [available, progress]);
   // Revocation removes citations, but the extraction history still describes the answer.
-  const uncertain = progress.status === "completed" && (!progress.extraction_methods ||
-    progress.extraction_methods.length < progress.citations.length || progress.extraction_methods.some(method => method !== "parser"));
+  const uncertain = progress.status === "completed" && progress.extraction_methods.some(method => method !== "parser");
   const selected = requested && !outgoing && available
     ? references.findIndex(({ citation }) => authorizedReference(citation) && replaceEqualDeep(citation, requested) === citation) : -1;
   useLayoutEffect(() => {

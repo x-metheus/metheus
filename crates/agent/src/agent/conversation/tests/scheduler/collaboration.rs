@@ -178,18 +178,17 @@ impl Session {
                     .trim_end_matches("]]"),
             )
             .unwrap();
-            Some(
-                store
-                    .collaboration_source(
-                        self.sender,
-                        recipient,
-                        Some(doc),
-                        SourceSelection::Live { evidence, link },
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap(),
-            )
+            let observed = store
+                .collaboration_source(
+                    self.sender,
+                    recipient,
+                    SourceSelection::Live { evidence, link },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(observed.document_id(), doc);
+            Some(observed)
         } else {
             None
         };

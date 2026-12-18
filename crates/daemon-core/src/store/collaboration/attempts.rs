@@ -73,26 +73,6 @@ pub(super) fn stop(tx: &Transaction<'_>, request: &mut Request, reason: Reason) 
     save(tx, request)
 }
 
-pub(super) fn invalidate(
-    tx: &Transaction<'_>,
-    invalidation: Stop,
-    deadlines: &Deadlines,
-) -> Result<Outcome> {
-    let Some(mut request) = load(tx, invalidation.request)? else {
-        return Ok(Err(Rejection::Stale));
-    };
-    let progress = &request.progress;
-    if progress.state.is_settled()
-        || (invalidation.reason == Reason::Declined && progress.state != State::Proposed)
-        || (invalidation.reason == Reason::TimedOut && request.active_time(deadlines).is_some())
-    {
-        return Ok(Err(Rejection::Stale));
-    }
-    let reason = request.stop_reason(deadlines, invalidation.reason);
-    stop(tx, &mut request, reason)?;
-    Ok(Ok(request))
-}
-
 fn release(tx: &Transaction<'_>, request: &mut Request, phase: Phase) -> Result<()> {
     work_status(tx, request, "queued")?;
     request.progress.state = if phase == Phase::Review {
@@ -115,7 +95,6 @@ impl Command {
                 (report.attempt.request, State::Claimed(report.attempt))
             }
             Command::Reserve(attempt)
-            | Command::Release(attempt)
             | Command::Abandon(attempt)
             | Command::Propose(Proposal(attempt))
             | Command::Fail(attempt, _) => (attempt.request, State::Claimed(attempt)),
@@ -129,7 +108,7 @@ impl Command {
 enum Effect {
     Claim(Phase),
     Reserve(Attempt),
-    Release(Phase),
+    Propose,
     Accept(ValidatedAnswer),
     Deliver,
     Publish { attempt: Uuid, text: String },
@@ -214,12 +193,9 @@ fn prepare(
         Command::Propose(Proposal(attempt))
             if attempt.phase == Phase::Review && progress.reserved(Phase::Review) =>
         {
-            Effect::Release(Phase::Review)
+            Effect::Propose
         }
         Command::Reserve(attempt) if !progress.reserved(attempt.phase) => Effect::Reserve(attempt),
-        Command::Release(attempt) if !progress.reserved(attempt.phase) => {
-            Effect::Release(attempt.phase)
-        }
         _ => return Ok(Err(Rejection::Stale)),
     };
     Ok(Ok(effect))
@@ -307,7 +283,7 @@ pub(super) fn transition(
             save(tx, &mut request)?;
         }
         Effect::Stop(reason) => stop(tx, &mut request, reason)?,
-        Effect::Release(phase) => release(tx, &mut request, phase)?,
+        Effect::Propose => release(tx, &mut request, Phase::Review)?,
         Effect::Reserve(attempt) => {
             request.progress.calls.push(Call {
                 attempt,

@@ -4,7 +4,7 @@ use crate::store::knowledge::{
     BotLibrary, EmbeddingProvider, KnowledgeIndex, TEXT_PARSER_VERSION, tests::upload_and_parse,
 };
 use futures::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::{Duration, timeout};
 
 const MINUTES: &str = "# Opening\nAttendance\n# Agenda\nReports\n# Accounts\nExpenses\n# Election\nBallots close Friday.\n# Closing\nAdjourned";
@@ -315,7 +315,10 @@ async fn late_evidence_is_ranked_inside_the_claimed_revision_and_cited_locally()
     assert_eq!(citation.document_revision, doc.document_revision);
     assert_eq!(citation.locator.chunk_index, Some(3));
     assert_eq!(citation.locator.section_path.as_deref(), Some("Election"));
-    assert_eq!(result.answer.extraction_methods, ["parser"]);
+    assert_eq!(
+        result.answer.extraction_methods,
+        [CollaborationExtraction::Parser]
+    );
     case.owner
         .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
         .await?;
@@ -387,7 +390,9 @@ async fn trusted_extraction_follows_citation_order_in_cards_and_events() -> Resu
 
 #[tokio::test]
 async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receipt() -> Result<()> {
-    for fault in ["owner", "method", "locator", "revision"] {
+    for fault in [
+        "empty", "missing", "blank", "surplus", "method", "unknown", "owner", "locator", "revision",
+    ] {
         let case = Minutes::open().await?;
         let doc = upload_and_parse(&case.owner, "vote.md", MINUTES.into()).await?;
         let attempt = case
@@ -397,21 +402,30 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
         let turn = store.collaboration_answer(attempt).await?.unwrap();
         case.session.apply(Command::Reserve(attempt)).await.unwrap();
         let accept = turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#);
-        let mut accepted = store.apply_collaboration(accept).await?.0.unwrap();
-        let answer = &mut accepted.progress.answer.as_mut().unwrap().answer;
+        let accepted = store.apply_collaboration(accept).await?.0.unwrap();
+        let mut progress = serde_json::to_value(&accepted.progress)?;
+        let answer = &mut progress["answer"]["answer"];
         match fault {
-            "owner" => answer.citations[0].bot_id = case.sender,
-            "method" => answer.extraction_methods[0] = "vlm".into(),
-            "locator" => answer.citations[0].locator.page_number = Some(123),
-            _ => {
+            "empty" => answer["extraction_methods"] = json!([]),
+            "missing" => {
+                answer.as_object_mut().unwrap().remove("extraction_methods");
+            }
+            "blank" => answer["extraction_methods"] = json!([" "]),
+            "surplus" => answer["extraction_methods"] = json!(["parser", "parser"]),
+            "method" => answer["extraction_methods"] = json!(["vlm"]),
+            "unknown" => answer["extraction_methods"] = json!(["unknown"]),
+            "owner" => answer["citations"][0]["botId"] = json!(case.sender),
+            "locator" => answer["citations"][0]["locator"]["pageNumber"] = json!(123),
+            "revision" => {
                 case.owner
                     .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
                     .await?;
             }
+            _ => unreachable!(),
         }
         if fault != "revision" {
             // Simulate a corrupt receipt on disk between transactions.
-            let progress = serde_json::to_string(&accepted.progress)?;
+            let progress = progress.to_string();
             store
                 .run(move |db| {
                     db.connection.execute(

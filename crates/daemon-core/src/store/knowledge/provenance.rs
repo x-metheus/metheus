@@ -391,7 +391,6 @@ impl Store {
         &self,
         reader: Uuid,
         owner: Uuid,
-        expected_document: Option<Uuid>,
         selection: SourceSelection,
     ) -> Result<Option<ObservedDocument>> {
         self.run(move |db| {
@@ -419,11 +418,9 @@ impl Store {
             };
             let document = *document;
             if link.bot_id != owner
-                || expected_document.is_some_and(|id| id != document)
                 || reference
                     .verified_source(reader, main, &mut db.library)?
                     .is_none()
-
             {
                 return Ok(None);
             }

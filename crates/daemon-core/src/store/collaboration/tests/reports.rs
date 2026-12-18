@@ -203,7 +203,8 @@ async fn publication_commits_one_message_and_one_receipt_or_neither() -> Result<
     let (session, work) = reporting(file.path()).await?;
     let stale = attempt(session.apply(Command::Claim(work)).await.unwrap());
     let old = session.store.collaboration_report(stale).await?.unwrap();
-    session.apply(Command::Release(stale)).await.unwrap();
+    session.close().await;
+    let session = Session::open(file.path()).await?;
     let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
     let context = session.store.collaboration_report(current).await?.unwrap();
     let result = || {
@@ -325,6 +326,8 @@ async fn untrusted_output_cannot_smuggle_downloads_markers_tables_or_structure()
         r#"{"answer":"Fine","references":[],"request_id":"elsewhere"}"#,
         r#"{"answer":"Fine","references":[1]}"#,
         r#"["Fine",[]]"#,
+        r#"{"answer":"First","answer":"Second","references":[]}"#,
+        r#"{"answer":"Fine","references":[1],"references":[]}"#,
         "null",
     ] {
         let turn = session.store.collaboration_answer(current).await?.unwrap();

@@ -31,7 +31,7 @@ rig-reqwest = "=0.47.1"
 schemars = "1"
 scraper = { version = "0.27", default-features = false }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 svgtypes = "0.16"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["fs", "macros", "process", "rt-multi-thread", "sync", "time"] }

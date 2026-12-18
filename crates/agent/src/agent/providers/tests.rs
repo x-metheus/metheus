@@ -422,7 +422,7 @@ impl Wire {
     async fn request(
         self,
         request: CompletionRequest,
-        frames: &[Value],
+        frames: &[impl std::fmt::Display],
     ) -> (Value, Result<Arc<CompletionResponse>, ErrorReport>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -806,6 +806,74 @@ async fn chat_rejects_an_ask_with_lost_identity_without_affecting_the_other_tool
         decisions,
         [("read", false), ("ask_bot", true), ("ask_bot", false)]
     );
+}
+
+#[tokio::test]
+async fn messages_checks_the_original_announced_input_before_normalization() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"South","recip\u0069ent":"North","task":"Explain the result","output":"answer"}"#;
+    for (raw, refused) in [(valid, false), (duplicate, true)] {
+        // Keep the actual input bytes. Building the frame with json! would lose a key.
+        let frames = [
+            format!(
+                r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"first","name":"ask_bot","input":{raw}}}}}"#
+            ),
+            json!({"type":"content_block_stop","index":0}).to_string(),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}).to_string(),
+        ];
+        let (_, result) = Wire::Messages
+            .request(CompletionRequest::new("Hello"), &frames)
+            .await;
+        let response = result.unwrap();
+        let call = response.tool_calls().next().unwrap();
+        assert_eq!(call.function.invalid_arguments.is_some(), refused, "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn messages_checks_each_announced_input_in_a_whole_reply_frame() {
+    let frame = concat!(
+        r#"{"type":"message","role":"assistant","stop_reason":"tool_use","content":["#,
+        r#"{"type":"tool_use","id":"a","name":"ask_bot","input":{"recipient":"North","recipient":"South","task":"Explain","output":"answer"}},"#,
+        r#"{"type":"tool_use","id":"b","name":"read","input":{"path":"notes"}},"#,
+        r#"{"type":"tool_use","id":"c","name":"ask_bot","input":{"recipient":"West","task":"Explain","output":"answer"}}]}"#,
+    );
+    let (_, result) = Wire::Messages
+        .request(CompletionRequest::new("Hello"), &[frame])
+        .await;
+    let response = result.unwrap();
+    let calls: Vec<_> = response.tool_calls().collect();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].function.invalid_arguments.is_some());
+    assert_eq!(calls[1].function.arguments["path"], "notes");
+    assert!(calls[1].function.invalid_arguments.is_none());
+    assert_eq!(calls[2].function.arguments["recipient"], "West");
+    assert!(calls[2].function.invalid_arguments.is_none());
+}
+
+#[tokio::test]
+async fn messages_keeps_unrelated_inputs_and_rejects_ambiguous_ask_identity() {
+    let input = json!({"recipient":"North", "task":"Explain the result", "output":"answer"});
+    let mut frames = Vec::new();
+    for (index, id, name, args) in [
+        (0, "same", "read", json!({"path":"notes"})),
+        (1, "same", "ask_bot", input.clone()),
+        (2, "other", "ask_bot", input),
+    ] {
+        frames.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":id,"name":name,"input":args}}));
+        frames.push(json!({"type":"content_block_stop","index":index}));
+    }
+    frames.push(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}));
+    let (_, result) = Wire::Messages
+        .request(CompletionRequest::new("Hello"), &frames)
+        .await;
+    let response = result.unwrap();
+    let calls: Vec<_> = response.tool_calls().collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].function.arguments["path"], "notes");
+    assert!(calls[0].function.invalid_arguments.is_none());
+    assert!(calls[1].function.invalid_arguments.is_some());
+    assert!(calls[2].function.invalid_arguments.is_none());
 }
 
 #[tokio::test]

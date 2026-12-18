@@ -3,7 +3,7 @@
 use super::content::{concise, copied};
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
-use metheus_protocol::library::LibraryCitation;
+use metheus_protocol::{Object, library::LibraryCitation};
 use serde_json::json;
 
 const EVIDENCE_BYTES: usize = 12 * 1024;
@@ -19,8 +19,26 @@ pub struct TurnContext {
 
 struct Passage {
     citation: LibraryCitation,
-    method: String,
+    method: CollaborationExtraction,
     text: String,
+}
+
+// A malformed private receipt is unusable. Let Deliver stop the request just
+// as for an absent receipt, instead of indefinitely retrying a decoding error.
+// The loader requires a valid receipt for any already delivered answer.
+pub(super) fn read_receipt<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AnswerReceipt>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Valid(AnswerReceipt),
+        Unusable(serde::de::IgnoredAny),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Valid(receipt) => Some(receipt),
+        Stored::Unusable(_) => None,
+    })
 }
 
 /// Check a fresh, unspent claim on the lease that supplies the model input.
@@ -71,7 +89,7 @@ impl Store {
             let input = json!({
                 "recipient": request.scope.recipient, "task": request.scope.task,
                 "output": request.scope.output, "answer": receipt.answer.text,
-                "extraction_methods": receipt.answer.provenance(),
+                "extraction_methods": receipt.answer.extraction_methods,
             })
             .to_string();
             Ok(Some(TurnContext {
@@ -86,7 +104,7 @@ impl Store {
         .await
     }
 
-    pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<AnswerContext>> {
+    pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<TurnContext>> {
         let Some((scope, model, duties)) = self
             .run(move |db| {
                 let Some(request) = claimed(db, attempt, Phase::Answer)? else {
@@ -142,7 +160,7 @@ impl Store {
             let mut remaining = EVIDENCE_BYTES;
             for chunk in page.chunks {
                 let citation = chunk.citation(scope.recipient, &page.document);
-                let method = chunk.extraction_method.as_str().to_owned();
+                let method = CollaborationExtraction::from(chunk.extraction_method);
                 let mut text = chunk.text;
                 if text.len() > remaining {
                     text.truncate(text.floor_char_boundary(remaining));
@@ -169,7 +187,7 @@ impl Store {
             "evidence": evidence, "additional_content_omitted": more,
         })
         .to_string();
-        Ok(Some(AnswerContext {
+        Ok(Some(TurnContext {
             attempt,
             model,
             duties,
@@ -224,12 +242,7 @@ impl TurnContext {
     }
 
     fn validate(&self, text: &str) -> Option<Answer> {
-        // Serde also accepts positional arrays for a struct. Require named
-        // fields so a malformed completion cannot become a valid receipt.
-        if !text.trim_start().starts_with('{') {
-            return None;
-        }
-        let response: Response = serde_json::from_str(text).ok()?;
+        let Object(response) = serde_json::from_str::<Object<Response>>(text).ok()?;
         let answer = response.answer.trim();
         if !concise(answer)
             || response.references.is_empty() != self.passages.is_empty()
@@ -247,7 +260,7 @@ impl TurnContext {
                 return None;
             }
             citations.push(citation);
-            extraction_methods.push(passage.method.clone());
+            extraction_methods.push(passage.method);
         }
         Some(Answer {
             text: answer.to_owned(),

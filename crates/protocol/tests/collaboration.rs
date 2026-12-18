@@ -4,25 +4,49 @@ use metheus_protocol::collaboration::{
 use serde_json::{from_value, json};
 
 #[test]
-fn older_cards_remain_readable_without_display_metadata() {
+fn source_identity_survives_a_withheld_title() {
     let source: CollaborationSource = from_value(json!({
-        "documentId":"070a92eb-4746-44c1-a59a-7d6e00117381", "documentRevision":42
+        "documentId":"070a92eb-4746-44c1-a59a-7d6e00117381", "documentRevision":42, "title":null
     }))
     .unwrap();
     assert_eq!(source.document_revision, 42);
     assert!(source.title.is_none());
-    let result: CollaborationProgress = from_value(json!({
-        "status":"completed", "text":"The count is uncertain.", "citations":[],
-        "report":{"status":"queued"}
-    }))
-    .unwrap();
-    let CollaborationProgress::Completed {
-        extraction_methods, ..
-    } = result
-    else {
-        panic!()
-    };
-    assert!(extraction_methods.is_empty());
+}
+
+#[test]
+fn completed_answers_require_one_explicit_method_per_live_citation() {
+    let mut card = json!({
+        "status":"completed", "text":"Check the count.", "report":{"status":"queued"},
+        "citations":[{"botId":"2950be12-f4aa-4617-9fc1-10a6cd9631c4", "afterUtf16":16,
+            "documentId":"070a92eb-4746-44c1-a59a-7d6e00117381", "documentRevision":42,
+            "title":"Minutes", "locator":{"chunkIndex":0}}]
+    });
+    assert!(from_value::<CollaborationProgress>(card.clone()).is_err());
+    for invalid in [
+        json!([]),
+        json!(["parser", "vlm"]),
+        json!([" "]),
+        json!([{"parser":null}]),
+    ] {
+        card["extraction_methods"] = invalid;
+        assert!(
+            from_value::<CollaborationProgress>(card.clone()).is_err(),
+            "{card}"
+        );
+    }
+    for method in ["unknown", "parser", "os_ocr", "vlm"] {
+        card["extraction_methods"] = json!([method]);
+        let decoded: CollaborationProgress = from_value(card.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["extraction_methods"],
+            json!([method])
+        );
+    }
+    // Retiring locators retains their extraction history. Document-free answers have neither.
+    card["citations"] = json!([]);
+    assert!(from_value::<CollaborationProgress>(card.clone()).is_ok());
+    card["extraction_methods"] = json!([]);
+    assert!(from_value::<CollaborationProgress>(card).is_ok());
 }
 
 #[test]

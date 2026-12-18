@@ -2,6 +2,7 @@
 //! transition. A receipt describes committed state, never a runtime notification.
 
 use anyhow::Result;
+use metheus_protocol::collaboration::CollaborationExtraction;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -10,7 +11,7 @@ use super::{Store, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
 mod answer;
-pub use answer::{TurnContext, TurnContext as AnswerContext};
+pub use answer::TurnContext;
 mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
@@ -216,8 +217,7 @@ pub struct Answer {
     pub text: String,
     pub citations: Vec<metheus_protocol::library::LibraryCitation>,
     /// In citation order. Keep extraction provenance through pending delivery.
-    #[serde(default)]
-    pub extraction_methods: Vec<String>,
+    pub extraction_methods: Vec<CollaborationExtraction>,
 }
 
 /// The response validator owns construction. Receipt storage cannot validate
@@ -248,10 +248,9 @@ pub struct Progress {
     pub deadline: Option<i64>,
     pub calls: Vec<Call>,
     /// Frozen public display metadata, outside the immutable authorization key.
-    #[serde(default)]
     pub source_title: Option<String>,
-    #[serde(default)]
     pub references_unavailable: bool,
+    #[serde(deserialize_with = "answer::read_receipt")]
     pub answer: Option<AnswerReceipt>,
     pub delivered_at: Option<i64>,
 }
@@ -273,7 +272,7 @@ pub struct Work {
 }
 
 #[derive(Clone, Copy)]
-pub enum Intake {
+enum Intake {
     #[cfg(test)]
     Proposal,
     Review,
@@ -300,19 +299,12 @@ pub struct Decision {
     authority: Authority,
 }
 
-/// Authenticated cancellation, decline or Daemon invalidation.
-pub struct Stop {
-    pub(crate) request: Uuid,
-    pub(crate) reason: Reason,
-}
-
 /// Only a completed, in-scope review may create a human proposal.
 pub struct Proposal(Attempt);
 
 pub enum Command {
     Act(PairedAction),
     Assess(Box<Assessed>),
-    Stop(Stop),
     // Store fixtures exercise transitions before reservation or pairing.
     #[cfg(test)]
     Submit(Submission),
@@ -321,7 +313,6 @@ pub enum Command {
     Claim(Work),
     /// Only a successful reservation permits the caller to send this call.
     Reserve(Attempt),
-    Release(Attempt),
     Fail(Attempt, Reason),
     /// The worker exited without observing a committed settlement.
     Abandon(Attempt),
@@ -397,7 +388,6 @@ impl Store {
                     Command::Act(input) => {
                         actions::apply(&tx, &mut db.library, &db.settings, input, &deadlines)?
                     }
-                    Command::Stop(stop) => attempts::invalidate(&tx, stop, &deadlines)?,
                     #[cfg(test)]
                     Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
                     #[cfg(test)]
@@ -475,11 +465,16 @@ fn load(db: &Connection, id: Uuid) -> Result<Option<Request>> {
         )
         .optional()?;
     row.map(|(scope, progress, version)| {
+        let progress: Progress = serde_json::from_str(&progress)?;
+        anyhow::ensure!(
+            progress.delivered_at.is_none() || progress.answer.is_some(),
+            "invalid delivered answer"
+        );
         Ok(Request {
             id,
             version,
             scope: serde_json::from_str(&scope)?,
-            progress: serde_json::from_str(&progress)?,
+            progress,
         })
     })
     .transpose()
