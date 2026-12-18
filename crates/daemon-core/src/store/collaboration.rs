@@ -271,6 +271,7 @@ pub struct Work {
 
 #[derive(Clone, Copy)]
 pub enum Intake {
+    #[cfg(test)]
     Proposal,
     Review,
 }
@@ -309,7 +310,10 @@ pub enum Command {
     Act(PairedAction),
     Assess(Box<Assessed>),
     Stop(Stop),
+    // Store fixtures exercise transitions before reservation or pairing.
+    #[cfg(test)]
     Submit(Submission),
+    #[cfg(test)]
     Decide(Box<Decision>),
     Claim(Work),
     /// Only a successful reservation permits the caller to send this call.
@@ -382,7 +386,9 @@ impl Store {
                         actions::apply(&tx, &mut db.library, &db.settings, input)?
                     }
                     Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
+                    #[cfg(test)]
                     Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
+                    #[cfg(test)]
                     Command::Decide(decision) => {
                         decide(&tx, &mut db.library, &db.settings, *decision)?
                     }
@@ -543,6 +549,7 @@ fn submit(
     }
     let id = Uuid::new_v4();
     let state = match input.intake {
+        #[cfg(test)]
         Intake::Proposal => State::Proposed,
         Intake::Review => State::Claimed(Attempt {
             request: id,
