@@ -6,6 +6,8 @@ mod delivery;
 mod interruption;
 #[path = "collaboration/lifecycle.rs"]
 mod lifecycle;
+#[path = "collaboration/ordering.rs"]
+mod ordering;
 
 use super::{
     Daemon, Provider, ReplyStream, Value, bot_id, chat_reply, host_tools, http_client, json,
