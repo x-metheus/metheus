@@ -4,6 +4,7 @@ pub mod autonomous_tasks;
 mod bot_computer;
 mod card_history;
 mod card_responses;
+pub mod collaboration;
 mod connection;
 mod credential_requests;
 mod devices;

@@ -23,6 +23,7 @@ use crate::runtime_port::{
 };
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsUpdate, SwitchConfirmation, Update};
+use crate::store::collaboration;
 use crate::store::scheduled_tasks::{
     Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
@@ -441,6 +442,26 @@ impl ConversationWriter {
                         let _ = ctx.runtime.submit(RuntimeCommand::RecheckWork);
                     }
                     let _ = reply.send(update);
+                })
+            })
+        })
+        .await
+    }
+
+    /// Return only after the transition and any new work commit together.
+    pub async fn collaborate(
+        &self,
+        command: collaboration::Command,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let result = ctx
+                        .store
+                        .apply_collaboration(command)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = reply.send(result);
                 })
             })
         })

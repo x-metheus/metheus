@@ -293,6 +293,50 @@ fn open_v1(path: &Path) -> Connection {
 }
 
 #[test]
+fn collaboration_upgrade_preserves_wal_work_order_and_evidence() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("metheus.sqlite3");
+    let mut legacy = Connection::open(&path)?;
+    initialize(&mut legacy, Some(&path), &MIGRATIONS[..3])?;
+    legacy.pragma_update(None, "journal_mode", "WAL")?;
+    legacy.pragma_update(None, "wal_autocheckpoint", 0)?;
+    legacy.execute_batch(
+        r#"
+        INSERT INTO bots(id,name) VALUES(x'01','Bot');
+        INSERT INTO messages VALUES(41,x'01',0,'question',123),(90,x'01',1,'deleted',124);
+        INSERT INTO conversation_work VALUES(41,'queued',NULL,x'11',41,1);
+        INSERT INTO desktop_work VALUES(41,x'02');
+        INSERT INTO conversation_delegations VALUES(5,x'01','agent','request',41);
+        INSERT INTO conversation_timeline(position,bot_id,kind,message_id,settled)
+            VALUES(55,x'01','message',41,0),(100,x'01','message',90,1);
+        DELETE FROM messages WHERE id = 90;
+        INSERT INTO attachments VALUES(x'03','name','text/plain');
+        INSERT INTO message_attachments VALUES(41,0,x'03');
+        INSERT INTO message_citations VALUES(41,'[{"revision":7}]');
+        INSERT INTO pending_library_deletions VALUES(zeroblob(16));
+    "#,
+    )?;
+    let upgraded = open(&path)?;
+    assert_eq!(pragma::<i32>(&upgraded, "user_version"), 4);
+    let backup = Connection::open(home.path().join("backups/metheus.sqlite3.pre-upgrade.bak"))?;
+    assert_eq!(pragma::<i32>(&backup, "user_version"), 3);
+    for db in [&backup, &upgraded] {
+        assert!(db.prepare(r#"SELECT 1 FROM conversation_work w JOIN desktop_work USING(message_id)
+            JOIN conversation_delegations USING(message_id) JOIN conversation_timeline USING(message_id)
+            JOIN message_attachments USING(message_id) JOIN message_citations USING(message_id)
+            WHERE w.message_id=41 AND w.status='queued' AND w.turn_id=x'11' AND w.retry_leader=41
+            AND awaiting_first_dispatch=1 AND sender=x'02' AND conversation_timeline.position=55
+            AND attachment_id=x'03' AND citations='[{"revision":7}]'
+            AND EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id=zeroblob(16))
+            AND (SELECT high_water FROM message_order)=90
+            AND (SELECT seq FROM sqlite_sequence WHERE name='conversation_timeline')=100"#)?.exists([])?);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    }
+    assert_eq!(schema(&super::open_in_memory()?), schema(&upgraded));
+    Ok(())
+}
+
+#[test]
 fn legacy_queued_work_is_not_awaiting_first_dispatch() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("metheus.sqlite3");

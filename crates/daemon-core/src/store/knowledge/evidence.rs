@@ -178,6 +178,10 @@ impl ChunkHit {
 }
 
 impl LibraryEvidence {
+    pub(super) fn lookup(&self, id: Uuid) -> Option<ReplyReference> {
+        self.retrieved.lock().ok()?.get(&id).cloned()
+    }
+
     fn describe(&self, item: &mut Value, bot: Uuid, doc: &Document, chunk: &ChunkHit) {
         let locator = chunk.locator(doc);
         item["chunk_index"] = json!(locator.chunk_index);
@@ -283,11 +287,7 @@ impl LibraryEvidence {
             if offset == 0 || pending.len() + self.bound.len() >= MAX_EVIDENCE {
                 continue;
             }
-            let reference = self
-                .retrieved
-                .lock()
-                .ok()
-                .and_then(|registry| registry.get(&id).cloned());
+            let reference = self.lookup(id);
             match reference {
                 Some(ReplyReference::Citation(mut citation))
                     if marker == MARKER && citation.bot_id == bot =>

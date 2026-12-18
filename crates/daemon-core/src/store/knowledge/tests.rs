@@ -118,7 +118,11 @@ async fn upload_pdf(owner: &BotLibrary, name: &str) -> Result<Document> {
     upload_and_parse(owner, name, bytes).await
 }
 
-async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
+pub(in crate::store) async fn upload_and_parse(
+    owner: &BotLibrary,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<Document> {
     let mut upload = stage(name);
     upload.target = metheus_protocol::library::UploadTarget::Library;
     let receipt = owner
@@ -180,6 +184,100 @@ async fn citations_and_source_links_share_one_turn_limit() -> Result<()> {
         .search_evidence("Marina", LibraryFilter::All, &LibraryEvidence::default())
         .await?;
     assert!(fresh["hits"][0]["citation"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
+async fn collaboration_source_requires_the_observed_live_or_published_revision() -> Result<()> {
+    use super::SourceSelection;
+    let (_dir, _home, owner) = private_library().await?;
+    let doc = upload_and_parse(&owner, "records.md", b"private".to_vec()).await?;
+    upload_and_parse(&owner, "records.md", b"other".to_vec()).await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Viewer".into()).await?.id;
+    let foreign = store.create_bot("Foreign".into()).await?.id;
+    let evidence = LibraryEvidence::default();
+    let hits = store
+        .search_library_provenance(
+            crate::recall::RecallScope {
+                bot_id: reader,
+                through: i64::MAX,
+            },
+            "records",
+            LibraryFilter::All,
+            &evidence,
+        )
+        .await?;
+    let hits = hits["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let hit = hits
+        .iter()
+        .find(|hit| hit["document_id"] == doc.id.to_string())
+        .unwrap();
+    let marker = hit["source_link"].as_str().unwrap();
+    let link = Uuid::parse_str(
+        marker
+            .trim_start_matches("[[source:")
+            .trim_end_matches("]]"),
+    )?;
+    let live = || SourceSelection::Live {
+        evidence: evidence.clone(),
+        link,
+    };
+    let select = |reader, target, document, selection| {
+        store.collaboration_source(reader, target, Some(document), selection)
+    };
+    let observed = select(reader, owner.bot, doc.id, live()).await?.unwrap();
+    assert_eq!(observed.revision(), doc.document_revision);
+    assert!(select(foreign, owner.bot, doc.id, live()).await?.is_none());
+    assert!(select(reader, foreign, doc.id, live()).await?.is_none());
+    assert!(
+        select(reader, owner.bot, Uuid::new_v4(), live())
+            .await?
+            .is_none()
+    );
+    assert!(
+        select(
+            reader,
+            owner.bot,
+            doc.id,
+            SourceSelection::Live {
+                evidence: LibraryEvidence::default(),
+                link
+            }
+        )
+        .await?
+        .is_none()
+    );
+    let mut reply = crate::store::Reply::from(format!("See the record.{marker}"));
+    reply.parts.evidence = evidence.clone();
+    let (event, _) = store
+        .commit_reply(reader, Uuid::new_v4(), reply, None, Default::default())
+        .await?;
+    let message = serde_json::from_str::<serde_json::Value>(&event.data)?["id"]
+        .as_i64()
+        .unwrap();
+    let saved = || SourceSelection::Published { message, link };
+    // The published Phase 2 SourceLink itself has no document ID.
+    let bound = store
+        .collaboration_source(reader, owner.bot, None, saved())
+        .await?
+        .unwrap();
+    assert_eq!(
+        (bound.document_id(), bound.revision()),
+        (doc.id, doc.document_revision)
+    );
+    assert!(select(foreign, owner.bot, doc.id, saved()).await?.is_none());
+    owner
+        .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+        .await?;
+    for selection in [live(), saved()] {
+        assert!(
+            select(reader, owner.bot, doc.id, selection)
+                .await?
+                .is_none()
+        );
+    }
     Ok(())
 }
 
