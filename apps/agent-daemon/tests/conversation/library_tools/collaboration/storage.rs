@@ -71,23 +71,30 @@ async fn exercise(fault: Fault) -> anyhow::Result<()> {
     review_input(&review);
     let connection = rusqlite::Connection::open(&db)?;
     connection.busy_timeout(DEADLINE)?;
+    let mut diagnostics = daemon.diagnostics.subscribe();
     let condition = match fault {
         Fault::Review => "json_extract(NEW.progress,'$.state.kind')='proposed'",
         Fault::Claim => {
             "json_extract(OLD.progress,'$.state.kind')='queued' AND json_extract(NEW.progress,'$.state.kind')='claimed'"
         }
-        Fault::Delivery => "json_extract(OLD.progress,'$.state.kind')='pending_delivery'",
+        Fault::Delivery => {
+            "json_extract(OLD.progress,'$.state.kind')='pending_delivery' AND json_extract(NEW.progress,'$.state.kind')='queued' AND json_extract(NEW.progress,'$.delivered_at') IS NOT NULL"
+        }
         Fault::Reserve => {
             "json_array_length(NEW.progress,'$.calls') > json_array_length(OLD.progress,'$.calls')"
         }
         Fault::Answer => "json_extract(NEW.progress,'$.state.kind')='pending_delivery'",
         Fault::Report => "json_extract(NEW.progress,'$.state.kind')='reported'",
     };
-    // Abort the original transition and any immediate attempt to record failure.
+    // SQLite reports RAISE(ABORT) as SQLITE_CONSTRAINT. Give abandonment a
+    // distinct cause (abs(i64::MIN) raises SQLITE_ERROR) so its retries can
+    // never be mistaken for the target write. Neither error can commit.
     connection.execute_batch(&format!(
         "CREATE TRIGGER refuse_write BEFORE UPDATE ON collaboration_requests
-        WHEN {condition} OR json_extract(NEW.progress,'$.state.kind')='stopped'
-        BEGIN SELECT RAISE(ABORT,'temporary storage failure'); END;"
+        BEGIN SELECT CASE
+            WHEN {condition} THEN RAISE(ABORT,'temporary storage failure')
+            WHEN json_extract(NEW.progress,'$.state.kind')='stopped' THEN abs(-9223372036854775808)
+        END; END;"
     ))?;
     review.text(&assessment("proposal").to_string()).await;
     let reply = provider.next().await;
@@ -112,14 +119,34 @@ async fn exercise(fault: Fault) -> anyhow::Result<()> {
             }
         }
     }
+    // Only this request has a constraint trigger. Expect the target failure
+    // and its retry, or the failure followed by abandonment and its retry.
+    let required: &[&str] = match fault {
+        Fault::Claim | Fault::Delivery => &["ConstraintViolation", "ConstraintViolation"],
+        _ => &["ConstraintViolation", "Unknown", "Unknown"],
+    };
+    let mut failures = 0;
+    tokio::time::timeout(DEADLINE, async {
+        while failures < required.len() {
+            let line = diagnostics.recv().await.expect("daemon diagnostics");
+            let message = String::from_utf8_lossy(&line);
+            if message.contains("storage_failed") {
+                assert!(
+                    message.contains(required[failures]),
+                    "unexpected storage error: {message}"
+                );
+                failures += 1;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{fault:?} observed {failures} of {required:?} write failures"));
     let (affected, other) = match fault {
         Fault::Review | Fault::Delivery | Fault::Report => (a, b),
         Fault::Claim | Fault::Reserve | Fault::Answer => (b, a),
     };
     let mut unrelated = ReplyStream::new(daemon.send(&client, other, "A separate question.").await);
     chat_reply(provider.next().await, &mut unrelated, "Still available.").await;
-    // Keep the fault through at least one retry, without blocking the writer.
-    tokio::time::sleep(Duration::from_millis(250)).await;
     let before = cards(&daemon, a).await;
     let progress = &before[0]["progress"];
     match fault {
@@ -134,6 +161,7 @@ async fn exercise(fault: Fault) -> anyhow::Result<()> {
         // Pending delivery has no foreground slot on A yet.
         chat_reply(provider.next().await, &mut next, "Yes.").await;
     }
+    let mut events = daemon.events(&client, a, 0).await;
     connection.execute_batch("DROP TRIGGER refuse_write")?;
     if fault == Fault::Claim {
         let answer = provider.next().await;
@@ -160,17 +188,16 @@ async fn exercise(fault: Fault) -> anyhow::Result<()> {
     }
     let settled = tokio::time::timeout(Duration::from_secs(4), async {
         loop {
-            let snapshot = cards(&daemon, a).await;
-            let progress = &snapshot[0]["progress"];
+            let event = events.until("item").await;
+            let progress = &event["collaboration"]["progress"];
             let done = match fault {
                 Fault::Claim | Fault::Delivery => progress["report"]["status"] == "reported",
                 Fault::Report => progress["report"]["status"] == "stopped",
                 _ => progress["status"] == "stopped",
             };
             if done {
-                break snapshot;
+                break cards(&daemon, a).await;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
