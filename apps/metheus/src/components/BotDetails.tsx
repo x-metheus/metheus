@@ -53,6 +53,11 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
   const avatar = draft && "avatar" in draft ? draft.avatar : undefined;
   const renameDraft = draft && "name" in draft ? draft : undefined;
 
+  // Base UI skips onValueChange when the user chooses the active tab again.
+  function tabProps(value: BotDetailsState["tab"]) {
+    return { value, onClick: () => { if (value === details.tab) openDetails(value); } };
+  }
+
   function changeOpen(next: boolean) {
     if (next) openDetails();
     else editor.dismiss(() => closeBotDetails(details));
@@ -115,9 +120,9 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
         if (value === "overview" || value === "library" || value === "settings") openDetails(value);
       }}>
         <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
-          <TabsTrigger className="px-3" value="overview">{translate(locale, "conversation.nav.overview")}</TabsTrigger>
-          <TabsTrigger className="px-3" value="library">{translate(locale, "library.title")}</TabsTrigger>
-          <TabsTrigger className="px-3" value="settings">{translate(locale, "settings.title")}</TabsTrigger>
+          <TabsTrigger className="px-3" {...tabProps("overview")}>{translate(locale, "conversation.nav.overview")}</TabsTrigger>
+          <TabsTrigger className="px-3" {...tabProps("library")}>{translate(locale, "library.title")}</TabsTrigger>
+          <TabsTrigger className="px-3" {...tabProps("settings")}>{translate(locale, "settings.title")}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="flex flex-col gap-4">
           <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>

@@ -1811,15 +1811,17 @@ test("opening Bot details supersedes a pending notification but a later source s
   });
 });
 
-test("choosing the Library tab protects a new upload from a late source lookup", async () => {
+test.each([{ active: false }, { active: true }])("choosing the Library tab protects a new upload from a late source lookup (already active $active)", async ({ active }) => {
   await withSourceNavigation(async ({ browser, opens, lookups, resolveAnna }) => {
     const details = await waitForSettingsElement(browser, 'button[aria-label="Bot details"]') as BrowserButton;
     await act(async () => details.click());
+    const library = buttonText(browser, "Library");
+    if (active) await act(async () => library.click());
     const source = buttonText(browser, "Open conversation with Anna");
     await act(async () => source.click());
     expect(lookups).toEqual(["a"]);
     const drawer = await waitForSettingsElement(browser, "#scheduled-tasks");
-    await act(async () => buttonText(browser, "Library").click());
+    await act(async () => library.click());
     const picker = drawer.querySelector<BrowserInput>('input[type="file"]')!;
     const pending = Promise.withResolvers<Awaited<ReturnType<typeof commands.uploadDaemonAttachment>>>();
     const upload = spyOn(commands, "uploadDaemonAttachment").mockReturnValue(pending.promise);
