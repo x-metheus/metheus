@@ -3,13 +3,20 @@
 
 mod review;
 
+use std::{collections::HashMap, sync::Arc};
+
 use metheus_daemon_core::conversation_writer::ConversationWriter;
 use metheus_daemon_core::store::{
     Store,
     collaboration::{self, Phase, Question, Reason, Rejection, Request, Root, Start, State},
     knowledge::{LibraryEvidence, SourceSelection},
 };
-use rig_core::tool::{Scope, ToolExecutionError, ToolOutput, ToolResult};
+use rig_core::{
+    completion::CompletionResponse,
+    message::AssistantContent,
+    streaming::StreamEvent,
+    tool::{Scope, ToolExecutionError, ToolOutput, ToolResult},
+};
 use rig_harness::prelude::{
     App, AppToolsExt, Commands, On, Outcome, Res, TokioRuntime, ToolCalled, ToolOptions, Touches,
     Wake,
@@ -44,11 +51,56 @@ struct Ask {
     recipient: String,
     /// Only the narrow read-only question. Exclude private context and file contents.
     task: String,
+    #[serde(deserialize_with = "metheus_protocol::string_enum")]
     output: Output,
     /// For documents use the exact library_search source_link, or "previous" for the last reply's single published source. Never refresh a previous selection.
     source_link: Option<String>,
     /// Verbatim current instruction if several user messages arrived together.
     instruction: Option<String>,
+}
+
+/// Rig normalizes tool arguments to a map, losing duplicate fields and
+/// unwrapping quoted objects. Keep only ask_bot's original JSON until Done.
+#[derive(Default)]
+pub(super) struct AskArguments(HashMap<usize, String>);
+
+impl AskArguments {
+    pub fn observe(&mut self, event: &StreamEvent) {
+        match event {
+            StreamEvent::Start {
+                part,
+                name: Some(name),
+                ..
+            } if name.as_ref() == NAME => {
+                self.0.insert(part.index(), String::new());
+            }
+            StreamEvent::Arguments { part, json } => {
+                if let Some(raw) = self.0.get_mut(&part.index()) {
+                    raw.push_str(json);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn validate(mut self, response: &mut Arc<CompletionResponse>) {
+        for index in 0..response.choice.len() {
+            let Some(call) = response.choice[index].as_tool_call() else {
+                continue;
+            };
+            if call.function.name.as_ref() != NAME || call.function.invalid_arguments.is_some() {
+                continue;
+            }
+            // Rig numbers parts by their position in the completed choice.
+            let raw = self.0.remove(&index).unwrap_or_default();
+            if serde_json::from_str::<metheus_protocol::Object<Ask>>(&raw).is_err()
+                && let AssistantContent::ToolCall(call) = &mut Arc::make_mut(response).choice[index]
+            {
+                // Use Rig's ordinary argument refusal before the tool can run.
+                call.function.invalid_arguments = Some(raw);
+            }
+        }
+    }
 }
 
 pub(super) fn register(app: &mut App) {
