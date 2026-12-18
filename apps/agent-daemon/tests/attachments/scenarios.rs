@@ -520,15 +520,16 @@ async fn staged_upload_verifies_format_quota_and_thumbnail_without_publishing() 
     let db = directory.path().join(".metheus/metheus.sqlite3");
     let png = STANDARD.decode(PNG)?;
     let mut command = Daemon::command(&db, &provider);
-    command.env("METHEUS_LIBRARY_QUOTA_BYTES", png.len().to_string());
+    command
+        .env("METHEUS_LIBRARY_QUOTA_BYTES", png.len().to_string())
+        .env("METHEUS_AGENT_MODEL", VISION_MODEL)
+        .env("OPENAI_API_KEY", super::BOOTSTRAP_KEY);
     let daemon = Daemon::launch(command).await;
     let client = http_client();
     let token = super::host_tools::pair(&daemon, &client, "Composer").await;
-    let url = format!(
-        "{}/bots/{}",
-        daemon.url,
-        bot_id(&daemon.create(&client).await)
-    );
+    let bot = daemon.create(&client).await;
+    let bot = bot_id(&bot);
+    let url = format!("{}/bots/{bot}", daemon.url);
     let put = |name: &str| upload(&client, &url, &token, "chat", Uuid::new_v4(), name);
     for name in ["../escape.png", "other.jpg", "false.txt", "archive.docx"] {
         assert_eq!(
@@ -584,12 +585,29 @@ async fn staged_upload_verifies_format_quota_and_thumbnail_without_publishing() 
         .error_for_status()?;
     assert_eq!(thumbnail.headers()["content-type"], "image/png");
     assert!(thumbnail.bytes().await?.starts_with(b"\x89PNG"));
-    let cancel = client
-        .delete(format!("{url}/uploads/{id}"))
-        .bearer_auth(&token)
-        .send()
-        .await?;
-    assert_eq!(cancel.status(), StatusCode::NO_CONTENT);
+    let assets = super::daemon_home(&db).join("library-assets").join(bot);
+    let path = assets.join(format!("{id}.original"));
+    let held = path.with_extension("held");
+    std::fs::rename(&path, &held)?;
+    std::fs::create_dir(&path)?;
+    let cancel = || {
+        client
+            .delete(format!("{url}/uploads/{id}"))
+            .bearer_auth(&token)
+            .send()
+    };
+    assert_eq!(cancel().await?.status(), StatusCode::NO_CONTENT);
+    let rejected = send(
+        &daemon,
+        &client,
+        bot,
+        json!({"text":"Read this.","attachments":[{"type":"reference","id":id}]}),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+    std::fs::remove_dir(&path)?;
+    std::fs::rename(held, &path)?;
+    assert_eq!(cancel().await?.status(), StatusCode::NO_CONTENT);
     let original = client
         .get(format!("{url}/attachments/{id}"))
         .bearer_auth(&token)
@@ -603,9 +621,6 @@ async fn staged_upload_verifies_format_quota_and_thumbnail_without_publishing() 
         .error_for_status()?;
     daemon.stop().await;
     let daemon = Daemon::start(&db, &provider).await;
-    let assets = super::daemon_home(&db)
-        .join("library-assets")
-        .join(url.rsplit('/').next().unwrap());
     assert_eq!(std::fs::read_dir(assets)?.count(), 0);
     daemon.stop().await;
     Ok(())
