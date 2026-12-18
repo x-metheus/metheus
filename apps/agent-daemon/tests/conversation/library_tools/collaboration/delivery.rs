@@ -2,6 +2,76 @@ use super::super::super::{DEADLINE, FULL_CONTEXT_MODEL, subagent_reports};
 use super::*;
 
 #[tokio::test]
+async fn cancelling_or_losing_a_reserved_report_preserves_delivery_without_resending()
+-> anyhow::Result<()> {
+    for cancel in [true, false] {
+        let dir = tempfile::tempdir()?;
+        let mut provider = Provider::start().await;
+        let (daemon, _) =
+            host_tools::start_for_model(dir.path(), &provider, FULL_CONTEXT_MODEL).await;
+        let client = http_client();
+        let token = host_tools::pair(&daemon, &client, "Approver").await;
+        let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+        let b = daemon.create(&client).await;
+        let a = bot_id(&a);
+        let mut chat = ReplyStream::new(
+            daemon
+                .send_as(&client, a, "How do ballots work?", &token)
+                .await,
+        );
+        provider
+            .next()
+            .await
+            .tools(&[(
+                "proposal",
+                "ask_bot",
+                json!({"recipient":bot_id(&b), "task":"Explain ballots", "output":"answer"}),
+            )])
+            .await;
+        let review = provider.next().await;
+        review_input(&review);
+        review.text(&assessment("proposal").to_string()).await;
+        chat_reply(provider.next().await, &mut chat, "Review the request.").await;
+        let proposal = cards(&daemon, a).await.pop().unwrap();
+        decide(&daemon, &proposal, &token, "approve").await?;
+        let answer = provider.next().await;
+        isolated_input(&answer, 1536);
+        let text = "A ballot records the voter's choice.";
+        answer
+            .text(&json!({"answer":text,"references":[]}).to_string())
+            .await;
+        let report = provider.next().await;
+        assert_eq!(isolated_input(&report, 768)["answer"], text);
+        if cancel {
+            let item = cards(&daemon, a).await.pop().unwrap();
+            decide(&daemon, &item, &token, "cancel").await?;
+            report.cancelled().await;
+        }
+        daemon.stop().await;
+        let daemon = Daemon::start_with_model(
+            &dir.path().join("conversation/.metheus/metheus.sqlite3"),
+            &provider,
+            FULL_CONTEXT_MODEL,
+        )
+        .await;
+        let result = wait_for_report(&daemon, a, &proposal["id"], "stopped").await;
+        assert_eq!(result["text"], text);
+        assert_eq!(result["status"], "completed");
+        assert_eq!(
+            result["report"]["reason"],
+            if cancel { "cancelled" } else { "uncertain" }
+        );
+        let mut next = ReplyStream::new(daemon.send(&client, a, "Change topic.").await);
+        let call = provider.next().await;
+        assert!(!call.body.to_string().contains(text));
+        chat_reply(call, &mut next, "OK.").await;
+        daemon.stop().await;
+        assert!(provider.calls.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn three_targets_keep_independent_outcomes_and_one_report_across_restart()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

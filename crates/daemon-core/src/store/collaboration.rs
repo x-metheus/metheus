@@ -15,6 +15,7 @@ mod actions;
 pub use actions::{Action, PairedAction};
 mod attempts;
 mod content;
+pub(super) use content::safe_label;
 mod projection;
 mod schedule;
 pub(super) use attempts::restart;
@@ -490,7 +491,7 @@ fn submit(
         .source
         .as_ref()
         .map(ObservedDocument::title)
-        .filter(|title| content::safe_label(title))
+        .filter(|title| !title.is_empty())
         .map(str::to_owned);
     let source = match input.source {
         Some(doc) if doc.reader == sender && doc.owner == input.recipient => Some(Document {

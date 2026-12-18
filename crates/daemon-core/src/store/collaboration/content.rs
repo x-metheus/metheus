@@ -7,21 +7,23 @@ use std::sync::LazyLock;
 static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ix)
         [\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]{}<>`|\\]
-        | :// | (?:^|\s)(?:/|~\/|\.\./|www\.)
+        | :/ | (?:^|[\s('])(?:/|~/|\.\./|www\.)
+        | \b(?:bearer|base64)\s+[a-z0-9/+_-]+=* | \b(?:file|asset|attachment)-[a-z0-9_]{8,}
         | \b(?:https?|data|file|blob|asset|attachment|download|source|cite|sandbox|metheus|javascript|mailto)\s*:
         | \b(?:download|asset|file|attachment|access|api|bearer|token|handle|signature)(?:[_-]?(?:id|url|token|key|handle))?\s*[=:]
-        | [a-z0-9_+-]{32,} | [a-z0-9_-]+\.[a-z]{2,}/
+        | [a-z0-9_+-]{32,} | [a-z0-9_-]+\.[a-z]{2,}[/\?]
+        | (?:[a-z0-9+/]{4}\s*){12,}={0,2}
         | (?:[\p{N}.,%+-]+\s*[,;，； ]\s*){6,}[\p{N}]
     ").expect("valid transfer pattern")
 });
 
-pub(super) fn safe_label(text: &str) -> bool {
+pub(in crate::store) fn safe_label(text: &str) -> bool {
     !text.trim().is_empty() && text.chars().count() <= 255 && !TRANSFER.is_match(text)
 }
 
 pub(super) fn concise(text: &str) -> bool {
     !text.trim().is_empty()
-        && text.chars().count() <= 1024
+        && text.chars().count() <= MAX_TASK_CHARS
         && !TRANSFER.is_match(text)
         && text.matches([',', '，', ';', '；']).count() < 16
 }
@@ -40,7 +42,10 @@ pub(super) fn copied(answer: &str, passage: &str) -> bool {
     let answer = normalized(answer);
     let passage = normalized(passage);
     const BLOCK: usize = 48;
-    if answer.len() < BLOCK || passage.len() < BLOCK {
+    if passage.len() < BLOCK {
+        return passage.len() >= 12 && answer.windows(passage.len()).any(|part| part == passage);
+    }
+    if answer.len() < BLOCK {
         return false;
     }
     let blocks: std::collections::HashSet<_> = answer.windows(BLOCK).collect();

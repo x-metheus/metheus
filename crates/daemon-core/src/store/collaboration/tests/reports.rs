@@ -32,6 +32,115 @@ async fn reporting(path: &std::path::Path) -> Result<(Session, Work)> {
 }
 
 #[tokio::test]
+async fn report_reservation_rechecks_model_and_authority_after_preparation() -> Result<()> {
+    for revoke in [false, true] {
+        let file = tempfile::NamedTempFile::new()?;
+        let (session, work) = reporting(file.path()).await?;
+        let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
+        let context = session.store.collaboration_report(current).await?.unwrap();
+        let before = session.store.collaboration(work.request).await?.unwrap();
+        let reason = if revoke {
+            let Some(Authority::Paired { desktop }) = before.progress.authority else {
+                panic!()
+            };
+            session.store.revoke_device(desktop, 7).await?;
+            Reason::SourceUnavailable
+        } else {
+            let update = session
+                .store
+                .update_settings(
+                    serde_json::from_value(
+                        json!({"provider":"openai","model":"gpt-4o-mini","apiKey":"test-key"}),
+                    )?,
+                    serde_json::from_value(json!({"confirmSwitch":true}))?,
+                )
+                .await?;
+            assert!(matches!(update, crate::settings::Update::Saved(_)));
+            Reason::ModelChanged
+        };
+        assert_eq!(
+            session.apply(Command::Reserve(current)).await,
+            Err(Rejection::Stopped(reason))
+        );
+        assert_eq!(
+            session.apply(context.finish("Late response")).await,
+            Err(Rejection::Stale)
+        );
+        let after = session.store.collaboration(work.request).await?.unwrap();
+        assert_eq!(after.progress.answer, before.progress.answer);
+        assert_eq!(after.progress.calls, before.progress.calls);
+        assert_eq!(after.progress.state, State::Stopped(reason));
+        session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn crashes_before_answer_and_delivery_commits_cannot_repeat_paid_work() -> Result<()> {
+    for fail_before_accept in [true, false] {
+        let file = tempfile::NamedTempFile::new()?;
+        let session = Session::open(file.path()).await?;
+        let request = queued(&session).await?;
+        let work = session.store.collaboration_queue().await?[0];
+        let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
+        let turn = session.store.collaboration_answer(current).await?.unwrap();
+        session.apply(Command::Reserve(current)).await.unwrap();
+        let accept = turn.finish(r#"{"answer":"Possible runoff.","references":[]}"#);
+        let command = if fail_before_accept {
+            accept
+        } else {
+            session.store.apply_collaboration(accept).await?.0.unwrap();
+            Command::Deliver(request.id)
+        };
+        let fault = Connection::open(file.path())?;
+        fault.execute_batch(
+            "CREATE TRIGGER refuse_commit BEFORE UPDATE ON collaboration_requests
+            BEGIN SELECT RAISE(ABORT, 'injected before commit'); END;",
+        )?;
+        assert_eq!(
+            session.writer.collaborate(command).await,
+            Err(conversation_writer::WriterError::Storage)
+        );
+        assert!(session.store.collaboration_queue().await?.is_empty());
+        for bot in [request.scope.sender, request.scope.recipient] {
+            assert!(
+                session
+                    .store
+                    .events_after(bot, 0)
+                    .await?
+                    .iter()
+                    .all(|event| !event.data.contains("Possible runoff"))
+            );
+        }
+        session.interrupt().await;
+        fault.execute_batch("DROP TRIGGER refuse_commit")?;
+        let mut session = Session::open(file.path()).await?;
+        if !fail_before_accept {
+            let Some(RuntimeCommand::Collaboration(wake)) =
+                tokio::time::timeout(std::time::Duration::from_secs(3), session.runtime.recv())
+                    .await?
+            else {
+                panic!()
+            };
+            assert_eq!(wake.work.phase, Phase::Report);
+        }
+        let saved = session.store.collaboration(request.id).await?.unwrap();
+        assert_eq!(saved.progress.calls.len(), 1);
+        assert_eq!(saved.progress.answer.is_some(), !fail_before_accept);
+        assert_eq!(
+            saved.progress.state,
+            if fail_before_accept {
+                State::Stopped(Reason::Uncertain)
+            } else {
+                State::Queued(Phase::Report)
+            }
+        );
+        session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn publication_commits_one_message_and_one_receipt_or_neither() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let (session, work) = reporting(file.path()).await?;
@@ -158,6 +267,7 @@ async fn untrusted_output_cannot_smuggle_downloads_markers_tables_or_structure()
     for input in [
         r#"{"answer":"Fine","references":[],"request_id":"elsewhere"}"#,
         r#"{"answer":"Fine","references":[1]}"#,
+        r#"["Fine",[]]"#,
         "null",
     ] {
         let turn = session.store.collaboration_answer(current).await?.unwrap();

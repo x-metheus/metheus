@@ -110,6 +110,165 @@ async fn late_evidence_is_ranked_inside_the_claimed_revision_and_cited_locally()
 }
 
 #[tokio::test]
+async fn trusted_extraction_follows_citation_order_in_cards_and_events() -> Result<()> {
+    let case = Minutes::open().await?;
+    let doc = upload_and_parse(
+        &case.owner,
+        "vote.md",
+        b"# First\nThe quorum is two.\n# Second\nVoting starts at noon.".to_vec(),
+    )
+    .await?;
+    let store = &case.session.store;
+    let id = doc.id;
+    store.with_library(case.recipient, move |db,_,_| {
+        db.execute("UPDATE documents SET title='vote.md?token=private' WHERE document_id=?1", [id.as_bytes()])?;
+        db.execute("UPDATE document_chunks SET extraction_method='os_ocr' WHERE document_id=?1 AND chunk_index=1", [id.as_bytes()])?;
+        Ok(())
+    }).await?;
+    let attempt = case
+        .claim(id, "Summarize voting and quorum", Output::Summary)
+        .await?;
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    let supplied: Value = serde_json::from_str(turn.input())?;
+    assert_eq!(supplied["evidence"][1]["extraction"], "os_ocr");
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    let accept = turn.finish(
+        r#"{"answer":"Check the scanned start time. Two people may suffice.","references":[2,1]}"#,
+    );
+    store.apply_collaboration(accept).await?.0.unwrap();
+    let delivered = case
+        .session
+        .apply(Command::Deliver(attempt.request))
+        .await
+        .unwrap();
+    assert_eq!(delivered.progress.state, State::Queued(Phase::Report));
+    for bot in [case.sender, case.recipient] {
+        let item = native_item(store, bot).await?;
+        let card = &item["collaboration"];
+        assert!(card["source"]["title"].is_null());
+        assert_eq!(
+            card["progress"]["extraction_methods"],
+            serde_json::json!(["os_ocr", "parser"])
+        );
+        let citations = &card["progress"]["citations"];
+        assert_eq!(citations[0]["title"], "");
+        assert_eq!(citations[0]["locator"]["chunkIndex"], 1);
+        assert_eq!(citations[1]["locator"]["chunkIndex"], 0);
+        let events = store.events_after(bot, 0).await?;
+        assert!(
+            events
+                .iter()
+                .all(|event| !event.data.contains("token=private"))
+        );
+        assert!(events.iter().any(|event| {
+            event
+                .data
+                .contains("\"extraction_methods\":[\"os_ocr\",\"parser\"]")
+        }));
+    }
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receipt() -> Result<()> {
+    for fault in ["owner", "method", "locator", "revision"] {
+        let case = Minutes::open().await?;
+        let doc = upload_and_parse(&case.owner, "vote.md", MINUTES.into()).await?;
+        let attempt = case
+            .claim(doc.id, "When do ballots close?", Output::Answer)
+            .await?;
+        let store = &case.session.store;
+        let turn = store.collaboration_answer(attempt).await?.unwrap();
+        case.session.apply(Command::Reserve(attempt)).await.unwrap();
+        let accept = turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#);
+        let mut accepted = store.apply_collaboration(accept).await?.0.unwrap();
+        let answer = &mut accepted.progress.answer.as_mut().unwrap().answer;
+        match fault {
+            "owner" => answer.citations[0].bot_id = case.sender,
+            "method" => answer.extraction_methods[0] = "vlm".into(),
+            "locator" => answer.citations[0].locator.page_number = Some(123),
+            _ => {
+                case.owner
+                    .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+                    .await?;
+            }
+        }
+        if fault != "revision" {
+            // Simulate a corrupt receipt on disk between transactions.
+            let progress = serde_json::to_string(&accepted.progress)?;
+            store
+                .run(move |db| {
+                    db.connection.execute(
+                        "UPDATE collaboration_requests SET progress=?1 WHERE id=?2",
+                        params![progress, attempt.request.as_bytes()],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+        }
+        let reason = if fault == "revision" {
+            Reason::SourceUnavailable
+        } else {
+            Reason::Failed
+        };
+        assert_eq!(
+            case.session.apply(Command::Deliver(attempt.request)).await,
+            Err(Rejection::Stopped(reason))
+        );
+        assert!(
+            store
+                .collaboration(attempt.request)
+                .await?
+                .unwrap()
+                .progress
+                .answer
+                .is_none()
+        );
+        assert!(store.collaboration_queue().await?.is_empty());
+        assert!(
+            store
+                .events_after(case.sender, 0)
+                .await?
+                .iter()
+                .all(|event| !event.data.contains("Friday"))
+        );
+        case.session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Result<()> {
+    let case = Minutes::open().await?;
+    let text = "# Election\nVoting remains open until Friday at noon and attending shareholders must submit one signed ballot per share. Any dispute goes to the chair.";
+    let doc = upload_and_parse(&case.owner, "vote.md", text.into()).await?;
+    let attempt = case
+        .claim(doc.id, "When do ballots close?", Output::Answer)
+        .await?;
+    for response in [
+        serde_json::json!({"answer":"VOTING remains open until Friday, at noon and attending shareholders must submit one signed ballot per share.", "references":[1]}),
+        serde_json::json!({"answer":"Friday.","references":[1,1]}),
+        serde_json::json!({"answer":"Friday.","references":[{"id":1,"page":5}]}),
+        serde_json::json!({"answer":"Friday.","references":[]}),
+        serde_json::json!({"answer":"Friday.","references":[1], "extraction_methods":["parser"]}),
+    ] {
+        let turn = case
+            .session
+            .store
+            .collaboration_answer(attempt)
+            .await?
+            .unwrap();
+        assert!(matches!(
+            turn.finish(&response.to_string()),
+            Command::Fail(_, Reason::Failed)
+        ));
+    }
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn selecting_passages_does_not_verify_unrelated_workspace_links() -> Result<()> {
     use crate::approvals::Authorization;
     use metheus_private_fs::open_absolute_dir;

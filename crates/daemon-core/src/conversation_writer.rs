@@ -784,10 +784,12 @@ impl WriterCtx<'_> {
         if let Some(schedule) = schedule {
             // Acceptance is durable even if its caller or this writer disappears
             // before the separate delivery transaction runs.
-            if let Ok(request) = &outcome
-                && request.progress.state == collaboration::State::PendingDelivery
-            {
-                self.deliveries.push_back(request.id);
+            if let Ok(request) = &outcome {
+                match request.progress.state {
+                    collaboration::State::PendingDelivery => self.deliveries.push_back(request.id),
+                    collaboration::State::Reported { .. } => self.recall.history_changed(),
+                    _ => {}
+                }
             }
             let (new, stopped) = self.wakes.reconcile(schedule);
             for wake in new {

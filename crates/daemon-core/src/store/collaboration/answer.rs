@@ -1,12 +1,12 @@
 //! A claimed Answer can read one exact revision. Preserve the binding from
 //! each supplied passage to its local citation until the response is accepted.
+use super::content::{concise, copied};
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
 use metheus_protocol::library::LibraryCitation;
 use serde_json::json;
 
 const EVIDENCE_BYTES: usize = 12 * 1024;
-use super::content::{concise, copied};
 
 pub struct TurnContext {
     attempt: Attempt,
@@ -199,6 +199,11 @@ impl TurnContext {
     }
 
     fn validate(&self, text: &str) -> Option<Answer> {
+        // Serde also accepts positional arrays for a struct. Require named
+        // fields so a malformed completion cannot become a valid receipt.
+        if !text.trim_start().starts_with('{') {
+            return None;
+        }
         let response: Response = serde_json::from_str(text).ok()?;
         let answer = response.answer.trim();
         if !concise(answer)
