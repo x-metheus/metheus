@@ -8,7 +8,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::runtime_port::CollaborationWake;
-use crate::store::collaboration::Scheduled;
+use crate::store::collaboration::{Deadlines, Scheduled};
 
 #[derive(Default)]
 pub(super) struct Wakes(HashMap<Uuid, Alarm>);
@@ -60,10 +60,8 @@ impl Wakes {
         (wakes, stopped || !previous.is_empty())
     }
 
-    pub fn expired(&self, request: Uuid) -> bool {
-        self.0
-            .get(&request)
-            .is_some_and(|alarm| Instant::now() >= alarm.at)
+    pub fn deadlines(&self) -> Deadlines {
+        self.0.iter().map(|(&id, alarm)| (id, alarm.at)).collect()
     }
 
     pub fn claim_deferred(&self, request: Uuid) -> bool {

@@ -35,7 +35,13 @@ fn claimed(
     if attempt.phase != phase
         || request.progress.state != State::Claimed(attempt)
         || request.progress.reserved(phase)
+        || request
+            .progress
+            .expired(chrono::Utc::now().timestamp_millis())
         || invalidated(&db.connection, &mut db.library, &db.settings, &request)?.is_some()
+        || request
+            .progress
+            .expired(chrono::Utc::now().timestamp_millis())
     {
         return Ok(None);
     }

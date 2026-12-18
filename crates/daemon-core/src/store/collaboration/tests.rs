@@ -1,5 +1,6 @@
 use super::*;
 mod answer;
+mod deadlines;
 mod lifecycle;
 mod reports;
 mod review;
@@ -8,6 +9,16 @@ use crate::recall::Recall;
 use crate::runtime_port::{RuntimeCommand, test_support::NoPlanning};
 use crate::store::{Admission, History, MessageInput, work::UserMessageSource};
 use tokio::sync::mpsc;
+
+impl Store {
+    // Crash fixtures commit without the writer's subsequent scheduling step.
+    async fn apply_collaboration(
+        &self,
+        command: Command,
+    ) -> Result<(Outcome, Option<Vec<Scheduled>>)> {
+        self.apply_collaboration_at(command, Deadlines::new()).await
+    }
+}
 
 async fn pair(store: &Store) -> Result<Uuid> {
     use ring::digest::{SHA256, digest};

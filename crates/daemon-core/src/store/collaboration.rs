@@ -29,6 +29,9 @@ pub use review::{Assessed, Assessment, Intent, Question, Review, Root, Start};
 #[cfg(test)]
 mod tests;
 
+/// Snapshot of the writer's original monotonic alarms, including group siblings.
+pub(crate) type Deadlines = std::collections::HashMap<Uuid, tokio::time::Instant>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Output {
     Answer,
@@ -372,35 +375,66 @@ impl Store {
             .collect())
     }
 
-    pub(crate) async fn apply_collaboration(
+    pub(crate) async fn apply_collaboration_at(
         &self,
         command: Command,
+        deadlines: Deadlines,
     ) -> Result<(Outcome, Option<Vec<Scheduled>>)> {
         let (outcome, schedule) = self
             .run(move |db| {
                 let tx = db.connection.transaction()?;
                 let before = tx.total_changes();
+                let expected = command.expected();
+                if expected.is_some() {
+                    // Keep the original attempt available until all effects,
+                    // including timeline and notification rows, are ready.
+                    tx.execute_batch("SAVEPOINT collaboration_step")?;
+                }
                 let result = match command {
                     Command::Assess(input) => {
-                        review::finish(&tx, &mut db.library, &db.settings, *input)?
+                        review::finish(&tx, &mut db.library, &db.settings, *input, &deadlines)?
                     }
                     Command::Act(input) => {
-                        actions::apply(&tx, &mut db.library, &db.settings, input)?
+                        actions::apply(&tx, &mut db.library, &db.settings, input, &deadlines)?
                     }
-                    Command::Stop(stop) => attempts::invalidate(&tx, stop)?,
+                    Command::Stop(stop) => attempts::invalidate(&tx, stop, &deadlines)?,
                     #[cfg(test)]
                     Command::Submit(input) => submit(&tx, &mut db.library, &db.settings, input)?,
                     #[cfg(test)]
                     Command::Decide(decision) => {
                         decide(&tx, &mut db.library, &db.settings, *decision)?
                     }
-                    command => attempts::transition(&tx, &mut db.library, &db.settings, command)?,
+                    command => attempts::transition(
+                        &tx,
+                        &mut db.library,
+                        &db.settings,
+                        command,
+                        &deadlines,
+                    )?,
                 };
                 if result.is_ok() || matches!(result, Err(Rejection::Stopped(_))) {
                     // Replays return a receipt without writing. Group closure can
                     // change siblings while leaving the returned receipt intact.
                     let changed = tx.total_changes() != before;
                     let schedule = changed.then(|| schedule::active(&tx)).transpose()?;
+                    if let (Some((id, state)), Ok(request)) = (expected, &result)
+                        && request.active_time(&deadlines).is_none()
+                    {
+                        // SQLite can block even after authorization. Roll back
+                        // the whole step and stop its exact pre-write state in
+                        // the same transaction. COMMIT closes the savepoint.
+                        tx.execute_batch("ROLLBACK TO collaboration_step")?;
+                        let mut original = load(&tx, id)?
+                            .ok_or_else(|| anyhow::anyhow!("missing Collaboration Request"))?;
+                        anyhow::ensure!(
+                            original.progress.state == state,
+                            "changed Collaboration attempt"
+                        );
+                        attempts::stop(&tx, &mut original, Reason::TimedOut)?;
+                        let schedule = schedule::active(&tx)?;
+                        tx.commit()?;
+                        return Ok((Err(Rejection::Stopped(Reason::TimedOut)), Some(schedule)));
+                    }
                     tx.commit()?;
                     Ok((result, schedule))
                 } else {

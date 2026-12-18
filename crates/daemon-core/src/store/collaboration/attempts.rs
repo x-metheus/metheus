@@ -18,8 +18,28 @@ impl Progress {
         self.calls.iter().any(|call| call.attempt.phase == phase)
     }
 
-    fn expired(&self, now: i64) -> bool {
+    pub(super) fn expired(&self, now: i64) -> bool {
         self.deadline.is_some_and(|deadline| deadline <= now)
+    }
+}
+
+impl Request {
+    /// Both clocks must still permit the operation. The wall deadline survives
+    /// restart and the writer's alarm survives a backwards wall clock change.
+    pub(super) fn active_time(&self, deadlines: &Deadlines) -> Option<i64> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let elapsed = deadlines
+            .get(&self.id)
+            .is_some_and(|at| tokio::time::Instant::now() >= *at);
+        (!elapsed && !self.progress.expired(now)).then_some(now)
+    }
+
+    pub(super) fn stop_reason(&self, deadlines: &Deadlines, reason: Reason) -> Reason {
+        if self.active_time(deadlines).is_none() {
+            Reason::TimedOut
+        } else {
+            reason
+        }
     }
 }
 
@@ -50,19 +70,23 @@ pub(super) fn stop(tx: &Transaction<'_>, request: &mut Request, reason: Reason) 
     save(tx, request)
 }
 
-pub(super) fn invalidate(tx: &Transaction<'_>, invalidation: Stop) -> Result<Outcome> {
+pub(super) fn invalidate(
+    tx: &Transaction<'_>,
+    invalidation: Stop,
+    deadlines: &Deadlines,
+) -> Result<Outcome> {
     let Some(mut request) = load(tx, invalidation.request)? else {
         return Ok(Err(Rejection::Stale));
     };
     let progress = &request.progress;
     if progress.state.is_settled()
         || (invalidation.reason == Reason::Declined && progress.state != State::Proposed)
-        || (invalidation.reason == Reason::TimedOut
-            && !progress.expired(chrono::Utc::now().timestamp_millis()))
+        || (invalidation.reason == Reason::TimedOut && request.active_time(deadlines).is_some())
     {
         return Ok(Err(Rejection::Stale));
     }
-    stop(tx, &mut request, invalidation.reason)?;
+    let reason = request.stop_reason(deadlines, invalidation.reason);
+    stop(tx, &mut request, reason)?;
     Ok(Ok(request))
 }
 
@@ -97,11 +121,17 @@ impl Command {
     }
 }
 
+fn reject(tx: &Transaction<'_>, request: &mut Request, reason: Reason) -> Result<Outcome> {
+    stop(tx, request, reason)?;
+    Ok(Err(Rejection::Stopped(reason)))
+}
+
 pub(super) fn transition(
     tx: &Transaction<'_>,
     library: &mut Library,
     settings: &Settings,
     command: Command,
+    deadlines: &Deadlines,
 ) -> Result<Outcome> {
     let Some((id, expected)) = command.expected() else {
         return Ok(Err(Rejection::Stale));
@@ -117,19 +147,28 @@ pub(super) fn transition(
     if request.progress.state != expected {
         return Ok(Err(Rejection::Stale));
     }
-    let now = chrono::Utc::now().timestamp_millis();
-    let reason = if request.progress.expired(now) {
-        Some(Reason::TimedOut)
-    } else {
-        invalidated(tx, library, settings, &request)?
+    if request.active_time(deadlines).is_none() {
+        return reject(tx, &mut request, Reason::TimedOut);
+    }
+    // Authorization can reopen and hash a Workspace Link while the ordered
+    // writer is waiting on this transaction and cannot fire its alarm.
+    let reason = invalidated(tx, library, settings, &request)?;
+    let Some(now) = request.active_time(deadlines) else {
+        if reason == Some(Reason::SourceUnavailable) {
+            request.progress.retire_references();
+        }
+        return reject(tx, &mut request, Reason::TimedOut);
     };
     if let Some(reason) = reason {
-        stop(tx, &mut request, reason)?;
-        return Ok(Err(Rejection::Stopped(reason)));
+        return reject(tx, &mut request, reason);
     }
     match command {
         Command::Claim(work) => {
-            if !super::super::work::claimable(tx, work)? {
+            let claimable = super::super::work::claimable(tx, work)?;
+            if request.active_time(deadlines).is_none() {
+                return reject(tx, &mut request, Reason::TimedOut);
+            }
+            if !claimable {
                 return Ok(Err(Rejection::Busy));
             }
             work_status(tx, &request, "running")?;
@@ -148,14 +187,17 @@ pub(super) fn transition(
                     .iter()
                     .any(|call| call.attempt == response.attempt) =>
         {
-            if !response.answer.verify(
+            let valid = response.answer.verify(
                 tx,
                 library,
                 &request.scope,
                 request.progress.source_title.as_deref(),
-            )? {
-                stop(tx, &mut request, Reason::Failed)?;
-                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            )?;
+            let Some(now) = request.active_time(deadlines) else {
+                return reject(tx, &mut request, Reason::TimedOut);
+            };
+            if !valid {
+                return reject(tx, &mut request, Reason::Failed);
             }
             work_status(tx, &request, "completed")?;
             request.progress.answer = Some(AnswerReceipt {
@@ -184,9 +226,11 @@ pub(super) fn transition(
             } else {
                 false
             };
+            let Some(now) = request.active_time(deadlines) else {
+                return reject(tx, &mut request, Reason::TimedOut);
+            };
             if !valid {
-                stop(tx, &mut request, Reason::Failed)?;
-                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+                return reject(tx, &mut request, Reason::Failed);
             }
             request.progress.delivered_at = Some(now);
             enqueue(tx, &mut request, Phase::Report)?;
@@ -214,6 +258,9 @@ pub(super) fn transition(
                 request.scope.recipient.to_string()
             };
             let reply = Reply::from(format!("{name} — {}", report.text));
+            if request.active_time(deadlines).is_none() {
+                return reject(tx, &mut request, Reason::TimedOut);
+            }
             let (_, message) = settle_reply(
                 tx,
                 library,
@@ -257,7 +304,6 @@ pub(super) fn transition(
 
 /// Run inside ordinary restart, before any scheduler can observe the queue.
 pub(in crate::store) fn restart(tx: &Transaction<'_>) -> Result<()> {
-    let now = chrono::Utc::now().timestamp_millis();
     let active = tx
         .prepare(
             "SELECT id FROM collaboration_requests
@@ -269,10 +315,15 @@ pub(in crate::store) fn restart(tx: &Transaction<'_>) -> Result<()> {
         let mut request =
             load(tx, id)?.ok_or_else(|| anyhow::anyhow!("missing Collaboration Request"))?;
         match request.progress.state {
+            _ if request
+                .progress
+                .expired(chrono::Utc::now().timestamp_millis()) =>
+            {
+                stop(tx, &mut request, Reason::TimedOut)?
+            }
             State::Claimed(attempt) if request.progress.reserved(attempt.phase) => {
                 stop(tx, &mut request, Reason::Uncertain)?
             }
-            _ if request.progress.expired(now) => stop(tx, &mut request, Reason::TimedOut)?,
             State::Claimed(attempt) => release(tx, &mut request, attempt.phase)?,
             State::Queued(_) | State::PendingDelivery => (),
             _ => anyhow::bail!("unexpected active Collaboration work"),
