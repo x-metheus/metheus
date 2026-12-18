@@ -1718,6 +1718,18 @@ test.each([
   }, language);
 });
 
+test("collaboration answers without a document have no extraction warning", async () => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const response: Collaboration = { ...delivered, source: null, output: "answer", task: "Explain how ballots work",
+    progress: { ...delivered.progress, citations: [], extraction_methods: [] },
+  };
+  await withCollaboration([response], {}, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(card.textContent).toContain("Response delivered");
+    expect(card.textContent).not.toContain("Check critical figures");
+  });
+});
+
 test.each(["os_ocr", "vlm", "unknown", "missing", "parser"] as const)("collaboration distinguishes %s evidence from a failed request", async method => {
   if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
   const response: Collaboration = { ...delivered, progress: { ...delivered.progress,
