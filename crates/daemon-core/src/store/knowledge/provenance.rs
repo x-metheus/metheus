@@ -240,9 +240,20 @@ pub struct ObservedDocument {
     pub(in crate::store) owner: Uuid,
     pub(in crate::store) document: Uuid,
     revision: i64,
+    title: String,
+    alternatives: bool,
 }
 
 impl ObservedDocument {
+    /// Same path-stripped public metadata used for provenance discovery.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn has_alternatives(&self) -> bool {
+        self.alternatives
+    }
+
     pub fn document_id(&self) -> Uuid {
         self.document
     }
@@ -278,6 +289,42 @@ fn published_source(
 }
 
 impl Store {
+    /// Resolve "previous" only against the immediately preceding visible reply.
+    /// Never search backwards past a missing link or pick one of several items.
+    /// The caller still has to validate the observation with `collaboration_source`.
+    pub async fn previous_collaboration_link(
+        &self,
+        reader: Uuid,
+        before: i64,
+    ) -> Result<Option<(i64, SourceLink)>> {
+        self.run(move |db| {
+            let saved: Option<(i64, Option<String>)> = db
+                .connection
+                .query_row(
+                    "SELECT m.id, c.citations FROM conversation_messages m
+                 LEFT JOIN message_citations c ON c.message_id=m.id
+                 WHERE m.bot_id=?1 AND m.role=1 AND m.id<?2 ORDER BY m.id DESC LIMIT 1",
+                    params![reader.as_bytes(), before],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((message, Some(saved))) = saved else {
+                return Ok(None);
+            };
+            let mut links = serde_json::from_str::<Vec<ReplyReference>>(&saved)?
+                .into_iter()
+                .filter_map(|reference| match reference {
+                    ReplyReference::Source { link, .. } => Some(link),
+                    ReplyReference::Citation(_) => None,
+                });
+            Ok(links
+                .next()
+                .filter(|_| links.next().is_none())
+                .map(|link| (message, link)))
+        })
+        .await
+    }
+
     /// Verify a live or published observation under one Store lease. No document
     /// content or permission to open it crosses this interface.
     pub async fn collaboration_source(
@@ -289,8 +336,11 @@ impl Store {
     ) -> Result<Option<ObservedDocument>> {
         self.run(move |db| {
             let main = &db.connection;
+            let mut alternatives = false;
             let reference = match selection {
-                SourceSelection::Live { evidence, link } => evidence.lookup(link),
+                SourceSelection::Live { evidence, link } => evidence.lookup(link).inspect(|item| {
+                    alternatives = evidence.has_alternatives(item);
+                }),
                 SourceSelection::Published { message, link } => {
                     published_source(main, reader, message, link)?
                 }
@@ -317,7 +367,16 @@ impl Store {
             {
                 return Ok(None);
             }
+            let title = db.library.access(main, owner, |db, _, _| {
+                Ok(db.query_row(
+                    "SELECT title FROM documents WHERE bot_id=?1 AND document_id=?2 AND document_revision=?3",
+                    params![owner.as_bytes(), document.as_bytes(), revision],
+                    |row| Ok(source_title(row.get_ref(0)?.as_str()?)),
+                )?)
+            })?;
             Ok(Some(ObservedDocument {
+                title,
+                alternatives,
                 reader,
                 owner,
                 document,

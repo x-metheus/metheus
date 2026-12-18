@@ -193,6 +193,26 @@ impl ChunkHit {
 }
 
 impl LibraryEvidence {
+    /// A model-selected marker does not prove that the user picked one of
+    /// several documents. Repeated hits for the same revision count once.
+    pub(super) fn has_alternatives(&self, selected: &ReplyReference) -> bool {
+        let ReplyReference::Source {
+            link,
+            document,
+            revision,
+            ..
+        } = selected
+        else {
+            return true;
+        };
+        self.retrieved.lock().map_or(true, |items| {
+            items.values().any(|item| {
+            matches!(item, ReplyReference::Source { link: other, document: id, revision: rev, .. }
+                if other.bot_id == link.bot_id && (id, rev) != (document, revision))
+        })
+        })
+    }
+
     pub(super) fn lookup(&self, id: Uuid) -> Option<ReplyReference> {
         self.retrieved.lock().ok()?.get(&id).cloned()
     }

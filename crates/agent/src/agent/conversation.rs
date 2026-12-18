@@ -668,6 +668,17 @@ pub(crate) struct TurnDelivery {
 }
 
 impl TurnDelivery {
+    /// Mixed card or continuation deliveries cannot originate contact with another Bot.
+    pub(super) fn authored_chat(&self, input: &ModelUserInput) -> bool {
+        !input.messages.is_empty()
+            && self.messages.len() == input.messages.len()
+            && self
+                .messages
+                .iter()
+                .zip(input.messages.iter())
+                .all(|(delivery, message)| delivery.authored && delivery.id == message.entry)
+    }
+
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
     }

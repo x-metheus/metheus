@@ -229,6 +229,8 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
     };
     let observed = select(reader, owner.bot, doc.id, live()).await?.unwrap();
     assert_eq!(observed.revision(), doc.document_revision);
+    assert_eq!(observed.title(), "records.md");
+    assert!(observed.has_alternatives());
     assert!(select(foreign, owner.bot, doc.id, live()).await?.is_none());
     assert!(select(reader, foreign, doc.id, live()).await?.is_none());
     assert!(
@@ -257,6 +259,38 @@ async fn collaboration_source_requires_the_observed_live_or_published_revision()
     let message = serde_json::from_str::<serde_json::Value>(&event.data)?["id"]
         .as_i64()
         .unwrap();
+    assert_eq!(
+        store
+            .previous_collaboration_link(reader, i64::MAX)
+            .await?
+            .unwrap()
+            .1
+            .id,
+        link
+    );
+    assert!(
+        store
+            .previous_collaboration_link(reader, message)
+            .await?
+            .is_none()
+    );
+    let other = hits
+        .iter()
+        .find(|hit| hit["document_id"] != doc.id.to_string())
+        .unwrap()["source_link"]
+        .as_str()
+        .unwrap();
+    let mut ambiguous = crate::store::Reply::from(format!("Which record?{marker}{other}"));
+    ambiguous.parts.evidence = evidence.clone();
+    store
+        .commit_reply(reader, Uuid::new_v4(), ambiguous, None, Default::default())
+        .await?;
+    assert!(
+        store
+            .previous_collaboration_link(reader, i64::MAX)
+            .await?
+            .is_none()
+    );
     let saved = || SourceSelection::Published { message, link };
     // The published Phase 2 SourceLink itself has no document ID.
     let bound = store
