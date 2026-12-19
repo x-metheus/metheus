@@ -8,118 +8,17 @@ use std::sync::LazyLock;
 
 static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?ix)
-        [\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]{}<>`|\\]
-        # Explicit roots and dot segments. A bare leading slash begins a
-        # path at a prose boundary, including Unicode quotes and punctuation.
-        | :/ | ~/ | \.{1,2}/ | (?:^|[^\pL\pM\pN])(?:/\S|www\.)
-        # A numeric suffix needs a letter in the same token, so decimal
-        # ratios and dates are not mistaken for filenames.
-        | / [^/\s]* \pL [^/\s]* \. \pN
-        | \b(?:bearer|base64)\s+[a-z0-9/+_-]+=* | \b(?:file|asset|attachment)-[a-z0-9_]{8,}
+        [\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]{}<>`|/\\]
+        | (?:^|[^\pL\pM\pN])www\.
+        | \b(?:bearer|base64)\s+[a-z0-9+_-]+=* | \b(?:file|asset|attachment)-[a-z0-9_]{8,}
         | \b(?:https?|data|file|blob|asset|attachment|download|source|cite|sandbox|metheus|javascript|mailto)\s*:
         | \b(?:download|asset|file|attachment|access|api|bearer|token|handle|signature)(?:[_-]?(?:id|url|token|key|handle))?\s*[=:]
         | [a-z0-9_+-]{32,}
-        # A dotted name can end a question. Require a path or query data
-        # for a scheme-less link, even when the query has no equals sign.
-        | [a-z0-9_-]+\.[a-z]{2,} (?: / | \? \S* [\pL\pN_~%=/&+\#-] )
-        | (?:[a-z0-9+/]{4}\s*){12,}={0,2}
+        # Allow a question ending in a dotted name but reject query data.
+        | [a-z0-9_-]+\.[a-z]{2,} \? \S* [\pL\pN_~%=&+\#-]
+        | (?:[a-z0-9+]{4}\s*){12,}={0,2}
     ").expect("valid transfer pattern")
 });
-
-/// Workspace path components can include spaces. Only separate a slash
-/// expression from a later, independently delimited mention of the exact
-/// selected title. Inspect other suffixes even when that title is present.
-fn relative_file(text: &str, title: Option<&str>) -> bool {
-    static SUFFIX: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\.\pL").expect("valid filename suffix"));
-
-    let Some(slash) = text.find('/') else {
-        return false;
-    };
-    if !SUFFIX.is_match(&text[slash..]) {
-        return false;
-    }
-    let Some(name) = title.filter(|s| !s.is_empty()) else {
-        return true;
-    };
-    let Some(start) = text[slash..].find(name).map(|offset| slash + offset) else {
-        return true;
-    };
-    let before = &text[..start];
-    let after = &text[start + name.len()..];
-    if SUFFIX.is_match(&before[slash..]) || SUFFIX.is_match(after) {
-        return true;
-    }
-    !separate_title(before, after)
-}
-
-/// Check both ends of the selected title. Quotes must enclose the title
-/// itself, and a closing quote cannot hide an attached query or extension.
-fn separate_title(before: &str, after: &str) -> bool {
-    const QUOTES: &[(char, char)] = &[
-        ('"', '"'),
-        ('\'', '\''),
-        ('“', '”'),
-        ('‘', '’'),
-        ('«', '»'),
-        ('‹', '›'),
-        ('「', '」'),
-        ('『', '』'),
-        ('《', '》'),
-    ];
-    static END: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:$|\s|[\p{Terminal_Punctuation}&&[^.?]]|[.?](?:$|\s))")
-            .expect("valid title boundary")
-    });
-    for &(open, close) in QUOTES {
-        if let Some(prefix) = before.strip_suffix(open) {
-            return after.strip_prefix(close).is_some_and(|s| END.is_match(s))
-                && slash_expressions(prefix);
-        }
-    }
-    END.is_match(after) && slash_expressions(before) && bare_title_boundary(before)
-}
-
-const CLAUSE_BREAK: &[char] = &[
-    '(', ')', ',', ';', ':', '?', '!', '（', '）', '，', '；', '：', '？', '！', '。', '、',
-];
-
-/// Check every slash token, even before a quoted title or earlier clause break.
-/// A choice has two words. Only numeric dates can have a third operand.
-fn slash_expressions(prefix: &str) -> bool {
-    static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:\pN+(?:/\pN+){1,2}|\pL[\pL\pM]*/\pL[\pL\pM]*)$")
-            .expect("valid slash expression")
-    });
-    prefix
-        .split(CLAUSE_BREAK)
-        .flat_map(str::split_whitespace)
-        .filter(|word| word.contains('/'))
-        .all(|word| EXPRESSION.is_match(word))
-}
-
-/// In the same clause, a bare title needs an introducing word of its own.
-/// A choice also needs a distinct following word. A numeric date or ratio
-/// already has its own structure. Punctuation fragments cannot stand in for words.
-fn bare_title_boundary(prefix: &str) -> bool {
-    static WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\pL[\pL\pM]*$").expect("valid prose word"));
-    if !prefix.ends_with(char::is_whitespace) && !prefix.ends_with(CLAUSE_BREAK) {
-        return false;
-    }
-    let clause = prefix.rsplit(CLAUSE_BREAK).next().unwrap_or_default();
-    let Some((_, tail)) = clause.rsplit_once('/') else {
-        return true;
-    };
-    let mut words = tail.split_whitespace();
-    let Some(operand) = words.next() else {
-        return false;
-    };
-    let title_context = words.next_back().is_some_and(|word| WORD.is_match(word));
-    let choice_context = operand.starts_with(char::is_numeric)
-        || words.next().is_some_and(|word| WORD.is_match(word));
-    title_context && choice_context && words.all(|word| WORD.is_match(word))
-}
 
 const BULK: usize = 7;
 
@@ -153,7 +52,7 @@ fn numeric_column(text: &str) -> bool {
     let mut unit = "";
     for value in VALUE.find_iter(text) {
         let gap = &text[end..value.start()];
-        let joined = gap.contains('/') || matches!(gap, "-" | ":");
+        let joined = matches!(gap, "-" | ":");
         if joined
             || !gap
                 .chars()
@@ -181,20 +80,19 @@ fn numeric_column(text: &str) -> bool {
     false
 }
 
-fn prose(text: &str, limit: usize, title: Option<&str>) -> bool {
+fn prose(text: &str, limit: usize) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= limit
         && !TRANSFER.is_match(text)
-        && !relative_file(text, title)
         && !numeric_column(text)
 }
 
 pub(in crate::store) fn safe_label(text: &str) -> bool {
-    prose(text, 255, None)
+    prose(text, 255)
 }
 
-pub(super) fn concise(text: &str, title: Option<&str>) -> bool {
-    prose(text, MAX_TASK_CHARS, title) && text.matches([',', '，', ';', '；']).count() < 16
+pub(super) fn concise(text: &str) -> bool {
+    prose(text, MAX_TASK_CHARS) && text.matches([',', '，', ';', '；']).count() < 16
 }
 
 /// Accumulate matches across the whole evidence set. Keep only the longest
@@ -277,7 +175,7 @@ impl Answer {
         scope: &Scope,
         title: Option<&str>,
     ) -> Result<bool> {
-        if !concise(&self.text, title) {
+        if !concise(&self.text) {
             return Ok(false);
         }
         let Some(source) = scope.source else {

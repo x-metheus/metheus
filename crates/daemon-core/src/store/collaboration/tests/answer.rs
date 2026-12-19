@@ -499,9 +499,15 @@ async fn recovered_delivery_rechecks_both_the_cited_table_and_paths_in_the_answe
         (examples, true),
         (column, false),
         (
-            "The included/excluded totals in vote regions.csv differ.",
+            "The included and excluded totals in vote regions.csv differ.",
             true,
         ),
+        (
+            "The included/excluded totals in vote regions.csv differ.",
+            false,
+        ),
+        (r"The included\excluded totals differ.", false),
+        ("The ratio was 2/3.", false),
         ("Read hr/pay vote regions.csv.", false),
     ] {
         let case = Minutes::open().await?;
@@ -604,6 +610,7 @@ async fn a_csv_answer_can_report_totals_but_cannot_return_a_numeric_column() -> 
         values.join("\u{2002}"),
         values.join(","),
         values.join("；"),
+        "On 2026/05/20, district 10 recorded 10 of 735 votes across 30 districts.".into(),
         "1 2 3 4 5 6 7".into(),
         "１　２　３　４　５　６　７".into(),
         "−1 2 −3 4 −5 6 −7".into(),
@@ -619,7 +626,7 @@ async fn a_csv_answer_can_report_totals_but_cannot_return_a_numeric_column() -> 
         );
     }
     case.session.apply(Command::Reserve(attempt)).await.unwrap();
-    let summary = "On 2026/05/20, district 10 recorded 10 of 735 votes across 30 districts.";
+    let summary = "On 2026-05-20, district 10 recorded 10 of 735 votes across 30 districts.";
     let response = json!({"answer":summary, "references":[1]});
     let accepted = store
         .apply_collaboration(context.finish(&response.to_string()))
@@ -799,6 +806,8 @@ async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()
     let report = attempt(case.session.apply(Command::Claim(work)).await.unwrap());
     for column in [
         "Read board/annual general vote-private.md.",
+        "2026/05/20 的结果是 2/3，合计 735 元，范围 10 至 39 元。",
+        "The yes/no result in vote-private.md? It passed by 2/3.",
         "10\u{a0}11\u{a0}12\u{a0}13\u{a0}14\u{a0}15\u{a0}16",
         "Amounts: USD 10 USD 11 USD 12 USD 13 USD 14 USD 15 USD 16.",
         "1,2,3,4,5,6,7",
@@ -826,9 +835,9 @@ async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()
         COMPARISON,
         "Compare 12,345, 23,456, 34,567 and 45,678.",
         "Totals were 1,200,000, 1,300,000, 1,400,000 and 1,500,000.",
-        "2026/05/20 的结果是 2/3，合计 735 元，范围 10 至 39 元。",
+        "2026年5月20日的结果是三分之二，合计 735 元，范围 10 至 39 元。",
         "Meeting dates: 2026-05-20, 2026-05-27, 2026-06-03.",
-        "The yes/no result in vote-private.md? It passed by 2/3.",
+        "The yes or no result in vote-private.md? It passed by two thirds.",
     ] {
         let turn = case
             .session
@@ -862,6 +871,7 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
         serde_json::json!({"answer":"See private/board/annual general vote.md?","references":[1]}),
         serde_json::json!({"answer":"See agenda/draft minutes (v2).pdf.","references":[1]}),
         serde_json::json!({"answer":"详见（../vote.md）。","references":[1]}),
+        serde_json::json!({"answer":"The yes/no vote in vote.md? It closes Friday.", "references":[1]}),
         serde_json::json!({"answer":"Friday.","references":[1,1]}),
         serde_json::json!({"answer":"Friday.","references":[{"id":1,"page":5}]}),
         serde_json::json!({"answer":"Friday.","references":[]}),
@@ -887,7 +897,8 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
         .collaboration_answer(attempt)
         .await?
         .unwrap();
-    let prose = json!({"answer":"The yes/no vote in vote.md? It closes Friday.", "references":[1]});
+    let prose =
+        json!({"answer":"The yes or no vote in vote.md? It closes Friday.", "references":[1]});
     case.session.apply(Command::Reserve(attempt)).await.unwrap();
     case.session
         .store
@@ -911,9 +922,9 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
 }
 
 #[tokio::test]
-async fn a_citation_label_cannot_use_the_selected_title_exception() -> Result<()> {
+async fn a_separator_in_a_local_heading_prevents_citation_transfer() -> Result<()> {
     let case = Minutes::open().await?;
-    let heading = "The accept/decline split in vote.md";
+    let heading = "Accept/decline";
     let doc = upload_and_parse(
         &case.owner,
         "vote.md",
@@ -925,6 +936,7 @@ async fn a_citation_label_cannot_use_the_selected_title_exception() -> Result<()
         .await?;
     let store = &case.session.store;
     let turn = store.collaboration_answer(attempt).await?.unwrap();
+    assert!(turn.input().contains(heading));
     let Command::Accept(result) =
         turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#)
     else {
@@ -952,7 +964,7 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
     let attempt = case
         .claim(
             doc.id,
-            "What is the yes/no split in “vote.v2.md”?",
+            "What is the split between yes and no in “vote.v2.md”?",
             Output::Answer,
         )
         .await?;
@@ -962,9 +974,14 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
         .collaboration_answer(attempt)
         .await?
         .unwrap();
-    for text in [
-        "The yes/no result in vote.v2.md is 2/3.",
-        "The accepted/declined totals from “vote.v2.md” are close.",
+    for response in [
+        r#"{"answer":"The yes/no result in vote.v2.md is 2/3.","references":[1]}"#,
+        r#"{"answer":"The accepted/declined totals from “vote.v2.md” are close.","references":[1]}"#,
+        r#"{"answer":"The approve/reject split in vote.v2.md is 2/3.","references":[1]}"#,
+        r#"{"answer":"It was 2\/3.","references":[1]}"#,
+        r#"{"answer":"It was 2\u002f3.","references":[1]}"#,
+        r#"{"answer":"It was 2\u005c3.","references":[1]}"#,
+        r#"{"answer":"It was 2\\3.","references":[1]}"#,
     ] {
         let candidate = case
             .session
@@ -972,15 +989,13 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
             .collaboration_answer(attempt)
             .await?
             .unwrap();
-        let answer = json!({"answer":text,"references":[1]});
         assert!(
-            matches!(candidate.finish(&answer.to_string()), Command::Accept(_)),
-            "{text}"
+            matches!(candidate.finish(response), Command::Fail(_, Reason::Failed)),
+            "{response}"
         );
     }
     case.session.apply(Command::Reserve(attempt)).await.unwrap();
-    let response =
-        json!({"answer":"The approve/reject split in vote.v2.md is 2/3.", "references":[1]});
+    let response = json!({"answer":"Two thirds voted to approve in vote.v2.md.", "references":[1]});
     case.session
         .store
         .apply_collaboration(turn.finish(&response.to_string()))
@@ -1003,7 +1018,18 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
     let work = session.store.collaboration_queue().await?[0];
     let report = super::attempt(session.apply(Command::Claim(work)).await.unwrap());
     for text in [
+        "The yes or no vote in “vote.v2.md” was close.",
+        "赞成与反对的比例见「vote.v2.md」。",
+        "A two-thirds majority in «vote.v2.md».",
+        "On 2026-05-20 in vote.v2.md the result was two thirds.",
+    ] {
+        let turn = session.store.collaboration_report(report).await?.unwrap();
+        assert!(matches!(turn.finish(text), Command::Publish(_)), "{text}");
+    }
+    for text in [
         "The yes/no vote in “vote.v2.md” was close.",
+        r"The yes\no vote was close.",
+        "The result was 2/3.",
         "The accept/decline split in vote.v2.md was close.",
         "Approve/reject “vote.v2.md”?",
         "赞成/反对，vote.v2.md。",
@@ -1013,11 +1039,6 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
         "Compare the accepté/refusé counts in vote.v2.md.",
         "On 2026/05/20 in vote.v2.md the result was 2/3.",
         "A 2/3 majority in «vote.v2.md».",
-    ] {
-        let turn = session.store.collaboration_report(report).await?.unwrap();
-        assert!(matches!(turn.finish(text), Command::Publish(_)), "{text}");
-    }
-    for text in [
         "Read hr/pay vote.v2.md.",
         "Read board/annual general vote.v2.md.",
         "Read private/board/annual general meeting vote.v2.md.",

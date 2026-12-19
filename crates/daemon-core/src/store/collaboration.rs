@@ -564,7 +564,7 @@ fn submit(
             Err(Rejection::Conflict)
         });
     }
-    if !content::concise(&scope.task, source_title.as_deref())
+    if !content::concise(&scope.task)
         || !scope.budget.within(Budget::for_model(settings))
         || !scope.permitted(tx)?
         || !scope.current_source(tx, library)?

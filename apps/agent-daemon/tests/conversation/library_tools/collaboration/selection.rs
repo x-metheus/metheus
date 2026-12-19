@@ -113,8 +113,12 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
             ("unicode", "请读一下「组织/会议/表决.md」。"),
             ("combining", "Résumé de «comité/résultats-2.csv»."),
             ("hidden", "Look in archive/.notes."),
+            (
+                "raw",
+                "Summarize the yes/no choice and 2/3 threshold in “ballot.md” on 2026/05/20.",
+            ),
         ],
-        "Summarize the yes/no choice and 2/3 threshold in “ballot.md” on 2026/05/20.",
+        "Summarize the yes or no choice and two-thirds threshold in “ballot.md” on 2026-05-20.",
     )
     .await
 }
@@ -133,14 +137,19 @@ async fn a_question_about_a_title_can_start_review_but_links_cannot() -> anyhow:
             ("nested", "请总结「内部/会议/投票 结果（终稿）.ods」。"),
             ("unrelated", "Read payroll/April salaries (final).xlsx."),
             ("apostrophe", "Résumé de «comité/l’ordre du jour 2026.pdf»."),
+            (
+                "raw",
+                "What is the 2/3 threshold for the yes/no vote in board minutes.md?",
+            ),
         ],
-        "What is the 2/3 threshold for the yes/no vote in board minutes.md?",
+        "What is the two-thirds threshold for the yes or no vote in board minutes.md?",
     )
     .await
 }
 
 #[tokio::test]
-async fn a_choice_can_precede_a_multi_dot_title_but_a_directory_cannot() -> anyhow::Result<()> {
+async fn a_question_can_end_in_a_multi_dot_title_but_cannot_contain_separators()
+-> anyhow::Result<()> {
     check_document_tasks(
         "board.minutes.md",
         &[
@@ -151,8 +160,13 @@ async fn a_choice_can_precede_a_multi_dot_title_but_a_directory_cannot() -> anyh
             ("wrapped", "Read “hr/pay board.minutes.md”."),
             ("overlap", "Read hr/pay list board.minutes.md."),
             ("query", "What is in board.minutes.md?preview"),
+            ("raw", "What is the yes/no result in board.minutes.md?"),
+            ("backslash", r"Which option won, yes\no?"),
+            ("standalone", "Did the motion pass / fail?"),
+            ("ratio", "Did 2/3 approve?"),
+            ("date", "Was it decided on 2026/05/20?"),
         ],
-        "What is the yes/no result in board.minutes.md?",
+        "What is the yes or no result in board.minutes.md?",
     )
     .await
 }
