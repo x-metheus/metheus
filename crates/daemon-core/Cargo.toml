@@ -54,6 +54,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "proce
 tracing.workspace = true
 url.workspace = true
 unicode-ident = "1"
+unicode-segmentation = "1"
 uuid.workspace = true
 xml = "1.4"
 zeroize.workspace = true

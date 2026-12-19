@@ -516,6 +516,74 @@ async fn check_table_answers(csv: &str, examples: &[(&str, bool)]) -> Result<()>
 }
 
 #[tokio::test]
+async fn native_markdown_distinguishes_table_inlines_from_prose_and_code() -> Result<()> {
+    let row = "| Ada | Bo | Cam | Dee | Eli | Flo | Gil |";
+    for (markdown, allowed) in [
+        (format!("Notes about these examples\n\n{row}"), true),
+        (
+            format!("```\n{row}\n|---|---|---|---|---|---|---|\n```"),
+            true,
+        ),
+        (
+            String::from(
+                "| **Ada** | Bo | `Cam` | Dee | Eli | Flo | Gil |\n|---|---|---|---|---|---|---|",
+            ),
+            false,
+        ),
+    ] {
+        let case = Minutes::open().await?;
+        let doc = upload_and_parse(&case.owner, "vote roster.md", markdown.into_bytes()).await?;
+        let attempt = case
+            .claim(doc.id, "Summarize the roster", Output::Summary)
+            .await?;
+        let turn = case
+            .session
+            .store
+            .collaboration_answer(attempt)
+            .await?
+            .unwrap();
+        let result = turn.finish(
+            &json!({"answer":"Gil, Flo, Eli, Dee, Cam, Bo, Ada", "references":[1]}).to_string(),
+        );
+        assert_eq!(matches!(result, Command::Accept(_)), allowed);
+        case.session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_isolated_wide_csv_row_still_protects_its_cells_after_restart() -> Result<()> {
+    let csv = ["h", "a", "b"]
+        .map(|prefix| {
+            (0..30)
+                .map(|i| {
+                    format!(
+                        "{prefix}{}{}",
+                        char::from(b'a' + i / 26),
+                        char::from(b'a' + i % 26)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .join("\n");
+    let copied = "bag, baf, bae, bad, bac, bab, baa";
+    check_recovered_table(&csv, 2, copied, &[(copied, false)]).await
+}
+
+#[tokio::test]
+async fn flexible_csv_keeps_fields_beyond_the_first_records_width() -> Result<()> {
+    check_table_answers(
+        "team,lead\nAda,,Bo,Cam,Dee,Eli,Flo,West|Lake\n",
+        &[
+            ("Flo, Eli, Dee, Cam, Bo and Ada", true),
+            ("West Lake, Flo, Eli, Dee, Cam, Bo and Ada", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn a_headerless_first_record_is_evidence_even_above_the_divider() -> Result<()> {
     check_table_answers(
         "Ada,Bo,Cam,Dee,Eli,Flo,Gil\nHal,Ian,Jay,Kay,Lou,Mae,Ned\n",
@@ -610,6 +678,85 @@ async fn complete_column_coverage_requires_every_occurrence_across_the_divider()
 }
 
 #[tokio::test]
+async fn table_symbols_require_whole_graphemes_and_distinct_occurrences() -> Result<()> {
+    check_table_answers(
+        "Status\n👍\n👍\n👍\n👍\n👍\n👍\n👍\n",
+        &[
+            ("👍👍👍👍👍👍👍🏽", true),
+            ("👍, 👍, 👍, 👍, 👍, 👍", true),
+            ("👍👍👍👍👍👍👍", false),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Code\n!\n!\n!\n!\n!\n!\n!\n",
+        &[
+            ("A! B! C! D! E! F! G!", true),
+            ("!, !, !, !, !, !, !", false),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Status,Legend\n✓,✓✓\n✓,Blank\n✓,Blank\n✓,Blank\n✓,Blank\n✓,Blank\n✓,Blank\n",
+        &[("✓✓ ✓✓ ✓✓ ✓✓ ✓✓ ✓✓ ✓✓", true), ("✓ ✓ ✓ ✓ ✓ ✓ ✓", false)],
+    )
+    .await?;
+    check_table_answers(
+        &format!("Status,Separator\n{}", "✓,\",\"\n".repeat(7)),
+        &[("✓, ✓, ✓, ✓, ✓, ✓", true), ("✓, ✓, ✓, ✓, ✓, ✓, ✓", false)],
+    )
+    .await?;
+    let marks = "✓, ✗, ✓, ✓, ✗, ✗, ✓";
+    check_recovered_table(
+        "Status\n✓\n✗\n✓\n✓\n✗\n✗\n✓\n",
+        1,
+        marks,
+        &[(marks, false), ("✓, ✗, ✓, ✓, ✗, ✓, ✓", true)],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_competing_field_cannot_absorb_separate_items_in_a_mixed_column() -> Result<()> {
+    check_table_answers(
+        "West|Lake,West|Lake Ann\nAnn,Other\nBob,Other\nCam,Other\nDee,Other\nEli,Other\nFlo,Other\n",
+        &[
+            ("West Lake, Bob, Cam, Dee, Eli and Flo", true),
+            ("West Lake • Ann • Bob • Cam • Dee • Eli • Flo", false),
+        ],
+    ).await?;
+    check_table_answers(
+        "Name,Manager\nMary,Mary Ann\nAnn,Other\nBob,Other\nCam,Other\nDee,Other\n✓,Other\nWest|Lake,Other\n",
+        &[
+            ("Mary Ann, Bob, Cam, Dee, ✓, West Lake", true),
+            ("Mary • Ann • Bob • Cam • Dee • ✓ • West Lake", false),
+        ],
+    ).await
+}
+
+#[tokio::test]
+async fn separate_items_survive_competing_whole_names() -> Result<()> {
+    check_table_answers(
+        "Name,Manager\nMary-Jane,Mary-Jane Ann\nAnn,Other\nBob,Other\nCam,Other\nDee,Other\nEli,Other\nFlo,Other\n",
+        &[
+            ("Mary-Jane Ann manages Bob, Cam, Dee, Eli and Flo.", true),
+            ("Mary-Jane、Ann、Bob、Cam、Dee、Eli、Flo", false),
+        ],
+    ).await?;
+    let list = "Town • North • West • East • South • Bay • South Bay";
+    check_recovered_table(
+        "South Bay\nSouth\nBay\nEast\nWest\nNorth\nTown\n",
+        1,
+        list,
+        &[
+            (list, false),
+            ("South Bay, East, West, North and Town", true),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn a_repeated_column_counts_only_complete_nonoverlapping_occurrences() -> Result<()> {
     check_table_answers(
         "id,office\na,South Bay\nb,Bay\nc,South\nd,South Bay\ne,Bay\nf,South\ng,South Bay\n",
@@ -689,6 +836,7 @@ async fn recovered_delivery_rechecks_both_the_cited_table_and_paths_in_the_answe
     }
     check_recovered_table(
         &csv,
+        1,
         column,
         &[
             (examples, true),
@@ -715,6 +863,7 @@ async fn delivery_rechecks_headerless_and_repeated_cells_after_restart() -> Resu
     let uniform = "Yes, Yes, Yes, Yes, Yes, Yes, Yes";
     check_recovered_table(
         "Ada,Bo,Cam,Dee,Eli,Flo,Gil\nYes,Yes,Yes,Yes,Yes,Yes,Yes\n",
+        1,
         first,
         &[
             (first, false),
@@ -725,7 +874,12 @@ async fn delivery_rechecks_headerless_and_repeated_cells_after_restart() -> Resu
     .await
 }
 
-async fn check_recovered_table(csv: &str, column: &str, cases: &[(&str, bool)]) -> Result<()> {
+async fn check_recovered_table(
+    csv: &str,
+    reference: usize,
+    column: &str,
+    cases: &[(&str, bool)],
+) -> Result<()> {
     for &(replacement, deliver) in cases {
         let case = Minutes::open().await?;
         let doc = upload_and_parse(&case.owner, "vote regions.csv", csv.into()).await?;
@@ -733,7 +887,7 @@ async fn check_recovered_table(csv: &str, column: &str, cases: &[(&str, bool)]) 
             .claim(doc.id, "Which regions voted?", Output::Answer)
             .await?;
         let store = &case.session.store;
-        let response = |text| json!({"answer":text, "references":[1]}).to_string();
+        let response = |text| json!({"answer":text, "references":[reference]}).to_string();
         let turn = store.collaboration_answer(attempt).await?.unwrap();
         assert!(matches!(
             turn.finish(&response(column)),
