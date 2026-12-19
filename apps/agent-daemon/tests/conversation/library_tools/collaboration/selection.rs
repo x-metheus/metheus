@@ -172,6 +172,116 @@ async fn a_question_can_end_in_a_multi_dot_title_but_cannot_contain_separators()
 }
 
 #[tokio::test]
+async fn review_compares_original_input_with_the_exact_task_sent_to_the_recipient()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut provider = Provider::start().await;
+    let (daemon, _) = host_tools::start_for_model(
+        dir.path(),
+        &provider,
+        super::super::super::FULL_CONTEXT_MODEL,
+    )
+    .await;
+    let client = http_client();
+    let token = host_tools::pair(&daemon, &client, "Reader").await;
+    let a = daemon.create_with(&client, json!({"name":"Atlas"})).await;
+    let b = daemon.create(&client).await;
+    let (a, b) = (bot_id(&a), bot_id(&b));
+    let file = "committee.report.v3.md";
+    upload(&daemon, &token, b, file).await?;
+    let original = r"Ask Lumen to summarize the yes/no voting deadline on 2026/05/20 in committee.report.v3.md. Keep my C:\Notes private.";
+    let task = "Summarize the deadline for voting yes or no on 2026-05-20.";
+    let mut chat = ReplyStream::new(daemon.send_as(&client, a, original, &token).await);
+    let (root, hits) = search(&mut provider, file).await?;
+    let hit = &hits[0];
+    let mut root = load_native(&mut provider, root, "ask_bot").await;
+    let schema = root.body["tools"].to_string();
+    assert!(schema.contains("forward slash") && schema.contains("backslash"));
+    for (id, escaped) in [("slash", r"yes\u002fno"), ("backslash", r"yes\u005cno")] {
+        let raw = ask(hit, task).to_string().replace("yes or no", escaped);
+        root.chat(
+            json!({"role":"assistant","tool_calls":[{
+                "id":id,"type":"function","function":{"name":"ask_bot","arguments":raw}
+            }]}),
+            "tool_calls",
+        )
+        .await;
+        root = provider.next().await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&output(&root, id))?["status"],
+            "refused"
+        );
+        assert!(cards(&daemon, a).await.is_empty());
+        assert!(cards(&daemon, b).await.is_empty());
+    }
+    root.tools(&[("ask", "ask_bot", ask(hit, task))]).await;
+    let review = provider.next().await;
+    let input = review_input(&review);
+    assert_eq!(
+        input["messages"],
+        json!([{"message_id":input["action"],"text":original}])
+    );
+    assert_eq!(input["task"], task);
+    assert_eq!(input["source"]["id"], hit["document_id"]);
+    assert_eq!(input["source"]["title"], file);
+    assert!(review.body.to_string().contains("semantic equivalence"));
+    let mut verdict = assessment("direct");
+    verdict["intent"]["message_id"] = input["action"].clone();
+    verdict["intent"]["quote"] = json!(original);
+    review.text(&verdict.to_string()).await;
+
+    // The root acknowledgement and B's answering turn may start in either order.
+    let first = provider.next().await;
+    let second = provider.next().await;
+    let (answer, root) =
+        if first.body["max_tokens"] == 1536 || first.body["max_completion_tokens"] == 1536 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+    let receipt: Value = serde_json::from_str(&output(&root, "ask"))?;
+    assert_eq!(receipt["status"], "accepted");
+    chat_reply(root, &mut chat, "Request sent.").await;
+    let answer_input = isolated_input(&answer, 1536);
+    assert_eq!(answer_input["task"], task);
+    assert!(
+        answer_input["evidence"]
+            .to_string()
+            .contains("Voting closes at noon")
+    );
+    assert!(answer.body.to_string().contains("backslash"));
+    assert!(!answer.body.to_string().contains("Notes"));
+    let response = "The deadline is noon. The date is unspecified.";
+    answer
+        .text(&json!({"answer":response,"references":[1]}).to_string())
+        .await;
+    let report = provider.next().await;
+    let report_input = isolated_input(&report, 768);
+    assert_eq!(report_input["task"], task);
+    assert_eq!(report_input["answer"], response);
+    assert!(report.body.to_string().contains("backslash"));
+    report
+        .text("Voting closes at noon. May 20 is unconfirmed.")
+        .await;
+    wait_for_report(&daemon, a, &receipt["request_id"], "reported").await;
+    let history = daemon.snapshot(&client, a).await;
+    assert_eq!(history["items"][0]["message"]["text"], original);
+    for bot in [a, b] {
+        let items = cards(&daemon, bot).await;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["task"], task);
+        assert_eq!(
+            items[0]["source"]["documentRevision"],
+            input["source"]["revision"]
+        );
+        assert_eq!(items[0]["progress"]["text"], response);
+    }
+    daemon.stop().await;
+    assert!(provider.calls.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_hidden_alternative_requires_clarification_before_review() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut provider = Provider::start().await;
