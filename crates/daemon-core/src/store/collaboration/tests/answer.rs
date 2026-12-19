@@ -555,6 +555,61 @@ async fn a_short_table_can_span_the_divider_without_counting_a_label_as_an_examp
 }
 
 #[tokio::test]
+async fn prose_cannot_repeat_an_entire_table_in_any_order() -> Result<()> {
+    check_table_answers(
+        "Ada\nBo\nCam\nDee\nEli\nFlo\nGil\n",
+        &[
+            ("There are seven names.", true),
+            ("Gil, Flo, Eli, Dee, Cam, Bo and Ada.", false),
+            ("Gil • Flo • Eli • Dee • Cam • Bo • Ada", false),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Ada,Bo,Cam,Dee\nEli,Flo,Gil,Hal\n",
+        &[
+            (
+                "First row: Ada, Bo, Cam, Dee. Second row: Eli and Flo.",
+                true,
+            ),
+            ("Hal, Gil, Flo, Eli, Dee, Cam, Bo", false),
+            (
+                "First row: Ada, Bo, Cam, Dee. Second row: Eli, Flo, Gil, Hal.",
+                false,
+            ),
+            (
+                "Hal and Flo join Eli and Gil. The others are Bo, Cam, Dee and Ada.",
+                false,
+            ),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Name\nAda\nBo\nCam\nDee\nEli\nFlo\n",
+        &[
+            (
+                "Name examples include Ada, Bo, Cam, Dee, Eli and Flo.",
+                false,
+            ),
+            ("Name: Ada, Bo, Cam, Dee, Eli, Flo.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn complete_column_coverage_requires_every_occurrence_across_the_divider() -> Result<()> {
+    check_table_answers(
+        "A,Ada\nB,Bo\nC,Cam\nD,Dee\nE,Eli\nF,Flo\nG,Bo\n",
+        &[
+            ("Ada and Flo joined Eli, Dee, Cam, Bo and Flo.", true),
+            ("Ada and Flo joined Eli, Dee, Cam, Bo and Bo.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn a_repeated_column_counts_only_complete_nonoverlapping_occurrences() -> Result<()> {
     check_table_answers(
         "id,office\na,South Bay\nb,Bay\nc,South\nd,South Bay\ne,Bay\nf,South\ng,South Bay\n",

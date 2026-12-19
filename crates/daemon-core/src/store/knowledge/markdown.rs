@@ -119,16 +119,12 @@ fn csv_table(text: &str) -> Result<String> {
     Ok(table)
 }
 
-pub(in crate::store) enum TableRow<'a> {
-    Head(&'a [String]),
-    Body(&'a [String]),
-}
-
 /// CSV and Office render the first record as a heading even without labels.
 /// Table windows may repeat that record, but never overlap body rows.
-pub(in crate::store) fn table_rows(markdown: &str, mut visit: impl FnMut(TableRow<'_>)) {
+pub(in crate::store) fn tables(markdown: &str, mut visit: impl FnMut(&[String], &[Vec<String>])) {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+    let mut rows = Vec::new();
     let mut row = Vec::new();
     for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
         match (event, row.last_mut()) {
@@ -137,13 +133,14 @@ pub(in crate::store) fn table_rows(markdown: &str, mut visit: impl FnMut(TableRo
             (Event::InlineHtml(tag), Some(cell)) if tag.eq_ignore_ascii_case("<br>") => {
                 cell.push(' ')
             }
-            (Event::End(end @ (TagEnd::TableHead | TagEnd::TableRow)), _) => {
-                visit(if end == TagEnd::TableHead {
-                    TableRow::Head(&row)
-                } else {
-                    TableRow::Body(&row)
-                });
-                row.clear();
+            (Event::End(TagEnd::TableHead | TagEnd::TableRow), _) => {
+                rows.push(std::mem::take(&mut row));
+            }
+            (Event::End(TagEnd::Table), _) => {
+                if let Some((head, body)) = rows.split_first() {
+                    visit(head, body);
+                }
+                rows.clear();
             }
             _ => {}
         }

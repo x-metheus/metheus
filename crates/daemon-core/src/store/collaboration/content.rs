@@ -4,6 +4,7 @@ use super::*;
 use crate::store::knowledge::markdown;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
@@ -100,7 +101,31 @@ pub(super) fn concise(text: &str) -> bool {
 static WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{Alphabetic}\pN]+").expect("word pattern"));
 
-type Counts<'a> = HashMap<&'a [&'a str], usize>;
+type Cell<'a> = &'a [&'a str];
+type Counts<'a> = HashMap<Cell<'a>, usize>;
+
+#[derive(Default)]
+struct Table<'a> {
+    head: Counts<'a>,
+    columns: Vec<Vec<Option<Cell<'a>>>>,
+}
+
+/// An unmatched source cell prevents complete coverage. Each occurrence needs
+/// a separate mention, even when the same value appears in multiple rows.
+fn covered<'a>(mentions: &Counts<'a>, cells: impl Iterator<Item = Option<Cell<'a>>>) -> bool {
+    let mut needed = Counts::new();
+    let mut total = 0;
+    for cell in cells {
+        let Some(cell) = cell else { return false };
+        let count = needed.entry(cell).or_default();
+        *count += 1;
+        if *count > mentions.get(cell).copied().unwrap_or_default() {
+            return false;
+        }
+        total += 1;
+    }
+    total >= BULK
+}
 
 /// Each source occurrence can account for at most one output occurrence.
 fn bulk_cells(mentions: &Counts<'_>, sources: &[&Counts<'_>]) -> bool {
@@ -122,11 +147,11 @@ struct CellMatches<'a> {
 }
 
 impl<'a> CellMatches<'a> {
-    fn record(&mut self, value: &str, counts: &mut Counts<'a>) {
+    fn record(&mut self, value: &str, counts: &mut Counts<'a>) -> Option<Cell<'a>> {
         let value = value.to_lowercase();
         let cell: Vec<_> = WORD.find_iter(&value).map(|word| word.as_str()).collect();
         if cell.is_empty() {
-            return;
+            return None;
         }
         let mut matched = None;
         for (i, part) in self.tokens.windows(cell.len()).enumerate() {
@@ -146,42 +171,61 @@ impl<'a> CellMatches<'a> {
         if let Some(part) = matched {
             *counts.entry(part).or_default() += 1;
         }
+        matched
     }
 
-    /// The first record can be a heading or data. Count it independently,
-    /// or with the body when listed in one uninterrupted sequence. Never
-    /// pool headings repeated by table windows.
-    fn bulk(&self, body: &Counts<'_>, heads: &[Counts<'_>]) -> bool {
-        let mixed =
-            |sequence: &Counts<'_>| heads.iter().any(|head| bulk_cells(sequence, &[body, head]));
-        let mut mentions = Counts::new();
-        let mut sequence = Counts::new();
+    fn counts(&self, spans: &[Range<usize>]) -> Counts<'a> {
+        let mut counts = Counts::new();
+        for span in spans {
+            *counts.entry(&self.tokens[span.clone()]).or_default() += 1;
+        }
+        counts
+    }
+
+    fn bulk(&self, body: &Counts<'a>, tables: &HashMap<Vec<String>, Table<'a>>) -> bool {
+        let mut spans = Vec::new();
         let mut index = 0;
         while index < self.tokens.len() {
             let length = self.longest[index];
-            if index > 0 && !sequence.is_empty() {
-                let gap = &self.text[self.words[index - 1].end()..self.words[index].start()];
-                if length == 0
-                    || !gap
-                        .chars()
-                        .all(|c| c.is_whitespace() || LIST_SEPARATORS.contains(&c))
-                {
-                    if mixed(&sequence) {
-                        return true;
-                    }
-                    sequence.clear();
-                }
-            }
             if length > 0 {
-                let cell = &self.tokens[index..index + length];
-                *mentions.entry(cell).or_default() += 1;
-                *sequence.entry(cell).or_default() += 1;
+                spans.push(index..index + length);
             }
             index += length.max(1);
         }
-        mixed(&sequence)
-            || bulk_cells(&mentions, &[body])
-            || heads.iter().any(|head| bulk_cells(&mentions, &[head]))
+        if spans.len() < BULK {
+            return false;
+        }
+        let mentions = self.counts(&spans);
+        if bulk_cells(&mentions, &[body])
+            || tables.values().any(|table| {
+                bulk_cells(&mentions, &[&table.head])
+                    || covered(&mentions, table.columns.iter().flatten().copied())
+                    || table
+                        .columns
+                        .iter()
+                        .any(|column| covered(&mentions, column.iter().copied()))
+            })
+        {
+            return true;
+        }
+
+        // For a partial copy, count a possible label alongside body examples
+        // only when they are peers in an uninterrupted list.
+        spans
+            .chunk_by(|left, right| {
+                self.text[self.words[left.end - 1].end()..self.words[right.start].start()]
+                    .chars()
+                    .all(|c| c.is_whitespace() || LIST_SEPARATORS.contains(&c))
+            })
+            .any(|list| {
+                if list.len() < BULK {
+                    return false;
+                }
+                let sequence = self.counts(list);
+                tables
+                    .values()
+                    .any(|table| bulk_cells(&sequence, &[body, &table.head]))
+            })
     }
 }
 
@@ -198,7 +242,7 @@ pub(super) fn copied<'a>(answer: &str, passages: impl IntoIterator<Item = &'a st
         longest: vec![0; tokens.len()],
     };
     let mut body = HashMap::new();
-    let mut heads = Vec::new();
+    let mut tables = HashMap::new();
     for passage in passages {
         if copied_block(answer, passage) {
             return true;
@@ -206,21 +250,25 @@ pub(super) fn copied<'a>(answer: &str, passages: impl IntoIterator<Item = &'a st
         if tokens.len() < BULK || !passage.contains('|') {
             continue;
         }
-        markdown::table_rows(passage, |row| {
-            let mut head = Counts::new();
-            let (counts, values) = match row {
-                markdown::TableRow::Head(values) => (&mut head, values),
-                markdown::TableRow::Body(values) => (&mut body, values),
-            };
-            for value in values {
-                matches.record(value, counts);
-            }
-            if !head.is_empty() {
-                heads.push(head);
+        markdown::tables(passage, |head, rows| {
+            // Table windows repeat the same first record, never the body.
+            let table = tables.entry(head.to_vec()).or_insert_with(|| {
+                let mut table = Table::default();
+                for value in head {
+                    table
+                        .columns
+                        .push(vec![matches.record(value, &mut table.head)]);
+                }
+                table
+            });
+            for row in rows {
+                for (column, value) in table.columns.iter_mut().zip(row) {
+                    column.push(matches.record(value, &mut body));
+                }
             }
         });
     }
-    matches.bulk(&body, &heads)
+    matches.bulk(&body, &tables)
 }
 
 /// Catch copied blocks even when whitespace and punctuation have changed.
