@@ -69,7 +69,7 @@ pub enum Start {
 }
 
 /// Daemon-owned, one-use context. Keep it across the tool-free review and
-/// return its decision through `ConversationWriter::collaborate`.
+/// take its claim before consuming it and settle the decision through that claim.
 pub struct Review {
     pub(crate) claim: Option<crate::conversation_writer::CollaborationClaim>,
     request: Request,
@@ -102,7 +102,7 @@ pub struct Assessment {
 }
 
 pub struct Assessed {
-    review: Review,
+    pub(super) review: Review,
     assessment: Assessment,
 }
 

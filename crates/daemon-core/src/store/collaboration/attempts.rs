@@ -84,6 +84,21 @@ fn release(tx: &Transaction<'_>, request: &mut Request, phase: Phase) -> Result<
 }
 
 impl Command {
+    /// Only the worker's final result may consume its guard. Assessment carries
+    /// the original review snapshot rather than a Store transition precondition.
+    pub(crate) fn settles(&self, owner: Attempt) -> bool {
+        match self {
+            Self::Assess(input) => {
+                let request = input.review.request();
+                request.id == owner.request && request.progress.state == State::Claimed(owner)
+            }
+            Self::Accept(_) | Self::Publish(_) | Self::Fail(..) => {
+                self.expected() == Some((owner.request, State::Claimed(owner)))
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn expected(&self) -> Option<(Uuid, State)> {
         Some(match *self {
             Command::Claim(work) => (work.request, State::Queued(work.phase)),
@@ -168,6 +183,15 @@ fn prepare(
                 && progress.delivered_at.is_some()
                 && reserved(report.attempt) =>
         {
+            let Some(receipt) = &progress.answer else {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            };
+            if !receipt
+                .answer
+                .permits_text(tx, library, &request.scope, &report.text)?
+            {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            }
             // Only the Daemon supplies attribution. Model narration is plain text.
             let name: String = tx.query_row(
                 "SELECT name FROM bots WHERE id=?1",

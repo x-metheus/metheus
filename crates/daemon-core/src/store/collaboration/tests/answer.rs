@@ -78,15 +78,29 @@ impl Minutes {
         ))
     }
 
-    async fn delivered(mut self) -> Result<(Self, Work)> {
-        let doc = upload_and_parse(&self.owner, "vote-private.md", MINUTES.into()).await?;
-        let current = self
-            .claim(doc.id, "When do ballots close?", Output::Answer)
-            .await?;
+    async fn delivered(self) -> Result<(Self, Work)> {
+        self.deliver_and_reopen(
+            "vote-private.md",
+            MINUTES,
+            "When do ballots close?",
+            "Friday is the deadline.",
+        )
+        .await
+    }
+
+    async fn deliver_and_reopen(
+        mut self,
+        file: &str,
+        data: &str,
+        question: &str,
+        answer: &str,
+    ) -> Result<(Self, Work)> {
+        let doc = upload_and_parse(&self.owner, file, data.into()).await?;
+        let current = self.claim(doc.id, question, Output::Answer).await?;
         let store = &self.session.store;
         let turn = store.collaboration_answer(current).await?.unwrap();
         self.session.apply(Command::Reserve(current)).await.unwrap();
-        let accept = turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#);
+        let accept = turn.finish(&json!({"answer":answer,"references":[1]}).to_string());
         store.apply_collaboration(accept).await?.0.unwrap();
         self.session
             .apply(Command::Deliver(current.request))
@@ -481,6 +495,180 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
     Ok(())
 }
 
+async fn check_table_answers(csv: &str, examples: &[(&str, bool)]) -> Result<()> {
+    let case = Minutes::open().await?;
+    let doc = upload_and_parse(&case.owner, "vote roster.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "Summarize the roster", Output::Summary)
+        .await?;
+    for &(text, allowed) in examples {
+        let turn = case
+            .session
+            .store
+            .collaboration_answer(attempt)
+            .await?
+            .unwrap();
+        let result = turn.finish(&json!({"answer":text,"references":[1]}).to_string());
+        assert_eq!(matches!(result, Command::Accept(_)), allowed, "{text}");
+    }
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_headerless_first_record_is_evidence_even_above_the_divider() -> Result<()> {
+    check_table_answers(
+        "Ada,Bo,Cam,Dee,Eli,Flo,Gil\nHal,Ian,Jay,Kay,Lou,Mae,Ned\n",
+        &[
+            ("Names include Ada, Cam and Gil.", true),
+            ("Gil, Flo, Eli, Dee, Cam, Bo, Ada", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_short_table_can_span_the_divider_without_counting_a_label_as_an_example() -> Result<()> {
+    check_table_answers(
+        "Ada,Bo,Cam,Dee\nEli,Flo,Gil,Hal\n",
+        &[
+            ("Ada, Bo, Cam, Dee, Eli, Flo", true),
+            ("Hal, Gil, Flo, Eli, Dee, Cam, Bo, Ada", false),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Ada\nBo\nCam\nDee\nEli\nFlo\nGil\n",
+        &[("Gil, Flo, Eli, Dee, Cam, Bo, Ada", false)],
+    )
+    .await?;
+    check_table_answers(
+        "Name\nAda\nBo\nCam\nDee\nEli\nFlo\nGil\n",
+        &[
+            ("Name examples include Ada, Bo, Cam, Dee, Eli, Flo.", true),
+            ("Name: Ada, Bo, Cam, Dee, Eli, Flo.", true),
+            ("Ada, Bo, Cam, Dee, Eli, Flo, Ada.", true),
+            ("Ada, Bo, Cam, Dee, Eli, Flo, Gil.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn prose_cannot_repeat_an_entire_table_in_any_order() -> Result<()> {
+    check_table_answers(
+        "Ada\nBo\nCam\nDee\nEli\nFlo\nGil\n",
+        &[
+            ("There are seven names.", true),
+            ("Gil, Flo, Eli, Dee, Cam, Bo and Ada.", false),
+            ("Gil • Flo • Eli • Dee • Cam • Bo • Ada", false),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Ada,Bo,Cam,Dee\nEli,Flo,Gil,Hal\n",
+        &[
+            (
+                "First row: Ada, Bo, Cam, Dee. Second row: Eli and Flo.",
+                true,
+            ),
+            ("Hal, Gil, Flo, Eli, Dee, Cam, Bo", false),
+            (
+                "First row: Ada, Bo, Cam, Dee. Second row: Eli, Flo, Gil, Hal.",
+                false,
+            ),
+            (
+                "Hal and Flo join Eli and Gil. The others are Bo, Cam, Dee and Ada.",
+                false,
+            ),
+        ],
+    )
+    .await?;
+    check_table_answers(
+        "Name\nAda\nBo\nCam\nDee\nEli\nFlo\n",
+        &[
+            (
+                "Name examples include Ada, Bo, Cam, Dee, Eli and Flo.",
+                false,
+            ),
+            ("Name: Ada, Bo, Cam, Dee, Eli, Flo.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn complete_column_coverage_requires_every_occurrence_across_the_divider() -> Result<()> {
+    check_table_answers(
+        "A,Ada\nB,Bo\nC,Cam\nD,Dee\nE,Eli\nF,Flo\nG,Bo\n",
+        &[
+            ("Ada and Flo joined Eli, Dee, Cam, Bo and Flo.", true),
+            ("Ada and Flo joined Eli, Dee, Cam, Bo and Bo.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_repeated_column_counts_only_complete_nonoverlapping_occurrences() -> Result<()> {
+    check_table_answers(
+        "id,office\na,South Bay\nb,Bay\nc,South\nd,South Bay\ne,Bay\nf,South\ng,South Bay\n",
+        &[
+            (
+                "South Bay, South Bay, South Bay, South Bay, South Bay, South Bay, South Bay",
+                true,
+            ),
+            (
+                "South Bay, South, Bay, South Bay, South, Bay, South Bay",
+                false,
+            ),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn repeated_headers_do_not_add_cells_to_a_column_split_across_passages() -> Result<()> {
+    let case = Minutes::open().await?;
+    let mut csv = String::from("district,status\n");
+    for n in 1..=40 {
+        let status = if n <= 3 || n >= 37 { "Open" } else { "Closed" };
+        csv.push_str(&format!("area{n},{status}\n"));
+    }
+    let doc = upload_and_parse(&case.owner, "vote status.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "Which districts are open?", Output::Answer)
+        .await?;
+    for (text, allowed) in [
+        ("Seven districts are open.", true),
+        ("Status, Status, Open, Open, Open, Open, Open", true),
+        ("Open, Open, Open, Open, Open, Open, Open", false),
+    ] {
+        let turn = case
+            .session
+            .store
+            .collaboration_answer(attempt)
+            .await?
+            .unwrap();
+        let input: Value = serde_json::from_str(turn.input())?;
+        let passages = input["evidence"].as_array().unwrap();
+        assert!(passages.len() > 1);
+        let mut total = 0;
+        for passage in passages {
+            let text = passage["text"].as_str().unwrap();
+            assert!(text.contains("district | status"));
+            let count = text.matches("Open").count();
+            assert!(count < 7);
+            total += count;
+        }
+        assert_eq!(total, 7);
+        let result = turn.finish(&json!({"answer":text,"references":[1]}).to_string());
+        assert_eq!(matches!(result, Command::Accept(_)), allowed, "{text}");
+    }
+    case.session.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn recovered_delivery_rechecks_both_the_cited_table_and_paths_in_the_answer() -> Result<()> {
     let regions = [
@@ -495,26 +683,51 @@ async fn recovered_delivery_rechecks_both_the_cited_table_and_paths_in_the_answe
     let column = "West Lake, New York, FAYETTE, Essex, Cedar, Bergen and Adair";
     // Neither the header, repeated examples, nested names nor substrings add a value.
     let examples = "Region examples include Adair, Bergen, Cedar, Essex, Fayette and New York. Adair and Cedar led Yorkshire.";
-    for (replacement, deliver) in [
-        (examples, true),
-        (column, false),
-        (
-            "The included and excluded totals in vote regions.csv differ.",
-            true,
-        ),
-        (
-            "The included/excluded totals in vote regions.csv differ.",
-            false,
-        ),
-        (r"The included\excluded totals differ.", false),
-        ("The ratio was 2/3.", false),
-        ("Read hr/pay vote regions.csv.", false),
-    ] {
+    let mut csv = String::from("district,region\n");
+    for (i, region) in regions.into_iter().chain(["York", "New"]).enumerate() {
+        csv.push_str(&format!("area{i},{region}\n"));
+    }
+    check_recovered_table(
+        &csv,
+        column,
+        &[
+            (examples, true),
+            (column, false),
+            (
+                "The included and excluded totals in vote regions.csv differ.",
+                true,
+            ),
+            (
+                "The included/excluded totals in vote regions.csv differ.",
+                false,
+            ),
+            (r"The included\excluded totals differ.", false),
+            ("The ratio was 2/3.", false),
+            ("Read hr/pay vote regions.csv.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn delivery_rechecks_headerless_and_repeated_cells_after_restart() -> Result<()> {
+    let first = "Ada, Bo, Cam, Dee, Eli, Flo, Gil";
+    let uniform = "Yes, Yes, Yes, Yes, Yes, Yes, Yes";
+    check_recovered_table(
+        "Ada,Bo,Cam,Dee,Eli,Flo,Gil\nYes,Yes,Yes,Yes,Yes,Yes,Yes\n",
+        first,
+        &[
+            (first, false),
+            (uniform, false),
+            ("All seven voted yes.", true),
+        ],
+    )
+    .await
+}
+
+async fn check_recovered_table(csv: &str, column: &str, cases: &[(&str, bool)]) -> Result<()> {
+    for &(replacement, deliver) in cases {
         let case = Minutes::open().await?;
-        let mut csv = String::from("district,region\n");
-        for (i, region) in regions.into_iter().chain(["York", "New"]).enumerate() {
-            csv.push_str(&format!("area{i},{region}\n"));
-        }
         let doc = upload_and_parse(&case.owner, "vote regions.csv", csv.into()).await?;
         let attempt = case
             .claim(doc.id, "Which regions voted?", Output::Answer)
@@ -797,6 +1010,50 @@ async fn grouped_comparison_survives_acceptance_and_delivery_after_restart() -> 
         .0
         .unwrap();
     assert_eq!(delivered.progress.answer.unwrap().answer.text, COMPARISON);
+    Ok(())
+}
+
+#[tokio::test]
+async fn publication_checks_only_local_citations_and_preserves_the_delivered_answer() -> Result<()>
+{
+    let answer = "Four votes in favor, three against.";
+    let csv = "Ada,Bo,Cam,Dee,Eli,Flo,Gil\nYes,No,Yes,Yes,No,No,Yes\n";
+    for (text, publish) in [
+        ("The vote passed by one.", true),
+        ("Yes, No, Yes, Yes, No, No, Yes", false),
+        ("Gil, Flo, Eli, Dee, Cam, Bo, Ada", false),
+    ] {
+        let (case, work) = Minutes::open()
+            .await?
+            .deliver_and_reopen("vote roster.csv", csv, "Did the motion pass?", answer)
+            .await?;
+        let session = &case.session;
+        let report = attempt(session.apply(Command::Claim(work)).await.unwrap());
+        let turn = session.store.collaboration_report(report).await?.unwrap();
+        assert!(turn.input().contains(answer));
+        assert!(!turn.input().contains("Ada"));
+        let reserved = session.apply(Command::Reserve(report)).await.unwrap();
+        let result = session.apply(turn.finish(text)).await;
+        if publish {
+            assert!(matches!(
+                result.unwrap().progress.state,
+                State::Reported { .. }
+            ));
+        } else {
+            assert_eq!(result, Err(Rejection::Stopped(Reason::Failed)));
+        }
+        let saved = session
+            .store
+            .collaboration(work.request)
+            .await?
+            .unwrap()
+            .progress;
+        assert_eq!(saved.answer, reserved.progress.answer);
+        assert_eq!(saved.delivered_at, reserved.progress.delivered_at);
+        assert_eq!(saved.calls, reserved.progress.calls);
+        assert!(session.store.collaboration_queue().await?.is_empty());
+        case.session.close().await;
+    }
     Ok(())
 }
 

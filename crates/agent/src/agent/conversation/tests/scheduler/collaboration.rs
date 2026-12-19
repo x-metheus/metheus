@@ -207,7 +207,7 @@ impl Session {
             output: Output::Answer,
             source,
         };
-        let Start::Review(review) = self
+        let Start::Review(mut review) = self
             .writer
             .begin_collaboration(root, question)
             .await
@@ -216,6 +216,7 @@ impl Session {
         else {
             panic!()
         };
+        let claim = review.take_claim().unwrap();
         let command = review.finish(Assessment {
             intent: Intent::Direct {
                 message_id: self.action.message_id,
@@ -224,7 +225,7 @@ impl Session {
             later_instruction: LaterInstruction::NoConflict,
             always_ask: RuleMatch::NoMatch,
         });
-        let request = self.writer.collaborate(command).await.unwrap().unwrap();
+        let request = claim.settle(command).await.unwrap().unwrap();
         assert_eq!(request.progress.state, State::Queued(Phase::Answer));
         request.id
     }

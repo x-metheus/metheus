@@ -774,6 +774,83 @@ fn attempt(request: Request) -> Attempt {
     attempt
 }
 
+async fn claim_work(session: &Session) -> Result<conversation_writer::CollaborationClaim> {
+    let request = queued(session).await?;
+    let work = session
+        .store
+        .collaboration_queue()
+        .await?
+        .into_iter()
+        .find(|work| work.request == request.id)
+        .unwrap();
+    let writer = session.writer.clone();
+    Ok(
+        tokio::task::spawn_blocking(move || writer.claim_collaboration(work))
+            .await?
+            .unwrap()
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn one_claim_cannot_stop_another_active_attempt() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let first = claim_work(&session).await?;
+    let second = claim_work(&session).await?;
+    let attempt = second.attempt();
+    let before = session.store.collaboration(attempt.request).await?.unwrap();
+    assert_eq!(
+        first
+            .settle(Command::Fail(attempt, Reason::Failed))
+            .await
+            .unwrap(),
+        Err(Rejection::Stale)
+    );
+    assert_eq!(
+        session.store.collaboration(attempt.request).await?.unwrap(),
+        before
+    );
+    assert!(second.reserve().await);
+    second
+        .settle(Command::Fail(attempt, Reason::Uncertain))
+        .await
+        .unwrap()
+        .unwrap();
+    session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reservation_cannot_settle_a_claim_or_charge_a_dropped_worker() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let session = Session::open(file.path()).await?;
+    let claim = claim_work(&session).await?;
+    let attempt = claim.attempt();
+    let mut events = session.store.watch_events();
+    assert_eq!(
+        claim.settle(Command::Reserve(attempt)).await.unwrap(),
+        Err(Rejection::Stale)
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(2), events.changed()).await??;
+    let saved = session.store.collaboration(attempt.request).await?.unwrap();
+    assert_eq!(saved.progress.state, State::Stopped(Reason::Failed));
+    assert!(saved.progress.calls.is_empty());
+    session.close().await;
+    let restored = Session::open(file.path()).await?;
+    assert_eq!(
+        restored
+            .store
+            .collaboration(attempt.request)
+            .await?
+            .unwrap(),
+        saved
+    );
+    assert!(restored.store.collaboration_queue().await?.is_empty());
+    restored.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn restart_stops_unsafe_tasks_before_review_approval_or_recipient_work() -> Result<()> {
     for (intake, dispatch, task) in [
