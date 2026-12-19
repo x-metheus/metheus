@@ -6,7 +6,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::{ConversationCommand, ConversationWriter, WriterCtx, WriterError};
-use crate::store::collaboration::{Attempt, Command, Outcome, Phase, State};
+use crate::store::collaboration::{Attempt, Command, Outcome, Phase, Rejection, State};
 
 /// Owns a single foreground or review attempt across cancellation points.
 #[must_use]
@@ -49,6 +49,9 @@ impl CollaborationClaim {
 
     /// Release ownership only when the writer confirms this attempt ended.
     pub async fn settle(mut self, command: Command) -> Result<Outcome, WriterError> {
+        if !command.settles(self.attempt) {
+            return Ok(Err(Rejection::Stale));
+        }
         let outcome = self.writer.collaborate(command).await?;
         self.settled = outcome.as_ref().is_ok_and(|request| {
             request.id == self.attempt.request

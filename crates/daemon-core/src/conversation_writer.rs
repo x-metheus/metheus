@@ -521,7 +521,7 @@ impl ConversationWriter {
     }
 
     /// Return only after the transition and any new work commit together.
-    pub async fn collaborate(
+    pub(crate) async fn collaborate(
         &self,
         command: collaboration::Command,
     ) -> Result<collaboration::Outcome, WriterError> {
