@@ -104,6 +104,11 @@ async fn explicit_paths_cannot_start_review_or_propose_contact() -> anyhow::Resu
             ("home", "「~/ballot.md」を要約して"),
             ("drive", r"Summarize C:\Work\ballot.md"),
             ("nested", "Summarize private/board/ballot.md."),
+            ("tail", "See board/annual general ballot.md."),
+            (
+                "nested_tail",
+                "When does voting end in minutes/board/annual general ballot.md?",
+            ),
             ("relative", "Read “board/ballot.md” for me."),
             ("unicode", "请读一下「组织/会议/表决.md」。"),
             ("combining", "Résumé de «comité/résultats-2.csv»."),
@@ -130,6 +135,20 @@ async fn a_question_about_a_title_can_start_review_but_links_cannot() -> anyhow:
             ("apostrophe", "Résumé de «comité/l’ordre du jour 2026.pdf»."),
         ],
         "What is the 2/3 threshold for the yes/no vote in board minutes.md?",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_choice_can_precede_a_multi_dot_title_but_a_directory_cannot() -> anyhow::Result<()> {
+    check_document_tasks(
+        "board.minutes.md",
+        &[
+            ("path", "Read minutes/board.minutes.md."),
+            ("tail", "Read archive/old board.minutes.md."),
+            ("query", "What is in board.minutes.md?preview"),
+        ],
+        "What is the yes/no result in board.minutes.md?",
     )
     .await
 }

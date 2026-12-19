@@ -751,6 +751,7 @@ async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()
     let (case, work) = Minutes::open().await?.delivered().await?;
     let report = attempt(case.session.apply(Command::Claim(work)).await.unwrap());
     for column in [
+        "Read board/annual general vote-private.md.",
         "10\u{a0}11\u{a0}12\u{a0}13\u{a0}14\u{a0}15\u{a0}16",
         "Amounts: USD 10 USD 11 USD 12 USD 13 USD 14 USD 15 USD 16.",
         "10€ 11€ 12€ 13€ 14€ 15€ 16€",
@@ -803,6 +804,8 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
         serde_json::json!({"answer":"See “/home/reader/vote.md”.","references":[1]}),
         serde_json::json!({"answer":"See “board/vote.md”.","references":[1]}),
         serde_json::json!({"answer":"See “board/annual general vote.md”.","references":[1]}),
+        serde_json::json!({"answer":"See board/annual general vote.md.","references":[1]}),
+        serde_json::json!({"answer":"See private/board/annual general vote.md?","references":[1]}),
         serde_json::json!({"answer":"See agenda/draft minutes (v2).pdf.","references":[1]}),
         serde_json::json!({"answer":"详见（../vote.md）。","references":[1]}),
         serde_json::json!({"answer":"Friday.","references":[1,1]}),
@@ -850,6 +853,56 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
         Some("What changed in vote.md?")
     );
     case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_report() -> Result<()>
+{
+    let case = Minutes::open().await?;
+    let doc = upload_and_parse(&case.owner, "vote.v2.md", MINUTES.into()).await?;
+    let attempt = case
+        .claim(
+            doc.id,
+            "What is the yes/no split in “vote.v2.md”?",
+            Output::Answer,
+        )
+        .await?;
+    let turn = case
+        .session
+        .store
+        .collaboration_answer(attempt)
+        .await?
+        .unwrap();
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    let response = json!({"answer":"The yes/no result in vote.v2.md is 2/3.", "references":[1]});
+    case.session
+        .store
+        .apply_collaboration(turn.finish(&response.to_string()))
+        .await?
+        .0
+        .unwrap();
+    let delivered = case
+        .session
+        .apply(Command::Deliver(attempt.request))
+        .await
+        .unwrap();
+    assert_eq!(
+        delivered.progress.answer.unwrap().answer.citations[0].title,
+        "vote.v2.md"
+    );
+    case.session.close().await;
+    drop(case.owner);
+    let session =
+        Session::start(Minutes::recover(&case.directory, &case.home, None).await?).await?;
+    let work = session.store.collaboration_queue().await?[0];
+    let report = super::attempt(session.apply(Command::Claim(work)).await.unwrap());
+    let turn = session.store.collaboration_report(report).await?.unwrap();
+    assert!(matches!(
+        turn.finish("The yes/no vote in “vote.v2.md” was close."),
+        Command::Publish(_)
+    ));
+    session.close().await;
     Ok(())
 }
 

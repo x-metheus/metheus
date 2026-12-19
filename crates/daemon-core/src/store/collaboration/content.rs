@@ -26,29 +26,54 @@ static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
     ").expect("valid transfer pattern")
 });
 
-/// Workspace filenames can contain spaces and punctuation. Look for a
-/// suffix in the component after each slash, including dotfiles. A separate
-/// mention of the selected title after prose such as “yes/no vote in” does
-/// not turn the choice into a directory.
+/// Workspace path components can include spaces. Only separate a slash
+/// expression from a later, independently delimited mention of the exact
+/// selected title. Inspect other suffixes even when that title is present.
 fn relative_file(text: &str, title: Option<&str>) -> bool {
-    static FILE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"/(?:[^/\s][^/]*?)?\.\pL[\pL\pM\pN_-]*").expect("valid filename pattern")
+    static SUFFIX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\.\pL").expect("valid filename suffix"));
+    // An unquoted slash is ambiguous. Limit prose to standalone numeric
+    // dates/ratios or a single pair of short alternatives (A/B, yes/no).
+    // A chain of directory names is never a choice.
+    static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:\pN+(?:/\pN+){1,2}|\pL{1,3}/\pL{1,3})$").expect("valid slash expression")
     });
     static QUOTE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^\p{Quotation_Mark}").expect("valid quotation mark"));
-    FILE.find_iter(text).any(|file| {
-        let Some(before) = title.and_then(|name| file.as_str().strip_suffix(name)) else {
-            return true;
-        };
-        // A closing quote encloses the whole path unless the opening quote
-        // introduces just the title. For plain text require intervening prose.
-        if QUOTE.is_match(&text[file.end()..]) {
-            return !before
-                .rsplit_once(char::is_whitespace)
-                .is_some_and(|(_, last)| last.chars().count() == 1 && QUOTE.is_match(last));
-        }
-        !before.ends_with(char::is_whitespace) || !before.trim_end().contains(char::is_whitespace)
-    })
+
+    let Some(slash) = text.find('/') else {
+        return false;
+    };
+    if !SUFFIX.is_match(&text[slash..]) {
+        return false;
+    }
+    let Some(name) = title.filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Some(start) = text[slash..].find(name).map(|offset| slash + offset) else {
+        return true;
+    };
+    let before = &text[..start];
+    let after = &text[start + name.len()..];
+    if SUFFIX.is_match(&before[slash..]) || SUFFIX.is_match(after) {
+        return true;
+    }
+    let Some((prose, delimiter)) = before.rsplit_once(char::is_whitespace) else {
+        return true;
+    };
+    let separate = if QUOTE.is_match(after) {
+        QUOTE
+            .find(delimiter)
+            .is_some_and(|q| q.as_str() == delimiter)
+    } else {
+        delimiter.is_empty()
+            && !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
+    };
+    !separate
+        || prose.split_whitespace().any(|word| {
+            let word = word.trim_matches(['(', ')', ',', ';', ':', '?', '!']);
+            word.contains('/') && !EXPRESSION.is_match(word)
+        })
 }
 
 const BULK: usize = 7;
