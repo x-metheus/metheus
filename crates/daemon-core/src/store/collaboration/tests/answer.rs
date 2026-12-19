@@ -482,6 +482,98 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
 }
 
 #[tokio::test]
+async fn recovered_delivery_rechecks_distinct_complete_cells_in_the_cited_table() -> Result<()> {
+    let regions = [
+        "Adair",
+        "Bergen",
+        "Cedar",
+        "Essex",
+        "Fayette",
+        "New York",
+        "West|Lake",
+    ];
+    let column = "West Lake, New York, FAYETTE, Essex, Cedar, Bergen and Adair";
+    // Neither the header, repeated examples, nested names nor substrings add a value.
+    let examples = "Region examples include Adair, Bergen, Cedar, Essex, Fayette and New York. Adair and Cedar led Yorkshire.";
+    for replacement in [examples, column] {
+        let case = Minutes::open().await?;
+        let mut csv = String::from("district,region\n");
+        for (i, region) in regions.into_iter().chain(["York", "New"]).enumerate() {
+            csv.push_str(&format!("area{i},{region}\n"));
+        }
+        let doc = upload_and_parse(&case.owner, "vote regions.csv", csv.into()).await?;
+        let attempt = case
+            .claim(doc.id, "Which regions voted?", Output::Answer)
+            .await?;
+        let store = &case.session.store;
+        let response = |text| json!({"answer":text, "references":[1]}).to_string();
+        let turn = store.collaboration_answer(attempt).await?.unwrap();
+        assert!(matches!(
+            turn.finish(&response(column)),
+            Command::Fail(_, Reason::Failed)
+        ));
+        let turn = store.collaboration_answer(attempt).await?.unwrap();
+        case.session.apply(Command::Reserve(attempt)).await.unwrap();
+        let mut progress = store
+            .apply_collaboration(turn.finish(&response("Nine regions voted.")))
+            .await?
+            .0
+            .unwrap()
+            .progress;
+        let answer = &mut progress.answer.as_mut().unwrap().answer;
+        answer.text = replacement.into();
+        answer.citations[0].after_utf16 = replacement.encode_utf16().count().try_into()?;
+        store
+            .run(move |db| {
+                assert_eq!(
+                    db.connection.execute(
+                        "UPDATE collaboration_requests SET progress=?1 WHERE id=?2",
+                        params![
+                            serde_json::to_string(&progress)?,
+                            attempt.request.as_bytes()
+                        ],
+                    )?,
+                    1
+                );
+                Ok(())
+            })
+            .await?;
+        case.session.close().await;
+        drop(case.owner);
+        let recovered = Minutes::recover(&case.directory, &case.home, None).await?;
+        let pending = recovered
+            .collaboration(attempt.request)
+            .await?
+            .unwrap()
+            .progress;
+        assert_eq!(pending.state, State::PendingDelivery);
+        assert_eq!(pending.answer.unwrap().answer.text, replacement);
+        let result = recovered
+            .apply_collaboration(Command::Deliver(attempt.request))
+            .await?
+            .0;
+        if replacement == column {
+            assert_eq!(result, Err(Rejection::Stopped(Reason::Failed)));
+            assert!(recovered.collaboration_queue().await?.is_empty());
+            assert!(
+                recovered
+                    .collaboration(attempt.request)
+                    .await?
+                    .unwrap()
+                    .progress
+                    .answer
+                    .is_none()
+            );
+        } else {
+            let delivered = result.unwrap().progress;
+            assert!(delivered.delivered_at.is_some());
+            assert_eq!(delivered.answer.unwrap().answer.text, examples);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_csv_answer_can_report_totals_but_cannot_return_a_numeric_column() -> Result<()> {
     let case = Minutes::open().await?;
     let mut csv = String::from("district,ballots\n");
@@ -535,6 +627,73 @@ async fn a_csv_answer_can_report_totals_but_cannot_return_a_numeric_column() -> 
     let answer = delivered.progress.answer.unwrap().answer;
     assert_eq!(answer.text, summary);
     assert_eq!(answer.citations[0].title, "votes 2026-05-20.csv");
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_date_range_can_cite_one_passage_but_cannot_repeat_dates_from_the_others() -> Result<()> {
+    let case = Minutes::open().await?;
+    let mut csv = String::from("district,date\n");
+    let mut dates = Vec::new();
+    for n in 1..=30 {
+        let date = format!("2026-04-{n:02}");
+        csv.push_str(&format!("area{n},{date}\n"));
+        dates.push(date);
+    }
+    let doc = upload_and_parse(&case.owner, "vote dates.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "When did voting occur?", Output::Answer)
+        .await?;
+    let store = &case.session.store;
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    let input: Value = serde_json::from_str(turn.input())?;
+    let passages = input["evidence"].as_array().unwrap();
+    assert_eq!(passages.len(), 2);
+    assert!(dates.iter().all(|date| {
+        passages
+            .iter()
+            .any(|p| p["text"].as_str().unwrap().contains(date))
+    }));
+    let response = |answer: &str| json!({"answer":answer, "references":[1]}).to_string();
+    dates.reverse();
+    assert!(matches!(
+        turn.finish(&response(&dates.join(" "))),
+        Command::Fail(_, Reason::Failed)
+    ));
+    // Neither passage contains seven of these values on its own.
+    let across = [&dates[..4], &dates[26..]].concat();
+    for p in passages {
+        let text = p["text"].as_str().unwrap();
+        assert!(
+            across
+                .iter()
+                .filter(|date| text.contains(date.as_str()))
+                .count()
+                < 7
+        );
+    }
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    assert!(matches!(
+        turn.finish(&response(&across.join(", "))),
+        Command::Fail(_, Reason::Failed)
+    ));
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    let summary = "Voting ran from 2026-04-01 through 2026-04-30, with a peak on 2026-04-14.";
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    store
+        .apply_collaboration(turn.finish(&response(summary)))
+        .await?
+        .0
+        .unwrap();
+    let delivered = case
+        .session
+        .apply(Command::Deliver(attempt.request))
+        .await
+        .unwrap();
+    let answer = delivered.progress.answer.unwrap().answer;
+    assert_eq!(answer.text, summary);
+    assert_eq!(answer.citations.len(), 1);
     case.session.close().await;
     Ok(())
 }

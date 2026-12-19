@@ -1,7 +1,9 @@
 //! The only transferable model output is short prose. No markup, handles,
 //! tables or verbatim excerpts. These checks cannot establish factual accuracy.
 use super::*;
+use crate::store::knowledge::markdown;
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
@@ -49,11 +51,12 @@ fn relative_file(text: &str, title: Option<&str>) -> bool {
     })
 }
 
+const BULK: usize = 7;
+
 /// Seven consecutive values form a column even if formatting varies. A
 /// repeated unit between numbers (on either side of the cell) is decoration,
 /// while intervening prose breaks the run. Do not join parts of a date or ratio.
 fn numeric_column(text: &str) -> bool {
-    const BULK: usize = 7;
     static VALUE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\pN+(?:[.,]\pN+)*").expect("valid numeric value"));
     let mut end = 0;
@@ -108,8 +111,55 @@ pub(super) fn concise(text: &str, title: Option<&str>) -> bool {
     prose(text, MAX_TASK_CHARS, title) && text.matches([',', '，', ';', '；']).count() < 16
 }
 
+/// Accumulate matches across the whole evidence set. Keep only the longest
+/// complete cell at each answer position so a date or multi-word name cannot
+/// also contribute its component words. Space is bounded by the short answer.
+pub(super) fn copied<'a>(answer: &str, passages: impl IntoIterator<Item = &'a str>) -> bool {
+    fn words(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
+
+    let lower = answer.to_lowercase();
+    let tokens = words(&lower);
+    let mut longest = vec![0; tokens.len()];
+    for passage in passages {
+        if copied_block(answer, passage) {
+            return true;
+        }
+        if tokens.len() < BULK || !passage.contains('|') {
+            continue;
+        }
+        markdown::table_values(passage, |value| {
+            let value = value.to_lowercase();
+            let cell = words(&value);
+            if !cell.is_empty() {
+                for (length, part) in longest.iter_mut().zip(tokens.windows(cell.len())) {
+                    if part == cell {
+                        *length = cell.len().max(*length);
+                    }
+                }
+            }
+        });
+    }
+    let mut distinct = HashSet::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let length = longest[index];
+        if length > 0 {
+            distinct.insert(&tokens[index..index + length]);
+            if distinct.len() >= BULK {
+                return true;
+            }
+        }
+        index += length.max(1);
+    }
+    false
+}
+
 /// Catch copied blocks even when whitespace and punctuation have changed.
-pub(super) fn copied(answer: &str, passage: &str) -> bool {
+fn copied_block(answer: &str, passage: &str) -> bool {
     if answer.contains(passage.trim()) {
         return true;
     }
@@ -128,7 +178,7 @@ pub(super) fn copied(answer: &str, passage: &str) -> bool {
     if answer.len() < BLOCK {
         return false;
     }
-    let blocks: std::collections::HashSet<_> = answer.windows(BLOCK).collect();
+    let blocks: HashSet<_> = answer.windows(BLOCK).collect();
     passage.windows(BLOCK).any(|part| blocks.contains(part))
 }
 
@@ -167,7 +217,7 @@ impl Answer {
                 return Ok(false);
             }
         }
-        crate::store::knowledge::LibraryEvidence::verify_passages(
+        let passages = crate::store::knowledge::LibraryEvidence::verified_passages(
             tx,
             library,
             scope.recipient,
@@ -175,6 +225,7 @@ impl Answer {
             source.revision,
             &self.citations,
             &self.extraction_methods,
-        )
+        )?;
+        Ok(passages.is_some_and(|texts| !copied(&self.text, texts.iter().map(String::as_str))))
     }
 }

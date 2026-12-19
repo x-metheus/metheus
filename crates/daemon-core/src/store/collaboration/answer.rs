@@ -254,7 +254,7 @@ impl TurnContext {
         let answer = response.answer.trim();
         if !concise(answer, self.source_title.as_deref())
             || response.references.is_empty() != self.passages.is_empty()
-            || self.passages.iter().any(|p| copied(answer, &p.text))
+            || copied(answer, self.passages.iter().map(|p| p.text.as_str()))
         {
             return None;
         }

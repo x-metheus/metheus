@@ -17,7 +17,7 @@ use crate::lexical;
 
 mod passages;
 
-const PASSAGES: usize = 3;
+pub(super) const PASSAGES: usize = 3;
 
 pub struct SearchHits {
     pub library_revision: i64,
