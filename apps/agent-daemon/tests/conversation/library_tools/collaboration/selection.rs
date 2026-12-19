@@ -146,6 +146,10 @@ async fn a_choice_can_precede_a_multi_dot_title_but_a_directory_cannot() -> anyh
         &[
             ("path", "Read minutes/board.minutes.md."),
             ("tail", "Read archive/old board.minutes.md."),
+            ("short", "Read hr/pay board.minutes.md."),
+            ("long", "Read payroll/pay board.minutes.md."),
+            ("wrapped", "Read “hr/pay board.minutes.md”."),
+            ("overlap", "Read hr/pay list board.minutes.md."),
             ("query", "What is in board.minutes.md?preview"),
         ],
         "What is the yes/no result in board.minutes.md?",

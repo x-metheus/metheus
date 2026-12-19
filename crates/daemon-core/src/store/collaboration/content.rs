@@ -32,14 +32,6 @@ static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
 fn relative_file(text: &str, title: Option<&str>) -> bool {
     static SUFFIX: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\.\pL").expect("valid filename suffix"));
-    // An unquoted slash is ambiguous. Limit prose to standalone numeric
-    // dates/ratios or a single pair of short alternatives (A/B, yes/no).
-    // A chain of directory names is never a choice.
-    static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:\pN+(?:/\pN+){1,2}|\pL{1,3}/\pL{1,3})$").expect("valid slash expression")
-    });
-    static QUOTE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\p{Quotation_Mark}").expect("valid quotation mark"));
 
     let Some(slash) = text.find('/') else {
         return false;
@@ -58,22 +50,75 @@ fn relative_file(text: &str, title: Option<&str>) -> bool {
     if SUFFIX.is_match(&before[slash..]) || SUFFIX.is_match(after) {
         return true;
     }
-    let Some((prose, delimiter)) = before.rsplit_once(char::is_whitespace) else {
+    !separate_title(before, after)
+}
+
+/// Check both ends of the selected title. Quotes must enclose the title
+/// itself, and a closing quote cannot hide an attached query or extension.
+fn separate_title(before: &str, after: &str) -> bool {
+    const QUOTES: &[(char, char)] = &[
+        ('"', '"'),
+        ('\'', '\''),
+        ('“', '”'),
+        ('‘', '’'),
+        ('«', '»'),
+        ('‹', '›'),
+        ('「', '」'),
+        ('『', '』'),
+        ('《', '》'),
+    ];
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:$|\s|[\p{Terminal_Punctuation}&&[^.?]]|[.?](?:$|\s))")
+            .expect("valid title boundary")
+    });
+    for &(open, close) in QUOTES {
+        if let Some(prefix) = before.strip_suffix(open) {
+            return after.strip_prefix(close).is_some_and(|s| END.is_match(s))
+                && slash_expressions(prefix);
+        }
+    }
+    END.is_match(after) && slash_expressions(before) && bare_title_boundary(before)
+}
+
+const CLAUSE_BREAK: &[char] = &[
+    '(', ')', ',', ';', ':', '?', '!', '（', '）', '，', '；', '：', '？', '！', '。', '、',
+];
+
+/// Check every slash token, even before a quoted title or earlier clause break.
+/// A choice has two words. Only numeric dates can have a third operand.
+fn slash_expressions(prefix: &str) -> bool {
+    static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:\pN+(?:/\pN+){1,2}|\pL[\pL\pM]*/\pL[\pL\pM]*)$")
+            .expect("valid slash expression")
+    });
+    prefix
+        .split(CLAUSE_BREAK)
+        .flat_map(str::split_whitespace)
+        .filter(|word| word.contains('/'))
+        .all(|word| EXPRESSION.is_match(word))
+}
+
+/// In the same clause, a bare title needs an introducing word of its own.
+/// A choice also needs a distinct following word. A numeric date or ratio
+/// already has its own structure. Punctuation fragments cannot stand in for words.
+fn bare_title_boundary(prefix: &str) -> bool {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\pL[\pL\pM]*$").expect("valid prose word"));
+    if !prefix.ends_with(char::is_whitespace) && !prefix.ends_with(CLAUSE_BREAK) {
+        return false;
+    }
+    let clause = prefix.rsplit(CLAUSE_BREAK).next().unwrap_or_default();
+    let Some((_, tail)) = clause.rsplit_once('/') else {
         return true;
     };
-    let separate = if QUOTE.is_match(after) {
-        QUOTE
-            .find(delimiter)
-            .is_some_and(|q| q.as_str() == delimiter)
-    } else {
-        delimiter.is_empty()
-            && !after.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-'))
+    let mut words = tail.split_whitespace();
+    let Some(operand) = words.next() else {
+        return false;
     };
-    !separate
-        || prose.split_whitespace().any(|word| {
-            let word = word.trim_matches(['(', ')', ',', ';', ':', '?', '!']);
-            word.contains('/') && !EXPRESSION.is_match(word)
-        })
+    let title_context = words.next_back().is_some_and(|word| WORD.is_match(word));
+    let choice_context = operand.starts_with(char::is_numeric)
+        || words.next().is_some_and(|word| WORD.is_match(word));
+    title_context && choice_context && words.all(|word| WORD.is_match(word))
 }
 
 const BULK: usize = 7;

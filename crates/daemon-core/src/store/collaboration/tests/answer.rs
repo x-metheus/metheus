@@ -482,7 +482,7 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
 }
 
 #[tokio::test]
-async fn recovered_delivery_rechecks_distinct_complete_cells_in_the_cited_table() -> Result<()> {
+async fn recovered_delivery_rechecks_both_the_cited_table_and_paths_in_the_answer() -> Result<()> {
     let regions = [
         "Adair",
         "Bergen",
@@ -495,7 +495,15 @@ async fn recovered_delivery_rechecks_distinct_complete_cells_in_the_cited_table(
     let column = "West Lake, New York, FAYETTE, Essex, Cedar, Bergen and Adair";
     // Neither the header, repeated examples, nested names nor substrings add a value.
     let examples = "Region examples include Adair, Bergen, Cedar, Essex, Fayette and New York. Adair and Cedar led Yorkshire.";
-    for replacement in [examples, column] {
+    for (replacement, deliver) in [
+        (examples, true),
+        (column, false),
+        (
+            "The included/excluded totals in vote regions.csv differ.",
+            true,
+        ),
+        ("Read hr/pay vote regions.csv.", false),
+    ] {
         let case = Minutes::open().await?;
         let mut csv = String::from("district,region\n");
         for (i, region) in regions.into_iter().chain(["York", "New"]).enumerate() {
@@ -552,7 +560,7 @@ async fn recovered_delivery_rechecks_distinct_complete_cells_in_the_cited_table(
             .apply_collaboration(Command::Deliver(attempt.request))
             .await?
             .0;
-        if replacement == column {
+        if !deliver {
             assert_eq!(result, Err(Rejection::Stopped(Reason::Failed)));
             assert!(recovered.collaboration_queue().await?.is_empty());
             assert!(
@@ -567,7 +575,7 @@ async fn recovered_delivery_rechecks_distinct_complete_cells_in_the_cited_table(
         } else {
             let delivered = result.unwrap().progress;
             assert!(delivered.delivered_at.is_some());
-            assert_eq!(delivered.answer.unwrap().answer.text, examples);
+            assert_eq!(delivered.answer.unwrap().answer.text, replacement);
         }
     }
     Ok(())
@@ -903,6 +911,40 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
 }
 
 #[tokio::test]
+async fn a_citation_label_cannot_use_the_selected_title_exception() -> Result<()> {
+    let case = Minutes::open().await?;
+    let heading = "The accept/decline split in vote.md";
+    let doc = upload_and_parse(
+        &case.owner,
+        "vote.md",
+        format!("# {heading}\nBallots close Friday.").into(),
+    )
+    .await?;
+    let attempt = case
+        .claim(doc.id, "When do ballots close?", Output::Answer)
+        .await?;
+    let store = &case.session.store;
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    let Command::Accept(result) =
+        turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#)
+    else {
+        panic!("the supplied passage must resolve")
+    };
+    assert_eq!(
+        result.answer.citations[0].locator.section_path.as_deref(),
+        Some(heading)
+    );
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    assert_eq!(
+        store.apply_collaboration(Command::Accept(result)).await?.0,
+        Err(Rejection::Stopped(Reason::Failed))
+    );
+    assert!(store.collaboration_queue().await?.is_empty());
+    case.session.close().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_report() -> Result<()>
 {
     let case = Minutes::open().await?;
@@ -920,8 +962,25 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
         .collaboration_answer(attempt)
         .await?
         .unwrap();
+    for text in [
+        "The yes/no result in vote.v2.md is 2/3.",
+        "The accepted/declined totals from “vote.v2.md” are close.",
+    ] {
+        let candidate = case
+            .session
+            .store
+            .collaboration_answer(attempt)
+            .await?
+            .unwrap();
+        let answer = json!({"answer":text,"references":[1]});
+        assert!(
+            matches!(candidate.finish(&answer.to_string()), Command::Accept(_)),
+            "{text}"
+        );
+    }
     case.session.apply(Command::Reserve(attempt)).await.unwrap();
-    let response = json!({"answer":"The yes/no result in vote.v2.md is 2/3.", "references":[1]});
+    let response =
+        json!({"answer":"The approve/reject split in vote.v2.md is 2/3.", "references":[1]});
     case.session
         .store
         .apply_collaboration(turn.finish(&response.to_string()))
@@ -943,11 +1002,41 @@ async fn a_selected_multi_dot_title_is_preserved_through_answer_and_recovered_re
         Session::start(Minutes::recover(&case.directory, &case.home, None).await?).await?;
     let work = session.store.collaboration_queue().await?[0];
     let report = super::attempt(session.apply(Command::Claim(work)).await.unwrap());
-    let turn = session.store.collaboration_report(report).await?.unwrap();
-    assert!(matches!(
-        turn.finish("The yes/no vote in “vote.v2.md” was close."),
-        Command::Publish(_)
-    ));
+    for text in [
+        "The yes/no vote in “vote.v2.md” was close.",
+        "The accept/decline split in vote.v2.md was close.",
+        "Approve/reject “vote.v2.md”?",
+        "赞成/反对，vote.v2.md。",
+        "赞成/反对：「vote.v2.md」。",
+        "赞成/反对；vote.v2.md。",
+        "支持/反对的比例见「vote.v2.md」。",
+        "Compare the accepté/refusé counts in vote.v2.md.",
+        "On 2026/05/20 in vote.v2.md the result was 2/3.",
+        "A 2/3 majority in «vote.v2.md».",
+    ] {
+        let turn = session.store.collaboration_report(report).await?.unwrap();
+        assert!(matches!(turn.finish(text), Command::Publish(_)), "{text}");
+    }
+    for text in [
+        "Read hr/pay vote.v2.md.",
+        "Read board/annual general vote.v2.md.",
+        "Read private/board/annual general meeting vote.v2.md.",
+        "Read “hr/pay list of vote.v2.md”.",
+        "Read hr/pay list of “vote.v2.md».",
+        "Read hr/pay list of vote.v2.md?preview.",
+        "Read the accept/decline split in “vote.v2.md”?preview=1.",
+        "Read team/hr/pay and the yes/no result in vote.v2.md.",
+        "Read hr/pay list _ of vote.v2.md.",
+        "Read hr/pay list of vote.v2.md.bak.",
+        "Read hr/pay list of vote.v2.md-extra.",
+        "Read hr/pay.csv and compare with vote.v2.md.",
+    ] {
+        let turn = session.store.collaboration_report(report).await?.unwrap();
+        assert!(
+            matches!(turn.finish(text), Command::Fail(_, Reason::Failed)),
+            "{text}"
+        );
+    }
     session.close().await;
     Ok(())
 }
