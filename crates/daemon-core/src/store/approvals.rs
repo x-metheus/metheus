@@ -398,14 +398,10 @@ impl Store {
             if live.response.is_closed() {
                 return Ok(None);
             }
-            if let Some(device) = device {
-                let active = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
-                    [device.as_bytes()], |row| row.get::<_, bool>(0),
-                )?;
-                if !active {
-                    return Ok(None);
-                }
+            if let Some(device) = device
+                && !super::devices::active_device(&tx, device)?
+            {
+                return Ok(None);
             }
             if let Some(reason) = stale_reason(&tx, live.revision, &live.check, filesystem_current)? {
                 mark_stale(&mut event, reason);

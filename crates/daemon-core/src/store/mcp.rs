@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::recovery::dispatch::{DispatchError, EffectPermit, Reservation};
-use super::{ActiveExecution, Store, approvals};
+use super::{ActiveExecution, Store, approvals, devices::active_device};
 use crate::approvals::Check;
 use crate::ephemeral_credentials::SecretValue;
 use crate::mcp::resources::Authorization;
@@ -267,14 +267,6 @@ pub(crate) enum GrantSave {
     Saved,
     Changed,
     DifferentIdentity,
-}
-
-fn active_device(db: &Connection, device: Uuid) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
-        [device.as_bytes()],
-        |row| row.get(0),
-    )?)
 }
 
 impl Store {

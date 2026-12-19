@@ -156,6 +156,14 @@ impl Store {
     }
 }
 
+pub(super) fn active_device(db: &Connection, device: Uuid) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
+        [device.as_bytes()],
+        |row| row.get(0),
+    )
+}
+
 fn authenticated_device(db: &Connection, digest: Digest) -> Result<Option<Uuid>> {
     Ok(db
         .query_row(
