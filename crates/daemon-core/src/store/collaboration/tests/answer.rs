@@ -746,6 +746,45 @@ async fn amounts_across_csv_passages_can_be_compared_but_not_returned_as_a_colum
     Ok(())
 }
 
+const COMPARISON: &str = "Compare 1,020.25, 1,050.40, 1,090.70, 1,130.00 with last year.";
+
+#[tokio::test]
+async fn grouped_comparison_survives_acceptance_and_delivery_after_restart() -> Result<()> {
+    let case = Minutes::open().await?;
+    let csv = "district,amount\nEast,\"1,020.25\"\nWest,\"1,050.40\"\nNorth,\"1,090.70\"\nSouth,\"1,130.00\"\n";
+    let doc = upload_and_parse(&case.owner, "vote amounts.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "Compare the four amounts.", Output::Answer)
+        .await?;
+    let turn = case
+        .session
+        .store
+        .collaboration_answer(attempt)
+        .await?
+        .unwrap();
+    assert!(turn.input().contains("1,130.00"));
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    let response = json!({"answer":COMPARISON,"references":[1]});
+    let pending = case
+        .session
+        .store
+        .apply_collaboration(turn.finish(&response.to_string()))
+        .await?
+        .0
+        .unwrap();
+    assert_eq!(pending.progress.state, State::PendingDelivery);
+    case.session.close().await;
+    drop(case.owner);
+    let store = Minutes::recover(&case.directory, &case.home, None).await?;
+    let delivered = store
+        .apply_collaboration(Command::Deliver(attempt.request))
+        .await?
+        .0
+        .unwrap();
+    assert_eq!(delivered.progress.answer.unwrap().answer.text, COMPARISON);
+    Ok(())
+}
+
 #[tokio::test]
 async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()> {
     let (case, work) = Minutes::open().await?.delivered().await?;
@@ -754,6 +793,10 @@ async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()
         "Read board/annual general vote-private.md.",
         "10\u{a0}11\u{a0}12\u{a0}13\u{a0}14\u{a0}15\u{a0}16",
         "Amounts: USD 10 USD 11 USD 12 USD 13 USD 14 USD 15 USD 16.",
+        "1,2,3,4,5,6,7",
+        "101,102,103,104,105,106,107",
+        "1.01,2.02,3.03,4.04,5.05,6.06,7.07",
+        "1,020.25, 1,050.40, 1,090.70, 1,130.00, 1,190.50, 1,210.10, 1,310.05",
         "10€ 11€ 12€ 13€ 14€ 15€ 16€",
         "£1,020.25 £1,050.40 £1,090.70 £1,130.00 £1,190.50 £1,210.10 £1,310.05",
         "−1.3 kg; 2 kg; 3 kg; 4 kg; 5 kg; 6 kg; 7 kg",
@@ -772,6 +815,9 @@ async fn follow_up_cannot_publish_a_numeric_column_after_recovery() -> Result<()
     for comparison in [
         "USD 10 USD 11 USD 12 USD 13 USD 14 USD 15",
         "Compare £1,020.25, £1,050.40, £1,090.70, £1,130.00 with last year.",
+        COMPARISON,
+        "Compare 12,345, 23,456, 34,567 and 45,678.",
+        "Totals were 1,200,000, 1,300,000, 1,400,000 and 1,500,000.",
         "2026/05/20 的结果是 2/3，合计 735 元，范围 10 至 39 元。",
         "Meeting dates: 2026-05-20, 2026-05-27, 2026-06-03.",
         "The yes/no result in vote-private.md? It passed by 2/3.",

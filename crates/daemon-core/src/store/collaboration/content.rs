@@ -78,6 +78,24 @@ fn relative_file(text: &str, title: Option<&str>) -> bool {
 
 const BULK: usize = 7;
 
+/// Distinguish thousands grouping from compact CSV fields. A full row of
+/// seven comma-delimited fields remains bulk even if every field happens
+/// to be three digits. The caller has already isolated digits, dots and commas.
+fn numeric_fields(value: &str) -> usize {
+    let fields = 1 + value.matches(',').count();
+    if fields == 1 || fields >= BULK {
+        return fields;
+    }
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let mut groups = whole.split(',');
+    let grouped = groups
+        .next()
+        .is_some_and(|first| first.chars().count() <= 3)
+        && groups.all(|group| group.chars().count() == 3)
+        && !fraction.contains([',', '.']);
+    if grouped { 1 } else { fields }
+}
+
 /// Seven consecutive values form a column even if formatting varies. A
 /// repeated unit between numbers (on either side of the cell) is decoration,
 /// while intervening prose breaks the run. Do not join parts of a date or ratio.
@@ -91,8 +109,6 @@ fn numeric_column(text: &str) -> bool {
     for value in VALUE.find_iter(text) {
         let gap = &text[end..value.start()];
         let joined = gap.contains('/') || matches!(gap, "-" | ":");
-        // A comma can be a decimal or grouping mark in a formatted amount,
-        // but also a delimiter in an unadorned CSV row such as 1,2,3,4,5,6,7.
         if joined
             || !gap
                 .chars()
@@ -100,7 +116,7 @@ fn numeric_column(text: &str) -> bool {
         {
             plain = 0;
         }
-        plain += 1 + value.as_str().matches(',').count();
+        plain += numeric_fields(value.as_str());
 
         let between = gap.trim_matches(|c: char| !c.is_alphabetic());
         run = if end == 0 || joined {
