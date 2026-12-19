@@ -293,6 +293,35 @@ async fn publication_commits_one_message_and_one_receipt_or_neither() -> Result<
 }
 
 #[tokio::test]
+async fn acceptance_rechecks_the_answer_before_storing_a_receipt() -> Result<()> {
+    for text in ["The vote was 2/3 in favor.", r"The vote was 2\3 in favor."] {
+        let file = tempfile::NamedTempFile::new()?;
+        let session = Session::open(file.path()).await?;
+        let request = queued(&session).await?;
+        let work = session.store.collaboration_queue().await?[0];
+        let current = attempt(session.apply(Command::Claim(work)).await.unwrap());
+        let turn = session.store.collaboration_answer(current).await?.unwrap();
+        let Command::Accept(mut response) =
+            turn.finish(r#"{"answer":"Two thirds voted in favor.","references":[]}"#)
+        else {
+            panic!("expected a valid response")
+        };
+        session.apply(Command::Reserve(current)).await.unwrap();
+        // Exercise settlement independently of the model output decoder.
+        response.answer.text = text.into();
+        assert_eq!(
+            session.apply(Command::Accept(response)).await,
+            Err(Rejection::Stopped(Reason::Failed))
+        );
+        let stopped = session.store.collaboration(request.id).await?.unwrap();
+        assert!(stopped.progress.answer.is_none());
+        assert!(session.store.collaboration_queue().await?.is_empty());
+        session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn untrusted_output_cannot_smuggle_downloads_markers_tables_or_structure() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let session = Session::open(file.path()).await?;

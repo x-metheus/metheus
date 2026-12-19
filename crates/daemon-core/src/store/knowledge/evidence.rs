@@ -246,9 +246,9 @@ impl ChunkHit {
 }
 
 impl LibraryEvidence {
-    /// Recheck a foreign receipt without binding any reference to the sender.
-    /// The caller has already verified the owner's revision and workspace.
-    pub(in crate::store) fn verify_passages(
+    /// Return only verified cited chunks for local revalidation. Never bind
+    /// references to the sender. The caller has checked revision and workspace.
+    pub(in crate::store) fn verified_passages(
         main: &Connection,
         library: &mut Library,
         owner: Uuid,
@@ -256,33 +256,35 @@ impl LibraryEvidence {
         revision: i64,
         citations: &[LibraryCitation],
         methods: &[CollaborationExtraction],
-    ) -> Result<bool> {
+    ) -> Result<Option<Vec<String>>> {
         use super::read::{CHUNK_COLUMNS, read_chunk};
-        if citations.len() != methods.len() {
-            return Ok(false);
+        if citations.len() != methods.len() || citations.len() > super::search::PASSAGES {
+            return Ok(None);
         }
         library.access(main, owner, |db, _, _| {
             let Some(document) = readable_document(db, owner, id, Some(revision))? else {
-                return Ok(false);
+                return Ok(None);
             };
             let mut statement = db.prepare_cached(&format!(
                 "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id=?1 AND chunk_index=?2"
             ))?;
             let mut seen = std::collections::HashSet::new();
+            let mut passages = Vec::with_capacity(citations.len());
             for (citation, method) in citations.iter().zip(methods) {
-                let Some(index) = citation.locator.chunk_index else { return Ok(false) };
+                let Some(index) = citation.locator.chunk_index else { return Ok(None) };
                 if citation.bot_id != owner || citation.document_id != id
                     || citation.document_revision != revision || !seen.insert(index) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let Some(chunk) = statement.query_row(params![id.as_bytes(), index],
-                    |row| read_chunk(row, id, 0.0)).optional()? else { return Ok(false) };
+                    |row| read_chunk(row, id, 0.0)).optional()? else { return Ok(None) };
                 if chunk.locator(&document) != citation.locator
                     || *method != CollaborationExtraction::from(chunk.extraction_method) {
-                    return Ok(false);
+                    return Ok(None);
                 }
+                passages.push(chunk.text);
             }
-            Ok(true)
+            Ok(Some(passages))
         })
     }
 

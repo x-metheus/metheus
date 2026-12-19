@@ -13,7 +13,6 @@ pub struct TurnContext {
     model: ModelAdmissionSnapshot,
     duties: String,
     input: String,
-    source_title: Option<String>,
     output: u32,
     passages: Vec<Passage>,
 }
@@ -98,7 +97,6 @@ impl Store {
                 model,
                 duties,
                 input,
-                source_title: request.progress.source_title,
                 output: request.scope.budget.report_tokens,
                 passages: Vec::new(),
             }))
@@ -107,7 +105,7 @@ impl Store {
     }
 
     pub async fn collaboration_answer(&self, attempt: Attempt) -> Result<Option<TurnContext>> {
-        let Some((scope, model, duties, source_title)) = self
+        let Some((scope, model, duties)) = self
             .run(move |db| {
                 let Some(request) = claimed(db, attempt, Phase::Answer)? else {
                     return Ok(None);
@@ -121,12 +119,7 @@ impl Store {
                     [request.scope.recipient.as_bytes()],
                     |row| row.get(0),
                 )?;
-                Ok(Some((
-                    request.scope,
-                    model,
-                    duties,
-                    request.progress.source_title,
-                )))
+                Ok(Some((request.scope, model, duties)))
             })
             .await?
         else {
@@ -199,7 +192,6 @@ impl Store {
             model,
             duties,
             input,
-            source_title,
             output: scope.budget.answer_tokens,
             passages,
         }))
@@ -232,7 +224,7 @@ impl TurnContext {
     pub fn finish(self, text: &str) -> Command {
         if self.attempt.phase == Phase::Report {
             let text = text.trim();
-            if !concise(text, self.source_title.as_deref()) {
+            if !concise(text) {
                 return Command::Fail(self.attempt, Reason::Failed);
             }
             return Command::Publish(ValidatedReport {
@@ -252,9 +244,9 @@ impl TurnContext {
     fn validate(&self, text: &str) -> Option<Answer> {
         let Object(response) = serde_json::from_str::<Object<Response>>(text).ok()?;
         let answer = response.answer.trim();
-        if !concise(answer, self.source_title.as_deref())
+        if !concise(answer)
             || response.references.is_empty() != self.passages.is_empty()
-            || self.passages.iter().any(|p| copied(answer, &p.text))
+            || copied(answer, self.passages.iter().map(|p| p.text.as_str()))
         {
             return None;
         }

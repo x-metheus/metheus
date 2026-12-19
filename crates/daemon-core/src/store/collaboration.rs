@@ -487,6 +487,9 @@ fn invalidated(
     settings: &Settings,
     request: &Request,
 ) -> Result<Option<Reason>> {
+    if !content::concise(&request.scope.task) {
+        return Ok(Some(Reason::Failed));
+    }
     if !request.authorized(db, library)? {
         return Ok(Some(Reason::SourceUnavailable));
     }
@@ -519,6 +522,10 @@ fn submit(
     let Some(model) = Model::current(settings) else {
         return Ok(Err(Rejection::Unavailable));
     };
+    // A duplicate can resume an unreserved review. Check it before lookup too.
+    if !content::concise(&input.task) {
+        return Ok(Err(Rejection::Unavailable));
+    }
     let source_title = input
         .source
         .as_ref()
@@ -564,8 +571,7 @@ fn submit(
             Err(Rejection::Conflict)
         });
     }
-    if !content::concise(&scope.task, source_title.as_deref())
-        || !scope.budget.within(Budget::for_model(settings))
+    if !scope.budget.within(Budget::for_model(settings))
         || !scope.permitted(tx)?
         || !scope.current_source(tx, library)?
     {
