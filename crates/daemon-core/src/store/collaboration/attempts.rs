@@ -300,7 +300,7 @@ pub(in crate::store) fn restart(tx: &Transaction<'_>) -> Result<()> {
     let active = tx
         .prepare(
             "SELECT id FROM collaboration_requests
-         WHERE json_extract(progress, '$.state.kind') IN ('claimed', 'queued', 'pending_delivery')",
+         WHERE json_extract(progress, '$.state.kind') IN ('proposed', 'claimed', 'queued', 'pending_delivery')",
         )?
         .query_map([], |row| row.get(0).map(Uuid::from_bytes))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -314,8 +314,10 @@ pub(in crate::store) fn restart(tx: &Transaction<'_>) -> Result<()> {
             State::Claimed(attempt) if request.progress.reserved(attempt.phase) => {
                 stop(tx, &mut request, Reason::Uncertain)?
             }
+            // Release can publish a proposal before the writer rechecks the queue.
+            _ if !content::concise(&request.scope.task) => stop(tx, &mut request, Reason::Failed)?,
             State::Claimed(attempt) => release(tx, &mut request, attempt.phase)?,
-            State::Queued(_) | State::PendingDelivery => (),
+            State::Proposed | State::Queued(_) | State::PendingDelivery => (),
             _ => anyhow::bail!("unexpected active Collaboration work"),
         }
     }

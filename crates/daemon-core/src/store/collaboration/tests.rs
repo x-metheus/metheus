@@ -775,6 +775,56 @@ fn attempt(request: Request) -> Attempt {
 }
 
 #[tokio::test]
+async fn restart_stops_unsafe_tasks_before_review_approval_or_recipient_work() -> Result<()> {
+    for (intake, dispatch, task) in [
+        (Intake::Review, false, "Compare accept/reject totals"),
+        (Intake::Proposal, false, r"Compare accept\reject totals"),
+        (Intake::Proposal, true, "Did 2/3 vote in favor?"),
+    ] {
+        let file = tempfile::NamedTempFile::new()?;
+        let session = Session::open(file.path()).await?;
+        let sender = session.store.create_bot("Writer".into()).await?.id;
+        let recipient = session.store.create_bot("Reader".into()).await?.id;
+        let mut input = session.origin(sender, recipient).await?;
+        input.intake = intake;
+        let request = session.apply(Command::Submit(input)).await.unwrap();
+        if dispatch {
+            session.apply(approve(&request)).await.unwrap();
+        }
+        session.close().await;
+        // Exercise the recovery boundary independently of the live submission guard.
+        assert_eq!(
+            Connection::open(file.path())?.execute(
+                "UPDATE collaboration_requests SET scope=json_set(scope, '$.task', ?1) WHERE id=?2",
+                params![task, request.id.as_bytes()],
+            )?,
+            1
+        );
+        let session = Session::open(file.path()).await?;
+        let stopped = session.store.collaboration(request.id).await?.unwrap();
+        assert_eq!(
+            stopped.progress.state,
+            State::Stopped(Reason::Failed),
+            "{task}"
+        );
+        assert!(stopped.progress.calls.is_empty());
+        assert!(session.store.collaboration_queue().await?.is_empty());
+        assert_eq!(
+            native_item(&session.store, sender).await?["collaboration"]["task"],
+            ""
+        );
+        if dispatch {
+            assert_eq!(
+                native_item(&session.store, recipient).await?["collaboration"]["task"],
+                ""
+            );
+        }
+        session.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn crash_reclaims_only_unreserved_attempts_and_fences_stale_workers() -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let session = Session::open(file.path()).await?;

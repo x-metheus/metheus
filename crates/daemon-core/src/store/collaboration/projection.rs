@@ -10,7 +10,7 @@ use metheus_protocol::library::SourceLink;
 use rusqlite::Transaction;
 use uuid::Uuid;
 
-use super::{Output, Phase, Reason, Request, State, Store, load};
+use super::{Output, Phase, Reason, Request, State, Store, content, load};
 use crate::store::timeline;
 
 impl From<Reason> for CollaborationReason {
@@ -87,7 +87,12 @@ impl Request {
             sender: scope.sender,
             recipient: scope.recipient,
             originating_message: scope.action,
-            task: scope.task.clone(),
+            // Stopping an invalid restored request must not echo the rejected task.
+            task: if content::concise(&scope.task) {
+                scope.task.clone()
+            } else {
+                String::new()
+            },
             references_unavailable: self.progress.references_unavailable,
             output: match scope.output {
                 Output::Answer => CollaborationOutput::Answer,
@@ -97,7 +102,12 @@ impl Request {
                 .source
                 .filter(|_| !self.progress.references_unavailable)
                 .map(|source| CollaborationSource {
-                    title: self.progress.source_title.clone(),
+                    title: self
+                        .progress
+                        .source_title
+                        .as_ref()
+                        .filter(|s| content::safe_label(s))
+                        .cloned(),
                     document_id: source.id,
                     document_revision: source.revision,
                 }),
