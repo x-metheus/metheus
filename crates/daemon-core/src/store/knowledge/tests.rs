@@ -1758,6 +1758,34 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
 }
 
 #[tokio::test]
+async fn clipped_csv_exposes_only_fully_framed_cells_in_either_reading() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let doc =
+        upload_and_parse(&owner, "sample.csv", "Region,Value\nNorth,England\n".into()).await?;
+    let page = owner
+        .read_chunks(doc.id, None, ReadTarget::Start)
+        .await?
+        .unwrap();
+    let mut chunk = page.chunks.into_iter().next().unwrap();
+    chunk.text.truncate(chunk.text.find("land").unwrap());
+    let clipped = chunk.into_passage(&doc);
+    let views = markdown::tables(std::iter::once(&clipped));
+    assert!(
+        views
+            .iter()
+            .flatten()
+            .any(|t| t.rows.iter().flatten().any(|v| v == "North"))
+    );
+    assert!(
+        !views
+            .iter()
+            .flatten()
+            .any(|t| t.rows.iter().flatten().any(|v| v == "Eng"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_locators() -> Result<()>
 {
     use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};

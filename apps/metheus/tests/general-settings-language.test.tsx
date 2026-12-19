@@ -1868,6 +1868,30 @@ test.each(["bot", "connection", "revision", "new selection"])("collaboration dro
   });
 });
 
+test.each([500, 404])("collaboration destination HTTP %i preserves the correct actions on the current card", async status => {
+  let lookups = 0;
+  let opens = 0;
+  await withCollaboration([delivered], {
+    [destinationPath]: () => ++lookups === 1
+      ? Response.json({ code: status === 500 ? "storage_failed" : "collaboration_stale" }, { status })
+      : destination,
+    "/bots/partner": () => { opens++; return { ...partnerSnapshot, hasEarlier: false, items: [
+      { kind: "collaboration", position: "2", settled: true, collaboration: { ...delivered, direction: "incoming" } },
+    ] }; },
+  }, async browser => {
+    await act(async () => buttonText(browser, "View response").click());
+    const go = buttonText(browser, "Go to Planner");
+    const citation = buttonText(browser, "Minutes · Terms");
+    await act(async () => citation.click());
+    expect([lookups, opens]).toEqual([1, 0]);
+    expect(citation.disabled).toBe(status === 404);
+    expect(go.disabled).toBe(status === 404);
+    await act(async () => go.click());
+    if (status === 500) await waitForText(() => browser.document.body.textContent, "From Planner");
+    expect([lookups, opens]).toEqual(status === 500 ? [2, 1] : [1, 0]);
+  });
+});
+
 test("collaboration refuses a substituted destination and disables unavailable or foreign references", async () => {
   if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
   const changed = { ...delivered, progress: { ...delivered.progress,

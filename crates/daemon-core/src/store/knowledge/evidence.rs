@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use super::markdown::ExtractionMethod;
+use super::markdown::{ExtractionMethod, Passage};
 use anyhow::Result;
 use metheus_protocol::collaboration::CollaborationExtraction;
 use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator, SourceLink};
@@ -256,7 +256,7 @@ impl LibraryEvidence {
         revision: i64,
         citations: &[LibraryCitation],
         methods: &[CollaborationExtraction],
-    ) -> Result<Option<Vec<String>>> {
+    ) -> Result<Option<Vec<Passage>>> {
         use super::read::{CHUNK_COLUMNS, read_chunk};
         if citations.len() != methods.len() || citations.len() > super::search::PASSAGES {
             return Ok(None);
@@ -282,7 +282,7 @@ impl LibraryEvidence {
                     || *method != CollaborationExtraction::from(chunk.extraction_method) {
                     return Ok(None);
                 }
-                passages.push(chunk.text);
+                passages.push(chunk.into_passage(&document));
             }
             Ok(Some(passages))
         })

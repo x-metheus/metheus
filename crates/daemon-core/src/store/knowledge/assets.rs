@@ -32,8 +32,8 @@ mod workspace;
 pub(super) use format::Format;
 pub use workspace::StagedFile;
 
-const DOCX_PARSER_VERSION: &str = "docx-v1";
-const PPTX_PARSER_VERSION: &str = "pptx-v1";
+pub(super) const DOCX_PARSER_VERSION: &str = "docx-v1";
+pub(super) const PPTX_PARSER_VERSION: &str = "pptx-v1";
 const IMAGE_VERSION: &str = "image-v1";
 pub(super) const IMAGE_DIMENSION: u32 = 4096;
 

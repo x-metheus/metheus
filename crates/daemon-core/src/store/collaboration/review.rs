@@ -39,7 +39,7 @@ impl Policy {
 
     pub(super) fn current(&self, db: &Connection, id: Uuid) -> Result<bool> {
         for &desktop in &self.devices {
-            if !actions::paired(db, desktop)? {
+            if !active_device(db, desktop)? {
                 return Ok(false);
             }
         }
@@ -192,7 +192,7 @@ fn authored(db: &Connection, root: &Root) -> Result<Option<Vec<ReviewMessage>>> 
             return Ok(None);
         }
         if let Some(desktop) = message.device
-            && !actions::paired(db, desktop)?
+            && !active_device(db, desktop)?
         {
             return Ok(None);
         }
@@ -230,7 +230,7 @@ impl Store {
                 }
                 for message in &subsequent {
                     if let Some(device) = message.device
-                        && !actions::paired(&tx, device)?
+                        && !active_device(&tx, device)?
                     {
                         return Ok(Err(Rejection::InvalidOrigin));
                     }

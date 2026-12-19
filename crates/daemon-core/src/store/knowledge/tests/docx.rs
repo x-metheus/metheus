@@ -121,6 +121,40 @@ fn docx_table_keeps_word_empty_rows_and_escapes_multiline_cells() -> Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+async fn office_continuations_keep_bounded_fields_beyond_the_heading_width() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let cell = |value: &str| format!("<w:tc><w:p><w:r><w:t>{value}</w:t></w:r></w:p></w:tc>");
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr>{}</w:tr><w:tr>{}</w:tr><w:tr>{}{}{}{}{}</w:tr></w:tbl></w:body></w:document>"#,
+        cell("field").repeat(30),
+        cell("entry").repeat(30),
+        cell("East"),
+        cell("West|Lake"),
+        cell(""),
+        cell(r"A\B"),
+        cell("Town").repeat(29),
+    );
+    let (id, status) = upload_and_wait(&owner, &package(&document, &[])?).await?;
+    assert_eq!(status, ParseStatus::Ready);
+    let page = owner
+        .read_chunks(id, None, super::ReadTarget::Start)
+        .await?
+        .unwrap();
+    let last = page
+        .chunks
+        .into_iter()
+        .last()
+        .unwrap()
+        .into_passage(&page.document);
+    assert!(!last.text.contains("---"));
+    let [records, _] = super::markdown::tables(std::iter::once(&last));
+    let row = records[0].rows.last().unwrap();
+    assert_eq!(row.len(), 33);
+    assert_eq!(&row[..4], ["East", "West|Lake", "", r"A\B"]);
+    Ok(())
+}
+
 #[test]
 fn docx_deep_headings_and_literal_markdown_keep_word_breadcrumbs() -> Result<()> {
     let document = r##"<d:document xmlns:d="http://purl.oclc.org/ooxml/wordprocessingml/main"><d:body>

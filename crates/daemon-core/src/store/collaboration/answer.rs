@@ -3,6 +3,7 @@
 use super::content::{concise, copied};
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
+use crate::store::knowledge::markdown;
 use metheus_protocol::{Object, library::LibraryCitation};
 use serde_json::json;
 
@@ -20,7 +21,7 @@ pub struct TurnContext {
 struct Passage {
     citation: LibraryCitation,
     method: CollaborationExtraction,
-    text: String,
+    evidence: markdown::Passage,
 }
 
 // A malformed private receipt is unusable. Let Deliver stop the request just
@@ -158,24 +159,26 @@ impl Store {
             };
             more = page.more;
             let mut remaining = EVIDENCE_BYTES;
-            for chunk in page.chunks {
+            for mut chunk in page.chunks {
                 let citation = chunk.citation(scope.recipient, &page.document);
                 let method = CollaborationExtraction::from(chunk.extraction_method);
-                let mut text = chunk.text;
-                if text.len() > remaining {
-                    text.truncate(text.floor_char_boundary(remaining));
+                if chunk.text.len() > remaining {
+                    chunk
+                        .text
+                        .truncate(chunk.text.floor_char_boundary(remaining));
                     more = true;
                 }
-                if text.trim().is_empty() {
+                if chunk.text.trim().is_empty() {
                     continue;
                 }
-                remaining -= text.len();
-                evidence
-                    .push(json!({"id": passages.len() + 1, "text": text, "extraction": method}));
+                remaining -= chunk.text.len();
+                evidence.push(
+                    json!({"id": passages.len() + 1, "text": chunk.text, "extraction": method}),
+                );
                 passages.push(Passage {
                     citation,
                     method,
-                    text,
+                    evidence: chunk.into_passage(&page.document),
                 });
             }
             if passages.is_empty() {
@@ -246,7 +249,7 @@ impl TurnContext {
         let answer = response.answer.trim();
         if !concise(answer)
             || response.references.is_empty() != self.passages.is_empty()
-            || copied(answer, self.passages.iter().map(|p| p.text.as_str()))
+            || copied(answer, self.passages.iter().map(|p| &p.evidence))
         {
             return None;
         }

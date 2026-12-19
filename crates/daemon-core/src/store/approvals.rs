@@ -387,46 +387,64 @@ impl Store {
             return Ok(false);
         };
         let filesystem_current = check.filesystem_is_current().await?;
-        let resolved = self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            let Some(mut event) = pending(&tx, id)?.filter(|event| event.bot == bot) else {
-                return Ok(None);
-            };
-            let Some(live) = db.pending_approvals.get(&id) else {
-                return Ok(None);
-            };
-            if live.response.is_closed() {
-                return Ok(None);
-            }
-            if let Some(device) = device {
-                let active = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM paired_devices WHERE id = ?1 AND revoked_at IS NULL)",
-                    [device.as_bytes()], |row| row.get::<_, bool>(0),
-                )?;
-                if !active {
+        let resolved = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                let Some(mut event) = pending(&tx, id)?.filter(|event| event.bot == bot) else {
+                    return Ok(None);
+                };
+                let Some(live) = db.pending_approvals.get(&id) else {
+                    return Ok(None);
+                };
+                if live.response.is_closed() {
                     return Ok(None);
                 }
-            }
-            if let Some(reason) = stale_reason(&tx, live.revision, &live.check, filesystem_current)? {
-                mark_stale(&mut event, reason);
-            } else {
-                let (status, reason) = match decision {
-                    Decision::Approve => (Status::Allowed, activity_problems::problem(Problem::ApprovalApprovedInChat, "Approved in Chat.")),
-                    Decision::Deny => (Status::Denied, activity_problems::problem(Problem::ApprovalDeniedInChat, "Denied in Chat.")),
-                };
-                event.status = status;
-                event.resolution = Some(reason);
-            }
-            tx.execute("DELETE FROM pending_bot_approvals WHERE id = ?1", [id.as_bytes()])?;
-            record(&tx, &event)?;
-            tx.commit()?;
-            let live = db.pending_approvals.remove(&id).expect("approval held by database lock");
-            drop(live.root_wait);
-            if !matches!(event.status, Status::Stale) {
-                let _ = live.response.send(decision);
-            }
-            Ok(Some(event.status))
-        }).await?;
+                if let Some(device) = device
+                    && !super::devices::active_device(&tx, device)?
+                {
+                    return Ok(None);
+                }
+                if let Some(reason) =
+                    stale_reason(&tx, live.revision, &live.check, filesystem_current)?
+                {
+                    mark_stale(&mut event, reason);
+                } else {
+                    let (status, reason) = match decision {
+                        Decision::Approve => (
+                            Status::Allowed,
+                            activity_problems::problem(
+                                Problem::ApprovalApprovedInChat,
+                                "Approved in Chat.",
+                            ),
+                        ),
+                        Decision::Deny => (
+                            Status::Denied,
+                            activity_problems::problem(
+                                Problem::ApprovalDeniedInChat,
+                                "Denied in Chat.",
+                            ),
+                        ),
+                    };
+                    event.status = status;
+                    event.resolution = Some(reason);
+                }
+                tx.execute(
+                    "DELETE FROM pending_bot_approvals WHERE id = ?1",
+                    [id.as_bytes()],
+                )?;
+                record(&tx, &event)?;
+                tx.commit()?;
+                let live = db
+                    .pending_approvals
+                    .remove(&id)
+                    .expect("approval held by database lock");
+                drop(live.root_wait);
+                if !matches!(event.status, Status::Stale) {
+                    let _ = live.response.send(decision);
+                }
+                Ok(Some(event.status))
+            })
+            .await?;
         if resolved.is_some() {
             self.events_changed();
         }

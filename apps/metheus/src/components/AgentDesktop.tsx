@@ -9,7 +9,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
+import { agentDaemon, DaemonError, followConversationSync, subscribeProviderUnconfigured, type AgentBot, type AgentSettings, type DeviceNotification } from "../lib/agentDaemon.ts";
 import {
   closeBotDetails, consumeNotificationTarget, openBotDetails, openSettings, restoreSelectedBot, selectBot, setBotAction, switchSpace, useAppUi, useNotificationTarget,
   useProviderStepSkipped, type BotAction,
@@ -37,6 +37,7 @@ import { disconnectService, isCurrentConnection, retryDisableLocalLoginStartup }
 import { problemField, problemFromError, ProblemError, shellNotice, type ShellNotice } from "../lib/problems.ts";
 import { useAgentSettings } from "../lib/providerSettings.ts";
 import { useMutationGuard } from "../lib/useMutationGuard.ts";
+import type { NavigationResult } from "./CollaborationCard.tsx";
 import { AboutLink } from "./About.tsx";
 import { AddService } from "./AddService.tsx";
 import { AgentConversationView } from "./AgentConversation.tsx";
@@ -383,18 +384,24 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   // Claim the selection before resolving it, even when the new target turns out to be missing.
   const navigate = useCallback(async (controller: AbortController, resolve: () => Promise<{
     bot: string; messageId: string | undefined; tasks?: boolean; citation?: LibraryCitation;
-  } | undefined>) => {
+  } | undefined>): Promise<NavigationResult> => {
     cancelNavigation();
     pendingNavigation.current = controller;
-    const target = await resolve().catch(() => undefined);
-    if (pendingNavigation.current !== controller) return false;
+    const target = await resolve().catch((error: unknown) => {
+      if (error instanceof DaemonError && (error.code === "shell_daemon_unreachable" ||
+        error.status === 408 || error.status === 429 || (error.status !== undefined && error.status >= 500))) {
+        return { retryable: error.problem };
+      }
+    });
+    if (pendingNavigation.current !== controller) return "unavailable";
     pendingNavigation.current = null;
-    if (!target || controller.signal.aborted || activeWorkspace.current?.scope !== scope || !isCurrentConnection(scope)) return false;
+    if (!target || controller.signal.aborted || activeWorkspace.current?.scope !== scope || !isCurrentConnection(scope)) return "unavailable";
+    if ("retryable" in target) return target;
     const owner = queryClient.getQueryData(daemonQueries.bots(scope).queryKey)?.find(entry => entry.id === target.bot);
-    if (!owner) return false;
+    if (!owner) return "unavailable";
     selectAcrossSpaces(owner, target.messageId, target.tasks ? "overview" : "conversation", target.citation);
     if (target.tasks) refreshTasks(target.bot);
-    return true;
+    return "opened";
   }, [cancelNavigation, queryClient, scope, selectAcrossSpaces, refreshTasks]);
 
   const notificationTarget = useNotificationTarget(scope);
@@ -475,7 +482,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
               const current = await agentDaemon.sourceLink(bot.id, message, link.id, controller.signal, scope);
               if (!linked() || !matches(current)) return;
               return { bot: current.botId, messageId: current.messageId?.toString() };
-            })}
+            }).then(result => result === "opened")}
             unconfiguredSettings={unconfiguredSettings} onMissing={forget} onScheduledTasksChanged={refreshTasks}
             onBotChanged={updateBotProfile} onAvatar={updateAvatar} target={target?.scope === scope && target.bot === bot.id ? target : undefined} onTargetReached={targetReached} /> :
             <div className="grid h-full place-items-center overflow-auto p-4">

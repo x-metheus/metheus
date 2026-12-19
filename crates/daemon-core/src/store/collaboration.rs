@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Store, knowledge::ObservedDocument, library::Library};
+use super::{Store, devices::active_device, knowledge::ObservedDocument, library::Library};
 use crate::settings::{ModelTransport, Settings};
 
 mod answer;
@@ -647,7 +647,7 @@ fn decide(
     }
     let current = match decision.authority {
         Authority::Paired { desktop } => {
-            request.progress.state == State::Proposed && actions::paired(tx, desktop)?
+            request.progress.state == State::Proposed && active_device(tx, desktop)?
         }
         Authority::Reviewed { attempt } => {
             attempt.phase == Phase::Review

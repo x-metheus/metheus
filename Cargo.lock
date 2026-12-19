@@ -4686,6 +4686,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-ident",
+ "unicode-segmentation",
  "url",
  "uuid",
  "windows",

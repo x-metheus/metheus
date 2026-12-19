@@ -29,14 +29,6 @@ pub struct PairedAction {
     pub(crate) action: Action,
 }
 
-pub(super) fn paired(db: &Connection, desktop: Uuid) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM paired_devices WHERE id=?1 AND revoked_at IS NULL)",
-        [desktop.as_bytes()],
-        |row| row.get(0),
-    )
-}
-
 pub(super) fn apply(
     tx: &Transaction<'_>,
     library: &mut Library,
@@ -51,7 +43,7 @@ pub(super) fn apply(
         version,
         action,
     } = input;
-    if !paired(tx, desktop)? || !Library::is_live(tx, bot)? {
+    if !active_device(tx, desktop)? || !Library::is_live(tx, bot)? {
         return Ok(Err(Rejection::Unavailable));
     }
     let Some(mut request) = load(tx, id)? else {

@@ -32,7 +32,7 @@ impl Request {
             return Ok(false);
         }
         if let Some(Authority::Paired { desktop }) = self.progress.authority
-            && !actions::paired(db, desktop)?
+            && !active_device(db, desktop)?
         {
             return Ok(false);
         }

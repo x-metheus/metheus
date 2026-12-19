@@ -106,7 +106,8 @@ function Decisions({ card, connected, scope, isCurrent, openGroup }: Props) {
   </>;
 }
 
-export type OpenCollaboration = (controller: AbortController, card: Collaboration, citation?: LibraryCitation) => Promise<boolean>;
+export type NavigationResult = "opened" | "unavailable" | { retryable: DisplayProblem };
+export type OpenCollaboration = (controller: AbortController, card: Collaboration, citation?: LibraryCitation) => Promise<NavigationResult>;
 
 export function CollaborationCard({ bots, onOpen, requested, ...props }: Props & {
   bots: AgentBot[] | undefined;
@@ -123,7 +124,7 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
   const unknown = translate(locale, "collaboration.unavailable");
   const direction = translate(locale, `collaboration.${card.direction}`, { bot: peer?.name ?? unknown });
   const peerId = outgoing ? card.recipient : card.sender;
-  const [navigation, setNavigation] = useState<"busy" | "unavailable">();
+  const [navigation, setNavigation] = useState<"busy" | NavigationResult>();
   const [missingCitation, setMissingCitation] = useState(false);
   const active = useRef<AbortController | null>(null);
   const unavailable = card.referencesUnavailable || (bots !== undefined && !peer);
@@ -141,12 +142,12 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
       setNavigation(undefined);
     }, { once: true });
     setNavigation("busy");
-    const opened = await onOpen(controller, card, citation);
+    const result = await onOpen(controller, card, citation);
     if (controller.signal.aborted) return;
     active.current = null;
-    if (props.isCurrent(card) && isCurrentConnection(scope)) setNavigation(opened ? undefined : "unavailable");
+    if (props.isCurrent(card) && isCurrentConnection(scope)) setNavigation(result);
   }
-  const canNavigate = available && !!onOpen && !navigation && card.deadline !== null;
+  const canNavigate = available && !!onOpen && navigation !== "busy" && navigation !== "unavailable" && card.deadline !== null;
   function authorizedReference(citation: LibraryCitation) {
     return citation.botId === card.recipient && citation.documentId === card.source?.documentId &&
       citation.documentRevision === card.source.documentRevision && citation.documentRevision > 0;
@@ -211,6 +212,7 @@ export function CollaborationCard({ bots, onOpen, requested, ...props }: Props &
       </Button>}
       {unavailable ? <p role="status">{translate(locale, "collaboration.referencesUnavailable")}</p>
         : (navigation === "unavailable" || missingCitation) && <p role="status">{translate(locale, "library.unavailable")}</p>}
+      {typeof navigation === "object" && <ProblemDisplay problem={navigation.retryable} variant="inline" />}
       {peer && <Decisions key={JSON.stringify([scope, connected, card.version])} {...props} />}
     </ItemContent>
   </Item>;
