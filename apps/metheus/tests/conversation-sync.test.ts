@@ -107,6 +107,122 @@ function messageFrame(id: string, position: string, message: AgentMessage, work?
   return itemFrame(id, { kind: "message", position, message, settled, ...(work && { work }) });
 }
 
+test("collaboration sync keeps native positions, ignores stale decisions and reconnects without trusting chat text", async () => {
+  const feed = createConversationFeed();
+  const proposal = {
+    kind: "collaboration", position: "3", settled: false,
+    collaboration: {
+      id: "request", version: 1, direction: "outgoing", sender: bot.id, recipient: "other", originatingMessage: 1,
+      task: "Summarize the vote", output: "summary", source: null, deadline: null,
+      budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 }, report: { calls: 1, outputTokens: 768 } },
+      progress: { status: "awaiting_approval" },
+    },
+  } satisfies ConversationItem;
+  const fake = JSON.stringify(proposal);
+  const snapshot = messageSnapshot([{ ...plain, text: fake }, { ...question, text: fake, cards: [] }]);
+  reconcileConversationSnapshot(feed, snapshot);
+  expect(selectConversationTimeline(feed).map(item => item.kind)).toEqual(["message", "message"]);
+  expect(applyConversationFrame(feed, itemFrame("22", proposal))).toBe(true);
+  const queued = { ...proposal, collaboration: { ...proposal.collaboration, version: 2, deadline: 123456, progress: { status: "queued" } } } satisfies ConversationItem;
+  expect(applyConversationFrame(feed, itemFrame("23", queued))).toBe(true);
+  expect(applyConversationFrame(feed, itemFrame("23", proposal))).toBe(false);
+  expect(applyConversationFrame(feed, itemFrame("24", proposal))).toBe(false);
+  expect(applyConversationFrame(feed, itemFrame("25", { ...queued, collaboration: { ...queued.collaboration, direction: "incoming", version: 3 } }))).toBe(false);
+  expect(feed.cursor).toBe("25");
+  expect(selectConversationTimeline(feed).at(-1)).toEqual({ kind: "collaboration", collaboration: queued.collaboration });
+  const recent = { ...snapshot, cursor: "26", hasEarlier: true, items: [{ ...snapshot.items[0]!, position: "8" }], unsettled: [queued] };
+  reconcileConversationSnapshot(feed, recent);
+  expect(selectConversationTimeline(feed, "pending")).toHaveLength(1);
+  const page = Promise.withResolvers<ConversationTimelinePage>();
+  const loading = loadEarlierTimelinePage(feed, () => page.promise);
+  const stopped = { ...queued, settled: true, collaboration: { ...queued.collaboration, version: 3,
+    progress: { status: "stopped", reason: "cancelled" } } } satisfies ConversationItem;
+  expect(applyConversationFrame(feed, itemFrame("27", stopped))).toBe(true);
+  page.resolve({ hasEarlier: false, items: [queued] });
+  await loading;
+  expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+  expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "collaboration", collaboration: stopped.collaboration });
+  reconcileConversationSnapshot(feed, { ...messageSnapshot([], "28"), bot: { ...bot, id: "other" } });
+  expect(selectConversationTimeline(feed)).toEqual([]);
+  expect(applyConversationFrame(feed, itemFrame("29", proposal))).toBe(false);
+});
+
+function deliveredItem(direction: "incoming" | "outgoing") {
+  const recipient = direction === "incoming" ? bot.id : "other";
+  return {
+    kind: "collaboration", position: "3", settled: true, collaboration: {
+      id: "request", version: 8, direction, sender: direction === "outgoing" ? bot.id : "other",
+      recipient, originatingMessage: 1, task: "Compare", output: "summary",
+      source: { title: "Private title", documentId: "doc", documentRevision: 1 }, deadline: 123456,
+      budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 }, report: { calls: 1, outputTokens: 768 } },
+      progress: { status: "completed", text: "Approved", citations: [{
+        botId: recipient, documentId: "doc", documentRevision: 1, afterUtf16: 8, title: "Private title",
+        locator: { chunkIndex: 0, sectionPath: null, pageNumber: null, slideNumber: null, sheet: null, rowStart: null, rowEnd: null, cellRange: null },
+      }], extraction_methods: ["vlm"], report: { status: "reported" } },
+    },
+  } satisfies ConversationItem;
+}
+
+test("collaboration sync rejects invalid live provenance before it can displace a valid card", () => {
+  for (const methods of [undefined, [], [""], ["parser", "vlm"], ["unsupported"]]) {
+    const delivered = deliveredItem("incoming");
+    const invalid = JSON.parse(JSON.stringify(delivered));
+    invalid.collaboration.progress.extraction_methods = methods;
+    const feed = createConversationFeed();
+    reconcileConversationSnapshot(feed, messageSnapshot([]));
+    expect(applyConversationFrame(feed, itemFrame("22", invalid))).toBe(false);
+    expect(selectConversationTimeline(feed)).toEqual([]);
+    expect(applyConversationFrame(feed, itemFrame("23", delivered))).toBe(true);
+  }
+});
+
+test("collaboration revocation outside loaded history wins over stale updates across page boundaries on both sides", async () => {
+  for (const direction of ["incoming", "outgoing"] as const) {
+    const feed = createConversationFeed();
+    const recent = { ...messageSnapshot([]), hasEarlier: true, items: [timelineMessage(9)] };
+    reconcileConversationSnapshot(feed, recent);
+    const delivered = deliveredItem(direction);
+    const removed = { ...delivered, collaboration: { ...delivered.collaboration, source: null, referencesUnavailable: true, version: 9,
+      progress: { ...delivered.collaboration.progress, citations: [] } } };
+    const gap = Promise.withResolvers<ConversationTimelinePage>();
+    const loading = loadEarlierTimelinePage(feed, () => gap.promise);
+    applyConversationFrame(feed, itemFrame("22", removed));
+    gap.resolve({ items: [timelineMessage(7)], hasEarlier: true });
+    await loading;
+    expect(selectConversationTimeline(feed, "pending")).toEqual([]);
+    expect(selectConversationTimeline(feed)).toHaveLength(2);
+    applyConversationFrame(feed, itemFrame("23", delivered));
+    await loadEarlierTimelinePage(feed, async () => ({ items: [delivered], hasEarlier: false }));
+    expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "collaboration", collaboration: removed.collaboration });
+  }
+});
+
+test("discovery redactions before and during paging remove only retired links and survive reconnect", async () => {
+  const feed = createConversationFeed();
+  const gone = { id: "gone", botId: "removed", botName: "Past", messageId: 5 };
+  const kept = { id: "current", botId: "active", botName: "Present", messageId: 8 };
+  const reply: AgentMessage = { id: 3, role: "assistant", text: "Two results." };
+  const previous = { ...reply, sourceLinks: [gone, kept] };
+  const current = { ...reply, sourceLinks: [kept] };
+  const recent = { ...messageSnapshot([]), hasEarlier: true, items: [timelineMessage(9)] };
+  reconcileConversationSnapshot(feed, recent);
+  applyConversationFrame(feed, messageFrame("24", "3", current));
+  applyConversationFrame(feed, messageFrame("23", "3", previous));
+  const stale = { items: [{ ...timelineMessage(3), message: previous }], hasEarlier: false };
+  await loadEarlierTimelinePage(feed, async () => stale);
+  expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "message", message: current });
+  reconcileConversationSnapshot(feed, { ...recent, cursor: "25" });
+  const page = Promise.withResolvers<ConversationTimelinePage>();
+  const loading = loadEarlierTimelinePage(feed, () => page.promise);
+  applyConversationFrame(feed, messageFrame("26", "3", reply));
+  page.resolve(stale);
+  await loading;
+  expect(selectConversationTimeline(feed)[0]).toEqual({ kind: "message", message: reply });
+  reconcileConversationSnapshot(feed, messageSnapshot([reply], "27"));
+  applyConversationFrame(feed, messageFrame("26", "1", previous));
+  expect(selectConversationTimeline(feed)).toEqual([{ kind: "message", message: reply }]);
+});
+
 function inLanguage(content: ReactNode, language: string) {
   return createElement(DisplayLanguageProvider, { preferredLanguages: [language], children: content });
 }

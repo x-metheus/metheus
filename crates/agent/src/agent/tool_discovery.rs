@@ -100,6 +100,7 @@ type NewRequest = (With<TurnCall>, Added<ModelRequest>);
 /// them both before ranking and before projecting a loaded definition.
 #[derive(SystemParam)]
 struct Availability<'w, 's> {
+    roots: super::approvals::RootCalls<'w, 's>,
     devices: super::desktop_tools::DeviceAccess<'w, 's>,
     journal: Res<'w, Journal>,
     workspace: Option<Res<'w, super::host_tools::WorkspaceRoot>>,
@@ -129,6 +130,9 @@ impl Availability<'_, '_> {
                                 operation,
                             )
                         }))
+            }
+            None if name == super::collaboration::NAME => {
+                scope.is_none() && self.roots.authored(call).is_some()
             }
             None if name == super::reply_files::NAME => *workspace,
             None if name == super::library::save::NAME => can_fetch || (can_read && *workspace),
@@ -165,7 +169,9 @@ fn prepare(
             let Some(native) = tools.find(tool.name.as_str()) else {
                 return false;
             };
-            if !super::bot_computer::Access::for_model(native.name, images) {
+            if (native.name == super::collaboration::NAME && !available(native.name))
+                || !super::bot_computer::Access::for_model(native.name, images)
+            {
                 return false;
             }
             state.eligible.push(Definition {
@@ -178,6 +184,17 @@ fn prepare(
                     .contains_key(&(Source::Builtin, native.name.to_owned()))
                     && available(native.name))
         });
+        if state
+            .eligible
+            .iter()
+            .any(|d| d.native.name == super::collaboration::NAME)
+            && let Some(prompt) = &mut model.prompt
+        {
+            prompt.sections.push(rig_core::completion::Section::new(
+                "collaboration",
+                super::collaboration::GUIDANCE,
+            ));
+        }
         let same_scope = state.scope == scope;
         state.scope = scope;
         state.reconcile(|name| available(name) && (name != CALL || same_scope));

@@ -2,16 +2,15 @@
 //!
 //! The desktop reads these frames directly from the daemon. They have no WebView IPC bindings.
 
-use std::{fmt, marker::PhantomData};
+use std::fmt;
 
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::ProblemBody;
 use crate::operation::{Operation, OperationKind};
+use crate::{Object, ProblemBody};
 
 /// Base path for the native Target Device tool channel.
 pub const CHANNEL_PATH: &str = "/api/desktop-tools";
@@ -186,29 +185,6 @@ impl TryFrom<Object<WireRequest>> for Request {
             operation,
             credential_detail,
         }))
-    }
-}
-
-// Serde allows positional arrays for derived structs. Native call objects need field names.
-struct Object<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-            type Value = Object<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-
-        deserializer.deserialize_map(ObjectVisitor(PhantomData))
     }
 }
 

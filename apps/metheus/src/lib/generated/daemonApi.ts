@@ -197,6 +197,84 @@ export type ChatWait = {
 
 export type CleanupState = "cleaning" | "failed";
 
+/**  A native timeline item. Only delivered results can contain an answer. */
+export type Collaboration = {
+	id: string,
+	version: number,
+	direction: CollaborationDirection,
+	/**  The originating Bot and sole destination for the response. */
+	sender: string,
+	recipient: string,
+	/**  Groups requests made under the same instruction. */
+	originatingMessage: number,
+	task: string,
+	output: CollaborationOutput,
+	source: CollaborationSource | null,
+	/**
+	 *  The participant or authorized source is gone. Disable navigation and
+	 *  show an unavailable reference even when its private details were erased.
+	 */
+	referencesUnavailable?: boolean,
+	budget: CollaborationBudget,
+	/**  Unix milliseconds, absent until dispatch. */
+	deadline: number | null,
+	progress: CollaborationProgress,
+};
+
+/**  The only controls accepted on a native Collaboration Request. */
+export type CollaborationAction = "approve" | "decline" | "cancel" | "cancel_group";
+
+/**  Authorized ceilings per target, including queue time after dispatch. */
+export type CollaborationBudget = {
+	durationMs: number,
+	review: CollaborationLimit,
+	answer: CollaborationLimit,
+	report: CollaborationLimit,
+};
+
+/**  The version comes from the displayed timeline item. */
+export type CollaborationDecision = {
+	version: number,
+	action: CollaborationAction,
+};
+
+/**  Relative to the current Conversation. */
+export type CollaborationDirection = "outgoing" | "incoming";
+
+/**  How the cited passage was obtained. Unknown must be stated explicitly. */
+export type CollaborationExtraction = "parser" | "os_ocr" | "vlm" | "unknown";
+
+/**  Maximum calls and requested output per call. */
+export type CollaborationLimit = {
+	calls: number,
+	outputTokens: number,
+};
+
+/**  Read-only result requested of the recipient. */
+export type CollaborationOutput = "answer" | "summary";
+
+/**  The follow-up can fail independently of successful delivery. */
+export type CollaborationProgress = { status: "reviewing" } | { status: "awaiting_approval" } | { status: "queued" } | { status: "running" } | { status: "pending_delivery" } | { status: "completed"; text: string; citations: LibraryCitation[];
+/**
+ *  In citation order. Retained for uncertainty warnings when references
+ *  become unavailable and citations are erased.
+ */
+extraction_methods: CollaborationExtraction[]; report: CollaborationReport } | { status: "stopped"; reason: CollaborationReason };
+
+/**  Safe outcomes without provider, model or credential details. */
+export type CollaborationReason = "declined" | "cancelled" | "timed_out" | "source_unavailable" | "model_changed" | "uncertain" | "failed";
+
+/**  Status of the originating Bot's follow-up. */
+export type CollaborationReport = { status: "queued" } | { status: "running" } | { status: "reported" } | { status: "stopped"; reason: CollaborationReason };
+
+/**  A revision in the recipient's Library. Confers no access. */
+export type CollaborationSource = {
+	/**  Observed public title. Use the stable identity when unavailable. */
+	title: string | null,
+	documentId: string,
+	documentRevision: number,
+};
+
 /**  Identifier scoped to one Bot Card, also used to select a response button. */
 export type ComponentId = string;
 
@@ -206,7 +284,7 @@ export type ComputerHelp = {
 	status: HelpStatus,
 };
 
-export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "computer_help"; help: ComputerHelp };
+export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "computer_help"; help: ComputerHelp } | { kind: "collaboration"; collaboration: Collaboration };
 
 export type ConversationPreview = {
 	bot: string,

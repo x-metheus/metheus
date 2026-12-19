@@ -2402,6 +2402,15 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
     assert_eq!(retry.status(), StatusCode::ACCEPTED);
     let retried = provider.next().await;
     assert_delivered(&retried, &original);
+    let (retried, result) = super::scheduled_tasks::discovery::search(
+        &mut provider,
+        retried,
+        "contact",
+        json!({"source":"builtin", "query":"ask_bot", "intent":"load"}),
+    )
+    .await;
+    assert_ne!(result["status"], "loaded", "{result}");
+    assert!(super::scheduled_tasks::tool_definition(&retried, "ask_bot").is_none());
     retried
         .tools(&[(
             "write",

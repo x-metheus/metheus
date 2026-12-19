@@ -18,6 +18,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { attachmentAccept } from "../lib/agentAttachments.ts";
 import { agentDaemon, workNeedsProvider, type AgentBot, type AgentMessage, type AgentSettings, type AgentWork, type ApprovalDecision, type BotApproval, type ChatWait } from "../lib/agentDaemon.ts";
 import { getWorkNoticeProblem, useConversationSession, type ConversationFeed } from "../lib/conversationSession.ts";
+import type { LibraryCitation } from "../lib/generated/daemonApi.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -31,6 +32,7 @@ import { AssistantMarkdown } from "./AssistantMarkdown.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
+import { CollaborationCard, hasActiveCollaborationWork, type OpenCollaboration } from "./CollaborationCard.tsx";
 import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { TranscriptionApproval } from "./TranscriptionDialog.tsx";
 import { ConversationInput } from "./ConversationInput.tsx";
@@ -59,9 +61,11 @@ const earlierScrollThreshold = 96;
 
 type OpenSource = (controller: AbortController, message: number, link: NonNullable<AgentMessage["sourceLinks"]>[number]) => Promise<boolean>;
 
-export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached, onSource }: {
+export function AgentConversationView({ bot, bots, scope, feed, cache, unconfiguredSettings, onMissing, onScheduledTasksChanged, onBotChanged, onAvatar, target, onTargetReached, onSource, onCollaboration }: {
+  onCollaboration?: OpenCollaboration;
   onSource?: OpenSource;
   bot: AgentBot;
+  bots?: AgentBot[] | undefined;
   scope: ConnectionScope;
   feed: ConversationFeed;
   cache?: CachedConversationTimeline | undefined;
@@ -70,7 +74,7 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   onScheduledTasksChanged: (botId: string) => void;
   onBotChanged?: (bot: AgentBot, source: "snapshot" | "event") => void;
   onAvatar?: (frame: AvatarFrame) => void;
-  target: { messageId: string } | undefined;
+  target: { messageId: string; citation?: LibraryCitation } | undefined;
   onTargetReached?: (target: { messageId: string }) => void;
 }) {
   const { locale } = useDisplayLanguage();
@@ -90,6 +94,14 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   const readyForMessage = !composerDisabled && session.draft.trim().length > 0;
   const { name, duties } = onBotChanged ? bot : session.bot ?? bot;
   const { pending, targetAnchor, turnError } = session;
+  const [missingTarget, setMissingTarget] = useState(false);
+  useEffect(() => {
+    if (!target) return;
+    const missing = target.messageId.startsWith("collaboration-") && connection === "connected" && !targetAnchor &&
+      feed.before === undefined && !loadingEarlier;
+    setMissingTarget(missing);
+    if (missing) onTargetReached?.(target);
+  }, [target, targetAnchor, connection, feed.before, loadingEarlier, onTargetReached]);
   const retryMessage = turnError?.messageId;
   const visibleWorkNotice = retryMessage !== undefined && [...timeline, ...pending].some(part => {
     if (part.kind !== "message" || (part.message.id !== retryMessage &&
@@ -139,7 +151,8 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
                 {connection !== "offline" && <Spinner />} {translate(locale, connection === "offline" ? "conversation.waitingForConnection" : "conversation.loading")}
               </p>}
             </MessageScrollerItem>}
-            <ConversationRows session={session} bot={bot} scope={scope} onSource={onSource} providerMissing={unconfiguredSettings !== undefined} />
+            <ConversationRows session={session} bot={bot} bots={bots} scope={scope} onSource={onSource}
+              onCollaboration={onCollaboration} citation={targetAnchor ? target?.citation : undefined} providerMissing={unconfiguredSettings !== undefined} />
           </MessageScrollerContent>
           {target && targetAnchor && <ConversationTarget target={target} anchorId={targetAnchor} onReached={onTargetReached} />}
         </MessageScrollerViewport>
@@ -170,6 +183,9 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
         if (!composerDisabled) session.attach(Array.from(event.currentTarget.files ?? []));
         event.currentTarget.value = "";
       }} />
+      {missingTarget && <Alert role="status"><AlertDescription>{translate(locale, "library.unavailable")}</AlertDescription>
+        <Button variant="ghost" size="icon-sm" aria-label={translate(locale, "conversation.close")} onClick={() => setMissingTarget(false)}><XIcon /></Button>
+      </Alert>}
       {session.error && <ProblemDisplay problem={session.error} id={messageProblem.id} />}
       {turnError && !visibleWorkNotice && <ProblemDisplay problem={turnError.problem} busy={connection !== "connected"}
         {...(retryMessage !== undefined && isRetryableInfrastructure(turnError.problem) && { retry: () => void session.retry(retryMessage) })} />}
@@ -207,7 +223,10 @@ export function AgentConversationView({ bot, scope, feed, cache, unconfiguredSet
   </section>;
 }
 
-export function ConversationRows({ session, bot, scope, onSource, providerMissing = false }: {
+export function ConversationRows({ session, bot, bots, scope, onSource, onCollaboration, citation, providerMissing = false }: {
+  onCollaboration?: OpenCollaboration | undefined;
+  citation?: LibraryCitation | undefined;
+  bots?: AgentBot[] | undefined;
   onSource?: OpenSource | undefined;
   session: ReturnType<typeof useConversationSession>;
   bot: AgentBot;
@@ -238,9 +257,26 @@ export function ConversationRows({ session, bot, scope, onSource, providerMissin
     });
   }
 
+  const openGroups = new Set<number>();
+  for (const row of [...timeline, ...pending]) {
+    if (row.kind !== "collaboration" || row.collaboration.direction !== "outgoing" ||
+      !bots?.some(bot => bot.id === row.collaboration.recipient)) continue;
+    if (hasActiveCollaborationWork(row.collaboration)) openGroups.add(row.collaboration.originatingMessage);
+  }
+
   function renderPart(part: (typeof timeline)[number]) {
     const live = Boolean(part.liveArrival && !scrolledAway);
     switch (part.kind) {
+      case "collaboration": {
+        const card = part.collaboration;
+        const id = `collaboration-${card.id}`;
+        return <TimelineItem key={id} messageId={id} live={live} id={id} tabIndex={-1}
+          className="min-w-0 rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
+          <CollaborationCard card={card} bots={bots} scope={scope} connected={connection === "connected"}
+            onOpen={onCollaboration} requested={session.targetAnchor === id ? citation : undefined}
+            openGroup={card.direction === "outgoing" && openGroups.has(card.originatingMessage)} isCurrent={session.isCurrentCollaboration} />
+        </TimelineItem>;
+      }
       case "approval": {
         const { approval } = part;
         const id = `approval-${approval.id}`;
@@ -273,7 +309,7 @@ export function ConversationRows({ session, bot, scope, onSource, providerMissin
         const work = session.work.get(message.id);
         return <TimelineItem key={message.id} messageId={String(message.id)} live={live} id={String(message.id)} tabIndex={-1}
           className="relative rounded-xl focus-visible:ring-2 focus-visible:ring-ring">
-          <ConversationMessage message={message} onSource={onSource} attachmentContext={{
+          <ConversationMessage message={message} bots={bots} onSource={onSource} attachmentContext={{
             botId: bot.id, scope, connected: connection === "connected", reuseDisabled: session.composerDisabled || providerMissing, onReuse: session.attach,
           }}>
             {part.cards?.map(({ card, messageId, outcome, decisions, work: questionWork }) => {
@@ -335,6 +371,7 @@ function chatWaitLabel(wait: ChatWait, bot: AgentBot, rows: ReturnType<typeof us
       if (row.help.status === "pending") return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";
       continue;
     }
+    if (row.kind === "collaboration") continue;
     const request = row.kind === "approval" ? row.approval : row.request;
     if (request.bot === bot.id && request.status === "pending" && isBlocker(row.kind, request.id)) {
       return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";
@@ -400,7 +437,8 @@ function SourceButton({ context, message, link, onSource }: {
   </>;
 }
 
-export function ConversationMessage({ message, children, attachmentContext, onSource }: {
+export function ConversationMessage({ message, children, attachmentContext, bots, onSource }: {
+  bots?: AgentBot[] | undefined;
   onSource?: OpenSource | undefined;
   message: AgentMessage | { role: "assistant"; text: string };
   children?: ReactNode;
@@ -421,7 +459,8 @@ export function ConversationMessage({ message, children, attachmentContext, onSo
         <BubbleContent>{fromUser ? <p className="whitespace-pre-wrap">{text}</p> : <AssistantMarkdown text={text} />}</BubbleContent>
       </Bubble>}
       {fromUser && attachments && <AgentMessageAttachments {...attachments} />}
-      {!fromUser && onSource && attachmentContext && "id" in message && message.sourceLinks?.map(link =>
+      {!fromUser && onSource && attachmentContext?.connected && "id" in message && message.sourceLinks?.map(link =>
+        (!bots || bots.some(bot => bot.id === link.botId)) &&
         <SourceButton key={link.id} context={attachmentContext} message={message.id} link={link} onSource={onSource} />)}
       {children}
     </MessageContent>

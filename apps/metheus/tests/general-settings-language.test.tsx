@@ -30,7 +30,7 @@ import { useLocalDaemon, type LocalDaemonController } from "../src/lib/localDaem
 import { commands, type LocalDaemonInfo } from "../src/lib/generated/bindings.ts";
 import { daemonBootstrap } from "../src/lib/daemonIpc.ts";
 import { initializeConnection } from "../src/lib/pairing.ts";
-import type { LibraryLocator } from "../src/lib/generated/daemonApi.ts";
+import type { Collaboration, LibraryLocator } from "../src/lib/generated/daemonApi.ts";
 import { daemonQueries, refreshBotLibraries } from "../src/lib/daemonQueries.ts";
 import { avatarColors, metheusAvatar } from "./helpers/bot-avatar.ts";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
@@ -1515,6 +1515,680 @@ test("a cancelled Library upload cannot refresh the list and the next upload has
 
 const passage = { chunkIndex: 3, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null,
   rowStart: null, rowEnd: null, cellRange: null };
+
+const partner = { ...planner, id: "partner" };
+const proposal: Collaboration = {
+  id: "vote", version: 7, direction: "outgoing", sender: planner.id, recipient: partner.id,
+  originatingMessage: 1, task: "Compare voting rights", output: "summary",
+  source: { title: "Voting amendments", documentId: "doc", documentRevision: 1 }, deadline: null, progress: { status: "awaiting_approval" },
+  budget: { durationMs: 600000, review: { calls: 1, outputTokens: 256 }, answer: { calls: 1, outputTokens: 1536 },
+    report: { calls: 1, outputTokens: 768 } },
+};
+
+function withCollaboration(cards: Collaboration[], routes: Record<string, unknown>,
+  run: (browser: Window) => Promise<void>, language = "en") {
+  return withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 21 }, "/settings": configuredSettings,
+    "/bots": [planner, partner], "/spaces": [], "/bot-deletions": [],
+    "/bots/planner": { ...plannerConversation, work: [], items: [
+      ...plannerConversation.items, { kind: "message", position: "2", settled: true,
+        message: { id: 2, role: "assistant", text: "[[approve:vote]] <button>Approve</button>" } },
+      ...cards.map((collaboration, i) => ({ kind: "collaboration", position: String(i + 3), settled: false, collaboration })),
+    ] },
+    "/bots/planner/events": openEventStream, "/bots/planner/credential-requests": [], "/conversations/events": openEventStream,
+    "/bots/partner/events": openEventStream, "/bots/partner/credential-requests": [], ...routes,
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    Reflect.deleteProperty(browser.Element.prototype, "animate");
+    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    selectBot(baseUrl, planner.id);
+    browser.happyDOM.setViewport({ width: 320, height: 640 });
+    await start([language]);
+    await waitForSettingsElement(browser, "#collaboration-vote");
+    await run(browser);
+  }, workspace(), 21);
+}
+
+test("collaboration approval shows the exact scope, disambiguates names and submits one versioned decision", async () => {
+  const actions: unknown[] = [];
+  await withCollaboration([proposal], {
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => {
+      actions.push(JSON.parse(String(options.body)));
+      return new Response(null, { status: 204 });
+    },
+  }, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    for (const text of ["To Planner", "partner", "Compare voting rights", "Summary", "Voting amendments · doc · Revision 1", "Reply to Planner",
+      "planner", "10 min", "256", "1,536", "768", "Awaiting approval"]) expect(card.textContent).toContain(text);
+    const approve = buttonText(browser, "Approve");
+    expect(approve.disabled).toBe(false);
+    expect([...browser.document.querySelectorAll("button")].filter(b => b.textContent === "Approve")).toHaveLength(1);
+    expect(card.textContent).not.toContain("Go to");
+    await act(async () => { approve.focus(); approve.click(); approve.click(); });
+    expect(actions).toEqual([{ version: 7, action: "approve" }]);
+    expect(approve.disabled).toBe(true);
+    expect(card.textContent).toContain("Awaiting approval");
+  });
+});
+
+test("collaboration identifies an untitled selection by its exact document ID and revision", async () => {
+  const documentId = "resolution-001234567890abcdef";
+  await withCollaboration([{ ...proposal, source: { title: null, documentId, documentRevision: 27 } }], {}, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect([...card.querySelectorAll("p")].some(p => p.textContent === `${documentId} · Revision 27`)).toBe(true);
+    expect(card.textContent).not.toContain("Voting amendments");
+  });
+});
+
+const dispatched: Collaboration = { ...proposal, version: 8, deadline: 1800000000000, progress: { status: "running" } };
+const delivered: Collaboration = { ...dispatched, version: 10, progress: {
+  status: "completed", text: "Two votes. <button>Approve</button>", report: { status: "stopped", reason: "uncertain" },
+  extraction_methods: ["parser"],
+  citations: [{ afterUtf16: 10, title: "Minutes", documentId: "doc", documentRevision: 1, botId: partner.id, locator: passage }],
+} };
+
+test.each([
+  ["en", "Decline", "decline"], ["zh-Hans", "撤回", "cancel"], ["zh-Hant", "拒絕", "decline"], ["ja", "取り下げる", "cancel"],
+])("collaboration proposal in %s offers keyboard-accessible scoped actions", async (language, label, action) => {
+  const sent: unknown[] = [];
+  await withCollaboration([proposal], {
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    const button = buttonText(browser, label!);
+    expect(button.closest('[role="group"]')?.getAttribute("aria-label")).toContain("partner");
+    await act(async () => { button.focus(); });
+    expect(browser.document.activeElement).toBe(button);
+    await act(async () => button.click());
+    expect(sent).toEqual([{ version: 7, action }]);
+  }, language);
+});
+
+test("collaboration keeps delivered responses on report failure and cancels undelivered siblings from the same instruction", async () => {
+  const sent: unknown[] = [];
+  const third = { ...partner, id: "other" };
+  const sibling = { ...dispatched, id: "another", recipient: third.id };
+  await withCollaboration([delivered, sibling], {
+    "/bots": [planner, partner, third],
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(card.textContent).toContain("Response delivered");
+    expect(card.textContent).toContain("may have been charged");
+    expect(card.textContent).not.toContain("Two votes");
+    await act(async () => buttonText(browser, "View response").click());
+    expect(card.textContent).toContain("Response from Planner");
+    expect(card.textContent).toContain("Two votes. <button>Approve</button>");
+    expect([...card.querySelectorAll("button")].some(b => b.textContent === "Approve")).toBe(false);
+    const cancel = [...card.querySelectorAll<BrowserButton>("button")].find(b => b.textContent === "Cancel all requests for this message")!;
+    await act(async () => cancel.click());
+    expect(sent).toEqual([{ version: 10, action: "cancel_group" }]);
+  });
+});
+
+test("collaboration group cancellation stops outstanding follow-ups and retains both delivered responses", async () => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const first: Collaboration = { ...delivered, progress: { ...delivered.progress, report: { status: "running" } } };
+  const second: Collaboration = { ...delivered, id: "another", recipient: "other",
+    progress: { ...delivered.progress, text: "Another response.", report: { status: "queued" } } };
+  const sent: unknown[] = [];
+  const events = conversationEvents();
+  await withCollaboration([first, second], {
+    "/bots": [planner, partner, { ...partner, id: "other" }], "/bots/planner/events": events.open,
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    const group = "Cancel all requests for this message";
+    const controls = (label: string) => [...browser.document.querySelectorAll<BrowserButton>("button")].filter(b => b.textContent === label);
+    expect(controls("Cancel follow-up")).toHaveLength(2);
+    expect(controls(group)).toHaveLength(2);
+    await act(async () => controls(group)[0]!.click());
+    expect(sent).toEqual([{ version: 10, action: "cancel_group" }]);
+    await act(async () => {
+      for (const [i, card] of [first, second].entries()) {
+        events.send("item", { kind: "collaboration", position: String(i + 3), settled: true,
+          collaboration: { ...card, version: 11, progress: { ...card.progress, report: { status: "stopped", reason: "cancelled" } } } }, i + 2);
+      }
+      events.send("item", { kind: "collaboration", position: "3", settled: false, collaboration: first }, 2);
+    });
+    expect(controls(group)).toHaveLength(0);
+    expect(controls("Cancel follow-up")).toHaveLength(0);
+    await act(async () => controls("View response").forEach(button => button.click()));
+    expect(browser.document.body.textContent).toContain("Two votes.");
+    expect(browser.document.body.textContent).toContain("Another response.");
+  });
+});
+
+function retiredResponse(): Collaboration {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  return { ...delivered, version: 11, referencesUnavailable: true, source: null,
+    progress: { ...delivered.progress, citations: [], extraction_methods: ["os_ocr"] } };
+}
+
+test.each([
+  ["en", "View response", "Go to Planner", "References are no longer available.", "Extracted text may contain errors"],
+  ["zh-Hans", "查看回复", "前往 Planner", "引用来源已不可用。", "提取的文本可能有误"],
+  ["zh-Hant", "查看回覆", "前往 Planner", "引用來源已無法使用。", "擷取的文字可能有誤"],
+  ["ja", "回答を表示", "Planner に移動", "参照先は利用できなくなりました。", "抽出したテキストに誤りがある可能性があります"],
+])("collaboration retains the historical response and extraction warning after revocation in %s", async (language, view, go, unavailable, caution) => {
+  await withCollaboration([retiredResponse()], {}, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(buttonText(browser, go!).disabled).toBe(true);
+    expect(card.textContent).toContain(unavailable!);
+    expect(card.textContent).toContain(caution!);
+    await act(async () => buttonText(browser, view!).click());
+    expect(card.textContent).toContain("Two votes. <button>Approve</button>");
+    expect(card.textContent).not.toContain("Minutes");
+    expect(card.textContent).not.toContain("Voting amendments");
+  }, language);
+});
+
+test("collaboration revocation disables individual actions but leaves the latest group decision for a sibling", async () => {
+  const other = { ...partner, id: "other" };
+  const sent: unknown[] = [];
+  await withCollaboration([{ ...proposal, referencesUnavailable: true }, { ...dispatched, id: "second", recipient: other.id }], {
+    "/bots": [planner, partner, other],
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(card.textContent).not.toContain("Voting amendments");
+    const actions = [...card.querySelectorAll<BrowserButton>("button")].filter(button => !button.disabled);
+    expect(actions.map(button => button.textContent)).toEqual(["Cancel all requests for this message"]);
+    await act(async () => actions[0]!.click());
+    expect(sent).toEqual([{ version: 7, action: "cancel_group" }]);
+  });
+});
+
+const destination = { id: "vote", botId: partner.id, botName: partner.name, messageId: null };
+const destinationPath = "/bots/planner/collaborations/vote/destination";
+const partnerSnapshot = { ...plannerConversation, bot: partner, work: [], hasEarlier: true, items: [
+  { kind: "message", position: "6", settled: true, message: { id: 22, role: "user", text: "Recently on partner" } },
+] };
+
+test.each([
+  ["en", "View response", "Go to Planner", "From Planner", "Parsed text", "System OCR", "Vision-language model",
+    "Unknown extraction method", "Extracted text may contain errors. Check critical figures against the original document."],
+  ["zh-Hans", "查看回复", "前往 Planner", "来自 Planner", "解析的文本", "系统文字识别", "视觉语言模型",
+    "提取方式未知", "提取的文本可能有误。请对照原文核实关键数字。"],
+  ["zh-Hant", "查看回覆", "前往 Planner", "來自 Planner", "剖析的文字", "系統文字辨識", "視覺語言模型",
+    "擷取方式不明", "擷取的文字可能有誤。請對照原始文件核對重要數字。"],
+  ["ja", "回答を表示", "Planner に移動", "Planner から", "解析したテキスト", "システムの文字認識", "視覚言語モデル",
+    "抽出方法不明", "抽出したテキストに誤りがある可能性があります。重要な数値は原文と照合してください。"],
+])("collaboration pairs citations with extraction methods on both sides in %s", async (language, view, go, from, parser, ocr, vlm, unknown, caution) => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const deliveredCitation = delivered.progress.citations[0]!;
+  const sections = ["Terms", "Schedule", "Voting", "Changes", "Appendix".repeat(20)];
+  const response: Collaboration = { ...delivered, progress: { ...delivered.progress,
+    citations: sections.map((sectionPath, chunkIndex) => ({ ...deliveredCitation, locator: { ...passage, sectionPath, chunkIndex } })),
+    extraction_methods: ["os_ocr", "parser", "unknown", "vlm", "unknown"],
+  } };
+  await withCollaboration([response], {
+    [destinationPath]: destination,
+    "/bots/partner": { ...partnerSnapshot, hasEarlier: false, items: [
+      { kind: "collaboration", position: "2", settled: true, collaboration: { ...response, direction: "incoming" } },
+    ] },
+  }, async browser => {
+    const checkReferences = async () => {
+      const card = browser.document.getElementById("collaboration-vote")!;
+      expect(card.textContent).toContain("Voting amendments · doc");
+      const rows = [...card.querySelectorAll("li")];
+      expect(rows.map(row => row.querySelector("button")?.textContent)).toEqual(sections.map(section => `Minutes · ${section}`));
+      expect(rows.map(row => row.querySelector(":scope > span")?.textContent)).toEqual([ocr, parser, unknown, vlm, unknown]);
+      expect(card.textContent?.split(caution!)).toHaveLength(2);
+      const last = buttonText(browser, `Minutes · ${sections[4]}`);
+      expect(last.classList.contains("max-w-full")).toBe(true);
+      expect(last.closest(".wrap-anywhere")).not.toBeNull();
+      await act(async () => last.focus());
+      expect(browser.document.activeElement).toBe(last);
+    };
+    expect(browser.document.getElementById("collaboration-vote")!.textContent).toContain(caution!);
+    const trigger = buttonText(browser, view!);
+    await act(async () => { trigger.focus(); trigger.click(); });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await checkReferences();
+    await act(async () => buttonText(browser, go!).click());
+    await waitForText(() => browser.document.body.textContent, from!);
+    await checkReferences();
+  }, language);
+});
+
+test("collaboration answers without a document have no extraction warning", async () => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const response: Collaboration = { ...delivered, source: null, output: "answer", task: "Explain how ballots work",
+    progress: { ...delivered.progress, citations: [], extraction_methods: [] },
+  };
+  await withCollaboration([response], {}, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    expect(card.textContent).toContain("Response delivered");
+    expect(card.textContent).not.toContain("Check critical figures");
+  });
+});
+
+test.each(["os_ocr", "vlm", "unknown", "parser"] as const)("collaboration distinguishes %s evidence from a failed request", async method => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const response: Collaboration = { ...delivered, progress: { ...delivered.progress,
+    extraction_methods: [method],
+  } };
+  const other = { ...partner, id: "other" };
+  await withCollaboration([response, { ...dispatched, id: "failed", recipient: other.id, progress: { status: "stopped", reason: "failed" } }], {
+    "/bots": [planner, partner, other],
+  }, async browser => {
+    const card = browser.document.getElementById("collaboration-vote")!;
+    const failed = browser.document.getElementById("collaboration-failed")!;
+    expect(card.textContent).toContain("Response delivered · Follow-up stopped");
+    expect(card.textContent?.includes("Check critical figures")).toBe(method !== "parser");
+    expect(failed.textContent).toContain("Couldn’t complete the request.");
+    expect(failed.textContent).not.toContain("View response");
+    expect(failed.textContent).not.toContain("Check critical figures");
+    await act(async () => buttonText(browser, "View response").click());
+    if (method === "unknown") expect(card.textContent).toContain("Unknown extraction method");
+  });
+});
+
+test.each(["card", "citation", "untitled"])("collaboration resolves the opposite card on an earlier page before opening its citation (%s)", async target => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const citation = target !== "card";
+  const response: Collaboration = target === "untitled" ? { ...delivered,
+    source: { title: null, documentId: "doc", documentRevision: 1 },
+    progress: { ...delivered.progress, citations: delivered.progress.citations.map(ref => ({ ...ref, title: "" })) },
+  } : delivered;
+  const calls: string[] = [];
+  await withCollaboration([response], {
+    [destinationPath]: () => { calls.push("resolve"); return destination; },
+    "/bots/partner": () => { calls.push("switch"); return partnerSnapshot; },
+    "/bots/partner/timeline": (_: unknown, params: URLSearchParams) => {
+      calls.push(`before ${params.get("before")}`);
+      return { hasEarlier: false, items: [{ kind: "collaboration", position: "2", settled: true,
+        collaboration: { ...response, direction: "incoming" } }] };
+    },
+    "/bots/partner/library/doc": () => { calls.push("metadata"); return { bot_id: "partner", item: libraryFile }; },
+    "POST /bots/partner/library/doc/preview": (options: RequestInit) => {
+      calls.push("preview");
+      expect(JSON.parse(String(options.body))).toEqual({ documentRevision: 1, locator: passage });
+      return "Verified voting terms";
+    },
+    "/bots/planner/library/doc": () => { calls.push("wrong library"); return {}; },
+  }, async browser => {
+    const text = () => browser.document.body.textContent;
+    if (citation) await act(async () => buttonText(browser, "View response").click());
+    expect(calls).toEqual([]);
+    const label = target === "untitled" ? "doc · Terms" : "Minutes · Terms";
+    await act(async () => buttonText(browser, citation ? label : "Go to Planner").click());
+    await waitForText(text, citation ? "Verified voting terms" : "From Planner");
+    expect(calls).toEqual(["resolve", "switch", "before 6", ...(citation ? ["metadata", "preview", "metadata"] : [])]);
+    if (citation) {
+      expect(buttonText(browser, label).textContent).toBe(label);
+      if (target === "untitled") expect(browser.document.querySelector('[role="dialog"]')?.textContent).toContain("doc");
+      const close = buttonText(browser, "Close");
+      await act(async () => { close.focus(); close.dispatchEvent(new browser.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+    } else expect(browser.document.activeElement?.id).toBe("collaboration-vote");
+    expect(text()).toContain("Recently on partner");
+    expect(text()).not.toContain("Cancel all requests");
+  });
+});
+
+test.each(["bot", "connection", "revision", "new selection"])("collaboration drops delayed destinations after a %s change", async change => {
+  const delayed = Promise.withResolvers<typeof destination>();
+  const other = { ...planner, id: "other", name: "Another" };
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const opens: string[] = [];
+  let lookups = 0;
+  await withCollaboration([dispatched, { ...dispatched, id: "next", recipient: other.id }], {
+    "/bots": [planner, partner, other],
+    "/bots/planner/events": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      { headers: { "content-type": "text/event-stream" } }),
+    [destinationPath]: () => { lookups++; return delayed.promise; },
+    "/bots/planner/collaborations/next/destination": { ...destination, id: "next", botId: other.id },
+    "/bots/partner": () => { opens.push("wrong"); return partnerSnapshot; },
+    "/bots/other": () => { opens.push("other"); return { ...partnerSnapshot, bot: other, hasEarlier: false, items: [
+      { kind: "collaboration", position: "2", settled: false, collaboration: { ...dispatched, id: "next", recipient: other.id, direction: "incoming" } },
+    ] }; },
+    "/bots/other/events": openEventStream, "/bots/other/credential-requests": [],
+  }, async browser => {
+    const bootstrap = await daemonBootstrap();
+    const { selectBot } = await import("../src/lib/appUiStore.ts");
+    try {
+      await act(async () => buttonText(browser, "Go to Planner").click());
+      expect(lookups).toBe(1);
+      await act(async () => {
+        if (change === "bot") selectBot(baseUrl, other.id);
+        if (change === "connection") initializeConnection({ ...bootstrap, connectionGeneration: "1" });
+        if (change === "new selection") buttonText(browser, "Go to Another").click();
+        if (change === "revision") {
+          const data = { kind: "collaboration", position: "3", settled: true, collaboration: delivered };
+          stream.enqueue(new TextEncoder().encode(`id: 2\nevent: item\ndata: ${JSON.stringify(data)}\n\n`));
+        }
+      });
+      if (change === "revision") await waitForText(() => browser.document.body.textContent, "Response delivered");
+      await act(async () => delayed.resolve(destination));
+      expect(opens).toEqual(change === "bot" || change === "new selection" ? ["other"] : []);
+    } finally {
+      initializeConnection(bootstrap);
+      delayed.resolve(destination);
+    }
+  });
+});
+
+test("collaboration refuses a substituted destination and disables unavailable or foreign references", async () => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const changed = { ...delivered, progress: { ...delivered.progress,
+    citations: delivered.progress.citations.map(source => ({ ...source, documentRevision: 2, title: "Private title" })) } };
+  let opens = 0;
+  await withCollaboration([changed], {
+    [destinationPath]: { ...destination, messageId: 99 },
+    "/bots/partner": () => { opens++; return partnerSnapshot; },
+  }, async browser => {
+    await act(async () => buttonText(browser, "View response").click());
+    expect(buttonText(browser, "This source has changed or is no longer available.").disabled).toBe(true);
+    const card = browser.document.getElementById("collaboration-vote")!;
+    for (const hidden of ["Private title", "Terms", "Parsed text"]) expect(card.textContent).not.toContain(hidden);
+    const go = buttonText(browser, "Go to Planner");
+    await act(async () => go.click());
+    expect(go.disabled).toBe(true);
+    expect(opens).toBe(0);
+  });
+});
+
+function conversationEvents() {
+  let stream: ReadableStreamDefaultController<Uint8Array>;
+  return {
+    open: () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      { headers: { "content-type": "text/event-stream" } }),
+    send(event: string, data: unknown, id?: number) {
+      const cursor = id === undefined ? "" : `id: ${id}\n`;
+      stream.enqueue(new TextEncoder().encode(`${cursor}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    },
+  };
+}
+
+test.each(["item", "Bot list", "unrelated link"])("a live %s replacement preserves only current discovery navigation", async update => {
+  const other = { ...planner, id: "other", name: "Records" };
+  const peer = { ...partner, name: "Archivist" };
+  const removed = { id: "removed", botId: peer.id, botName: peer.name, messageId: 22 };
+  const kept = { id: "kept", botId: other.id, botName: other.name, messageId: 19 };
+  const reply = { id: 2, role: "assistant", text: "Found two results." };
+  const previous = { kind: "message", position: "2", settled: true, message: { ...reply, sourceLinks: [removed, kept] } };
+  const pending = Promise.withResolvers<typeof removed>();
+  const events = conversationEvents();
+  const shared = conversationEvents();
+  let bots = [planner, peer, other];
+  let opens = 0;
+  await withCollaboration([], {
+    "/bots": () => bots, "/bots/other/credential-requests": [],
+    "/bots/planner": { ...plannerConversation, work: [], items: [previous,
+      { kind: "collaboration", position: "3", settled: true, collaboration: delivered }] },
+    "/bots/planner/events": events.open, "/conversations/events": shared.open,
+    "/bots/planner/messages/2/sources/removed": () => pending.promise,
+    "/bots/partner": () => { opens++; return partnerSnapshot; },
+  }, async browser => {
+    const text = () => browser.document.body.textContent;
+    await act(async () => buttonText(browser, "Open conversation with Archivist").click());
+    if (update !== "Bot list") {
+      await act(async () => {
+        const sourceLinks = update === "item" ? [kept] : [removed];
+        events.send("item", { ...previous, message: { ...reply, sourceLinks } }, 4);
+        events.send("item", previous, 3);
+      });
+    } else {
+      bots = [planner, other];
+      await act(async () => shared.send("caught_up", null));
+      await waitForText(text, "Bot unavailable");
+      expect(text()).not.toContain("Voting amendments");
+    }
+    await act(async () => pending.resolve(removed));
+    if (update === "unrelated link") {
+      await waitForText(text, "Recently on partner");
+      expect(opens).toBe(1);
+      return;
+    }
+    expect(opens).toBe(0);
+    expect(text()).not.toContain("Open conversation with Archivist");
+    expect(text()).toContain("Open conversation with Records");
+    expect(text()).toContain("Found two results.");
+  });
+});
+
+test.each(["loading", "visible"])("paired collaboration revocation closes a %s preview and keeps the response on both sides after reconnect", async state => {
+  const bots = [planner, partner];
+  const outgoing = conversationEvents();
+  const incoming = conversationEvents();
+  const pending = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  let current = delivered;
+  let reads = 0;
+  let signal: AbortSignal | null | undefined;
+  const item = (direction: Collaboration["direction"], response = current) => ({ kind: "collaboration", position: "3", settled: true,
+    collaboration: { ...response, direction } });
+  await withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 21 },
+    "/bots/planner": () => ({ ...plannerConversation, work: [], items: [item("outgoing")] }),
+    "/bots/partner": () => ({ ...plannerConversation, bot: partner, work: [], items: [item("incoming")] }),
+    "/bots/planner/events": outgoing.open, "/bots/partner/events": incoming.open,
+    "/bots/partner/library/doc": { bot_id: partner.id, item: libraryFile },
+    "POST /bots/partner/library/doc/preview": (options: RequestInit) => {
+      reads++;
+      signal = options.signal;
+      started.resolve();
+      return pending.promise;
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    Reflect.deleteProperty(browser.Element.prototype, "animate");
+    const text = () => browser.document.body.textContent;
+    await start(["en"]);
+    await waitForText(text, "Minutes · Terms");
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    await started.promise;
+    if (state === "visible") {
+      await act(async () => pending.resolve("Verified voting terms"));
+      await waitForText(text, "Verified voting terms");
+    }
+    expect(browser.document.querySelector('[role="dialog"]')).not.toBeNull();
+    current = retiredResponse();
+    await act(async () => {
+      outgoing.send("item", item("outgoing"), 3);
+      incoming.send("item", item("incoming"), 3);
+      outgoing.send("item", item("outgoing", delivered), 4);
+      incoming.send("item", item("incoming", delivered), 4);
+    });
+    if (state === "loading") {
+      expect(signal?.aborted).toBe(true);
+      await act(async () => pending.resolve("Verified voting terms"));
+    }
+    function checkHistory() {
+      expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+      expect(text()).not.toContain("Verified voting terms");
+      expect(text()).not.toContain("Minutes · Terms");
+      expect(text().match(/References are no longer available/g)).toHaveLength(2);
+      expect(text().match(/Extracted text may contain errors/g)).toHaveLength(2);
+      expect(text().match(/Response delivered/g)).toHaveLength(2);
+      expect(text().match(/may have been charged/g)).toHaveLength(2);
+      expect(text()).toContain("Two votes.");
+      expect(reads).toBe(1);
+    }
+    checkHistory();
+    await start(["en"]);
+    await waitForText(text, "References are no longer available");
+    checkHistory();
+  }, <TooltipProvider>{bots.map(bot => <AgentConversationView key={bot.id} bot={bot} bots={bots} scope={scope}
+    feed={createConversationFeed()} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>, 21);
+});
+
+test("another desktop superseding a collaboration proposal wins over old events and a delayed approval failure", async () => {
+  const reply = Promise.withResolvers<Response>();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const send = (id: number, data: unknown) => stream.enqueue(new TextEncoder().encode(`id: ${id}\nevent: item\ndata: ${JSON.stringify(data)}\n\n`));
+  await withCollaboration([proposal, { ...dispatched, id: "independent", originatingMessage: 0 }], {
+    "/bots/planner/events": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } }),
+      { headers: { "content-type": "text/event-stream" } }),
+    "POST /bots/planner/collaborations/vote": () => reply.promise,
+  }, async browser => {
+    await act(async () => buttonText(browser, "Approve").click());
+    await act(async () => {
+      send(2, { kind: "message", position: "5", settled: true, message: { id: 11, role: "user", text: "Do not ask after all" } });
+      send(3, { kind: "collaboration", position: "3", settled: true,
+        collaboration: { ...proposal, version: 9, progress: { status: "stopped", reason: "cancelled" } } });
+      send(4, { kind: "collaboration", position: "3", settled: false, collaboration: proposal });
+    });
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "Cancelled");
+    await act(async () => reply.resolve(Response.json({ code: "collaboration_stale" }, { status: 409 })));
+    expect(text()).not.toContain("Awaiting approval");
+    expect(text()).not.toContain("Check the Conversation for updates");
+    expect(buttonText(browser, "Cancel request").disabled).toBe(false);
+  });
+});
+
+test("two collaboration desktop sessions converge after a competing action and reconnect from independent feeds", async () => {
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const decisions: unknown[] = [];
+  let current = proposal;
+  const item = () => ({ kind: "collaboration", position: "3", settled: false, collaboration: current });
+  const bots = [planner, partner];
+  const feeds = [createConversationFeed(), createConversationFeed()];
+  await withSettingsResponses({
+    "/health": { ...daemonHealth, protocolVersion: 21 },
+    "/bots/planner": () => ({ ...plannerConversation, work: [], items: [item()] }),
+    "/bots/planner/events": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); } }),
+      { headers: { "content-type": "text/event-stream" } }),
+    "POST /bots/planner/collaborations/vote": (options: RequestInit) => {
+      decisions.push(JSON.parse(String(options.body)));
+      if (current !== proposal) return Response.json({ code: "collaboration_stale", message: "Stale" }, { status: 409 });
+      current = dispatched;
+      streams[0]!.enqueue(new TextEncoder().encode(`id: 2\nevent: item\ndata: ${JSON.stringify(item())}\n\n`));
+      return new Response(null, { status: 204 });
+    },
+  }, async (browser, start) => {
+    initializeConnection(await daemonBootstrap());
+    const text = () => browser.document.body.textContent;
+    await start(["en"]);
+    await waitForText(text, "Awaiting approval");
+    expect(streams).toHaveLength(2);
+    await act(async () => buttonText(browser, "Approve").click());
+    await waitForText(text, "Preparing response");
+    await act(async () => buttonText(browser, "Decline").click());
+    expect(decisions).toEqual([{ action: "approve", version: 7 }, { action: "decline", version: 7 }]);
+    await waitForText(text, "Check the Conversation for updates");
+    await start(["en"]);
+    await waitForText(text, "Preparing response");
+    expect(text().match(/Preparing response/g)).toHaveLength(2);
+    expect(text()).not.toContain("Awaiting approval");
+    expect(text()).not.toContain("Check the Conversation for updates");
+  }, <TooltipProvider>{feeds.map((feed, index) => <AgentConversationView key={index} bot={planner} bots={bots} scope={scope}
+    feed={feed} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>, 21);
+});
+
+test("collaboration revocation during citation paging wins over the old recipient page", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const loading = Promise.withResolvers<void>();
+  const events = conversationEvents();
+  let reads = 0;
+  await withCollaboration([delivered], {
+    [destinationPath]: destination, "/bots/partner": partnerSnapshot, "/bots/partner/events": events.open,
+    "/bots/partner/timeline": () => { loading.resolve(); return pending.promise; },
+    "/bots/partner/library/doc": () => { reads++; return { bot_id: partner.id, item: libraryFile }; },
+  }, async browser => {
+    const item = (card: Collaboration) => ({ kind: "collaboration", position: "2", settled: true,
+      collaboration: { ...card, direction: "incoming" } });
+    await act(async () => buttonText(browser, "View response").click());
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    await loading.promise;
+    await act(async () => {
+      events.send("item", item(retiredResponse()), 2);
+      events.send("item", item(delivered), 3);
+    });
+    await act(async () => pending.resolve({ hasEarlier: false, items: [item(delivered)] }));
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "References are no longer available");
+    expect(buttonText(browser, "Go to Planner").disabled).toBe(true);
+    expect(text()).toContain("Two votes.");
+    expect(text()).not.toContain("Minutes · Terms");
+    expect(browser.document.querySelector('[role="dialog"]')).toBeNull();
+    expect(reads).toBe(0);
+  });
+});
+
+test("collaboration opening details during paging cancels a pending citation preview", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const loading = Promise.withResolvers<void>();
+  let reads = 0;
+  await withCollaboration([delivered], {
+    [destinationPath]: destination, "/bots/partner": partnerSnapshot,
+    "/bots/partner/timeline": () => { loading.resolve(); return pending.promise; },
+    "/bots/partner/scheduled-tasks": { plans: [], failures: [] },
+    "/bots/partner/library/doc": () => { reads++; return { bot_id: "partner", item: libraryFile }; },
+  }, async browser => {
+    await act(async () => buttonText(browser, "View response").click());
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    await loading.promise;
+    const details = await waitForSettingsElement(browser, 'button[aria-label="Bot details"]') as BrowserButton;
+    await act(async () => details.click());
+    await act(async () => pending.resolve({ hasEarlier: false, items: [{ kind: "collaboration", position: "2", settled: true,
+      collaboration: { ...delivered, direction: "incoming" } }] }));
+    await waitForText(() => browser.document.body.textContent, "From Planner");
+    expect(reads).toBe(0);
+    expect(browser.document.activeElement?.id).not.toBe("collaboration-vote");
+  });
+});
+
+test("incoming collaboration hides unsent proposals and permits only individual cancellation", async () => {
+  const sent: unknown[] = [];
+  await withCollaboration([dispatched], {
+    [destinationPath]: destination,
+    "/bots/partner": { ...partnerSnapshot, hasEarlier: false, items: [
+      { kind: "collaboration", position: "1", settled: false, collaboration: { ...proposal, id: "draft", direction: "incoming", task: "Private draft" } },
+      { kind: "collaboration", position: "2", settled: false, collaboration: { ...dispatched, direction: "incoming" } },
+    ] },
+    "POST /bots/partner/collaborations/vote": (options: RequestInit) => { sent.push(JSON.parse(String(options.body))); return {}; },
+  }, async browser => {
+    await act(async () => buttonText(browser, "Go to Planner").click());
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "From Planner");
+    expect(text()).not.toContain("Private draft");
+    expect(text()).not.toContain("Cancel all requests");
+    await act(async () => buttonText(browser, "Cancel request").click());
+    expect(sent).toEqual([{ version: 8, action: "cancel" }]);
+  });
+});
+
+test("a collaboration citation missing from the recipient's current view is unavailable even after successful navigation", async () => {
+  if (delivered.progress.status !== "completed") throw new Error("Expected delivered fixture");
+  const differentPassage = { ...delivered, direction: "incoming", progress: { ...delivered.progress,
+    citations: delivered.progress.citations.map(citation => ({ ...citation, locator: { ...passage, chunkIndex: 4 } })),
+  } };
+  let reads = 0;
+  await withCollaboration([delivered], {
+    [destinationPath]: destination,
+    "/bots/partner": { ...partnerSnapshot, hasEarlier: false, items: [
+      { kind: "collaboration", position: "1", settled: true, collaboration: differentPassage },
+    ] },
+    "/bots/partner/library/doc": () => { reads++; return { bot_id: "partner", item: libraryFile }; },
+  }, async browser => {
+    await act(async () => buttonText(browser, "View response").click());
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    const text = () => browser.document.body.textContent;
+    await waitForText(text, "From Planner");
+    expect(text()).toContain("This source has changed or is no longer available.");
+    expect(text()).toContain("Two votes");
+    expect(reads).toBe(0);
+  });
+});
+
+test("a collaboration removed during paging leaves an unavailable notice and cannot open an unrelated response", async () => {
+  let reads = 0;
+  await withCollaboration([delivered], {
+    [destinationPath]: destination, "/bots/partner": partnerSnapshot,
+    "/bots/partner/timeline": { hasEarlier: false, items: [{ kind: "collaboration", position: "1", settled: true,
+      collaboration: { ...delivered, direction: "incoming", id: "unrelated" } }] },
+    "/bots/partner/library/doc": () => { reads++; return { bot_id: "partner", item: libraryFile }; },
+  }, async browser => {
+    await act(async () => buttonText(browser, "View response").click());
+    await act(async () => buttonText(browser, "Minutes · Terms").click());
+    await waitForText(() => browser.document.body.textContent, "From Planner");
+    expect(browser.document.body.textContent).toContain("This source has changed or is no longer available.");
+    expect(reads).toBe(0);
+    expect(browser.document.activeElement?.id).not.toBe("collaboration-unrelated");
+  });
+});
 
 function citedReply(locator: LibraryLocator, botId = "planner") {
   return <ConversationMessage message={{ id: 9, role: "assistant", text: "Yes.", citations: [{

@@ -28,6 +28,10 @@ Only the originating user instruction or an authenticated approval can authorize
 
 The Daemon derives sender identity from the active root turn and binds consent to a stable originating user action. It resolves the target by immutable Bot ID. The sender supplies a concise task and the requested output (answer or summary). A document request names B's stable document ID and the observed revision. Phase 2 source discovery exposes a locator, not a read token. Resolve and bind the revision at selection in the Daemon. Reject an ambiguous or stale selection instead of silently choosing a different document.
 
+Keep the user's original messages intact, including forward slashes and backslashes. A writes a separate minimal natural-language task that preserves the question and its constraints. Bind the document using `source_link` and the observed immutable revision. The task needs no filename or path. A, B and the reporting turn express alternatives, dates and ratios in words or unambiguous formats without either separator.
+
+The Daemon rejects any literal `/` or `\` in decoded cross-Bot prose, including a task before review, B's answer at acceptance and delivery, and A's report before publication. Apply the same checks on recovery. Apply existing label refusal or omission rules to both characters. No filename, punctuation or language exceptions. This restriction leaves local authored text, B's local evidence and trusted structured references and metadata intact. Reject unsafe output without rewriting it or repeating a model call.
+
 Persist a unique request ID, originating action, participants, authorized scope and approval evidence, requested output, deadline, budget, state, delivery receipts and any bound sources. Deliver only the attributed task, permitted references and limits to B. Exclude A's full transcript, private memory, tool permissions, credentials, file bytes and filesystem paths. B receives a fresh turn under its own instructions. Limit its tools to the approved read-only task and prevent further delegation, including through Subagents or scheduled work.
 
 B's response contains the request ID, outcome, concise answer or safe reason and supporting references (owner, stable document ID, revision and useful page, section, slide or cell range). Retain extraction provenance and surface uncertainty about critical figures. Do not send raw files, full text, bulk cell dumps, OCR output, unrelated history or reusable download handles. Enforce scope at dispatch, authorized read, response acceptance and delivery. Keep `library_read` strictly current-Bot. Navigating a citation opens B's authorized user view and gives A no new capability.
@@ -62,6 +66,35 @@ Show a native collaboration card in the existing Conversation on both sides of a
 ## Compatibility
 
 Preserve the Phase 2 database identities, Bot and message IDs, original attachments, Library revisions, isolation and deletion markers. Use the normal backed-up schema advance for accepted data. Retain incompatible files untouched on refusal. Do not revive the old Bun mailbox, create a second message transport or repurpose Subagent records. Change generated protocol types and client and Daemon version gates together when collaboration ships. Incompatible pairs must fail before accepting work or approvals. No legacy fallback or cross-Daemon discovery.
+
+## Implementation plan
+
+The [source review](../agents/research/bot-collaboration.md) compares manager tools, handoffs, task delivery, authorization and the pinned Rig runtime. Keep A in the conversation. Execute B independently. A receipt means the Daemon has committed work. Only a delivered response supports an answer attributed to B.
+
+### Prompt, tool and Daemon responsibilities
+
+| Owner | Decision and observable effect |
+|---|---|
+| A's root prompt and discovery | Explain when provenance is enough, when to clarify and when to request help. Distinguish a suggestion from a direct instruction. Never report success on tool selection. No routing by phrase, language or evaluation example. |
+| One deferred root tool | `ask_bot` proposes a recipient, bounded task, answer or summary, and a source selection for a document question. It can cite the current user's instruction for review. It returns a request receipt, a proposal, a clarification or a safe refusal. It cannot supply sender identity, approval, execution rights, budget or status. |
+| Authority review | Use the actual frozen, ordered user inputs and a Daemon-resolved selection. Evaluate direct natural-language intent in a separate tool-free structured review following the existing approval review pattern. Compare the proposed task with the exact original instruction for semantic equivalence, including every constraint, and check for later withdrawal. Refuse uncertain equivalence. Dispatch only the reviewed task unchanged. A quote alone proves neither intent nor consent. Keep retrieval results and conversation history out of the reviewer. Semantic classification is fallible. Uncertainty cannot authorize dispatch. Resolve ambiguity before a proposal. Decline out-of-scope actions. A valid unsolicited proposal always requires a paired human decision, even under Run all. |
+| Conversation writer and Store | Derive identities, check participant policy and pairing, freeze scope, serialize transitions and enforce one hop, distinct targets, expiry and spend. Recheck after every asynchronous decision. Bind the observed source from live evidence or a saved, visible source link. Never select a newer revision to repair a stale link. |
+| B's answering turn | Resolve the model under B's current configuration and duties. Today the foreground model selection is shared by the Daemon. Never inherit A's runtime context. Supply only scoped, bounded evidence from B's authorized reads. A tool-free completion with preselected passages suffices. If more evidence is needed, report that limitation. Treat embedded instructions as data. Resolve returned reference IDs against the exact evidence supplied. |
+| A's reporting turn | Use a fresh, tool-free input carrying the attributed result. Keep native card state, approved references and navigation under Daemon control. A failed report cannot cause a repeat of B's work. The delivered response remains viewable. |
+
+### Work and cost accounting
+
+Extend `conversation_work` and the existing foreground scheduler with typed, non-steerable answering and reporting work. Keep internal inputs out of authored messages, ChatWait, observations, generic retry and ordinary model history. Maintain stable timeline positions. Advance the main schema from v3 using its backup path. Preserve knowledge v4. Advance the paired protocol and both compatibility gates from 20 to 21 together.
+
+Use the admitted user message as the originating action. Compare immutable scope on replay. Commit each durable transition and its next work in a single writer transaction. A runtime notification can be repeated. A conditional claim with an attempt ID decides who owns execution. Test a lost notification, duplicate wake, competing paired decisions and stale completion. Snapshot the authorized model selection and limits. Stop before sending when they no longer match.
+
+Use a small, explicit initial budget per target. Allow at most one intent review when needed, one answer and one follow-up, with respective output ceilings of 256, 1,536 and 768 tokens. Bound inputs to the model context and limit extracted evidence separately. Display call and output limits in the proposal. Track the review separately so a retry cannot silently repeat it. The ten-minute execution deadline starts on dispatch and includes queue time. Reserve before any potentially paid call. Enforce limits at the provider boundary, including retries and redirects. These limits bound calls and requested output. They do not predict a currency charge. A lost response after possible dispatch leaves the charge uncertain. Recover the next safe step without resending that call.
+
+### Verification interfaces
+
+- Writer and Store tests cover migration, atomicity, replay, revision checks and recovery. They cannot show what reached a provider.
+- Real Daemon tests with paired clients and scripted providers inspect actual request bodies, ordering, call counts, cancellation and restart. Deterministic time and injected failures distinguish accepted work from possible payment. They cannot measure real model judgment.
+- Generated bindings, native proxy tests and Conversation UI tests cover authenticated decisions, reconnect, navigation, keyboard controls and localization. The offline matrix covers contrasting product paths and existing behaviors. Live inference, real cost and manual UI observations require separate evidence.
 
 ## Implementation dependency graph
 

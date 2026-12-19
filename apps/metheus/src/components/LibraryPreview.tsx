@@ -20,8 +20,12 @@ type SourceProps = { scope: ConnectionScope; botId: string; source: LibrarySourc
 const OpenPreview = createContext<(source: LibrarySource) => void>(() => {});
 
 // A refetch can drop the triggering row while an approved transcription is running.
-export function LibraryPreviews({ scope, botId, children }: Omit<SourceProps, "source"> & { children: ReactNode }) {
+export function LibraryPreviews({ scope, botId, children, requested }: Omit<SourceProps, "source"> & {
+  children: ReactNode;
+  requested?: LibrarySource | undefined;
+}) {
   const [opened, setOpened] = useState<LibrarySource>();
+  useEffect(() => { if (requested) setOpened(requested); }, [requested]);
   return <Dialog open={!!opened} onOpenChange={open => { if (!open) setOpened(undefined); }}>
     <OpenPreview value={setOpened}>{children}</OpenPreview>
     {opened && <PreviewDialog scope={scope} botId={botId} source={opened} />}

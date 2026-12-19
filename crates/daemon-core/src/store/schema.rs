@@ -59,7 +59,15 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/v4.sql"))?),
+        disable_foreign_keys: true,
+    },
 ];
+
+/// The Daemon startup fixtures need both the supported and the next main schema.
+#[cfg(feature = "test-util")]
+pub const CURRENT_SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
 
 const KNOWLEDGE_MIGRATIONS: &[Migration] = &[
     Migration {

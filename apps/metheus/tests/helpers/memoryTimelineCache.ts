@@ -27,7 +27,8 @@ export function memoryTimelineCacheStore(): TimelineCacheStore {
           .map(([, record]) => record),
         remember: async record => {
           const position = BigInt(record.item.position);
-          if (!items.has(position)) items.set(position, structuredClone(record));
+          const cachedAt = items.get(position)?.cachedAt ?? record.cachedAt;
+          items.set(position, structuredClone({ ...record, cachedAt }));
         },
         deleteItems: ({ start, end }) => {
           for (const position of items.keys()) {

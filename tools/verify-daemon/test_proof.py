@@ -86,13 +86,20 @@ class ProofTest(unittest.TestCase):
             proof.inventory(self.directory)
 
     def test_duplicate_trial_or_run_cannot_count_twice(self):
-        summary = {'cases': {'one': {'run_id': 'A'}}, 'historical': {}, 'delegation': {}}
+        summary = {'cases': {'one': {'run_id': 'A'}}, 'historical': {}, 'delegation': {}, 'collaboration': {}}
         folder = self.directory / 'one'
         folder.mkdir()
         manifest = folder / 'manifest.json'
         manifest.write_text(json.dumps({'planned': [{'trial_id': 'first'}]}))
         runs, trials = set(), set()
         proof.identities(self.directory, summary, runs, trials)
+        duplicate = self.directory / 'cross.collaboration.summary'
+        duplicate.mkdir()
+        (duplicate / 'manifest.json').write_text(json.dumps({'planned': [{'trial_id': 'first'}]}))
+        summary['collaboration']['summary'] = {'run_id': 'C'}
+        with self.assertRaisesRegex(ValueError, 'cross.collaboration.summary'):
+            proof.identities(self.directory, summary, set(), set())
+        summary['collaboration'].clear()
         for run_id, trial_id in [('A', 'different'), ('B', 'first')]:
             summary['cases']['one']['run_id'] = run_id
             manifest.write_text(json.dumps({'planned': [{'trial_id': trial_id}]}))

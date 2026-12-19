@@ -661,6 +661,8 @@ export type Problem =
 { code: "approval_denied_in_chat" } |
 /**  This approval is no longer pending. */
 { code: "approval_stale" } |
+/**  This Collaboration Request has changed or is no longer available. */
+{ code: "collaboration_stale" } |
 /**  The Precheck configuration is invalid. */
 { code: "precheck_definition_invalid" } |
 /**  The Precheck could not access the workspace. */

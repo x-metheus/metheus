@@ -37,6 +37,7 @@ use metheus_daemon_core::store::{
 };
 use metheus_protocol::conversation::ReplySegment;
 
+mod collaboration;
 pub(crate) mod first_dispatch;
 mod loop_breaker;
 mod replacement;
@@ -65,6 +66,7 @@ fn command_bot(command: &RuntimeCommand) -> Uuid {
         RuntimeCommand::DeleteBot { bot, .. } | RuntimeCommand::ReplyCommitted { bot, .. } => *bot,
         RuntimeCommand::Message(request) => request.bot,
         RuntimeCommand::Recover(source) => source.bot,
+        RuntimeCommand::Collaboration(wake) => wake.work.bot,
         RuntimeCommand::RunScheduled(run) => run.bot,
         RuntimeCommand::ArmScheduled { .. }
         | RuntimeCommand::DisarmScheduled { .. }
@@ -666,6 +668,17 @@ pub(crate) struct TurnDelivery {
 }
 
 impl TurnDelivery {
+    /// Mixed card or continuation deliveries cannot originate contact with another Bot.
+    pub(super) fn authored_chat(&self, input: &ModelUserInput) -> bool {
+        !input.messages.is_empty()
+            && self.messages.len() == input.messages.len()
+            && self
+                .messages
+                .iter()
+                .zip(input.messages.iter())
+                .all(|(delivery, message)| delivery.authored && delivery.id == message.entry)
+    }
+
     pub(crate) fn first_user(&self) -> Option<UserMessageSource> {
         self.messages.first().map(|user| user.source)
     }
@@ -783,6 +796,7 @@ struct Conversations {
     roots: HashMap<Uuid, Entity>,
     pending: mpsc::UnboundedReceiver<RuntimeCommand>,
     deferred: VecDeque<RuntimeCommand>,
+    collaborations: HashMap<Uuid, collaboration::RunningTurn>,
     settled: Vec<(Entity, Vec<i64>)>,
 }
 
@@ -829,6 +843,7 @@ pub(super) fn add(app: &mut App, pending: mpsc::UnboundedReceiver<RuntimeCommand
         roots: HashMap::new(),
         pending,
         deferred: VecDeque::new(),
+        collaborations: HashMap::new(),
         settled: Vec::new(),
     })
     .add_observer(limit_subagent_tools)
@@ -873,6 +888,7 @@ fn delete_bot(
     conversations
         .deferred
         .retain(|command| command_bot(command) != bot);
+    conversations.collaborations.remove(&bot);
     if let Some(root) = conversations.roots.remove(&bot) {
         // Rig's linked entities own Subagents, Inbox entries, and cancellable calls.
         world.despawn(root);
@@ -930,6 +946,9 @@ fn deliver(world: &mut World) {
                 command => conversations.deferred.push_back(command),
             }
         }
+        // A stop may have arrived while draining this very batch. Observe its
+        // closed signal after consuming the writer's corresponding wake.
+        conversations.collaborations.retain(|_, run| !run.stopped());
         for _ in 0..conversations.deferred.len() {
             let command = conversations
                 .deferred
@@ -942,6 +961,10 @@ fn deliver(world: &mut World) {
                 | RuntimeCommand::ScheduledEvents { .. }
                 | RuntimeCommand::RecheckWork => {
                     unreachable!("applied before Inbox delivery")
+                }
+                RuntimeCommand::Collaboration(wake) => {
+                    conversations.schedule_collaboration(world, wake, &mut blocked);
+                    continue;
                 }
                 RuntimeCommand::Message(_) | RuntimeCommand::Recover(_) => {
                     match conversations.schedule(world, command, &mut blocked) {
@@ -1118,6 +1141,7 @@ fn deliver_during_shutdown(world: &mut World, shutdown: &Shutdown) {
     let roots = {
         let mut conversations = world.resource_mut::<Conversations>();
         conversations.deferred.clear();
+        conversations.collaborations.clear();
         conversations.settled.clear();
         std::mem::take(&mut conversations.roots)
     };

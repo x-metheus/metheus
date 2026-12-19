@@ -31,6 +31,11 @@ export interface CachedConversationTimeline {
   readBefore(before: string, limit: number): Promise<WireTimelinePage | undefined>;
 }
 
+// Both collaboration and ordinary discovery references can be retired while offline.
+function cacheable(item: WireTimelineItem): boolean {
+  return item.settled && item.kind !== "collaboration" && !("message" in item && item.message.sourceLinks?.length);
+}
+
 function mergeRanges(ranges: PositionRange[]): PositionRange[] {
   const merged: PositionRange[] = [];
   ranges.sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
@@ -96,6 +101,8 @@ export class TimelineCache {
           if (!range) return;
           const records = await tx.newestItems({ start: range.start, end }, limit + 1);
           if (!isCurrent() || (!records.length && range.start > 0n)) return;
+          // Same-protocol entries from earlier clients may still contain links.
+          if (records.some(({ item }) => !cacheable(item))) return;
           return {
             items: records.slice(0, limit).reverse().map(({ item }) => item),
             hasEarlier: range.start > 0n || records.length > limit,
@@ -169,7 +176,7 @@ export class TimelineCache {
       const writes: Promise<void>[] = [];
       const cachedAt = this.now();
       for (const item of items) {
-        if (item.settled) {
+        if (cacheable(item)) {
           writes.push(tx.remember({ item, cachedAt }));
         } else {
           const position = BigInt(item.position);

@@ -113,10 +113,9 @@ function indexedTimelineCacheStore(): TimelineCacheStore {
           newestItems: (range, limit) => readNewest(items, bounds(range), limit),
           remember: async record => {
             const position = positionKey(BigInt(record.item.position));
-            // Keep the time this settled item first entered the cache.
-            if (await requestResult(items.getKey([...key, position])) === undefined) {
-              items.add({ daemon, bot, position, ...record });
-            }
+            // Replace retired links without extending retention on a repeated page read.
+            const previous = await requestResult<CachedTimelineItem | undefined>(items.get([...key, position]));
+            items.put({ daemon, bot, position, item: record.item, cachedAt: previous?.cachedAt ?? record.cachedAt });
           },
           deleteItems: range => { items.delete(bounds(range)); },
           newestExpired: async cutoff => {
