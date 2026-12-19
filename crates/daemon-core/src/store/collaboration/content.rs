@@ -3,7 +3,7 @@
 use super::*;
 use crate::store::knowledge::markdown;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 static TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
@@ -91,23 +91,114 @@ pub(in crate::store) fn safe_label(text: &str) -> bool {
     prose(text, 255)
 }
 
+const LIST_SEPARATORS: [char; 4] = [',', '，', ';', '；'];
+
 pub(super) fn concise(text: &str) -> bool {
-    prose(text, MAX_TASK_CHARS) && text.matches([',', '，', ';', '；']).count() < 16
+    prose(text, MAX_TASK_CHARS) && text.matches(LIST_SEPARATORS).count() < 16
 }
 
-/// Accumulate matches across the whole evidence set. Keep only the longest
-/// complete cell at each answer position so a date or multi-word name cannot
-/// also contribute its component words. Space is bounded by the short answer.
-pub(super) fn copied<'a>(answer: &str, passages: impl IntoIterator<Item = &'a str>) -> bool {
-    fn words(text: &str) -> Vec<&str> {
-        text.split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect()
+static WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{Alphabetic}\pN]+").expect("word pattern"));
+
+type Counts<'a> = HashMap<&'a [&'a str], usize>;
+
+/// Each source occurrence can account for at most one output occurrence.
+fn bulk_cells(mentions: &Counts<'_>, sources: &[&Counts<'_>]) -> bool {
+    mentions
+        .iter()
+        .map(|(cell, n)| {
+            let available = sources.iter().filter_map(|source| source.get(cell)).sum();
+            (*n).min(available)
+        })
+        .sum::<usize>()
+        >= BULK
+}
+
+struct CellMatches<'a> {
+    text: &'a str,
+    words: Vec<regex::Match<'a>>,
+    tokens: &'a [&'a str],
+    longest: Vec<usize>,
+}
+
+impl<'a> CellMatches<'a> {
+    fn record(&mut self, value: &str, counts: &mut Counts<'a>) {
+        let value = value.to_lowercase();
+        let cell: Vec<_> = WORD.find_iter(&value).map(|word| word.as_str()).collect();
+        if cell.is_empty() {
+            return;
+        }
+        let mut matched = None;
+        for (i, part) in self.tokens.windows(cell.len()).enumerate() {
+            if part == cell {
+                matched = Some(part);
+                // Prefer a whole name within a list item over joining
+                // neighboring items into another name.
+                let rank = |len: usize| {
+                    let text = &self.text[self.words[i].start()..self.words[i + len - 1].end()];
+                    (!text.contains(LIST_SEPARATORS), len)
+                };
+                if self.longest[i] == 0 || rank(cell.len()) > rank(self.longest[i]) {
+                    self.longest[i] = cell.len();
+                }
+            }
+        }
+        if let Some(part) = matched {
+            *counts.entry(part).or_default() += 1;
+        }
     }
 
+    /// The first record can be a heading or data. Count it independently,
+    /// or with the body when listed in one uninterrupted sequence. Never
+    /// pool headings repeated by table windows.
+    fn bulk(&self, body: &Counts<'_>, heads: &[Counts<'_>]) -> bool {
+        let mixed =
+            |sequence: &Counts<'_>| heads.iter().any(|head| bulk_cells(sequence, &[body, head]));
+        let mut mentions = Counts::new();
+        let mut sequence = Counts::new();
+        let mut index = 0;
+        while index < self.tokens.len() {
+            let length = self.longest[index];
+            if index > 0 && !sequence.is_empty() {
+                let gap = &self.text[self.words[index - 1].end()..self.words[index].start()];
+                if length == 0
+                    || !gap
+                        .chars()
+                        .all(|c| c.is_whitespace() || LIST_SEPARATORS.contains(&c))
+                {
+                    if mixed(&sequence) {
+                        return true;
+                    }
+                    sequence.clear();
+                }
+            }
+            if length > 0 {
+                let cell = &self.tokens[index..index + length];
+                *mentions.entry(cell).or_default() += 1;
+                *sequence.entry(cell).or_default() += 1;
+            }
+            index += length.max(1);
+        }
+        mixed(&sequence)
+            || bulk_cells(&mentions, &[body])
+            || heads.iter().any(|head| bulk_cells(&mentions, &[head]))
+    }
+}
+
+/// Each position borrows its longest complete match from the answer. Repeated
+/// mentions share a single source count, including across passage boundaries.
+pub(super) fn copied<'a>(answer: &str, passages: impl IntoIterator<Item = &'a str>) -> bool {
     let lower = answer.to_lowercase();
-    let tokens = words(&lower);
-    let mut longest = vec![0; tokens.len()];
+    let words: Vec<_> = WORD.find_iter(&lower).collect();
+    let tokens: Vec<_> = words.iter().map(|word| word.as_str()).collect();
+    let mut matches = CellMatches {
+        text: &lower,
+        words,
+        tokens: &tokens,
+        longest: vec![0; tokens.len()],
+    };
+    let mut body = HashMap::new();
+    let mut heads = Vec::new();
     for passage in passages {
         if copied_block(answer, passage) {
             return true;
@@ -115,31 +206,21 @@ pub(super) fn copied<'a>(answer: &str, passages: impl IntoIterator<Item = &'a st
         if tokens.len() < BULK || !passage.contains('|') {
             continue;
         }
-        markdown::table_values(passage, |value| {
-            let value = value.to_lowercase();
-            let cell = words(&value);
-            if !cell.is_empty() {
-                for (length, part) in longest.iter_mut().zip(tokens.windows(cell.len())) {
-                    if part == cell {
-                        *length = cell.len().max(*length);
-                    }
-                }
+        markdown::table_rows(passage, |row| {
+            let mut head = Counts::new();
+            let (counts, values) = match row {
+                markdown::TableRow::Head(values) => (&mut head, values),
+                markdown::TableRow::Body(values) => (&mut body, values),
+            };
+            for value in values {
+                matches.record(value, counts);
+            }
+            if !head.is_empty() {
+                heads.push(head);
             }
         });
     }
-    let mut distinct = HashSet::new();
-    let mut index = 0;
-    while index < tokens.len() {
-        let length = longest[index];
-        if length > 0 {
-            distinct.insert(&tokens[index..index + length]);
-            if distinct.len() >= BULK {
-                return true;
-            }
-        }
-        index += length.max(1);
-    }
-    false
+    matches.bulk(&body, &heads)
 }
 
 /// Catch copied blocks even when whitespace and punctuation have changed.
@@ -178,12 +259,6 @@ impl Answer {
         if !concise(&self.text) {
             return Ok(false);
         }
-        let Some(source) = scope.source else {
-            return Ok(self.citations.is_empty() && self.extraction_methods.is_empty());
-        };
-        if self.citations.is_empty() {
-            return Ok(false);
-        }
         let end = self.text.encode_utf16().count();
         for citation in &mut self.citations {
             citation.title = title
@@ -201,6 +276,24 @@ impl Answer {
                 return Ok(false);
             }
         }
+        self.permits_text(tx, library, scope, &self.text)
+    }
+
+    /// Only the Daemon sees the cited passages, including when checking A's
+    /// follow-up. The delivered answer and its citation offsets stay intact.
+    pub(super) fn permits_text(
+        &self,
+        tx: &Transaction<'_>,
+        library: &mut Library,
+        scope: &Scope,
+        text: &str,
+    ) -> Result<bool> {
+        let Some(source) = scope.source else {
+            return Ok(self.citations.is_empty() && self.extraction_methods.is_empty());
+        };
+        if self.citations.is_empty() {
+            return Ok(false);
+        }
         let passages = crate::store::knowledge::LibraryEvidence::verified_passages(
             tx,
             library,
@@ -210,6 +303,6 @@ impl Answer {
             &self.citations,
             &self.extraction_methods,
         )?;
-        Ok(passages.is_some_and(|texts| !copied(&self.text, texts.iter().map(String::as_str))))
+        Ok(passages.is_some_and(|texts| !copied(text, texts.iter().map(String::as_str))))
     }
 }

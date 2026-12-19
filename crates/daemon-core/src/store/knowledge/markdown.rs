@@ -119,22 +119,31 @@ fn csv_table(text: &str) -> Result<String> {
     Ok(table)
 }
 
-/// Visit visible table body values in one indexed Markdown passage. Chunking
-/// may repeat the header, which the parser keeps separate from body rows.
-pub(in crate::store) fn table_values(markdown: &str, mut visit: impl FnMut(&str)) {
+pub(in crate::store) enum TableRow<'a> {
+    Head(&'a [String]),
+    Body(&'a [String]),
+}
+
+/// CSV and Office render the first record as a heading even without labels.
+/// Table windows may repeat that record, but never overlap body rows.
+pub(in crate::store) fn table_rows(markdown: &str, mut visit: impl FnMut(TableRow<'_>)) {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-    let mut in_row = false;
-    let mut cell = String::new();
+    let mut row = Vec::new();
     for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
-        match event {
-            Event::Start(Tag::TableRow) => in_row = true,
-            Event::End(TagEnd::TableRow) => in_row = false,
-            Event::Text(text) | Event::Code(text) if in_row => cell.push_str(&text),
-            Event::InlineHtml(tag) if in_row && tag.eq_ignore_ascii_case("<br>") => cell.push(' '),
-            Event::End(TagEnd::TableCell) if in_row => {
-                visit(&cell);
-                cell.clear();
+        match (event, row.last_mut()) {
+            (Event::Start(Tag::TableCell), _) => row.push(String::new()),
+            (Event::Text(text) | Event::Code(text), Some(cell)) => cell.push_str(&text),
+            (Event::InlineHtml(tag), Some(cell)) if tag.eq_ignore_ascii_case("<br>") => {
+                cell.push(' ')
+            }
+            (Event::End(end @ (TagEnd::TableHead | TagEnd::TableRow)), _) => {
+                visit(if end == TagEnd::TableHead {
+                    TableRow::Head(&row)
+                } else {
+                    TableRow::Body(&row)
+                });
+                row.clear();
             }
             _ => {}
         }

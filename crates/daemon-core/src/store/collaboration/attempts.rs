@@ -168,6 +168,15 @@ fn prepare(
                 && progress.delivered_at.is_some()
                 && reserved(report.attempt) =>
         {
+            let Some(receipt) = &progress.answer else {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            };
+            if !receipt
+                .answer
+                .permits_text(tx, library, &request.scope, &report.text)?
+            {
+                return Ok(Err(Rejection::Stopped(Reason::Failed)));
+            }
             // Only the Daemon supplies attribution. Model narration is plain text.
             let name: String = tx.query_row(
                 "SELECT name FROM bots WHERE id=?1",
