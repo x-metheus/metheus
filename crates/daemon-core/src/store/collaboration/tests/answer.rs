@@ -923,36 +923,47 @@ async fn supplied_passages_cannot_be_copied_or_reidentified_by_the_model() -> Re
 
 #[tokio::test]
 async fn a_separator_in_a_local_heading_prevents_citation_transfer() -> Result<()> {
-    let case = Minutes::open().await?;
-    let heading = "Accept/decline";
-    let doc = upload_and_parse(
-        &case.owner,
-        "vote.md",
-        format!("# {heading}\nBallots close Friday.").into(),
-    )
-    .await?;
-    let attempt = case
-        .claim(doc.id, "When do ballots close?", Output::Answer)
+    for heading in [
+        "The accept/decline split in vote.md",
+        "Accept/decline",
+        r"Accept\decline",
+    ] {
+        let case = Minutes::open().await?;
+        let doc = upload_and_parse(
+            &case.owner,
+            "vote.md",
+            format!("# {heading}\nBallots close Friday.").into(),
+        )
         .await?;
-    let store = &case.session.store;
-    let turn = store.collaboration_answer(attempt).await?.unwrap();
-    assert!(turn.input().contains(heading));
-    let Command::Accept(result) =
-        turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#)
-    else {
-        panic!("the supplied passage must resolve")
-    };
-    assert_eq!(
-        result.answer.citations[0].locator.section_path.as_deref(),
-        Some(heading)
-    );
-    case.session.apply(Command::Reserve(attempt)).await.unwrap();
-    assert_eq!(
-        store.apply_collaboration(Command::Accept(result)).await?.0,
-        Err(Rejection::Stopped(Reason::Failed))
-    );
-    assert!(store.collaboration_queue().await?.is_empty());
-    case.session.close().await;
+        let attempt = case
+            .claim(doc.id, "When do ballots close?", Output::Answer)
+            .await?;
+        let store = &case.session.store;
+        let turn = store.collaboration_answer(attempt).await?.unwrap();
+        let input: Value = serde_json::from_str(turn.input())?;
+        assert!(
+            input["evidence"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(heading)
+        );
+        let Command::Accept(result) =
+            turn.finish(r#"{"answer":"Friday is the deadline.","references":[1]}"#)
+        else {
+            panic!("the supplied passage must resolve")
+        };
+        assert_eq!(
+            result.answer.citations[0].locator.section_path.as_deref(),
+            Some(heading)
+        );
+        case.session.apply(Command::Reserve(attempt)).await.unwrap();
+        assert_eq!(
+            store.apply_collaboration(Command::Accept(result)).await?.0,
+            Err(Rejection::Stopped(Reason::Failed))
+        );
+        assert!(store.collaboration_queue().await?.is_empty());
+        case.session.close().await;
+    }
     Ok(())
 }
 
