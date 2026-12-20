@@ -88,7 +88,13 @@ pub(super) async fn start_automatic(
             metheus_daemon_instance::MANAGED_SESSION_PATH_ENV,
             directory.join("managed-session.json"),
         );
-    (Daemon::launch(command).await, work)
+    let daemon = Daemon::launch(command).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
+    (daemon, work)
 }
 
 pub(super) async fn set_permissions(daemon: &Daemon, settings: Value) {
@@ -155,6 +161,7 @@ async fn host_tools_default_to_automatic_review() {
     let directory = tempfile::tempdir().unwrap();
     let provider = Provider::start().await;
     let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(&daemon, json!({"version": 1, "rules": []})).await;
     let client = http_client();
     let url = format!("{}/settings/bot-permissions", daemon.url);
     let response = client
