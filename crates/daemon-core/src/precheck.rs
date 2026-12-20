@@ -20,7 +20,7 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::activity_problems::Diagnostic;
-use crate::approvals::Check;
+use crate::approvals;
 use crate::execution_scope::ExecutionScope;
 use crate::execution_target::PlaceKind;
 use crate::store::{Store, scheduled_tasks::prechecks};
@@ -231,18 +231,17 @@ impl Definition {
             Problem::PrecheckWorkspaceUnavailable,
             "No Agent Workspace is configured for Bot Computer reads.",
         ))?;
-        let (revision, _, _, _, _) = store.approval_context(bot, None).await.map_err(|_| {
-            Failure::new(
-                Problem::PrecheckReadFailed,
-                "Could not load the Bot's current permissions for the Precheck.",
-            )
-        })?;
-        let active =
-            Check::database(move |db| Ok(prechecks::is_checking(db, scope.run, Some(bot))?));
+        // A Precheck is an independent, model-free observation. Its read-only
+        // Workspace scope is the authorization boundary, so Bot Approval Rules
+        // never turn it into a model or manual approval request.
+        let active = approvals::Check::database(move |db| {
+            Ok(prechecks::is_checking(db, scope.run, Some(bot))?)
+        });
+        let revision = None;
         tokio::time::timeout(READ_TIMEOUT, async move {
             let permit = read_permit().await;
             if !store
-                .approval_is_current(Some(revision), active)
+                .approval_is_current(revision, active)
                 .await
                 .map_err(|_| COULD_NOT_VERIFY)?
             {

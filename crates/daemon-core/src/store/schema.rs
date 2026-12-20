@@ -59,6 +59,28 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| {
+            tx.execute_batch(
+                "CREATE TABLE paired_device_credentials (
+                     device BLOB NOT NULL REFERENCES paired_devices(id) ON DELETE CASCADE,
+                     digest BLOB UNIQUE NOT NULL,
+                     created_at INTEGER NOT NULL,
+                     PRIMARY KEY (device, digest)
+                 );
+                 INSERT INTO paired_device_credentials (device, digest, created_at)
+                 SELECT id, digest, created_at FROM paired_devices;
+                 CREATE TABLE target_device_settings (
+                     device BLOB PRIMARY KEY NOT NULL CHECK (length(device) = 16),
+                     operations_enabled INTEGER NOT NULL DEFAULT 1 CHECK (operations_enabled IN (0, 1)),
+                     account TEXT,
+                     accessible_scope TEXT
+                 ) STRICT;",
+            )?;
+            Ok(())
+        },
+        disable_foreign_keys: false,
+    },
 ];
 
 const KNOWLEDGE_MIGRATIONS: &[Migration] = &[

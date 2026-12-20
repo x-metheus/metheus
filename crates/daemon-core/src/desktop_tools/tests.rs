@@ -1,3 +1,6 @@
+use futures::StreamExt;
+use metheus_protocol::operation::{Operation, ReadArgs, ShellArgs, WriteArgs};
+use metheus_protocol::target_device::{ContentItem, Execution, Platform, Ready};
 use serde_json::json;
 
 use crate::store::recovery::EffectScope;
@@ -93,10 +96,13 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
         let (events, _peer) = mpsc::channel(1);
         let (result, execution) = oneshot::channel();
         desktops.sessions.lock().unwrap().insert(
-            device,
+            session,
             Session {
+                device,
                 id: session,
                 platform: None,
+                account: None,
+                accessible_scope: None,
                 credential_delivery: false,
                 events,
                 pending: HashMap::from([(
@@ -110,6 +116,7 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
                         pending_consent: None,
                         effect,
                         reservation: None,
+                        _lease: None,
                     },
                 )]),
             },
@@ -184,4 +191,113 @@ async fn desktop_session_and_approval_can_close_during_the_reservation_transacti
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn one_target_has_one_active_executor_while_multiple_desktops_can_watch() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let desktops = TargetDevices::new(store);
+    let device = Uuid::new_v4();
+
+    let first = desktops
+        .claim_executor(device, ExecutorOwner::Daemon)
+        .unwrap();
+    assert!(matches!(
+        desktops.claim_executor(device, ExecutorOwner::Desktop(Uuid::new_v4())),
+        Err(LeaseError::Busy)
+    ));
+    drop(first);
+    let second = desktops
+        .claim_executor(device, ExecutorOwner::Desktop(Uuid::new_v4()))
+        .unwrap();
+
+    let mut watcher_a = Box::pin(desktops.connect(device, Some(Platform::Linux), false));
+    let mut watcher_b = Box::pin(desktops.connect(device, Some(Platform::Linux), false));
+    let ready_a: Ready = serde_json::from_str(&watcher_a.next().await.unwrap().data).unwrap();
+    let ready_b: Ready = serde_json::from_str(&watcher_b.next().await.unwrap().data).unwrap();
+    assert_ne!(ready_a.session, ready_b.session);
+    assert!(desktops.disconnect(device, ready_a.session));
+    assert_eq!(
+        desktops.presence(device),
+        Some((ready_b.session, Some(Platform::Linux)))
+    );
+    drop(second);
+}
+
+#[tokio::test]
+async fn local_target_executes_files_in_place_and_releases_its_executor() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(file.path()).unwrap();
+    let desktops = TargetDevices::with_local_device_at(
+        store,
+        Uuid::new_v4(),
+        "This computer",
+        "daemon-user",
+        "filesystem",
+        root.path().to_owned(),
+    );
+    let path = root.path().join("in-place.txt");
+    let write = desktops
+        .execute_local(
+            desktops.local_device().unwrap().id,
+            Operation::Write(WriteArgs {
+                path: path.display().to_string(),
+                content: "local data".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(write, Execution::Completed { .. }));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "local data");
+    let read = desktops
+        .execute_local(
+            desktops.local_device().unwrap().id,
+            Operation::Read(ReadArgs {
+                path: path.display().to_string(),
+                offset: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(read, Execution::Completed { output } if matches!(output.as_slice(), [ContentItem::Text { text }] if text.contains("local data")))
+    );
+    let shell = desktops
+        .execute_local(
+            desktops.local_device().unwrap().id,
+            Operation::Shell(ShellArgs {
+                command: "printf shell-data".into(),
+                cwd: Some(root.path().display().to_string()),
+                timeout_secs: Some(10),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(shell, Execution::Completed { output } if matches!(output.as_slice(), [ContentItem::Text { text }] if text.contains("shell-data") && text.contains("account: daemon-user")))
+    );
+}
+
+#[tokio::test]
+async fn device_operation_switch_defaults_on_and_survives_restart() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let device = Uuid::new_v4();
+    let store = Store::open(file.path()).unwrap();
+    assert!(store.device_operations_enabled(device).await.unwrap());
+    store
+        .set_device_operations_enabled(device, false)
+        .await
+        .unwrap();
+    drop(store);
+
+    let store = Store::open(file.path()).unwrap();
+    assert!(!store.device_operations_enabled(device).await.unwrap());
+    store
+        .set_device_operations_enabled(device, true)
+        .await
+        .unwrap();
+    assert!(store.device_operations_enabled(device).await.unwrap());
 }

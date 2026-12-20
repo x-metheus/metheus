@@ -366,11 +366,14 @@ impl DeviceAccess<'_, '_> {
                 }
             }
         };
-        devices.iter().filter(|d| d.revoked_at.is_none() && !is_host(&d.name))
+        devices
+            .iter()
+            .filter(|d| d.revoked_at.is_none() && !is_host(&d.name))
             .filter_map(|device| {
                 let (_, platform) = desktops.sessions.presence(device.id)?;
-                Some(json!({"target": device.id.to_string(), "name": device.name, "sending_device": Some(device.id) == sender, "platform": platform}))
-            }).collect()
+                Some(json!({"target": device.id.to_string(), "name": device.name, "sending_device": Some(device.id) == sender, "platform": platform, "account": device.account, "accessible_scope": device.accessible_scope}))
+            })
+            .collect()
     }
 
     pub(super) fn available(&self, call: Entity, scope: Option<ExecutionScope>) -> bool {
@@ -555,7 +558,7 @@ fn select_target(
                 }
             }
             Place::Device(device) => {
-                if scope.is_none() {
+                if scope.is_none() && !device.is_local() {
                     let devices = desktops.store.desktop_device_snapshot();
                     let sender = if let Some(input) = input.filter(|input| input.multiple_senders())
                     {
@@ -632,6 +635,18 @@ impl Call {
         if self.unattended && matches!(request, Operation::Shell(_)) {
             return Err(scheduled_shell_error(!credentials.is_empty()));
         }
+        if !self
+            .sessions
+            .operations_enabled(device.id())
+            .await
+            .map_err(|_| {
+                ToolExecutionError::refused("Could not read Target Device operation settings.")
+            })?
+        {
+            return Err(ToolExecutionError::refused(
+                "Operations are disabled for this Target Device. Enable the device before requesting a new operation.",
+            ));
+        }
         let attachment = if credentials.is_empty() {
             None
         } else {
@@ -658,11 +673,20 @@ impl Call {
         };
         // Validate edits, receipts and credentials before reporting an offline device.
         let name = device.name();
-        let session = device.session().ok_or_else(|| offline(name))?;
+        if device.is_local() && credentials.is_some() {
+            return Err(ToolExecutionError::refused(
+                "Credential delivery is unavailable for the local Daemon Target Device.",
+            ));
+        }
+        let session = if device.is_local() {
+            None
+        } else {
+            Some(device.session().ok_or_else(|| offline(name))?)
+        };
         let destination = Destination {
             bot: self.bot,
             device: device.id(),
-            session: Some(session),
+            session,
             approval: self.target.approval.clone(),
         };
         let execution = async {
@@ -694,8 +718,12 @@ impl Call {
                         operation,
                         arguments: ReviewArguments::Device(request.clone()),
                     };
-                    let devices = destination.approval.pairings(destination.device).collect();
-                    let check = approvals::Check::paired_devices(destination.bot, devices);
+                    let check = if device.is_local() {
+                        approvals::Check::database(|_| Ok(true))
+                    } else {
+                        let devices = destination.approval.pairings(destination.device).collect();
+                        approvals::Check::paired_devices(destination.bot, devices)
+                    };
                     let decision = if repeat {
                         approvals::authorize_repeat(store, proposal, check).await
                     } else {
@@ -720,9 +748,13 @@ impl Call {
                     }
                 }
             };
-            self.sessions
-                .execute(&destination, request, consent, effect)
-                .await
+            if device.is_local() {
+                self.sessions.execute_local(device.id(), request).await
+            } else {
+                self.sessions
+                    .execute(&destination, request, consent, effect)
+                    .await
+            }
         }
         .await;
         match execution {
@@ -737,6 +769,9 @@ impl Call {
                 Err(ToolExecutionError::other(format!("{name}: {message}")))
             }
             Err(DispatchFailure::Offline) => Err(offline(name)),
+            Err(DispatchFailure::Disabled) => Err(ToolExecutionError::refused(format!(
+                "{name} operations are disabled. Enable operations for this Target Device before requesting a new operation."
+            ))),
             Err(DispatchFailure::Busy) => Err(ToolExecutionError::refused(format!(
                 "{name} cannot receive more tool requests."
             ))),

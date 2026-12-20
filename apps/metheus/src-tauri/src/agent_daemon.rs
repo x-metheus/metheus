@@ -1231,9 +1231,13 @@ impl LocalDaemon {
         struct Paired {
             token: String,
         }
-        let request = client
-            .post(format!("{origin}/api/pairing/exchange"))
-            .json(&serde_json::json!({"code": code}));
+        let request =
+            client
+                .post(format!("{origin}/api/pairing/exchange"))
+                .json(&serde_json::json!({
+                    "code": code,
+                    "localInstanceId": id,
+                }));
         let paired: Paired = request_json(
             request,
             ShellError::new(

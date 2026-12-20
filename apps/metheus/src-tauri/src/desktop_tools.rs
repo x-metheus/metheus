@@ -192,6 +192,11 @@ impl Peer {
         approval: &Arc<tokio::sync::Mutex<()>>,
     ) -> Result<(Self, Events), ConnectError> {
         let proof = credential_proof(connection);
+        let account = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .ok()
+            .filter(|account| !account.trim().is_empty());
+        let accessible_scope = dirs::home_dir().map(|home| format!("home {}", home.display()));
         let presence = Presence {
             platform: match std::env::consts::OS {
                 "linux" => Some(Platform::Linux),
@@ -199,6 +204,8 @@ impl Peer {
                 "windows" => Some(Platform::Windows),
                 _ => None,
             },
+            account,
+            accessible_scope,
             credentials: proof.is_some(),
         };
         let (ready, events) = tokio::time::timeout(CONNECT_TIMEOUT, async {

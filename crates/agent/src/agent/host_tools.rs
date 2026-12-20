@@ -4,7 +4,10 @@ mod credentials;
 mod files;
 mod shell;
 
+use std::io;
 use std::path::{Path, PathBuf};
+
+use uuid::Uuid;
 
 use metheus_local_tools::Seen;
 use rig_core::tool::ToolExecutionError;
@@ -23,6 +26,10 @@ pub(super) struct WorkspaceRoot(pub(super) PathBuf);
 impl WorkspaceRoot {
     pub(super) fn available(&self) -> bool {
         self.0.is_dir() && self.0.canonicalize().is_ok_and(|root| root == self.0)
+    }
+
+    pub(super) fn prepare_bot_directories(&self, bot: Uuid) -> io::Result<(PathBuf, PathBuf)> {
+        metheus_daemon_core::workspace_path::prepare_bot_directories(&self.0, bot)
     }
 }
 

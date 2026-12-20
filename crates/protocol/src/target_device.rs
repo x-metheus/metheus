@@ -26,11 +26,17 @@ pub const MAX_CREDENTIAL_PAYLOAD_BYTES: usize = 512 * 1024;
 pub const MAX_RESULT_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 
 /// Query parameters sent when opening the native Target Device channel.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Presence {
     /// Operating system of the Target Device, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
+    /// Account used for native file and shell operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Human-readable range the account can access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessible_scope: Option<String>,
     /// Request credential delivery over an authenticated native HTTPS channel.
     #[serde(default)]
     pub credentials: bool,

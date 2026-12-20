@@ -451,9 +451,11 @@ pub(super) fn check(world: &mut World, id: Uuid, bot: Uuid, task: Task, definiti
     let (send, result) = oneshot::channel();
     let wake = world.resource::<Wake>().clone();
     let store = world.resource::<Journal>().store.clone();
-    let workspace = world
-        .get_resource::<WorkspaceRoot>()
-        .map(|root| root.0.clone());
+    let workspace = world.get_resource::<WorkspaceRoot>().and_then(|root| {
+        root.prepare_bot_directories(bot)
+            .ok()
+            .map(|(workspace, _)| workspace)
+    });
     let scope = task.execution(id);
     let activity = Activity::start(
         bot,

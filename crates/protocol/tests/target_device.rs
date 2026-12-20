@@ -15,10 +15,12 @@ const CALL_ID: Uuid = Uuid::from_u128(1);
 fn presence_negotiates_platform_and_credential_delivery() {
     let presence = Presence {
         platform: Some(Platform::MacOs),
+        account: None,
+        accessible_scope: None,
         credentials: true,
     };
     let wire = json!({ "platform": "macos", "credentials": true });
-    assert_eq!(serde_json::to_value(presence).unwrap(), wire);
+    assert_eq!(serde_json::to_value(&presence).unwrap(), wire);
     assert_eq!(serde_json::from_value::<Presence>(wire).unwrap(), presence);
     assert_eq!(
         serde_json::from_value::<Presence>(json!({})).unwrap(),
