@@ -122,6 +122,43 @@ fn compact_occurrences(answer: &str, value: &[char]) -> Vec<Span> {
     occurrences
 }
 
+fn allocate_compact(
+    requirements: &[Vec<char>],
+    candidates_by_value: &HashMap<Vec<char>, Vec<usize>>,
+    candidates: &[Span],
+    assigned: &mut [Option<usize>],
+    index: usize,
+) -> bool {
+    if index == requirements.len() {
+        return true;
+    }
+    let Some(candidate_ids) = candidates_by_value.get(&requirements[index]) else {
+        return false;
+    };
+    for &candidate_id in candidate_ids {
+        let candidate = candidates[candidate_id];
+        if assigned[..index]
+            .iter()
+            .flatten()
+            .any(|assigned_id| spans_overlap(candidate, candidates[*assigned_id]))
+        {
+            continue;
+        }
+        assigned[index] = Some(candidate_id);
+        if allocate_compact(
+            requirements,
+            candidates_by_value,
+            candidates,
+            assigned,
+            index + 1,
+        ) {
+            return true;
+        }
+        assigned[index] = None;
+    }
+    false
+}
+
 /// Exact punctuation matches occupy answer occurrences before compact matches
 /// can consume any remaining occurrence with changed punctuation.
 fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
@@ -151,22 +188,41 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
             .extend(compact_occurrences(&normalized_answer, &value));
     }
 
-    let mut remaining = HashMap::<Vec<char>, usize>::new();
+    let mut requirements = Vec::new();
     for (value, count) in needed {
         let exact_count = exact_used.get(&value).copied().unwrap_or_default();
-        if exact_count < count {
-            *remaining.entry(compact(&value)).or_default() += count - exact_count;
+        requirements.extend(std::iter::repeat_n(
+            compact(&value),
+            count.saturating_sub(exact_count),
+        ));
+    }
+    if requirements.is_empty() {
+        return true;
+    }
+
+    let mut candidates = Vec::new();
+    let mut candidates_by_value = HashMap::<Vec<char>, Vec<usize>>::new();
+    for (value, spans) in compact_candidates {
+        for span in spans {
+            if span_is_free(span, &occupied) {
+                let candidate_id = candidates.len();
+                candidates.push(span);
+                candidates_by_value
+                    .entry(value.clone())
+                    .or_default()
+                    .push(candidate_id);
+            }
         }
     }
-    remaining.into_iter().all(|(value, count)| {
-        let available = compact_candidates
-            .get(&value)
-            .into_iter()
-            .flat_map(|spans| spans.iter())
-            .filter(|span| span_is_free(**span, &occupied))
-            .count();
-        available >= count
-    })
+    requirements.sort_by_key(|value| candidates_by_value.get(value).map_or(0, std::vec::Vec::len));
+    let mut assigned = vec![None; requirements.len()];
+    allocate_compact(
+        &requirements,
+        &candidates_by_value,
+        &candidates,
+        &mut assigned,
+        0,
+    )
 }
 
 fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {
