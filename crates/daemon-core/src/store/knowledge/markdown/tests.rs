@@ -144,6 +144,15 @@ fn csv_rechunking_preserves_trusted_cells_with_local_spans() -> Result<()> {
                 .all(|cell| cell.source_span.end <= markdown_len),
             "cell span exceeds chunk markdown"
         );
+        for cell in cells {
+            assert_eq!(
+                &chunk.markdown[cell.source_span.clone()],
+                cell.value,
+                "local span points to the wrong cell at row {}, column {}",
+                cell.row,
+                cell.column
+            );
+        }
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::{MarkdownSection, StructuredEvidence};
+use super::{MarkdownSection, PhysicalCell, StructuredEvidence};
 
 /// Offline budget independent of whether a local embedding model is installed.
 #[derive(Debug, Clone, Copy)]
@@ -303,28 +303,39 @@ fn structured_evidence_for_window(
 
     let prefix_end = prefix_start + prefix_len;
     let body_end = body_start + body_len;
+    debug_assert!(
+        cells
+            .windows(2)
+            .all(|pair| { pair[0].source_span.start <= pair[1].source_span.start })
+    );
     let mut retained = Vec::new();
-    for cell in cells {
-        let in_prefix = cell.source_span.start < prefix_end && prefix_start < cell.source_span.end;
-        let in_body = cell.source_span.start < body_end && body_start < cell.source_span.end;
-        if !in_prefix && !in_body {
-            continue;
-        }
+    if !append_window_cells(cells, prefix_start, prefix_end, 0, &mut retained)
+        || !append_window_cells(cells, body_start, body_end, prefix_len, &mut retained)
+    {
+        return StructuredEvidence::Unverifiable;
+    }
+    StructuredEvidence::TrustedCells(retained)
+}
 
-        let (source_start, chunk_start, source_end) =
-            if cell.source_span.start >= prefix_start && cell.source_span.end <= prefix_end {
-                (prefix_start, 0, prefix_end)
-            } else if cell.source_span.start >= body_start && cell.source_span.end <= body_end {
-                (body_start, prefix_len, body_end)
-            } else {
-                return StructuredEvidence::Unverifiable;
-            };
-        debug_assert!(cell.source_span.start >= source_start);
-        debug_assert!(cell.source_span.end <= source_end);
+fn append_window_cells(
+    cells: &[PhysicalCell],
+    source_start: usize,
+    source_end: usize,
+    chunk_start: usize,
+    retained: &mut Vec<PhysicalCell>,
+) -> bool {
+    let first = cells.partition_point(|cell| cell.source_span.end <= source_start);
+    for cell in &cells[first..] {
+        if cell.source_span.start >= source_end {
+            break;
+        }
+        if cell.source_span.start < source_start || cell.source_span.end > source_end {
+            return false;
+        }
         let mut cell = cell.clone();
         cell.source_span = (chunk_start + cell.source_span.start - source_start)
             ..(chunk_start + cell.source_span.end - source_start);
         retained.push(cell);
     }
-    StructuredEvidence::TrustedCells(retained)
+    true
 }
