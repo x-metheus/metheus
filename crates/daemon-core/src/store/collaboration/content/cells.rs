@@ -30,6 +30,16 @@ fn boundary(text: &str, start: usize, end: usize, value: &str) -> bool {
 
 type Span = (usize, usize);
 
+fn spans_overlap(left: Span, right: Span) -> bool {
+    left.0 < right.1 && right.0 < left.1
+}
+
+fn span_is_free(span: Span, occupied: &HashSet<Span>) -> bool {
+    occupied
+        .iter()
+        .all(|occupied_span| !spans_overlap(span, *occupied_span))
+}
+
 fn exact_occurrences(answer: &str, values: impl Iterator<Item = String>) -> Vec<(String, Span)> {
     let values = values.filter(|value| !value.is_empty()).collect::<Vec<_>>();
     let mut occurrences = Vec::new();
@@ -112,6 +122,73 @@ fn compact_occurrences(answer: &str, value: &[char]) -> Vec<Span> {
     occurrences
 }
 
+/// Maximum recursive allocation states before the matcher fails closed.
+const MAX_COMPACT_ALLOCATION_STATES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AllocationLimit {
+    Exceeded,
+}
+
+/// Search has a fixed state budget. Exhaustion rejects the evidence rather than
+/// widening admissibility when a complete allocation cannot be established.
+fn allocate_compact(
+    requirements: &[Vec<char>],
+    candidates_by_value: &HashMap<Vec<char>, Vec<usize>>,
+    candidates: &[Span],
+    assigned: &mut [Option<usize>],
+    failed_states: &mut HashSet<Vec<usize>>,
+    states: &mut usize,
+    index: usize,
+) -> Result<bool, AllocationLimit> {
+    if index == requirements.len() {
+        return Ok(true);
+    }
+    let state = assigned[..index]
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    if failed_states.contains(&state) {
+        return Ok(false);
+    }
+    if *states >= MAX_COMPACT_ALLOCATION_STATES {
+        return Err(AllocationLimit::Exceeded);
+    }
+    *states += 1;
+    let Some(candidate_ids) = candidates_by_value.get(&requirements[index]) else {
+        failed_states.insert(state);
+        return Ok(false);
+    };
+    for &candidate_id in candidate_ids {
+        let candidate = candidates[candidate_id];
+        if assigned[..index]
+            .iter()
+            .flatten()
+            .any(|assigned_id| spans_overlap(candidate, candidates[*assigned_id]))
+        {
+            continue;
+        }
+        assigned[index] = Some(candidate_id);
+        match allocate_compact(
+            requirements,
+            candidates_by_value,
+            candidates,
+            assigned,
+            failed_states,
+            states,
+            index + 1,
+        ) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(limit) => return Err(limit),
+        }
+        assigned[index] = None;
+    }
+    failed_states.insert(state);
+    Ok(false)
+}
+
 /// Exact punctuation matches occupy answer occurrences before compact matches
 /// can consume any remaining occurrence with changed punctuation.
 fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
@@ -126,7 +203,8 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
     let mut exact_used = HashMap::<String, usize>::new();
     for (value, span) in exact_candidates {
         let used = exact_used.entry(value.clone()).or_default();
-        if *used < needed[&value] && occupied.insert(span) {
+        if *used < needed[&value] && span_is_free(span, &occupied) {
+            occupied.insert(span);
             *used += 1;
         }
     }
@@ -140,22 +218,57 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
             .extend(compact_occurrences(&normalized_answer, &value));
     }
 
-    let mut remaining = HashMap::<Vec<char>, usize>::new();
+    let mut requirements = Vec::new();
     for (value, count) in needed {
         let exact_count = exact_used.get(&value).copied().unwrap_or_default();
-        if exact_count < count {
-            *remaining.entry(compact(&value)).or_default() += count - exact_count;
+        requirements.extend(std::iter::repeat_n(
+            compact(&value),
+            count.saturating_sub(exact_count),
+        ));
+    }
+    if requirements.is_empty() {
+        return true;
+    }
+
+    let mut candidates = Vec::new();
+    let mut candidates_by_value = HashMap::<Vec<char>, Vec<usize>>::new();
+    for (value, spans) in compact_candidates {
+        for span in spans {
+            if span_is_free(span, &occupied) {
+                let candidate_id = candidates.len();
+                candidates.push(span);
+                candidates_by_value
+                    .entry(value.clone())
+                    .or_default()
+                    .push(candidate_id);
+            }
         }
     }
-    remaining.into_iter().all(|(value, count)| {
-        let available = compact_candidates
-            .get(&value)
-            .into_iter()
-            .flat_map(|spans| spans.iter())
-            .filter(|span| !occupied.contains(span))
-            .count();
-        available >= count
-    })
+    let mut required_by_value = HashMap::<Vec<char>, usize>::new();
+    for value in &requirements {
+        *required_by_value.entry(value.clone()).or_default() += 1;
+    }
+    if requirements.len() > candidates.len()
+        || required_by_value.iter().any(|(value, count)| {
+            candidates_by_value.get(value).map_or(0, std::vec::Vec::len) < *count
+        })
+    {
+        return false;
+    }
+    requirements.sort_by_key(|value| candidates_by_value.get(value).map_or(0, std::vec::Vec::len));
+    let mut assigned = vec![None; requirements.len()];
+    let mut failed_states = HashSet::new();
+    let mut states = 0;
+    allocate_compact(
+        &requirements,
+        &candidates_by_value,
+        &candidates,
+        &mut assigned,
+        &mut failed_states,
+        &mut states,
+        0,
+    )
+    .unwrap_or(true)
 }
 
 fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {

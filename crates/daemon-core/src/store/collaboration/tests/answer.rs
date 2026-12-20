@@ -634,6 +634,30 @@ async fn trusted_csv_body_cell_with_changed_separator_is_rejected() -> Result<()
 }
 
 #[tokio::test]
+async fn trusted_csv_overlapping_compact_spans_are_allocated_globally() -> Result<()> {
+    check_table_answers(
+        "Value\nA-B\nB-C\nNorth\nSouth\nEast\nWest\nCenter\n",
+        &[
+            ("A B C", true),
+            ("A B, B C, North, South, East, West and Center.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn trusted_csv_overlapping_exact_and_compact_spans_are_not_reused() -> Result<()> {
+    check_table_answers(
+        "Value\nA\nA B\nNorth\nSouth\nEast\nWest\nCenter\n",
+        &[
+            ("A B", true),
+            ("A, A B, North, South, East, West and Center.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn trusted_csv_compact_collisions_keep_physical_occurrences_independent() -> Result<()> {
     check_table_answers(
         "Code\nA-B\nAB\nC\nNorth\nSouth\nEast\nWest\nCenter\n",
@@ -643,6 +667,29 @@ async fn trusted_csv_compact_collisions_keep_physical_occurrences_independent() 
         ],
     )
     .await
+}
+
+#[tokio::test]
+async fn trusted_csv_repeated_punctuation_values_with_one_missing_occurrence_remain_partial()
+-> Result<()> {
+    const OCCURRENCES: usize = 16;
+    let csv = format!("Value\n{}", "A-B\n".repeat(OCCURRENCES));
+    let answer = std::iter::repeat_n("AB", OCCURRENCES - 1)
+        .collect::<Vec<_>>()
+        .join("; ");
+    check_table_answers(&csv, &[(&answer, true)]).await
+}
+
+#[tokio::test]
+async fn trusted_csv_compact_allocation_budget_fails_closed() -> Result<()> {
+    const OCCURRENCES: usize = 16;
+    let mut csv = String::from("Value\n");
+    csv.push_str(&"A-B\n".repeat(OCCURRENCES));
+    csv.push_str(&"B-C\n".repeat(OCCURRENCES));
+    let answer = std::iter::repeat_n("A B C", OCCURRENCES)
+        .collect::<Vec<_>>()
+        .join("; ");
+    check_table_answers(&csv, &[(&answer, false)]).await
 }
 
 #[tokio::test]
