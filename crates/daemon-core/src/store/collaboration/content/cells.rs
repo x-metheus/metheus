@@ -2,6 +2,8 @@
 
 use crate::store::knowledge::markdown::PhysicalCell;
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TableKey {
@@ -124,6 +126,14 @@ fn compact_occurrences(answer: &str, value: &[char]) -> Vec<Span> {
 
 /// Maximum recursive allocation states before the matcher fails closed.
 const MAX_COMPACT_ALLOCATION_STATES: usize = 4096;
+
+#[cfg(test)]
+static ALLOCATION_LIMIT_HITS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn allocation_limit_hits() -> usize {
+    ALLOCATION_LIMIT_HITS.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AllocationLimit {
@@ -259,7 +269,7 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
     let mut assigned = vec![None; requirements.len()];
     let mut failed_states = HashSet::new();
     let mut states = 0;
-    allocate_compact(
+    let allocation = allocate_compact(
         &requirements,
         &candidates_by_value,
         &candidates,
@@ -267,8 +277,12 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
         &mut failed_states,
         &mut states,
         0,
-    )
-    .unwrap_or(true)
+    );
+    if allocation.is_err() {
+        #[cfg(test)]
+        ALLOCATION_LIMIT_HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    allocation.unwrap_or(true)
 }
 
 fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {
