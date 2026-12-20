@@ -189,6 +189,12 @@ fn list_called(
     ));
 }
 
+fn read_only_allows_http_method(scope: Option<PermissionMode>, method: HttpMethod) -> bool {
+    scope.is_none_or(|mode| {
+        mode != PermissionMode::ReadOnly || matches!(method, HttpMethod::Get | HttpMethod::Head)
+    })
+}
+
 fn request_called(
     called: On<ToolCalled<super::activity_status::WithPurpose<RequestArgs>>>,
     agents: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
@@ -211,12 +217,7 @@ fn request_called(
         return;
     };
     let scope = scopes.for_call(called.call, called.agent);
-    if scope.is_some_and(|scope| scope.mode == PermissionMode::ReadOnly)
-        && !matches!(
-            called.args.operation.method,
-            HttpMethod::Get | HttpMethod::Head
-        )
-    {
+    if !read_only_allows_http_method(scope.map(|scope| scope.mode), called.args.operation.method) {
         commands
             .entity(called.call)
             .insert(Outcome::from(Failure::ReadOnly.result(true)));

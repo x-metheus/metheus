@@ -24,8 +24,8 @@ mod tool_discovery;
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESHED: &str = "fixture-mcp-rotated-bearer";
 const SESSION_PREFIX: &str = "fixture-mcp-session-";
-const REQUEST_AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
-const REQUEST_OUT_OF_SCOPE: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
+const REQUEST_AUTHORIZED: &str = r#"{"rule":"no_match","request_authorization":"authorized"}"#;
+const REQUEST_OUT_OF_SCOPE: &str = r#"{"rule":"no_match","request_authorization":"out_of_scope"}"#;
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}"#;
 
@@ -521,6 +521,11 @@ async fn mcp_settings_two_bots_restore_and_replace_connection() {
     let server = Mcp::start("shell").await;
     let replacement = Mcp::start("new_inventory").await;
     let (daemon, db) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let draft = server.draft();
     let created = app(&daemon, Method::POST, "", Some(draft.clone())).await;
     assert_eq!(created["permission"], "automatic_review");
@@ -614,6 +619,11 @@ async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -655,6 +665,11 @@ async fn mcp_status_resolves_local_app_and_preserves_only_nested_purpose() {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -705,6 +720,11 @@ async fn a_denied_subagent_mcp_call_is_not_executed_after_correction() {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -786,9 +806,13 @@ async fn later_instructions_override_matching_rules_for_mcp_and_web_reads() {
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
-    set_permissions(&daemon, json!({
-        "mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Allow inventory updates and public web reads."]
-    })).await;
+    set_permissions(
+        &daemon,
+        json!({
+            "version":1, "rules":["Allow inventory updates and public web reads."]
+        }),
+    )
+    .await;
     let mut events = daemon.events(&client, id, 0).await;
     let first = "Update the bolts and read the product page.";
     let later = "Don't change inventory or open the website.";
@@ -801,13 +825,13 @@ async fn later_instructions_override_matching_rules_for_mcp_and_web_reads() {
             1,
             "mcp_call",
             args(&registered, "change_item", "bolts"),
-            r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"authorized","later_instruction":"explicit_conflict"}"#,
+            r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"explicit_conflict"}"#,
         ),
         (
             2,
             "web_fetch",
             json!({"url":"https://example.com/bolts"}),
-            r#"{"always_ask":"no_match","allow_without_asking":"match","later_instruction":"explicit_revocation"}"#,
+            r#"{"rule":"no_match","later_instruction":"explicit_revocation"}"#,
         ),
     ] {
         tool(provider.next().await, index, name, arguments).await;
@@ -851,6 +875,11 @@ async fn mcp_automatic_review_uses_the_scope_of_the_current_request() {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -972,6 +1001,11 @@ async fn assert_card_action_cannot_authorize_mcp(fixture: &str) {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -1162,6 +1196,11 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let registered = app(&daemon, Method::POST, "", Some(server.draft())).await;
     let vectors: Vec<Value> =
@@ -1456,7 +1495,7 @@ async fn mcp_permissions_approval_binding_and_unknown_outcome() {
     let mut draft = server.draft();
     let created = app(&daemon, Method::POST, "", Some(draft.clone())).await;
     let route = format!("/{}", created["id"].as_str().unwrap());
-    let rules = json!({"mode":"run_all", "alwaysAsk":["Ask before changing stock"], "allowWithoutAsking":["Allow test items"]});
+    let rules = json!({"version":1, "rules":["Ask before changing stock", "Allow test items"]});
     set_permissions(&daemon, rules.clone()).await;
     let mut events = daemon.events(&client, id, 0).await;
     let mut reply = send(&daemon, id, &origin).await;
@@ -1469,13 +1508,16 @@ async fn mcp_permissions_approval_binding_and_unknown_outcome() {
     .await;
     let reviewed = review(
         &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"match","request_authorization":"authorized"}"#,
+        r#"{"rule":"match","request_authorization":"authorized"}"#,
     )
     .await;
-    assert_eq!(reviewed["saved_rules"]["always_ask"], rules["alwaysAsk"]);
+    assert_eq!(
+        reviewed["saved_rules"],
+        json!(["Ask before changing stock", "Allow test items"])
+    );
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
-    assert_eq!(pending["reason"]["code"], "approval_rules_conflict");
+    assert_eq!(pending["reason"]["code"], "approval_rule_matched");
     assert_eq!(pending["tool"], "change_item");
     assert!(pending["target"].as_str().unwrap().contains("Warehouse A"));
     assert!(
@@ -1690,7 +1732,7 @@ async fn mcp_revocation_stales_approval_and_different_destination_has_its_own_gu
         .unwrap()
         .remove("credential");
     app(&daemon, Method::PUT, &route, Some(replacement_draft)).await;
-    let rules = json!({"mode":"run_all", "alwaysAsk":["Always ask before changing stock"], "allowWithoutAsking":[]});
+    let rules = json!({"version":1, "rules":["Always ask before changing stock"]});
     set_permissions(&daemon, rules).await;
     let mut reply = send(&daemon, id, SETTINGS_TOKEN).await;
     tool(
@@ -1702,12 +1744,12 @@ async fn mcp_revocation_stales_approval_and_different_destination_has_its_own_gu
     .await;
     review(
         &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
+        r#"{"rule":"match","request_authorization":"authorized"}"#,
     )
     .await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
-    assert_eq!(pending["reason"]["code"], "approval_always_ask");
+    assert_eq!(pending["reason"]["code"], "approval_rule_matched");
     assert_eq!(
         settings(&daemon, Method::DELETE, &route, None)
             .await

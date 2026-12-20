@@ -19,8 +19,8 @@ use tokio::sync::Semaphore;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
-use crate::activity_problems::{self, Diagnostic};
-use crate::approvals::{self, Event, Status};
+use crate::activity_problems::Diagnostic;
+use crate::approvals::Check;
 use crate::execution_scope::ExecutionScope;
 use crate::execution_target::PlaceKind;
 use crate::store::{Store, scheduled_tasks::prechecks};
@@ -172,20 +172,6 @@ impl Definition {
         })
     }
 
-    fn operation(&self) -> String {
-        match self {
-            Self::FileSha256 { path, .. } => format!("Read {path} to compare its SHA-256."),
-            Self::Script(script) => {
-                let paths: Vec<_> = script
-                    .inputs
-                    .iter()
-                    .map(|input| input.path.as_str())
-                    .collect();
-                format!("Read {paths:?} and pass the script's changed observation to the Bot.")
-            }
-        }
-    }
-
     fn observe_files(&self, workspace: &Path, cancelled: &AtomicBool) -> Result<String, Failure> {
         let read = |path: &str, limit| {
             if cancelled.load(Ordering::Relaxed) {
@@ -245,43 +231,14 @@ impl Definition {
             Problem::PrecheckWorkspaceUnavailable,
             "No Agent Workspace is configured for Bot Computer reads.",
         ))?;
-        let (revision, settings, bot_name, _, _) =
-            store.approval_context(bot, None).await.map_err(|_| {
-                Failure::new(
-                    Problem::PrecheckReadFailed,
-                    "Could not load the Bot's current permissions for the Precheck.",
-                )
-            })?;
-        let active = approvals::Check::database(move |db| {
-            Ok(prechecks::is_checking(db, scope.run, Some(bot))?)
-        });
-        if !settings.permits_precheck_read() {
-            // User-authored rules need judgment. Keep the check model-free using manual approval.
-            let event = Event {
-                id: Uuid::new_v4(),
-                bot,
-                bot_name,
-                target: "Agent Daemon workspace".into(),
-                tool: "Scheduled Task Precheck".to_owned(),
-                operation: self.operation(),
-                status: Status::Pending,
-                reason: activity_problems::problem(
-                    Problem::ApprovalPrecheckRules,
-                    "A model-free Precheck needs approval under the current Bot Approval Rules.",
-                )
-                .into(),
-                resolution: None,
-                display: None,
-                credential_detail: None,
-                outcome_unknown: None,
-            };
-            if !approvals::ask(store, event, Some(revision), active.clone())
-                .await
-                .map_err(|_| COULD_NOT_VERIFY)?
-            {
-                return Err(DENIED.into());
-            }
-        }
+        let (revision, _, _, _, _) = store.approval_context(bot, None).await.map_err(|_| {
+            Failure::new(
+                Problem::PrecheckReadFailed,
+                "Could not load the Bot's current permissions for the Precheck.",
+            )
+        })?;
+        let active =
+            Check::database(move |db| Ok(prechecks::is_checking(db, scope.run, Some(bot))?));
         tokio::time::timeout(READ_TIMEOUT, async move {
             let permit = read_permit().await;
             if !store

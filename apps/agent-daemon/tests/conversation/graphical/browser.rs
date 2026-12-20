@@ -383,11 +383,7 @@ async fn linux_browser_verification() {
     let call = load_native(&mut provider, call, "bot_computer_windows").await;
     call.tools(&[("fresh", "bot_computer_windows", json!({}))])
         .await;
-    review(
-        &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
-    )
-    .await;
+    review(&mut provider, r#"{"rule":"no_match"}"#).await;
     let call = provider.next().await;
     let titles = latest_result(&call);
     assert!(titles.contains("Checked-synthetic"), "{titles}");

@@ -30,11 +30,7 @@ pub(super) async fn with_screen(directory: &Path, provider: &Provider) -> (Daemo
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_BOT_SCREEN_EXECUTOR", socket);
     let daemon = Daemon::launch(command).await;
-    set_permissions(
-        &daemon,
-        json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":[]}),
-    )
-    .await;
+    set_permissions(&daemon, json!({"version":1, "rules":[]})).await;
     (daemon, executor)
 }
 

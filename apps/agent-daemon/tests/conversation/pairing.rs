@@ -406,15 +406,11 @@ async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
         .unwrap();
     assert_eq!(created["avatar"], avatar);
     for (field, invalid_value, code) in [
-        ("mode", json!("unknown"), "permission_mode_invalid"),
-        ("alwaysAsk", json!(["   "]), "permission_rules_invalid"),
-        (
-            "allowWithoutAsking",
-            json!(["   "]),
-            "permission_rules_invalid",
-        ),
+        ("version", json!(2), "permission_rules_invalid"),
+        ("rules", json!(["   "]), "permission_rules_invalid"),
+        ("rules", json!([1]), "permission_rules_invalid"),
     ] {
-        let mut input = json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]});
+        let mut input = json!({"version":1, "rules":[]});
         input[field] = invalid_value;
         let invalid = client
             .put(format!("{origin}/settings/bot-permissions"))

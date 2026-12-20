@@ -224,6 +224,12 @@ async fn only_a_direct_fetch_blocks_the_root_without_an_authored_message() {
     let home = RecoveryHome::new();
     let store = home.open();
     let bot = store.create_bot("Reader".into()).await.unwrap().id;
+    store
+        .save_bot_permissions(approvals::Settings::new(vec![
+            "Ask before web fetch".into(),
+        ]))
+        .await
+        .unwrap();
     let mut app = crate::agent::headless_app(
         tokio::sync::mpsc::unbounded_channel().1,
         conversation_writer::channel().0,
@@ -289,7 +295,7 @@ async fn approval_controls_each_http_request_including_redirects() {
         .expect("Bot")
         .id;
     let settings = serde_json::from_value(json!({
-        "mode": "run_all", "alwaysAsk": [], "allowWithoutAsking": []
+        "version": 1, "rules": ["Ask before each web fetch"]
     }))
     .expect("Bot permissions");
     store
@@ -353,6 +359,12 @@ async fn a_transient_failure_does_not_repeat_a_manually_approved_fetch() {
         .await
         .unwrap()
         .id;
+    store
+        .save_bot_permissions(approvals::Settings::new(vec![
+            "Ask before web fetch".into(),
+        ]))
+        .await
+        .unwrap();
     let call = Call {
         store: store.clone(),
         bot,
@@ -408,6 +420,11 @@ async fn only_an_explicit_web_snapshot_survives_page_changes_and_restart() -> an
     };
     let store = open().await?;
     let bot = store.create_bot("Researcher".into()).await?.id;
+    store
+        .save_bot_permissions(approvals::Settings::new(vec![
+            "Ask before web snapshot".into(),
+        ]))
+        .await?;
     let call = Call {
         store: store.clone(),
         bot,

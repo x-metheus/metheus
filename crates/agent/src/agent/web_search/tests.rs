@@ -40,7 +40,7 @@ async fn save_tavily(store: &Store, key: &str) {
 }
 
 #[tokio::test]
-async fn search_respects_automatic_review_and_user_rules_in_run_all() {
+async fn search_respects_empty_rules_and_the_bot_approval_blacklist() {
     let directory = tempfile::tempdir().expect("temporary Daemon Home");
     let mut home = DaemonHome::at(directory.path())
         .expect("absolute Daemon Home")
@@ -165,15 +165,11 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
     let decision: Value =
         serde_json::from_str(&automatic.data).expect("decode automatic review decision");
     assert_eq!(decision["status"], "allowed");
-    assert_eq!(
-        decision["reason"]["code"],
-        "approval_read_without_matching_rule"
-    );
+    assert_eq!(decision["reason"]["code"], "approval_rule_no_match");
 
     let permissions = serde_json::from_value(json!({
-        "mode": "run_all",
-        "alwaysAsk": ["Ask before sending a query to Tavily"],
-        "allowWithoutAsking": []
+        "version": 1,
+        "rules": ["Ask before sending a query to Tavily"]
     }))
     .expect("user-managed rules");
     store
@@ -228,7 +224,7 @@ async fn search_respects_automatic_review_and_user_rules_in_run_all() {
             assert_eq!(approval["tool"], "web_search");
             assert!(approval["target"].as_str().unwrap().contains("tavily"));
             assert_eq!(approval["operation"], "solar eclipse");
-            assert_eq!(approval["reason"]["code"], "approval_always_ask");
+            assert_eq!(approval["reason"]["code"], "approval_rule_matched");
             assert!(
                 matches!(
                     sent_request.try_recv(),
@@ -382,12 +378,11 @@ impl Serve for Reviewer {
             review["proposed_call"]["arguments"],
             json!({"query":"solar eclipse", "provider":"tavily"})
         );
-        let always_ask = match review["saved_rules"]["always_ask"] {
-            ref rules if *rules == json!([]) => "no_match",
+        let rule = match review["saved_rules"] {
             ref rules if *rules == json!(["Ask before sending a query to Tavily"]) => "match",
             _ => panic!("unexpected rules sent to the model reviewer"),
         };
-        let answer = json!({"always_ask": always_ask, "allow_without_asking": "no_match"});
+        let answer = json!({"rule": rule, "request_authorization": "out_of_scope"});
         let response = CompletionResponse::new(
             vec![AssistantContent::text(answer.to_string())],
             Usage::default(),

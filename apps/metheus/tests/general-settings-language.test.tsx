@@ -2448,14 +2448,14 @@ test("Settings sections render localized chrome alongside saved rules", async ()
     "/settings": { active: null, storedCredentials: { openai: false, anthropic: false }, writable: true } satisfies AgentSettings,
     "/settings/providers": { configurations: [], currentId: null } satisfies ProviderConfigurations,
     "/settings/bot-permissions": {
-      mode: "automatic_review", alwaysAsk: ["Ask before sending email"], allowWithoutAsking: [],
+      version: 1, rules: ["Ask before sending email"],
     } satisfies BotPermissionSettings,
   }, async (browser, start) => {
     await start(["zh-TW"]);
     await waitForSettingsElement(browser, "textarea");
     expect(browser.document.querySelector("#settings-providers")?.textContent).toBe("模型供應商設定");
     expect(browser.document.querySelector("form")?.getAttribute("aria-label")).toBe("Bot 權限");
-    expect(browser.document.querySelector('label[for="rules-always-ask"]')?.textContent).toBe("一律詢問");
+    expect(browser.document.querySelector('label[for="bot-approval-rules"]')?.textContent).toBe("Bot 核准規則");
     expect(browser.document.querySelector("textarea")?.value).toBe("Ask before sending email");
   }, <><ProviderSettings scope={scope} /><BotPermissions scope={scope} /></>);
 });
@@ -2597,23 +2597,6 @@ test("a Credential Request explains why a Vault Credential needs a host binding"
     id: "capture", bot: "bot", kind: "login", status: "pending", persistence: "vault",
     label: "Reports", reason: "Read reports", allowedHosts: [], fields: [],
   }} />);
-});
-
-test("a Bot Permissions rejection identifies the rule list to correct", async () => {
-  await withSettingsResponses({
-    "/settings/bot-permissions": { mode: "automatic_review", alwaysAsk: [], allowWithoutAsking: [] },
-    "PUT /settings/bot-permissions": Response.json({
-      code: "permission_rules_invalid", field: "allowWithoutAsking", message: diagnostic,
-    }, { status: 400 }),
-  }, async (browser, start) => {
-    await start(["ja"]);
-    const runAll = await waitForSettingsElement(browser, 'form button[aria-pressed="false"]');
-    await act(async () => (runAll as BrowserElement).click());
-    const submit = await waitForSettingsElement(browser, 'button[type="submit"]:not([disabled])');
-    await act(async () => (submit as BrowserElement).click());
-    const field = await waitForSettingsElement(browser, '#rules-allow[aria-invalid="true"]');
-    expectFieldProblem(browser, field as unknown as Element, "空白行は削除してください");
-  }, <BotPermissions scope={scope} />);
 });
 
 test("a rejected Vault save tells the user which cleared secret to re-enter", async () => {

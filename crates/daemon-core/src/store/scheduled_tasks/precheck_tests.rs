@@ -634,7 +634,7 @@ async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
 }
 
 #[tokio::test]
-async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_model() {
+async fn a_script_precheck_uses_its_workspace_scope_without_bot_rules() {
     let fixture = Fixture::new().await;
     let plan = fixture.plan(once(), version_script()).await;
     let run = fixture.start(&plan).await;
@@ -643,50 +643,33 @@ async fn a_script_with_custom_rules_uses_existing_manual_approval_without_a_mode
     };
     let workspace = tempfile::tempdir().unwrap();
     let path = workspace.path().canonicalize().unwrap();
-    fixture.store.save_bot_permissions(serde_json::from_value(json!({
-        "mode": "automatic_review", "alwaysAsk": ["Ask before reading release.json"], "allowWithoutAsking": [],
-    })).unwrap()).await.unwrap();
+    std::fs::write(path.join("release.json"), r#"{"version":"1.0"}"#).unwrap();
+    std::fs::write(path.join("channel.txt"), "stable\n").unwrap();
+    fixture
+        .store
+        .save_bot_permissions(
+            serde_json::from_value(json!({
+                "version": 1, "rules": ["Ask before reading release.json"],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
 
     let store = fixture.store.clone();
     let bot = fixture.bot;
-    let mut events = store.watch_events();
     let scope = run.task.execution(run.id);
     let worker = tokio::spawn(async move { check.observe(&store, bot, scope, Some(path)).await });
-    let approval = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let pending = fixture
-                .store
-                .events_after(bot, 0)
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|event| event.name == "approval");
-            if let Some(event) = pending {
-                break serde_json::from_str::<Value>(&event.data).unwrap();
-            }
-            events.changed().await.unwrap();
-        }
-    })
-    .await
-    .expect("manual approval should be published");
-    assert_eq!(approval["status"], "pending");
-    let operation = approval["operation"].as_str().unwrap();
-    assert!(operation.contains("release.json") && operation.contains("channel.txt"));
-    assert!(!worker.is_finished());
-    let id = approval["id"].as_str().unwrap().parse().unwrap();
+    let result = worker.await.unwrap();
+    assert!(result.is_ok(), "precheck result: {result:?}");
     assert!(
         fixture
             .store
-            .resolve_approval(bot, id, crate::approvals::Decision::Deny, None)
+            .events_after(bot, 0)
             .await
             .unwrap()
-    );
-    assert_eq!(
-        worker.await.unwrap(),
-        Err(activity_problems::problem(
-            Problem::PrecheckReadDenied,
-            "The Precheck read was denied or its approval expired."
-        ))
+            .into_iter()
+            .all(|event| event.name != "approval")
     );
 }
 

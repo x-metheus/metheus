@@ -277,9 +277,13 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
     );
     let args =
         |edits: Value| json!({"target":"Mac mini", "path":"Documents/report.txt", "edits":edits});
-    super::host_tools::set_permissions(&daemon, json!({
-        "mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Edit reports on Mac mini"]
-    })).await;
+    super::host_tools::set_permissions(
+        &daemon,
+        json!({
+            "version":1, "rules":["Edit reports on Mac mini"]
+        }),
+    )
+    .await;
     let mut call = provider.next().await;
     for (id, edits) in [
         (1, json!([])),
@@ -305,7 +309,7 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
     .await;
     let review = tokio::select! {
         request = desktop.expect("request") => panic!("device dispatch bypassed review: {request}"),
-        review = super::host_tools::review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"authorized"}"#) => review,
+        review = super::host_tools::review(&mut provider, r#"{"rule":"no_match","request_authorization":"authorized"}"#) => review,
     };
     assert_eq!(
         review["proposed_call"]["target"],
@@ -348,11 +352,7 @@ async fn an_explicit_device_command_is_reviewed_and_a_permission_change_blocks_r
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut events = daemon.events(&client, id, 0).await;
-    super::host_tools::set_permissions(
-        &daemon,
-        json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]}),
-    )
-    .await;
+    super::host_tools::set_permissions(&daemon, json!({"version":1, "rules":[]})).await;
     let mut reply = ReplyStream::new(
         client
             .post(format!("{}/bots/{id}/messages", daemon.url))
@@ -369,7 +369,11 @@ async fn an_explicit_device_command_is_reviewed_and_a_permission_change_blocks_r
         json!({"target":"Laptop","cwd":"Documents","command":"pwd"}),
     )
     .await;
-    let review = super::host_tools::review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#).await;
+    let review = super::host_tools::review(
+        &mut provider,
+        r#"{"rule":"no_match","request_authorization":"authorized"}"#,
+    )
+    .await;
     assert_eq!(review["proposed_call"]["arguments"]["command"], "pwd");
     let event = super::host_tools::approval(&mut events).await;
     assert_eq!(event["reason"]["code"], "approval_request_authorized");
@@ -377,7 +381,11 @@ async fn an_explicit_device_command_is_reviewed_and_a_permission_change_blocks_r
     assert_eq!(event["tool"], "shell");
     let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
     assert!(!request.requires_native_approval());
-    super::host_tools::set_permissions(&daemon, json!({"mode":"automatic_review", "alwaysAsk":["Ask about every command"], "allowWithoutAsking":[]})).await;
+    super::host_tools::set_permissions(
+        &daemon,
+        json!({"version":1, "rules":["Ask about every command"]}),
+    )
+    .await;
     let release = client
         .post(format!("{url}/{}/{}/authorize", ready.session, request.id))
         .bearer_auth(&token)
@@ -895,7 +903,7 @@ async fn steering_preserves_a_remote_device_explicitly_named_by_another_sender()
     )
     .await;
     let reviewed = super::host_tools::review(&mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#).await;
+        r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#).await;
     assert_eq!(
         reviewed["original_authorization_basis"][0]["sending_device"],
         "Phone"
@@ -1005,7 +1013,7 @@ async fn revoke_remote_author(during_review: bool) {
             .error_for_status()
             .unwrap();
     };
-    let allow = reviewer.text(r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#);
+    let allow = reviewer.text(r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#);
     let call = if during_review {
         revoke.await;
         allow.await;
@@ -1115,7 +1123,7 @@ async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
     tool(call, 1, "read", args.clone()).await;
     let reviewed = super::host_tools::review(
         &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain","later_instruction":"no_conflict"}"#,
+        r#"{"rule":"no_match","request_authorization":"uncertain","later_instruction":"no_conflict"}"#,
     ).await;
     let basis = reviewed["original_authorization_basis"].as_array().unwrap();
     assert_eq!(
@@ -1311,7 +1319,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         .await;
     for _ in 0..2 {
         super::host_tools::review(&mut provider,
-            r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#).await;
+            r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#).await;
     }
     let report = mac_peer.expect("request").await;
     let notes = windows_peer.expect("request").await;

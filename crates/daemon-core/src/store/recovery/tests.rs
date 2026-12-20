@@ -564,7 +564,7 @@ async fn dispatch_distinguishes_running_and_unknown_and_records_only_clean_effec
 #[tokio::test]
 async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() {
     use super::dispatch::{DispatchError, Settlement};
-    use crate::approvals::{Check, Mode, Settings};
+    use crate::approvals::{Check, Settings};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
@@ -588,7 +588,7 @@ async fn filesystem_approval_check_runs_before_locking_the_store_for_dispatch() 
         Err(DispatchError::Stale)
     ));
     store
-        .save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec![]))
+        .save_bot_permissions(Settings::new(vec!["Ask before dispatch".into()]))
         .await
         .unwrap();
     assert!(matches!(
@@ -937,18 +937,14 @@ async fn equivalent_shell_arguments_share_in_flight_and_unknown_guards_across_re
 #[tokio::test]
 async fn a_repeat_requires_an_explicit_decision_and_rechecks_credential_revision_at_dispatch() {
     use super::dispatch::{DispatchError, Settlement};
-    use crate::approvals::{self, Decision, Event, Mode, Proposal, ReviewArguments, Settings};
+    use crate::approvals::{self, Decision, Event, Proposal, ReviewArguments, Settings};
     use crate::store::vault::{SavedRevisions, VaultStore};
 
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
     let bot = store.create_bot("Worker".into()).await.unwrap().id;
     store
-        .save_bot_permissions(Settings::new(
-            Mode::RunAll,
-            vec![],
-            vec!["Allow all writes".into()],
-        ))
+        .save_bot_permissions(Settings::new(vec!["Allow all writes".into()]))
         .await
         .unwrap();
     let vault = store.vault();

@@ -109,11 +109,7 @@ async fn library_save_reviews_web_snapshots_without_workspace_access() -> anyhow
     }
     let args = json!({"mode":"web_snapshot","url":"https://example.org/report"});
     call.tools(&[("save", "library_save", args.clone())]).await;
-    let review = host_tools::review(
-        &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
-    )
-    .await;
+    let review = host_tools::review(&mut provider, r#"{"rule":"no_match"}"#).await;
     assert_eq!(review["proposed_call"]["arguments"], args);
     let pending = host_tools::approval(&mut events).await;
     assert_eq!(pending["tool"], "library_save");

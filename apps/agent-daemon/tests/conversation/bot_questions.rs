@@ -2278,11 +2278,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
         .path()
         .join("conversation/.metheus/metheus.sqlite3");
     let (daemon, _) = super::host_tools::start(directory.path(), &provider).await;
-    set_permissions(
-        &daemon,
-        json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[]}),
-    )
-    .await;
+    set_permissions(&daemon, json!({"version":1, "rules":[]})).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -2411,7 +2407,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
         .await;
     let reviewed = review(
         &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
+        r#"{"rule":"no_match","request_authorization":"authorized"}"#,
     )
     .await;
     assert_eq!(

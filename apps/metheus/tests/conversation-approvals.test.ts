@@ -198,7 +198,7 @@ test.each([
   const id = "680d0198-678d-40c2-8bca-3d327fd4b25e";
   const legacy = `Agent Daemon host (${id})`;
   const label = `${prefix}${id}${suffix}`;
-  const structured = { kind: "daemon_host", id } as const;
+  const structured = { kind: "bot_computer", id } as const
   for (const [target, status] of [[structured, "pending"], [structured, "allowed"], [legacy, "allowed"]] as const) {
     const approval: BotApproval = {
       id: "host-edit", bot: "bot-fixture", botName: "Proofreader", tool: "edit",
@@ -228,7 +228,7 @@ test.each([
   for (const status of ["pending", "allowed"] as const) {
     const approval: BotApproval = {
       id: "file", bot: "bot", botName: "Proofreader", tool: "attach_images", status,
-      target: { kind: "daemon_host", id: "host" }, operation: "legacy English description", reason: "User rule",
+      target: { kind: "bot_computer", id: "host" }, operation: "legacy English description", reason: "User rule",
       display: { kind: "workspace_attach", paths: ["projects/Target Device/note.txt", "chart.png"] },
     };
     for (const tool of ["read", "edit", "write", "shell"]) {

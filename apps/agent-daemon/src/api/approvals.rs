@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::request::{RequestJson, RequestPath};
 use super::{ApiError, Daemon, DaemonProblem, pairing::PairedDevice, store_error};
-use crate::approvals::{Decision, Mode, Settings};
+use crate::approvals::{Decision, Settings};
 
 pub(super) async fn read(State(daemon): State<Daemon>) -> Result<Json<Settings>, ApiError> {
     daemon
@@ -21,31 +21,29 @@ pub(super) async fn read(State(daemon): State<Daemon>) -> Result<Json<Settings>,
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PermissionInput {
-    #[serde(default)]
-    mode: Value,
-    #[serde(default)]
-    always_ask: Value,
-    #[serde(default)]
-    allow_without_asking: Value,
+    version: Value,
+    rules: Value,
 }
 
 pub(super) async fn write(
     State(daemon): State<Daemon>,
     RequestJson(input): RequestJson<PermissionInput>,
 ) -> Result<Json<Settings>, ApiError> {
-    let mode: Mode = serde_json::from_value(input.mode).map_err(|_| {
-        ApiError::field(
-            StatusCode::BAD_REQUEST,
-            DaemonProblem::PermissionModeInvalid,
-            "Select automatic review or run all.",
-            "mode",
-        )
-    })?;
-    let always_ask = permission_rules(input.always_ask, "alwaysAsk")?;
-    let allow_without_asking = permission_rules(input.allow_without_asking, "allowWithoutAsking")?;
+    let version = serde_json::from_value::<u8>(input.version)
+        .ok()
+        .filter(|version| *version == 1)
+        .ok_or_else(|| {
+            ApiError::field(
+                StatusCode::BAD_REQUEST,
+                DaemonProblem::PermissionRulesInvalid,
+                "Use Bot Approval Rule settings version 1.",
+                "version",
+            )
+        })?;
+    let rules = permission_rules(input.rules, "rules")?;
     daemon
         .store
-        .save_bot_permissions(Settings::new(mode, always_ask, allow_without_asking))
+        .save_bot_permissions(Settings { version, rules })
         .await
         .map(Json)
         .map_err(store_error)

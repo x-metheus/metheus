@@ -138,7 +138,7 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
     let daemon = super::web_search::configured(&db, &provider).await;
     super::host_tools::set_permissions(
         &daemon,
-        json!({"mode":"run_all", "alwaysAsk":["Ask before Web Search"], "allowWithoutAsking":[]}),
+        json!({"version":1, "rules":["Ask before Web Search"]}),
     )
     .await;
     let client = http_client();
@@ -226,11 +226,7 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
     let mut joined = daemon.events(&client, bot, cursor).await;
     assert_eq!(status_frame(&mut joined).await, status);
 
-    let review = super::host_tools::review(
-        &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
-    )
-    .await;
+    let review = super::host_tools::review(&mut provider, r#"{"rule":"match"}"#).await;
     assert_eq!(
         review["proposed_call"]["arguments"],
         json!({"query":"reports","provider":"brave"})
