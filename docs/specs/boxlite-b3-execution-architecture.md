@@ -37,13 +37,15 @@ Metheus 需要同时支持两类工作环境。Bot 可以在一个持久化的 L
 - `bot-computer` 是保留的目标名称，设备配对不能登记同名设备。MCP 和其他 Daemon 侧工具不能因为操作与 Bot Computer 相关就获得来宾 Shell 或宿主路径。
 - 每个操作绑定 Bot、Conversation 或 Scheduled Task Run、目标、授权、操作 ID、执行尝试、清理状态和回执。结果未知时核查原操作，不自动重放。
 - 新实现不兼容旧 Daemon、旧 Desktop、旧协议、旧数据库、旧配置、旧设备记录、旧审批设置、旧 Docker 部署和旧 Box 状态。不提供迁移、配置转换、协议降级、双读双写、旧字段回退或兼容别名。
-- 新数据库、协议和 Box 状态必须有可拒绝的版本标识和格式校验。Daemon 在接受连接和业务操作前拒绝旧格式，保留旧文件原样，不迁移、删除或猜测转换含义。
+- 新数据库、协议和 Box 状态必须有可拒绝的版本标识和格式校验。Daemon 在接受连接和业务操作前拒绝旧格式，保留旧文件原样，不迁移、删除或猜测转换含义。`card_responses` 及其关联的 Card authorization schema 使用新的 clean-break 版本。缺少版本化 `authorization_scope` 或不可变 `AuthorizationContext` 的旧 Card response 被拒绝，原数据库和 WAL 保持不变，不添加临时字段、内存状态或兼容迁移。
 - B3 只支持发布物明确声明的 Daemon、Desktop、协议、数据库、配置和 BoxLite runtime 组合。B3 之前的版本、不同兼容族和未声明的组合不互操作。后续 B3 发布物是否兼容由新的 ADR 和版本契约单独声明，不默认形成兼容承诺。
 
 ### Operation Dispatch Contract
 
 - Bot 先把自然语言意图转换为 `OperationProposal` 和受来源约束的 `AuthorizationContext`。Daemon 不解释自然语言，也不接受只有 `authorized: true` 的宽泛授权。
 - `AuthorizationContext` 至少绑定 Conversation 或 Scheduled Task Run、Bot、来源消息或 Card Response、目标、允许的操作、允许的资源或路径、凭据范围、授权修订、过期或撤回状态，以及明确用户确认的来源。Card Response 还必须保留 Card ID、Response ID、原始范围、已执行和未执行的操作及当前审批状态。
+- 需要授权后续操作的 Card 必须携带版本化的 `authorization_scope`。该 scope 明确允许的操作、资源或路径、目标和凭据范围。Card 文本、选项标签和用户回答不自动形成授权范围。没有 `authorization_scope` 的 Card 只保存用户回答，不授权任何后续工具操作。
+- 提交 Card Response 时生成不可变的 `AuthorizationContext`。持久记录必须包含 Card ID、Response ID、来源消息、Bot、Conversation 或 Scheduled Task Run、scope、目标、授权修订、凭据范围、过期或撤回状态、明确确认来源以及已执行和未执行的操作。排队恢复、Daemon 重启和 retry 复用同一上下文，不扩大或重算授权。
 - Daemon 在接受一次操作后，先检查结构化的目标可用性、授权范围、来源和撤回或冲突、Takeover 状态和 Scheduled Task 限制。失败时不进入凭据交付或执行。Card Response 只能授权 Card 定义的操作和资源范围，不能授权任意写入、发布、对外发送、购买、生产变更或高风险凭据使用。
 - 操作超出 Card 或其他 `AuthorizationContext` 时，Daemon 返回结构化的范围错误或 `needs_user_intent`。Bot 负责向用户询问新的明确意图，新的高影响确认必须形成新的授权记录。Daemon 不把范围错误实现成第二套 Card 黑名单。
 - Vault 随后检查凭据字段、主机绑定、版本和接收方资格。Vault 只返回资格结果和非秘密元数据，不返回秘密值给审批模型。

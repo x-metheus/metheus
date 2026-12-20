@@ -44,7 +44,8 @@
 ### User Intent and Deterministic Gates
 
 - 明确用户意图优先于规则。完成该意图所需的普通子步骤不逐步重复审批。
-- Bot 必须把自然语言意图和 Bot Card 回答转换为受来源约束的 `AuthorizationContext`。Card Response 只能授权 Card 明确允许的操作和资源，不能扩大成全局授权。Daemon 验证来源、目标、资源、操作、凭据范围、修订和撤回状态，不解释自然语言。
+- Bot 必须把自然语言意图和 Bot Card 回答转换为受来源约束的 `AuthorizationContext`。需要授权后续操作的 Card 必须提供版本化 `authorization_scope`，明确操作、资源或路径、目标和凭据范围。没有 scope 的 Card 只保存回答，不授权工具操作。Card Response 只能授权 Card 明确允许的操作和资源，不能扩大成全局授权。Daemon 验证来源、目标、资源、操作、凭据范围、修订和撤回状态，不解释自然语言。
+- Card Response 的持久记录必须保留 Card ID、Response ID、来源消息、Bot、Conversation 或 Scheduled Task Run、原始 scope、目标、授权修订、凭据范围、过期或撤回状态、明确确认来源、已执行和未执行的操作及当前审批状态。提交回答时生成不可变 `AuthorizationContext`，恢复、重启和 retry 复用它，不重算或扩大授权。
 - 操作超出 Card 或其他授权上下文时，Daemon 返回结构化范围错误或 `needs_user_intent`。Bot 负责向用户询问新的明确意图。这个结果不等同于 Bot Approval Rule 命中，也不调用审核模型。
 - 高影响操作必须在用户指令中单独明确说明。它们属于 Bot 的用户意图处理门禁，不新增一套隐藏的可配置黑名单，也不在规则为空时调用审核模型。Bot 在规划和调用前负责询问，产品行为测试验证用户是否看到了询问。
 - 缺少单独明确说明或无法判断是否明确说明时，Bot 先询问用户。不能以完成目标需要为理由执行。Daemon 只对结构化的跨设备传输、目标限制、Scheduled Task、Takeover、凭据资格和 `OutcomeUnknown` 执行硬门禁。
@@ -63,7 +64,8 @@
 ### Persistence and Clean Break
 
 - 审批设置使用新格式和新版本标识。旧审批配置、旧模式、旧字段和旧 problem/wire 类型不读取、不转换、不兼容。
-- 发现旧审批设置时拒绝使用并保留原文件，不静默删除或重写。
+- Card authorization 使用独立的新 clean-break schema 版本。旧 `card_responses`、缺少版本化 `authorization_scope` 或缺少不可变 `AuthorizationContext` 的记录被拒绝，不读取、不转换、不兼容。
+- 发现旧审批或 Card authorization 状态时拒绝使用并保留原文件和 WAL，不静默删除或重写，不添加临时字段、内存状态或兼容迁移。
 - 审批模块只判断是否询问。目标模块判断目标可用性，Vault 判断字段和版本资格，Execution 模块负责派发、清理和回执。
 
 ## Testing Decisions
@@ -73,6 +75,8 @@
 - 验证目标关闭、Scheduled Task 设备 Shell、只读 Scheduled Task 设备读取、Takeover、凭据资格和 `OutcomeUnknown` 不受空规则影响。
 - 验证 WorkspaceAttach、WorkspaceLink、跨设备传输和 MCP Tool Permission 进入统一授权编排，Scheduled Task Precheck 独立验证变更检测和 Workspace 作用域。
 - 验证旧审批设置和旧 wire/problem 类型被拒绝，原状态保持不变。
+- 验证无 `authorization_scope` 的 Card 不授权工具操作，版本化 scope 生成不可变 `AuthorizationContext`，Card/Response/来源/范围/目标/凭据/授权修订/过期撤回在恢复、重启和 retry 后保持不变。
+- 验证超出 Card scope 返回 `needs_user_intent` 或结构化范围错误，不调用审核模型。验证高影响操作生成新的授权记录，不能继承 Card Response 的授权。验证旧 `card_responses` schema 被拒绝且数据库和 WAL 不变。
 
 ## Out of Scope
 
@@ -82,4 +86,4 @@
 
 ## Further Notes
 
-这个规范不决定具体审核模型实现。规则为空时不调用审核模型。高影响用户意图门禁和 Card 范围超限属于 Bot 的正常意图处理与结构化执行前检查，不应重新实现成第二套审批规则。Daemon 只验证 `AuthorizationContext`，不从自然语言猜测授权。
+这个规范不决定具体审核模型实现。规则为空时不调用审核模型。高影响用户意图门禁和 Card 范围超限属于 Bot 的正常意图处理与结构化执行前检查，不应重新实现成第二套审批规则。Daemon 只验证 `AuthorizationContext`，不从自然语言猜测授权。该 Card 授权决策记录在 [ADR 0047](../agents/adr/0047-version-card-authorization-context.md)。
