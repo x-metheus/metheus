@@ -20,6 +20,7 @@ use metheus_protocol::{
 use ring::digest::Digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
@@ -84,6 +85,12 @@ impl Pairing {
 pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.local(Local::Operator, "/api/pairing/codes", post(issue));
     routes.local(Local::Operator, "/api/devices/paired", get(devices));
+    routes.local(Local::Operator, "/api/devices/targets", get(targets));
+    routes.local(
+        Local::Operator,
+        "/api/devices/targets/{id}/operations",
+        post(set_operations),
+    );
     routes.local(
         Local::Operator,
         "/api/devices/paired/{id}/revoke",
@@ -306,6 +313,8 @@ struct Exchange {
     code: String,
     #[serde(default, rename = "nativeCredentialDigest")]
     native_credential_digest: Option<[u8; 32]>,
+    #[serde(default, rename = "localInstanceId")]
+    local_instance_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -326,13 +335,25 @@ async fn exchange(
     RequestJson(input): RequestJson<Exchange>,
 ) -> Result<Json<Paired>, ApiError> {
     let token = pairing_secret(generate_token())?;
+    if input
+        .local_instance_id
+        .is_some_and(|id| id != daemon.pairing.instance_id)
+    {
+        return Err(ApiError::field(
+            StatusCode::UNAUTHORIZED,
+            DaemonProblem::PairingCodeRejected,
+            "the local Agent Daemon identity does not match",
+            "localInstanceId",
+        ));
+    }
     let device = daemon
         .store
-        .exchange_pairing_code(
+        .exchange_pairing_code_for_target(
             hash(input.code.trim()),
             hash(&token),
             input.native_credential_digest,
             now(),
+            input.local_instance_id,
         )
         .await
         .map_err(store_error)?;
@@ -355,6 +376,61 @@ async fn devices(State(daemon): State<Daemon>) -> Result<Json<Devices>, ApiError
     Ok(Json(Devices {
         devices: daemon.store.paired_devices().await.map_err(store_error)?,
     }))
+}
+
+async fn targets(State(daemon): State<Daemon>) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let targets = daemon
+        .desktops
+        .target_snapshot_with_settings()
+        .await
+        .map_err(|_| {
+            ApiError::coded(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                DaemonProblem::StorageFailed,
+                "could not read Target Device settings",
+            )
+        })?;
+    Ok(Json(
+        targets
+            .into_iter()
+            .map(|target| {
+                json!({
+                    "id": target.id,
+                    "name": target.name,
+                    "account": target.account,
+                    "accessibleScope": target.accessible_scope,
+                    "operationsEnabled": target.enabled,
+                    "online": target.online,
+                    "local": target.local,
+                    "platform": target.platform,
+                })
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct OperationsUpdate {
+    enabled: bool,
+}
+
+async fn set_operations(
+    State(daemon): State<Daemon>,
+    RequestPath(device): RequestPath<Uuid>,
+    RequestJson(input): RequestJson<OperationsUpdate>,
+) -> Result<StatusCode, ApiError> {
+    daemon
+        .desktops
+        .set_operations_enabled(device, input.enabled)
+        .await
+        .map_err(|_| {
+            ApiError::coded(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                DaemonProblem::StorageFailed,
+                "could not read Target Device settings",
+            )
+        })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn revoke(

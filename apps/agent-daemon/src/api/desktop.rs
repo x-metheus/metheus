@@ -75,9 +75,13 @@ async fn connect(
 ) -> impl IntoResponse {
     let credentials =
         presence.credentials && native_consent(&daemon, device, &headers, https).await;
-    let events = daemon
-        .desktops
-        .connect(device, presence.platform, credentials);
+    let events = daemon.desktops.connect_with_presence(
+        device,
+        metheus_protocol::target_device::Presence {
+            credentials,
+            ..presence
+        },
+    );
     Sse::new(events.map(super::sse_event))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
 }

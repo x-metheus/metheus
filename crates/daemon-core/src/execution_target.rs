@@ -63,6 +63,9 @@ pub struct ResolvedDevice {
     id: Uuid,
     name: String,
     session: Option<Uuid>,
+    local: bool,
+    account: Option<String>,
+    accessible_scope: Option<String>,
 }
 
 impl ResolvedDevice {
@@ -75,6 +78,18 @@ impl ResolvedDevice {
     /// Never substitute a later connection for this one.
     pub fn session(&self) -> Option<Uuid> {
         self.session
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.local
+    }
+
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    pub fn accessible_scope(&self) -> Option<&str> {
+        self.accessible_scope.as_deref()
     }
 }
 
@@ -129,6 +144,16 @@ impl TargetDevices {
             return Err(ResolveError::Reserved);
         }
         let id = Uuid::parse_str(selector).map_err(|_| ResolveError::Unknown)?;
+        if let Some(local) = self.local_device().filter(|local| local.id == id) {
+            return Ok(Place::Device(ResolvedDevice {
+                id,
+                name: local.name.clone(),
+                session: None,
+                local: true,
+                account: Some(local.account.clone()),
+                accessible_scope: Some(local.accessible_scope.clone()),
+            }));
+        }
         let devices = self.paired_devices();
         let device = devices
             .iter()
@@ -138,6 +163,9 @@ impl TargetDevices {
             id,
             name: device.name.clone(),
             session: self.presence(id).map(|(session, _)| session),
+            local: false,
+            account: device.account.clone(),
+            accessible_scope: device.accessible_scope.clone(),
         }))
     }
 }
@@ -205,6 +233,27 @@ mod tests {
         let _mini_connection = devices.connect(mini, None, false);
         store.revoke_device(mini, 3).await.unwrap();
         assert_eq!(resolve(&mini_selector), Err(ResolveError::Unknown));
+    }
+
+    #[test]
+    fn local_daemon_target_resolves_by_its_stable_instance_identity() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let id = Uuid::from_u128(0x1234);
+        let devices = TargetDevices::with_local_device(
+            store,
+            id,
+            "This computer",
+            "daemon-user",
+            "daemon account filesystem",
+        );
+        let Place::Device(device) = devices.resolve(&id.to_string()).unwrap() else {
+            panic!("expected the local Target Device")
+        };
+        assert!(device.is_local());
+        assert_eq!(device.id(), id);
+        assert_eq!(device.account(), Some("daemon-user"));
+        assert_eq!(device.session(), None);
     }
 
     #[test]

@@ -311,7 +311,26 @@ fn serve(
     });
     let scratch = tempfile::tempdir().context("scratch_directory_failed")?;
     let (conversations, commands) = conversation_writer::channel();
-    let desktops = desktop_tools::TargetDevices::new(store.clone());
+    let account = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "unknown".into());
+    let accessible_scope = std::env::current_dir()
+        .map(|path| format!("daemon account filesystem, cwd {}", path.display()))
+        .unwrap_or_else(|_| "daemon account filesystem".into());
+    runtime
+        .block_on(store.update_device_disclosure(
+            instance.id,
+            Some(account.clone()),
+            Some(accessible_scope.clone()),
+        ))
+        .context("local_target_device_disclosure_failed")?;
+    let desktops = desktop_tools::TargetDevices::with_local_device(
+        store.clone(),
+        instance.id,
+        "This computer",
+        account,
+        accessible_scope,
+    );
     let credential_files = match host_tools::CredentialFiles::prepare(
         &home,
         &instance.workspace,
