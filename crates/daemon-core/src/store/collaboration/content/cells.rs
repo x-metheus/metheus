@@ -30,6 +30,16 @@ fn boundary(text: &str, start: usize, end: usize, value: &str) -> bool {
 
 type Span = (usize, usize);
 
+fn spans_overlap(left: Span, right: Span) -> bool {
+    left.0 < right.1 && right.0 < left.1
+}
+
+fn span_is_free(span: Span, occupied: &HashSet<Span>) -> bool {
+    occupied
+        .iter()
+        .all(|occupied_span| !spans_overlap(span, *occupied_span))
+}
+
 fn exact_occurrences(answer: &str, values: impl Iterator<Item = String>) -> Vec<(String, Span)> {
     let values = values.filter(|value| !value.is_empty()).collect::<Vec<_>>();
     let mut occurrences = Vec::new();
@@ -126,7 +136,8 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
     let mut exact_used = HashMap::<String, usize>::new();
     for (value, span) in exact_candidates {
         let used = exact_used.entry(value.clone()).or_default();
-        if *used < needed[&value] && occupied.insert(span) {
+        if *used < needed[&value] && span_is_free(span, &occupied) {
+            occupied.insert(span);
             *used += 1;
         }
     }
@@ -152,7 +163,7 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
             .get(&value)
             .into_iter()
             .flat_map(|spans| spans.iter())
-            .filter(|span| !occupied.contains(span))
+            .filter(|span| span_is_free(**span, &occupied))
             .count();
         available >= count
     })

@@ -634,6 +634,18 @@ async fn trusted_csv_body_cell_with_changed_separator_is_rejected() -> Result<()
 }
 
 #[tokio::test]
+async fn trusted_csv_overlapping_exact_and_compact_spans_are_not_reused() -> Result<()> {
+    check_table_answers(
+        "Value\nA\nA B\nNorth\nSouth\nEast\nWest\nCenter\n",
+        &[
+            ("A B", true),
+            ("A, A B, North, South, East, West and Center.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn trusted_csv_compact_collisions_keep_physical_occurrences_independent() -> Result<()> {
     check_table_answers(
         "Code\nA-B\nAB\nC\nNorth\nSouth\nEast\nWest\nCenter\n",
