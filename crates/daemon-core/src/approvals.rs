@@ -43,11 +43,6 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub(crate) fn permits_precheck_read(&self) -> bool {
-        self.mode == Mode::RunAll
-            || (self.always_ask.is_empty() && self.allow_without_asking.is_empty())
-    }
-
     pub fn new(mode: Mode, always_ask: Vec<String>, allow_without_asking: Vec<String>) -> Self {
         Self {
             mode,
@@ -508,7 +503,7 @@ impl Review<'_> {
         if matches!(proposal.arguments, ReviewArguments::WorkspaceAttach) {
             return ReviewDecision::Manual(activity_problems::problem(
                 Problem::ApprovalRequestUnverified,
-                "Confirm the Workspace files to send to this Conversation.",
+                "Confirm the Workspace files to send to this Conversation. The shared Workspace copy is visible to other Bots.",
             ));
         }
         if let ReviewArguments::BotComputer(review) = &proposal.arguments
