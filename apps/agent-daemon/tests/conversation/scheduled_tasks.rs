@@ -326,10 +326,12 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
-    let release = workspace.join("release.json");
-    std::fs::write(&release, r#"{"version":"2.0"}"#).unwrap();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
+    let bot_workspace = workspace.join("bots").join(id);
+    std::fs::create_dir_all(&bot_workspace).unwrap();
+    let release = bot_workspace.join("release.json");
+    std::fs::write(&release, r#"{"version":"2.0"}"#).unwrap();
     let request =
         "Use a webhook to check release.json and report only new versions with read-only access.";
     let precheck = json!({"kind":"script", "inputs":[{"path":"release.json", "format":"json"}],
