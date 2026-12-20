@@ -495,6 +495,63 @@ async fn delivery_rechecks_the_exact_locator_and_never_exposes_an_invalid_receip
     Ok(())
 }
 
+#[tokio::test]
+async fn recovery_delivery_fails_closed_after_trusted_chunk_becomes_unverifiable() -> Result<()> {
+    let case = Minutes::open().await?;
+    let csv = "Name,Manager\nAda,Red\nBo,Blue\nCam,Green\n";
+    let doc = upload_and_parse(&case.owner, "vote roster.csv", csv.into()).await?;
+    let attempt = case
+        .claim(doc.id, "Summarize the roster", Output::Summary)
+        .await?;
+    let store = &case.session.store;
+    let turn = store.collaboration_answer(attempt).await?.unwrap();
+    case.session.apply(Command::Reserve(attempt)).await.unwrap();
+    let answer = "The roster contains several names.";
+    let accepted = store
+        .apply_collaboration(turn.finish(&json!({"answer":answer,"references":[1]}).to_string()))
+        .await?
+        .0
+        .unwrap();
+    assert_eq!(accepted.progress.state, State::PendingDelivery);
+    store
+        .with_library(case.recipient, move |db, _, _| {
+            db.execute(
+                "UPDATE document_chunks SET evidence_kind='unverifiable' WHERE document_id=?1",
+                [doc.id.as_bytes()],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let request = attempt.request;
+    case.session.close().await;
+    drop(case.owner);
+
+    let store = Minutes::recover(&case.directory, &case.home, None).await?;
+    let before = store.collaboration(request).await?.unwrap();
+    assert_eq!(before.progress.state, State::PendingDelivery);
+    assert!(before.progress.answer.is_some());
+    assert_eq!(
+        store
+            .apply_collaboration(Command::Deliver(request))
+            .await?
+            .0,
+        Err(Rejection::Stopped(Reason::Failed))
+    );
+    let stopped = store.collaboration(request).await?.unwrap();
+    assert_eq!(stopped.progress.state, State::Stopped(Reason::Failed));
+    assert!(stopped.progress.answer.is_none());
+    assert_eq!(stopped.progress.calls, before.progress.calls);
+    assert!(store.collaboration_queue().await?.is_empty());
+    assert!(
+        store
+            .events_after(case.sender, 0)
+            .await?
+            .iter()
+            .all(|event| !event.data.contains(answer))
+    );
+    Ok(())
+}
+
 async fn check_table_answers(csv: &str, examples: &[(&str, bool)]) -> Result<()> {
     let case = Minutes::open().await?;
     let doc = upload_and_parse(&case.owner, "vote roster.csv", csv.into()).await?;
@@ -561,6 +618,40 @@ async fn trusted_csv_cells_keep_compounds_and_headers_out_of_column_supply() -> 
         &[
             ("West Lake, Ann, Bob, Cam, Dee, Eli, Flo and Gil.", false),
             ("West Lake, Bob, Cam, Dee, Eli and Flo.", true),
+            ("WEST   LAKE, Bob, Cam, Dee, Eli and Flo.", true),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn trusted_csv_body_cell_with_changed_separator_is_rejected() -> Result<()> {
+    check_table_answers(
+        "Name,Manager\nWest|Lake,Ann\nBob,Red\nCam,Red\nDee,Red\nEli,Red\nFlo,Red\nGil,Red\n",
+        &[("West Lake, Bob, Cam, Dee, Eli, Flo and Gil.", false)],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn trusted_csv_compact_collisions_keep_physical_occurrences_independent() -> Result<()> {
+    check_table_answers(
+        "Code\nA-B\nAB\nC\nNorth\nSouth\nEast\nWest\nCenter\n",
+        &[
+            ("AB, C.", true),
+            ("AB, AB, C, North, South, East, West and Center.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn trusted_csv_cells_require_each_repeated_physical_occurrence() -> Result<()> {
+    check_table_answers(
+        "Color\nRed\nBlue\nRed\nGreen\nYellow\nOrange\nPurple\n",
+        &[
+            ("Red, Blue, Green, Yellow, Orange and Purple.", true),
+            ("Red, Blue, Red, Green, Yellow, Orange and Purple.", false),
         ],
     )
     .await
@@ -734,6 +825,51 @@ async fn publication_checks_only_local_citations_and_preserves_the_delivered_ans
         assert!(session.store.collaboration_queue().await?.is_empty());
         case.session.close().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn report_publication_fails_closed_after_trusted_chunk_becomes_unverifiable() -> Result<()> {
+    let (case, work) = Minutes::open()
+        .await?
+        .deliver_and_reopen(
+            "vote roster.csv",
+            "Name,Manager\nAda,Red\nBo,Blue\nCam,Green\n",
+            "Summarize the roster",
+            "The roster contains several names.",
+        )
+        .await?;
+    let session = &case.session;
+    let report = attempt(session.apply(Command::Claim(work)).await.unwrap());
+    let turn = session.store.collaboration_report(report).await?.unwrap();
+    let reserved = session.apply(Command::Reserve(report)).await.unwrap();
+    let document_id = reserved.scope.source.as_ref().unwrap().id;
+    session
+        .store
+        .with_library(case.recipient, move |db, _, _| {
+            db.execute(
+                "UPDATE document_chunks SET evidence_kind='unverifiable' WHERE document_id=?1",
+                [document_id.as_bytes()],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let publish = turn.finish("The roster was reviewed.");
+    assert!(matches!(publish, Command::Publish(_)));
+    assert_eq!(
+        session.apply(publish).await,
+        Err(Rejection::Stopped(Reason::Failed))
+    );
+    let stopped = session.store.collaboration(work.request).await?.unwrap();
+    assert_eq!(stopped.progress.state, State::Stopped(Reason::Failed));
+    assert_eq!(stopped.progress.answer, reserved.progress.answer);
+    assert_eq!(
+        stopped.progress.delivered_at,
+        reserved.progress.delivered_at
+    );
+    assert_eq!(stopped.progress.calls, reserved.progress.calls);
+    assert!(session.store.collaboration_queue().await?.is_empty());
+    case.session.close().await;
     Ok(())
 }
 

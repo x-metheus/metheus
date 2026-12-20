@@ -1,7 +1,7 @@
 //! Physical-cell coverage for structured evidence supplied by the Knowledge seam.
 
 use crate::store::knowledge::markdown::PhysicalCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TableKey {
@@ -28,9 +28,11 @@ fn boundary(text: &str, start: usize, end: usize, value: &str) -> bool {
         && (!word_character(value.chars().next_back()) || !word_character(after))
 }
 
-fn mentions(answer: &str, values: impl Iterator<Item = String>) -> HashMap<String, usize> {
+type Span = (usize, usize);
+
+fn exact_occurrences(answer: &str, values: impl Iterator<Item = String>) -> Vec<(String, Span)> {
     let values = values.filter(|value| !value.is_empty()).collect::<Vec<_>>();
-    let mut counts = HashMap::new();
+    let mut occurrences = Vec::new();
     let mut start = 0;
     while start < answer.len() {
         let Some((_, character)) = answer[start..].char_indices().next() else {
@@ -47,29 +49,121 @@ fn mentions(answer: &str, values: impl Iterator<Item = String>) -> HashMap<Strin
             })
             .max_by_key(|value| value.len());
         if let Some(value) = best {
-            *counts.entry(value.clone()).or_default() += 1;
-            start += value.len();
+            let end = offset + value.len();
+            occurrences.push((value.clone(), (offset, end)));
+            start = end;
         } else {
             start += character.len_utf8();
         }
     }
-    counts
+    occurrences
 }
 
+fn compact(value: &str) -> Vec<char> {
+    value
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn compact_occurrences(answer: &str, value: &[char]) -> Vec<Span> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let mut compact_answer = Vec::new();
+    for (start, character) in answer.char_indices() {
+        if character.is_alphanumeric() {
+            let end = start + character.len_utf8();
+            compact_answer.extend(
+                character
+                    .to_lowercase()
+                    .map(|character| (character, start, end)),
+            );
+        }
+    }
+    let mut occurrences = Vec::new();
+    let mut start = 0;
+    while start + value.len() <= compact_answer.len() {
+        let end = start + value.len();
+        let before = compact_answer[start].1;
+        let after = compact_answer[end - 1].2;
+        let starts_at_boundary = answer[..before]
+            .chars()
+            .next_back()
+            .is_none_or(|character| !character.is_alphanumeric());
+        let ends_at_boundary = answer[after..]
+            .chars()
+            .next()
+            .is_none_or(|character| !character.is_alphanumeric());
+        if compact_answer[start..end]
+            .iter()
+            .map(|entry| entry.0)
+            .eq(value.iter().copied())
+            && starts_at_boundary
+            && ends_at_boundary
+        {
+            occurrences.push((before, after));
+            start = end;
+        } else {
+            start += 1;
+        }
+    }
+    occurrences
+}
+
+/// Exact punctuation matches occupy answer occurrences before compact matches
+/// can consume any remaining occurrence with changed punctuation.
 fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
+    let normalized_answer = normalized(answer);
     let mut needed = HashMap::<String, usize>::new();
     for cell in cells {
         *needed.entry(normalized(&cell.value)).or_default() += 1;
     }
-    let found = mentions(&normalized(answer), needed.keys().cloned());
-    needed
-        .into_iter()
-        .all(|(value, count)| found.get(&value).copied().unwrap_or_default() >= count)
+
+    let exact_candidates = exact_occurrences(&normalized_answer, needed.keys().cloned());
+    let mut occupied = HashSet::<Span>::new();
+    let mut exact_used = HashMap::<String, usize>::new();
+    for (value, span) in exact_candidates {
+        let used = exact_used.entry(value.clone()).or_default();
+        if *used < needed[&value] && occupied.insert(span) {
+            *used += 1;
+        }
+    }
+
+    let compact_values = needed.keys().map(|value| compact(value));
+    let mut compact_candidates = HashMap::<Vec<char>, HashSet<Span>>::new();
+    for value in compact_values {
+        compact_candidates
+            .entry(value.clone())
+            .or_default()
+            .extend(compact_occurrences(&normalized_answer, &value));
+    }
+
+    let mut remaining = HashMap::<Vec<char>, usize>::new();
+    for (value, count) in needed {
+        let exact_count = exact_used.get(&value).copied().unwrap_or_default();
+        if exact_count < count {
+            *remaining.entry(compact(&value)).or_default() += count - exact_count;
+        }
+    }
+    remaining.into_iter().all(|(value, count)| {
+        let available = compact_candidates
+            .get(&value)
+            .into_iter()
+            .flat_map(|spans| spans.iter())
+            .filter(|span| !occupied.contains(span))
+            .count();
+        available >= count
+    })
 }
 
 fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {
-    if cells.is_empty() || covered(answer, cells) {
-        return !cells.is_empty();
+    if cells.is_empty() {
+        return false;
+    }
+    if covered(answer, cells) {
+        return true;
     }
 
     let mut columns = HashMap::<u32, Vec<&PhysicalCell>>::new();
