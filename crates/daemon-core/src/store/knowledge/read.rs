@@ -17,7 +17,9 @@ pub(super) const CHUNK_COLUMNS: &str = "c.chunk_index, c.text, c.section_path, c
         'sheet', cell.sheet, 'section_path', cell.section_path, 'row', cell.physical_row,
         'column', cell.physical_column, 'value', cell.value,
         'source_span', json_object('start', cell.source_span_start, 'end', cell.source_span_end)
-    )) FROM document_cells cell WHERE cell.chunk_id = c.chunk_id), '[]')";
+    ) ORDER BY cell.source_span_start, cell.source_span_end,
+        cell.physical_row, cell.physical_column
+    ) FROM document_cells cell WHERE cell.chunk_id = c.chunk_id), '[]')";
 
 pub(super) fn read_chunk(
     row: &Row<'_>,

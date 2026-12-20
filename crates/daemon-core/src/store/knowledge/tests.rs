@@ -1758,6 +1758,40 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
 }
 
 #[tokio::test]
+async fn persisted_csv_cells_are_returned_in_source_order() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let csv = format!(
+        "district,date\n{}",
+        (1..=30)
+            .map(|day| format!("area{day:02},2026-04-{day:02}\n"))
+            .collect::<String>()
+    );
+    let doc = upload_and_parse(&owner, "votes.csv", csv.into()).await?;
+    let page = owner
+        .read_chunks(doc.id, None, ReadTarget::Start)
+        .await?
+        .unwrap();
+    assert!(page.chunks.len() > 1);
+    for chunk in page.chunks {
+        assert_eq!(
+            chunk.cells.first().map(|cell| cell.value.as_str()),
+            Some("district")
+        );
+        assert!(chunk.cells.windows(2).all(|cells| {
+            (cells[0].source_span.start, cells[0].source_span.end)
+                <= (cells[1].source_span.start, cells[1].source_span.end)
+        }));
+        assert!(
+            chunk
+                .cells
+                .iter()
+                .all(|cell| cell.source_span.end <= chunk.text.len())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn clipped_csv_exposes_only_fully_framed_cells_in_either_reading() -> Result<()> {
     let (_dir, _home, owner) = private_library().await?;
     let doc =
