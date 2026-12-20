@@ -133,23 +133,27 @@ fn has_reidentified_cell(answer: &str, cells: &[&PhysicalCell]) -> bool {
     for cell in cells {
         *needed.entry(normalized(&cell.value)).or_default() += 1;
     }
-    let mut compact_groups = HashMap::<Vec<char>, (usize, usize)>::new();
+    let mut missing = false;
     for (value, count) in needed {
         let exact_count = exact.get(&value).copied().unwrap_or_default();
-        let group = compact_groups.entry(compact(&value)).or_default();
-        group.0 += count;
-        group.1 += exact_count;
+        if exact_count >= count {
+            continue;
+        }
+        missing = true;
+        let compact_value = compact(&value);
+        if compact_value.is_empty() || compact_mentions(&normalized_answer, &compact_value) < count
+        {
+            return false;
+        }
     }
-    compact_groups.into_iter().any(|(value, (needed, exact))| {
-        exact < needed && compact_mentions(&normalized_answer, &value) >= needed
-    })
+    missing
 }
 
 fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {
     if cells.is_empty() {
         return false;
     }
-    if has_reidentified_cell(answer, cells) || covered(answer, cells) {
+    if covered(answer, cells) {
         return true;
     }
 
@@ -157,9 +161,9 @@ fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {
     for cell in cells {
         columns.entry(cell.column).or_default().push(cell);
     }
-    columns
-        .values()
-        .any(|column| column.len() > 1 && covered(answer, column))
+    columns.values().any(|column| {
+        column.len() > 1 && (has_reidentified_cell(answer, column) || covered(answer, column))
+    })
 }
 
 /// Reject complete trusted physical views without assigning a header role.

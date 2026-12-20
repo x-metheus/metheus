@@ -634,6 +634,15 @@ async fn trusted_csv_body_cell_with_changed_separator_is_rejected() -> Result<()
 }
 
 #[tokio::test]
+async fn trusted_csv_compact_collisions_keep_physical_occurrences_independent() -> Result<()> {
+    check_table_answers(
+        "Code\nA-B\nAB\nNorth\nSouth\nEast\nWest\nCenter\n",
+        &[("AB, AB, North, South, East, West and Center.", false)],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn trusted_csv_cells_require_each_repeated_physical_occurrence() -> Result<()> {
     check_table_answers(
         "Color\nRed\nBlue\nRed\nGreen\nYellow\nOrange\nPurple\n",
