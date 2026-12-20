@@ -15,7 +15,7 @@ use crate::lexical;
 pub mod assets;
 mod chunks;
 mod embeddings;
-mod evidence;
+pub(super) mod evidence;
 pub use embeddings::EmbeddingProvider;
 pub use evidence::LibraryEvidence;
 pub(super) use evidence::ReplyReference;

@@ -217,7 +217,7 @@ impl Corpus {
 
 fn chunk_reader(db: &Connection) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
     db.prepare_cached(&format!(
-        "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE chunk_id = ?1 AND document_id = ?2"
+        "SELECT {CHUNK_COLUMNS} FROM document_chunks c WHERE c.chunk_id = ?1 AND c.document_id = ?2"
     ))
 }
 

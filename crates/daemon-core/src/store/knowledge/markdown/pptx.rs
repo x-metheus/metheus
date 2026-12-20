@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use xml::{attribute::OwnedAttribute, name::OwnedName, reader::XmlEvent};
 
 use super::office::{Package, Table};
-use super::{ExtractionMethod, Locator, MarkdownSection};
+use super::{ExtractionMethod, Locator, MarkdownSection, StructuredEvidence};
 
 mod relationships;
 
@@ -15,19 +15,20 @@ pub(in crate::store::knowledge) fn parse_pptx(bytes: &[u8]) -> Result<Vec<Markdo
     let mut sections = Vec::new();
     let mut remaining = MAX_MARKDOWN_BYTES;
     for (index, slide) in relationships::slides(&mut package)?.into_iter().enumerate() {
-        let mut markdown = read_text(
+        let (mut markdown, mut table_seen) = read_text(
             &mut package,
             &format!("ppt/slides/{slide}"),
             "sld",
             remaining,
         )?;
         if let Some(notes) = relationships::notes(&mut package, &slide)? {
-            let notes = read_text(
+            let (notes, notes_table) = read_text(
                 &mut package,
                 &format!("ppt/notesSlides/{notes}"),
                 "notes",
                 remaining - markdown.len(),
             )?;
+            table_seen |= notes_table;
             if !notes.is_empty() {
                 markdown.push_str("**Speaker notes**\n\n");
                 markdown.push_str(&notes);
@@ -45,6 +46,11 @@ pub(in crate::store::knowledge) fn parse_pptx(bytes: &[u8]) -> Result<Vec<Markdo
                 section_path: Some(format!("Slide {number}")),
                 locator: Locator::Slide(number),
                 extraction_method: ExtractionMethod::Parser,
+                structured_evidence: if table_seen {
+                    StructuredEvidence::Unverifiable
+                } else {
+                    StructuredEvidence::Plain
+                },
             });
         }
     }
@@ -87,6 +93,7 @@ struct Text {
     paragraph: Paragraph,
     numbers: [u32; 9],
     table: Option<Table>,
+    table_seen: bool,
 }
 
 #[derive(Default)]
@@ -96,7 +103,12 @@ struct Paragraph {
     marker: Option<String>,
 }
 
-fn read_text(package: &mut Package<'_>, part: &str, root: &str, limit: usize) -> Result<String> {
+fn read_text(
+    package: &mut Package<'_>,
+    part: &str,
+    root: &str,
+    limit: usize,
+) -> Result<(String, bool)> {
     let mut text = Text::default();
     let mut depth = 0;
     let mut in_body = false;
@@ -104,6 +116,7 @@ fn read_text(package: &mut Package<'_>, part: &str, root: &str, limit: usize) ->
     let mut in_tree = false;
     let mut in_paragraph = false;
     let mut in_run = false;
+    let mut table_seen = false;
     package.read_xml(part, |event| {
         match event {
             XmlEvent::StartElement {
@@ -178,7 +191,8 @@ fn read_text(package: &mut Package<'_>, part: &str, root: &str, limit: usize) ->
         Ok(())
     })?;
     ensure!(found_tree, "missing PowerPoint shape tree");
-    Ok(text.markdown)
+    table_seen |= text.table_seen;
+    Ok((text.markdown, table_seen))
 }
 
 impl Text {
@@ -202,6 +216,7 @@ impl Text {
                 p.marker = Some(format!("{next}. "));
             }
             "tbl" => {
+                self.table_seen = true;
                 ensure!(self.table.is_none(), "nested PowerPoint table");
                 self.table = Some(Table::default());
                 self.separate();

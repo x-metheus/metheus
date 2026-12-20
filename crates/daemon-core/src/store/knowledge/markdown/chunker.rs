@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-use super::MarkdownSection;
+use super::{MarkdownSection, StructuredEvidence};
 
 /// Offline budget independent of whether a local embedding model is installed.
 #[derive(Debug, Clone, Copy)]
@@ -222,6 +222,11 @@ impl Writer<'_> {
         suffix: &str,
         overlap: usize,
     ) -> Result<()> {
+        // A window can cut through a generated row or cell. Its rendered text
+        // no longer carries a trustworthy structured span.
+        if !matches!(self.section.structured_evidence, StructuredEvidence::Plain) {
+            self.section.structured_evidence = StructuredEvidence::Unverifiable;
+        }
         let framing = token_ends(prefix).count() + token_ends(suffix).count();
         ensure!(
             framing < self.budget.max_tokens,

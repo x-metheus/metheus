@@ -51,6 +51,20 @@ Give every **Bot** its own **Bot Library** — a browsable, searchable document 
 19. As a **Bot** user, even if I forget the filename and ask **Bot** A *"Which Bot helped me organize the shareholder resolution last month?"*, I want **Bot** A's cross-**Bot** **Recall** lookup to surface both the matching conversation context and the attached **Library** document titles, dates, and owning **Bot**.
 20. As a **Bot** user, I want **Bot** A never to silently read **Bot** B's private **Library** document bodies directly; every **Bot**'s document reading stays strictly isolated to its own **Library** so the data boundary cleanly supports future **Bot**-to-**Bot** delegation (where **Bot** A asks **Bot** B to summarize **Bot** B's own file).
 
+### Collaboration evidence admissibility
+
+The Knowledge/Collaboration seam admits deterministic table-copy protection only from trusted physical-cell evidence. A trusted cell records the owning document revision, sheet or section, physical row and column, value, and a source span tied to the published chunk. The parser supplies this identity before chunk storage. Collaboration never reconstructs it from rendered answer evidence.
+
+| Evidence supplied to collaboration | Status | Answer, recovery and report behavior |
+|---|---|---|
+| Parser-owned physical CSV cells with a document revision and chunk identity | Trusted | Physical cells can reject a complete table or body-column copy. Partial summaries remain eligible. Repeated values consume independent physical cells, and a compound cell remains one value. |
+| Rendered Markdown tables, workbook sheet summaries and sample rows, Office table sections, clipped or rechunked continuations, and chunks written before this evidence contract | Unverifiable | A cited answer is refused with the existing `Failed` collaboration outcome during answer acceptance. Pending-delivery recovery rechecks the same evidence and stops with `Failed`. Report publication repeats the check and refuses publication. |
+| Plain prose passages without structured-table evidence | Verifiable for this check | Ordinary non-table summaries continue through the existing citation, revision and authorization checks. |
+
+When a trusted source does not provide a reliable header role, the validator does not infer one from text, column names, value shape, or samples. It checks the complete physical table and a conservative view with the first physical row removed. This preserves headerless first records as evidence while still protecting a complete body-column copy when the first row is an explicit header. No physical cell is relabeled or discarded in storage.
+
+The current implementation persists `document_cells` in `knowledge.db` at schema version 5. The CSV parser is the trusted structured producer. Spreadsheet summary extraction, rendered Markdown tables and Office table extraction retain their content for Library use while remaining unverifiable in collaboration. Existing chunks are marked unverifiable during the schema advance because they lack cell identity. The authoritative validation path is `crates/daemon-core/src/store/collaboration/answer.rs`, `content.rs`, `attempts.rs`, and `knowledge/evidence.rs`. Validation entry points are the real collaboration tests in `crates/daemon-core/src/store/collaboration/tests/answer.rs` and parser tests under `crates/daemon-core/src/store/knowledge/tests/`.
+
 ### Document Parsing, Spreadsheets, PDFs & Scans
 
 21. As a **Bot** user, I want `.docx` and `.pptx` documents normalized to Markdown preserving headings, paragraphs, lists, tables, footnotes, and slide notes while rejecting zip bombs and oversized archives.

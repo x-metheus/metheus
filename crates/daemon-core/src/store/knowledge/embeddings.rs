@@ -144,7 +144,7 @@ impl BotLibrary {
         if doc.chunker_version.as_deref() != Some(&budget.version()) {
             let id = doc.id;
             let rows = self.store.with_verified_library(bot, Some(id), move |db, _, _, _| {
-                let mut stmt = db.prepare(&format!("SELECT {} FROM document_chunks WHERE document_id = ?1 ORDER BY chunk_index", super::read::CHUNK_COLUMNS))?;
+                let mut stmt = db.prepare(&format!("SELECT {} FROM document_chunks c WHERE c.document_id = ?1 ORDER BY c.chunk_index", super::read::CHUNK_COLUMNS))?;
                 Ok(stmt.query_map([id.as_bytes()], |row| super::read::read_chunk(row, id, 0.0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?)
             }).await?;
