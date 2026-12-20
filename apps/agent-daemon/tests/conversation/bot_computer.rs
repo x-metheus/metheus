@@ -267,6 +267,11 @@ mod graphical {
         let client = http_client();
         let bot = daemon.create(&client).await;
         let id = bot_id(&bot);
+        set_permissions(
+            &daemon,
+            json!({"version":1,"rules":["Ask before every operation."]}),
+        )
+        .await;
         let mut events = daemon.events(&client, id, 0).await;
         let mut stream = ReplyStream::new(daemon.send(&client, id, "Show open windows.").await);
         let first = provider.next().await;
@@ -308,6 +313,11 @@ mod graphical {
         let client = http_client();
         let bot = daemon.create(&client).await;
         let id = bot_id(&bot);
+        crate::host_tools::set_permissions(
+            &daemon,
+            json!({"version":1,"rules":["Ask before every operation."]}),
+        )
+        .await;
         for change in [
             json!({"status":"paused"}),
             json!({"bot":Uuid::new_v4()}),
@@ -392,6 +402,11 @@ mod graphical {
         let client = http_client();
         let bot = daemon.create(&client).await;
         let id = bot_id(&bot);
+        crate::host_tools::set_permissions(
+            &daemon,
+            json!({"version":1,"rules":["Ask before every operation."]}),
+        )
+        .await;
         let mut stream = ReplyStream::new(
             daemon
                 .send(&client, id, "Read the titles on my Bot Screen.")
