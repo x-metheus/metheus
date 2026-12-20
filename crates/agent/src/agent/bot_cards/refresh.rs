@@ -1,6 +1,8 @@
 //! Read committed surfaces through the same Conversation boundary as exact Recall.
 
-use metheus_daemon_core::cards::{CardPart, catalog_version, decisions::ResponseRule};
+use metheus_daemon_core::cards::{
+    AuthorizationScope, CardPart, catalog_version, decisions::ResponseRule,
+};
 use metheus_daemon_core::recall::{CardRead, Recall, RecallScope};
 use metheus_protocol::bot_card::{BotCardComponent, BotCardMessages};
 use rig_harness::prelude::*;
@@ -24,7 +26,7 @@ impl From<&'static str> for ChangeError {
 
 pub(super) enum Change {
     Refresh(Box<Refresh>),
-    Withdraw(CardPart),
+    Withdraw(Box<CardPart>),
 }
 
 pub(super) struct Refresh {
@@ -38,6 +40,7 @@ struct Revision {
     summary: String,
     messages: Box<BotCardMessages>,
     responses: Vec<ResponseRule>,
+    authorization_scope: Option<AuthorizationScope>,
 }
 
 pub(super) async fn read_card(
@@ -81,12 +84,14 @@ async fn read(
             summary,
             messages,
             responses,
+            authorization_scope,
             ..
         } if version == catalog_version() => Ok(Revision {
             revision,
             summary,
             messages,
             responses,
+            authorization_scope,
         }),
         _ => Err("Only current catalog Bot Cards can be refreshed.".into()),
     }
@@ -114,16 +119,21 @@ impl ShowCard {
         if self.withdraw_reason.is_some() {
             return super::withdrawal::load(self, recall, scope, id, base)
                 .await
-                .map(Change::Withdraw);
+                .map(|card| Change::Withdraw(Box::new(card)));
         }
         if self.has_initial_surface() || self.updates.is_empty() {
             return Err("Provide updates without initial components or data.".into());
         }
         let current = read(&recall, scope, id, None).await?;
+        if self.authorization_scope.is_none() {
+            self.authorization_scope = current.authorization_scope.clone();
+        }
         if base != current.revision {
             let previous = read(&recall, scope, id, Some(base)).await?;
             if !self.merge_summary(&previous.summary, &current.summary)
                 || (self.responses.is_some() && previous.responses != current.responses)
+                || (self.authorization_scope != previous.authorization_scope
+                    && self.authorization_scope != current.authorization_scope)
                 || self
                     .updates
                     .iter()
@@ -380,7 +390,7 @@ pub(super) fn stage_refresh(
                 }
                 Change::Withdraw(card) => {
                     let size = super::serialized_size(&card);
-                    (card, size)
+                    (*card, size)
                 }
             };
             stage(world, turn, agent, index, card)

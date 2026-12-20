@@ -56,6 +56,7 @@ fn model_context_keeps_formatted_choices_in_rendered_order() {
         revision: 1,
         catalog_version: catalog_version(),
         summary: "Pick".into(),
+        authorization_scope: None,
         responses: vec![],
         messages: Box::new(BotCardMessages::new(
             id,

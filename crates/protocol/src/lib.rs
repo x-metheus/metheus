@@ -341,6 +341,8 @@ pub enum Problem {
     ApprovalRequestAuthorized,
     /// This operation goes beyond the current request.
     ApprovalRequestOutOfScope,
+    /// The Bot needs a new explicit user intent for this structured operation.
+    NeedsUserIntent,
     /// Automatic review could not confirm that the current request authorizes this operation.
     ApprovalRequestUnverified,
     /// Automatic review could not reach a decision.

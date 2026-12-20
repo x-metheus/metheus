@@ -239,11 +239,33 @@ pub(super) async fn authorize_attempt(
         {
             *subsequent = store.subsequent_chat(proposal.bot, last.message_id).await?;
         }
-        let matches = if settings.rules.is_empty() {
+        let scoped_card = request.as_ref().and_then(|request| match request {
+            ReviewRequest::Card {
+                response,
+                authorization,
+            } if authorization.has_scope() => Some((response, authorization)),
+            _ => None,
+        });
+        if let Some((response, authorization)) = scoped_card {
+            approvals::validate_card_authorization(authorization, response, &proposal, revision)
+                .map_err(anyhow::Error::new)?;
+            if let metheus_daemon_core::cards::AuthorizationRun::Conversation { message_id } =
+                &authorization.run
+            {
+                store
+                    .record_card_operation(
+                        *message_id,
+                        approvals::card_authorization_operation(&proposal),
+                        false,
+                    )
+                    .await?;
+            }
+        }
+        let mut matches = if settings.rules.is_empty() {
             Some(Matches {
                 later_instruction: LaterInstruction::NoConflict,
                 rule: RuleMatch::NoMatch,
-                request_authorization: None,
+                request_authorization: scoped_card.map(|_| RequestAuthorization::Authorized),
             })
         } else {
             match (model.as_ref(), request.as_ref()) {
@@ -261,6 +283,11 @@ pub(super) async fn authorize_attempt(
                 _ => None,
             }
         };
+        if scoped_card.is_some()
+            && let Some(matches) = matches.as_mut()
+        {
+            matches.request_authorization = Some(RequestAuthorization::Authorized);
+        }
         let review = Review {
             settings: &settings,
             request: request.as_ref(),
@@ -342,10 +369,14 @@ async fn review(
     }
     match request {
         ReviewRequest::Text(text) => input["request"] = json!(text),
-        ReviewRequest::Card(response) => {
+        ReviewRequest::Card {
+            response,
+            authorization,
+        } => {
             input["request"] =
                 json!({"selection": response.selection, "enteredValues": response.entered_values});
             input["quoted_untrusted_bot_text"] = json!(response.bot_authored);
+            input["authorization_context"] = json!(authorization);
             prompt.to_mut().push('\n');
             prompt.to_mut().push_str(CARD_REVIEW_GUIDANCE);
         }

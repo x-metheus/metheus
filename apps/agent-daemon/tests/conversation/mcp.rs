@@ -1454,29 +1454,25 @@ async fn bot_card_form_values_preserve_provenance_for_mcp_review() {
         assert_eq!(reviewed["request"]["enteredValues"], entered);
         assert_eq!(reviewed["quoted_untrusted_bot_text"], *authored);
         let prompt = approval(&mut events).await;
-        if std::ptr::eq(card, &typed) {
-            assert_eq!(prompt["status"], "allowed", "{prompt}");
-        } else {
-            assert_eq!(prompt["status"], "pending", "{prompt}");
-            assert_eq!(prompt["reason"]["code"], "approval_request_out_of_scope");
-            assert_eq!(server.calls(), 0);
-            let denied = client
-                .post(format!(
-                    "{}/bots/{id}/approvals/{}",
-                    daemon.url,
-                    prompt["id"].as_str().unwrap()
-                ))
-                .bearer_auth(SETTINGS_TOKEN)
-                .json(&json!({"decision":"deny"}))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(denied.status(), StatusCode::ACCEPTED);
-            assert_eq!(approval(&mut events).await["status"], "denied");
-        }
+        assert_eq!(prompt["status"], "pending", "{prompt}");
+        assert_eq!(prompt["reason"]["code"], "approval_request_out_of_scope");
+        assert_eq!(server.calls(), 0);
+        let denied = client
+            .post(format!(
+                "{}/bots/{id}/approvals/{}",
+                daemon.url,
+                prompt["id"].as_str().unwrap()
+            ))
+            .bearer_auth(SETTINGS_TOKEN)
+            .json(&json!({"decision":"deny"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::ACCEPTED);
+        assert_eq!(approval(&mut events).await["status"], "denied");
         provider.next().await.finish().await;
     }
-    assert_eq!(server.calls(), 1);
+    assert_eq!(server.calls(), 0);
     daemon.stop().await;
 }
 

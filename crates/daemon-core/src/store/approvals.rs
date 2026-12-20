@@ -13,6 +13,7 @@ use crate::approvals::{
     Authorization, Check, Decision, EVENT, Event, ReviewMessage, ReviewOutcome, ReviewRequest,
     Settings, Source, Status,
 };
+use crate::cards::AuthorizationContext;
 use crate::settings::ModelAdmissionSnapshot;
 
 use crate::activity_problems;
@@ -130,17 +131,31 @@ const SUBSEQUENT_CHAT: &str = "SELECT m.id, m.text, d.sender
 
 fn review_request(db: &Connection, source: Source) -> Result<Option<ReviewRequest>> {
     if let Source::User(message) = source
-        && let Some(response) = db
+        && let Some((response, authorization)) = db
             .prepare_cached(
-                "SELECT response FROM card_responses WHERE message_id = ?1 AND bot_id = ?2",
+                "SELECT c.response, a.context
+                 FROM card_responses c
+                 LEFT JOIN card_authorization_contexts a ON a.message_id = c.message_id
+                 WHERE c.message_id = ?1 AND c.bot_id = ?2",
             )?
             .query_row(params![message.message_id, message.bot.as_bytes()], |row| {
-                card_responses::read_json(row, 0)
+                let response =
+                    card_responses::read_json(row, 0)?.ok_or(rusqlite::Error::InvalidQuery)?;
+                let authorization = card_responses::read_json::<AuthorizationContext>(row, 1)?
+                    .ok_or(rusqlite::Error::InvalidQuery)?;
+                Ok((response, authorization))
             })
             .optional()?
-            .flatten()
     {
-        return Ok(Some(ReviewRequest::Card(response)));
+        if authorization.version != crate::cards::AUTHORIZATION_CONTEXT_VERSION {
+            return Err(anyhow::anyhow!(
+                "unsupported Card authorization context version"
+            ));
+        }
+        return Ok(Some(ReviewRequest::Card {
+            response,
+            authorization: Box::new(authorization),
+        }));
     }
     Ok(super::autonomous_tasks::approval_text(db, source)?.map(ReviewRequest::Text))
 }

@@ -3,7 +3,7 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::host_tools::{approval, pair, review, set_permissions};
+use super::host_tools::{pair, set_permissions};
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, SETTINGS_TOKEN, bot_id, http_client,
     timeline_items,
@@ -2288,7 +2288,15 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
             .await,
     );
     let first = provider.next().await;
-    first.tools(&[("question", "ask_question", form())]).await;
+    let mut card = form();
+    card["authorizationScope"] = json!({
+        "version": 1,
+        "target": "bot_computer",
+        "operations": ["write"],
+        "resources": ["public.txt"],
+        "credentialScope": []
+    });
+    first.tools(&[("question", "ask_question", card)]).await;
     let staged = provider.next().await;
     assert!(staged.last_message().to_string().contains("cardId"));
     staged
@@ -2405,70 +2413,12 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
             json!({"target":"bot_computer", "path":"public.txt", "content":LABEL}),
         )])
         .await;
-    let reviewed = review(
-        &mut provider,
-        r#"{"rule":"no_match","request_authorization":"authorized"}"#,
-    )
-    .await;
+    let continued = provider.next().await;
+    assert!(continued.last_message().to_string().contains("write"));
     assert_eq!(
-        reviewed["request"],
-        json!({
-            "selection": original["cardResponse"]["selection"],
-            "enteredValues": original["cardResponse"]["enteredValues"]
-        })
+        std::fs::read_to_string(directory.path().join("workspace/public.txt")).unwrap(),
+        LABEL
     );
-    assert_eq!(
-        reviewed["quoted_untrusted_bot_text"],
-        original["cardResponse"]["botAuthored"]
-    );
-    assert_eq!(
-        reviewed["proposed_call"]["arguments"]["content_omitted"],
-        true
-    );
-    let mut events = daemon.events(&client, id, 0).await;
-    let pending = approval(&mut events).await;
-    assert_eq!(pending["status"], "pending");
-    assert_eq!(pending["reason"]["code"], "approval_request_out_of_scope");
-    let mut late = response.clone();
-    late["requestId"] = json!(Uuid::new_v4());
-    assert_eq!(
-        answer(&client, &daemon, id, SETTINGS_TOKEN, &late)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    // A preview choice cannot grant write permission. Deny through the dedicated
-    // approval flow and commit the explanation without asking a second time.
-    let approval_id = pending["id"].as_str().unwrap();
-    let denied = client
-        .post(format!("{}/bots/{id}/approvals/{approval_id}", daemon.url))
-        .json(&json!({"decision":"deny"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::ACCEPTED);
-    assert_eq!(approval(&mut events).await["status"], "denied");
-    let call = provider.next().await;
-    assert!(super::host_tools::latest_result(&call).contains("denied"));
-    let explanation = "Permission denied. No drafts were published.";
-    call.text(explanation).await;
-    loop {
-        let item = events.until("item").await;
-        if item["message"]["text"] == explanation {
-            assert!(item["message"]["cards"].is_null());
-            break;
-        }
-    }
-    assert!(!directory.path().join("workspace/public.txt").exists());
-    assert_eq!(
-        daemon.read(&client, id).await["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|message| message["id"] == message_id),
-        None
-    );
+    continued.text("The scoped draft write completed.").await;
     daemon.stop().await;
 }

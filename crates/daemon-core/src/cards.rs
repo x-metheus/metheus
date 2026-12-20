@@ -8,11 +8,13 @@ pub(crate) mod response;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use chrono::DateTime;
 use metheus_protocol::{
     Problem,
     bot_card::{BotCardMessages, DeleteSurfaceMessage},
 };
 use response::ValidationError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -29,6 +31,180 @@ const MAX_ANSWER: u32 = 1024;
 
 pub const CATALOG_JSON: &str = include_str!("cards/bot-card-v1.json");
 pub const METHEUS_CATALOG_JSON: &str = include_str!("cards/metheus-v1.json");
+
+pub const AUTHORIZATION_SCOPE_VERSION: u8 = 1;
+pub const AUTHORIZATION_CONTEXT_VERSION: u8 = 1;
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizationScope {
+    pub version: u8,
+    pub target: String,
+    pub operations: Vec<String>,
+    pub resources: Vec<String>,
+    pub credential_scope: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+impl AuthorizationScope {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != AUTHORIZATION_SCOPE_VERSION {
+            return Err(format!(
+                "Unsupported Card authorization scope version {}.",
+                self.version
+            ));
+        }
+        if self.target.trim().is_empty() {
+            return Err("Card authorization scope needs a target.".into());
+        }
+        if self.operations.is_empty()
+            || self
+                .operations
+                .iter()
+                .any(|operation| operation.trim().is_empty() || operation == "*")
+        {
+            return Err(
+                "Card authorization scope needs one or more explicit operations without wildcards."
+                    .into(),
+            );
+        }
+        if self.operations.iter().any(|operation| {
+            let operation = operation.to_ascii_lowercase();
+            [
+                "delete",
+                "publish",
+                "send",
+                "purchase",
+                "pay",
+                "subscribe",
+                "production",
+                "credential",
+            ]
+            .iter()
+            .any(|blocked| operation.contains(blocked))
+        }) {
+            return Err(
+                "Card authorization scopes cannot confirm high-impact operations. Ask the user for a new intent."
+                    .into(),
+            );
+        }
+        if self
+            .resources
+            .iter()
+            .chain(self.credential_scope.iter())
+            .any(|value| value.trim().is_empty() || value == "*")
+        {
+            return Err("Card authorization scope entries must be explicit.".into());
+        }
+        if let Some(expires_at) = &self.expires_at {
+            DateTime::parse_from_rfc3339(expires_at)
+                .map_err(|_| "Card authorization scope expiry must be RFC 3339.")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum AuthorizationRun {
+    Conversation { message_id: i64 },
+    ScheduledTask { run_id: Uuid },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CardAuthorizationSource {
+    pub card_id: Uuid,
+    pub card_revision: u32,
+    pub response_id: Uuid,
+    pub source_message_id: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizationConfirmation {
+    pub kind: String,
+    pub response_id: Uuid,
+    pub source_message_id: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizedOperation {
+    pub operation: String,
+    pub resource: Option<String>,
+}
+
+/// Durable authorization facts created when a Card Response is admitted.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthorizationContext {
+    pub version: u8,
+    pub run: AuthorizationRun,
+    pub bot: Uuid,
+    pub source: CardAuthorizationSource,
+    pub target: String,
+    pub allowed_operations: Vec<String>,
+    pub allowed_resources: Vec<String>,
+    pub credential_scope: Vec<String>,
+    pub authorization_revision: i64,
+    pub expires_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub confirmation: AuthorizationConfirmation,
+    pub executed_operations: Vec<AuthorizedOperation>,
+    pub pending_operations: Vec<AuthorizedOperation>,
+}
+
+impl AuthorizationContext {
+    pub fn from_scope(
+        scope: Option<&AuthorizationScope>,
+        bot: Uuid,
+        conversation_message_id: i64,
+        source: CardAuthorizationSource,
+        authorization_revision: i64,
+    ) -> Self {
+        let (target, allowed_operations, allowed_resources, credential_scope, expires_at) = scope
+            .map(|scope| {
+                (
+                    scope.target.clone(),
+                    scope.operations.clone(),
+                    scope.resources.clone(),
+                    scope.credential_scope.clone(),
+                    scope.expires_at.clone(),
+                )
+            })
+            .unwrap_or_else(|| (String::new(), Vec::new(), Vec::new(), Vec::new(), None));
+        let confirmation = AuthorizationConfirmation {
+            kind: "card_response".into(),
+            response_id: source.response_id,
+            source_message_id: source.source_message_id,
+        };
+        Self {
+            version: AUTHORIZATION_CONTEXT_VERSION,
+            run: AuthorizationRun::Conversation {
+                message_id: conversation_message_id,
+            },
+            bot,
+            source,
+            target,
+            allowed_operations,
+            allowed_resources,
+            credential_scope,
+            authorization_revision,
+            expires_at,
+            revoked_at: None,
+            confirmation,
+            executed_operations: Vec::new(),
+            pending_operations: Vec::new(),
+        }
+    }
+
+    pub fn has_scope(&self) -> bool {
+        !self.allowed_operations.is_empty()
+    }
+}
 
 /// Pre-publication failure and the specific catalog entry that can help repair it.
 /// Whole-card limits and topology errors need no component definition.
@@ -84,6 +260,8 @@ pub enum CardPart {
     Question {
         id: Uuid,
         blocking: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorization_scope: Option<AuthorizationScope>,
         #[serde(flatten)]
         form: QuestionForm,
     },
@@ -92,6 +270,8 @@ pub enum CardPart {
         summary: String,
         catalog_version: u32,
         revision: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorization_scope: Option<AuthorizationScope>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         responses: Vec<decisions::ResponseRule>,
         messages: Box<BotCardMessages>,
@@ -110,6 +290,27 @@ impl CardPart {
             Self::Question { id, .. } | Self::BotCard { id, .. } | Self::Withdrawn { id, .. } => {
                 *id
             }
+        }
+    }
+
+    pub(crate) fn authorization_scope(&self) -> Option<&AuthorizationScope> {
+        match self {
+            Self::Question {
+                authorization_scope,
+                ..
+            }
+            | Self::BotCard {
+                authorization_scope,
+                ..
+            } => authorization_scope.as_ref(),
+            Self::Withdrawn { .. } => None,
+        }
+    }
+
+    pub(crate) fn authorization_revision(&self) -> u32 {
+        match self {
+            Self::BotCard { revision, .. } | Self::Withdrawn { revision, .. } => *revision,
+            Self::Question { .. } => 1,
         }
     }
 

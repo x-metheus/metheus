@@ -615,6 +615,8 @@ export type Problem =
 { code: "approval_request_authorized" } |
 /**  This operation goes beyond the current request. */
 { code: "approval_request_out_of_scope" } |
+/**  The Bot needs a new explicit user intent for this structured operation. */
+{ code: "needs_user_intent" } |
 /**  Automatic review could not confirm that the current request authorizes this operation. */
 { code: "approval_request_unverified" } |
 /**  Automatic review could not reach a decision. */

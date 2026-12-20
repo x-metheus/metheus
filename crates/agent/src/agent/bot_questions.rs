@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::staged_reply::{ReplyAccess, StagedReply, restrict_card_tools};
 use super::tool_discovery::{Eligibility, Loading, Native};
-use metheus_daemon_core::cards::{CardPart, Question, QuestionForm};
+use metheus_daemon_core::cards::{AuthorizationScope, CardPart, Question, QuestionForm};
 
 pub(crate) const ASK_QUESTION: &str = "ask_question";
 
@@ -35,6 +35,8 @@ pub(super) fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 struct QuestionArgs {
     blocking: Option<bool>,
+    #[serde(default, rename = "authorizationScope")]
+    authorization_scope: Option<AuthorizationScope>,
     // Keep the common tool schema compact. Decode and validate the full question in Rust.
     #[schemars(with = "Vec<serde_json::Value>")]
     questions: Vec<Question>,
@@ -57,6 +59,7 @@ fn stage_question(
         return;
     }
     let blocking = called.args.blocking.unwrap_or(true);
+    let authorization_scope = called.args.authorization_scope.clone();
     let staged = (|| {
         let turn = calls
             .get(call)
@@ -72,11 +75,19 @@ fn stage_question(
         }
         let result = staged.and_then(|(index, form)| {
             let id = Uuid::new_v4();
+            if let Some(scope) = &authorization_scope {
+                scope.validate()?;
+            }
             StagedReply::stage_card(
                 world,
                 agent,
                 index,
-                CardPart::Question { id, blocking, form },
+                CardPart::Question {
+                    id,
+                    blocking,
+                    authorization_scope,
+                    form,
+                },
             )?;
             Ok(id)
         });

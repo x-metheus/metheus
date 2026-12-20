@@ -25,7 +25,8 @@ use super::recall::RecallResource;
 use super::staged_reply::{ReplyAccess, StagedReply};
 use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::cards::{
-    CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version, decisions, forms,
+    AuthorizationScope, CATALOG_JSON, CardPart, METHEUS_CATALOG_JSON, actions, catalog_version,
+    decisions, forms,
     graph::{DataScope, Graph, MAX_COMPONENT_DEPTH, valid_pointer, valid_record_keys},
 };
 
@@ -155,6 +156,8 @@ struct ShowCard {
     responses: Option<Vec<decisions::ResponseRule>>,
     #[serde(default)]
     summary: String,
+    #[serde(default, rename = "authorizationScope", alias = "authorization_scope")]
+    authorization_scope: Option<AuthorizationScope>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -396,6 +399,9 @@ impl ShowCard {
         revision: u32,
         references: &mut ComponentReference,
     ) -> Result<(CardPart, usize), String> {
+        if let Some(scope) = &self.authorization_scope {
+            scope.validate()?;
+        }
         let components = self
             .components
             .as_deref()
@@ -461,6 +467,7 @@ impl ShowCard {
             summary: self.summary.trim().to_owned(),
             catalog_version: catalog_version(),
             revision,
+            authorization_scope: self.authorization_scope.clone(),
             responses: responses.to_vec(),
             messages: Box::new(messages),
         };

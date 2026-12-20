@@ -416,6 +416,18 @@ impl Registry {
         }
         match result {
             Ok(value) => {
+                if let Some(crate::approvals::Source::User(source)) = call.source {
+                    self.store()
+                        .record_card_operation(
+                            source.message_id,
+                            crate::cards::AuthorizedOperation {
+                                operation: tool.name.clone(),
+                                resource: None,
+                            },
+                            true,
+                        )
+                        .await?;
+                }
                 activity.finish(TerminalStatus::Completed, None);
                 if let Some(app) = entry.official_app() {
                     let mut result = self.chat_connection(
@@ -602,7 +614,10 @@ const UNAVAILABLE: Failure = Failure::new(
     Problem::ToolMcpFailed,
 );
 impl From<anyhow::Error> for Failure {
-    fn from(_: anyhow::Error) -> Self {
+    fn from(error: anyhow::Error) -> Self {
+        if let Some(scope) = error.downcast_ref::<crate::approvals::AuthorizationScopeError>() {
+            return Self::new(scope.message(), Problem::NeedsUserIntent);
+        }
         INTERNAL
     }
 }

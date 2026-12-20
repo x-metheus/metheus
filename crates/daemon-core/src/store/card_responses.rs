@@ -9,7 +9,10 @@ use uuid::Uuid;
 use super::{Receipt, Role, Store};
 use crate::cards::decisions::ActionLifetime;
 use crate::cards::response::ValidationError;
-use crate::cards::{CardLink, CardPart, CardResponse, QuestionAnswer, SingleSelection, actions};
+use crate::cards::{
+    AuthorizationContext, AuthorizedOperation, CardAuthorizationSource, CardLink, CardPart,
+    CardResponse, QuestionAnswer, SingleSelection, actions,
+};
 
 #[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -70,6 +73,47 @@ pub(super) fn read_cards(
 }
 
 impl Store {
+    pub async fn record_card_operation(
+        &self,
+        response_message_id: i64,
+        operation: AuthorizedOperation,
+        executed: bool,
+    ) -> anyhow::Result<()> {
+        self.run(move |db| {
+            let Some(context) = db
+                .connection
+                .query_row(
+                    "SELECT context FROM card_authorization_contexts WHERE message_id = ?1",
+                    [response_message_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|data| serde_json::from_str::<AuthorizationContext>(&data))
+                .transpose()?
+            else {
+                return Ok(());
+            };
+            if !context.has_scope() {
+                return Ok(());
+            }
+            db.connection.execute(
+                "INSERT INTO card_authorization_operations
+                    (response_message_id, operation, resource, state)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(response_message_id, operation, resource)
+                 DO UPDATE SET state = excluded.state",
+                params![
+                    response_message_id,
+                    operation.operation,
+                    operation.resource.unwrap_or_default(),
+                    if executed { "executed" } else { "pending" },
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn requires_card_credential_approval(
         &self,
         bot: Uuid,
@@ -97,11 +141,18 @@ pub(super) fn receipt(
     request_id: Uuid,
 ) -> rusqlite::Result<Option<(Receipt, Option<[u8; 32]>)>> {
     db.prepare_cached(
-        "SELECT message_id, response, request_fingerprint FROM card_responses
-         WHERE bot_id = ?1 AND request_id = ?2",
+        "SELECT c.message_id, c.response, c.request_fingerprint, a.context
+         FROM card_responses c
+         LEFT JOIN card_authorization_contexts a ON a.message_id = c.message_id
+         WHERE c.bot_id = ?1 AND c.request_id = ?2",
     )?
     .query_row(params![bot.as_bytes(), request_id.as_bytes()], |row| {
         let response = read_json(row, 1)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        let context =
+            read_json::<AuthorizationContext>(row, 3)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        if context.version != crate::cards::AUTHORIZATION_CONTEXT_VERSION {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         Ok((
             Receipt::from_card_response(row.get(0)?, response),
             row.get(2)?,
@@ -191,8 +242,37 @@ pub(super) fn work_is_current(db: &Connection, bot: Uuid, turn: Uuid) -> anyhow:
 
 pub(super) struct Resolved {
     pub response: CardResponse,
+    pub authorization_scope: Option<crate::cards::AuthorizationScope>,
+    pub card_revision: u32,
     // A group-wide choice can still carry a selected record in the receipt.
     pub request_key: Option<String>,
+}
+
+pub(super) fn authorization_context(
+    db: &Connection,
+    bot: Uuid,
+    request_id: Uuid,
+    message_id: i64,
+    resolved: &Resolved,
+) -> rusqlite::Result<AuthorizationContext> {
+    let authorization_revision = db.query_row(
+        "SELECT coalesce((SELECT revision FROM bot_approval_settings WHERE singleton = 1), 0)",
+        [],
+        |row| row.get(0),
+    )?;
+    let source = CardAuthorizationSource {
+        card_id: resolved.response.card.card_id,
+        card_revision: resolved.card_revision,
+        response_id: request_id,
+        source_message_id: resolved.response.card.message_id,
+    };
+    Ok(AuthorizationContext::from_scope(
+        resolved.authorization_scope.as_ref(),
+        bot,
+        message_id,
+        source,
+        authorization_revision,
+    ))
 }
 
 pub(super) fn resolve(
@@ -203,6 +283,19 @@ pub(super) fn resolve(
     let Some(mut card) = current_card(db, bot, submitted.card)? else {
         return Ok(Err(Rejection::NotFound));
     };
+    let authorization_scope = match card.authorization_scope() {
+        Some(scope) => {
+            if let Err(reason) = scope.validate() {
+                return Ok(Err(Rejection::InvalidSelection(ValidationError::new(
+                    Problem::CardDefinitionInvalid,
+                    reason,
+                ))));
+            }
+            Some(scope.clone())
+        }
+        None => None,
+    };
+    let card_revision = card.authorization_revision();
     if let (CardPart::BotCard { revision, .. }, Some(action)) = (&card, submitted.action.as_deref())
         && *revision != action.revision()
     {
@@ -312,6 +405,8 @@ pub(super) fn resolve(
     Ok(response
         .map(|response| Resolved {
             response,
+            authorization_scope,
+            card_revision,
             request_key,
         })
         .map_err(Rejection::InvalidSelection))

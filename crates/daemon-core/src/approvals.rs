@@ -5,6 +5,7 @@ pub mod credentials;
 use std::sync::Arc;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use metheus_protocol::{Problem, ProblemBody};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +14,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::activity_problems;
-use crate::cards::CardResponse;
+use crate::cards::{AuthorizationContext, AuthorizedOperation, CardResponse};
 use crate::execution_target::PlaceKind;
 use crate::store::Store;
 use crate::store::autonomous_tasks::DutyRevisionId;
@@ -323,7 +324,10 @@ pub enum ReviewRequest {
         subsequent: Vec<ReviewMessage>,
     },
     Text(String),
-    Card(CardResponse),
+    Card {
+        response: CardResponse,
+        authorization: Box<AuthorizationContext>,
+    },
 }
 
 impl ReviewRequest {
@@ -351,7 +355,7 @@ impl ReviewRequest {
                 original.iter().any(|message| message.text.contains(text))
             }
             Self::Text(request) => request.contains(text),
-            Self::Card(_) => false,
+            Self::Card { .. } => false,
         }
     }
 }
@@ -365,6 +369,33 @@ pub struct Proposal {
     pub display: Option<ApprovalDisplay>,
     pub arguments: ReviewArguments,
 }
+
+#[derive(Debug)]
+pub struct AuthorizationScopeError {
+    reason: &'static str,
+}
+
+impl AuthorizationScopeError {
+    pub fn new(reason: &'static str) -> Self {
+        Self { reason }
+    }
+
+    pub fn message(&self) -> &'static str {
+        self.reason
+    }
+
+    pub fn problem(&self) -> ProblemBody {
+        activity_problems::problem(Problem::NeedsUserIntent, self.reason)
+    }
+}
+
+impl std::fmt::Display for AuthorizationScopeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason)
+    }
+}
+
+impl std::error::Error for AuthorizationScopeError {}
 
 pub enum ReviewArguments {
     Mcp {
@@ -401,6 +432,170 @@ impl ReviewArguments {
             _ => None,
         }
     }
+}
+
+fn proposal_operations(proposal: &Proposal) -> Vec<String> {
+    let mut operations = vec![proposal.tool.clone(), proposal.operation.clone()];
+    if matches!(proposal.arguments, ReviewArguments::Mcp { .. }) {
+        operations.push(format!("mcp:{}", proposal.tool));
+    }
+    match &proposal.arguments {
+        ReviewArguments::WorkspaceRead(_) | ReviewArguments::Device(Operation::Read(_)) => {
+            operations.push("read".into())
+        }
+        ReviewArguments::WorkspaceEdit(_) | ReviewArguments::Device(Operation::Edit(_)) => {
+            operations.push("edit".into())
+        }
+        ReviewArguments::WorkspaceWrite(_) | ReviewArguments::Device(Operation::Write(_)) => {
+            operations.push("write".into())
+        }
+        ReviewArguments::WorkspaceShell(_) | ReviewArguments::Device(Operation::Shell(_)) => {
+            operations.push("shell".into())
+        }
+        _ => {}
+    }
+    operations
+}
+
+fn proposal_resources(proposal: &Proposal) -> Vec<String> {
+    match &proposal.arguments {
+        ReviewArguments::WorkspaceRead(args) => vec![args.path.clone()],
+        ReviewArguments::WorkspaceEdit(edit) => {
+            vec![edit.args().path.to_string_lossy().into_owned()]
+        }
+        ReviewArguments::WorkspaceWrite(write) => {
+            vec![write.args().path.to_string_lossy().into_owned()]
+        }
+        ReviewArguments::WorkspaceShell(shell) => shell
+            .args()
+            .cwd
+            .as_deref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .into_iter()
+            .collect(),
+        ReviewArguments::Device(operation) => match operation {
+            Operation::Read(args) => vec![args.path.clone()],
+            Operation::Edit(args) => vec![args.path.clone()],
+            Operation::Write(args) => vec![args.path.clone()],
+            Operation::Shell(args) => args.cwd.clone().into_iter().collect(),
+        },
+        ReviewArguments::WebSnapshot { url } => vec![url.clone()],
+        ReviewArguments::Mcp { arguments, .. } => {
+            let mut resources = Vec::new();
+            collect_named_resources(arguments, &mut resources);
+            resources
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn collect_named_resources(value: &Value, resources: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if matches!(name.as_str(), "path" | "resource" | "uri")
+                    && let Some(value) = value.as_str()
+                {
+                    resources.push(value.to_owned());
+                }
+                collect_named_resources(value, resources);
+            }
+        }
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| collect_named_resources(value, resources)),
+        _ => {}
+    }
+}
+
+pub fn card_authorization_operation(proposal: &Proposal) -> AuthorizedOperation {
+    AuthorizedOperation {
+        operation: proposal_operations(proposal)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| proposal.tool.clone()),
+        resource: proposal_resources(proposal).into_iter().next(),
+    }
+}
+
+fn target_name(target: &Target) -> String {
+    match target {
+        Target::Execution(ExecutionTarget::BotComputer { .. }) => "bot_computer".into(),
+        Target::Execution(ExecutionTarget::Device { name }) => format!("device:{name}"),
+        Target::Label(label) => label.clone(),
+    }
+}
+
+fn resource_is_allowed(resource: &str, allowed: &str) -> bool {
+    resource == allowed
+        || resource
+            .strip_prefix(allowed)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+/// Validate a Card authorization context before any approval model or execution.
+pub fn validate_card_authorization(
+    context: &AuthorizationContext,
+    response: &CardResponse,
+    proposal: &Proposal,
+    current_revision: i64,
+) -> Result<(), AuthorizationScopeError> {
+    if context.version != crate::cards::AUTHORIZATION_CONTEXT_VERSION
+        || context.bot != proposal.bot
+        || context.source.card_id != response.card.card_id
+        || context.source.source_message_id != response.card.message_id
+    {
+        return Err(AuthorizationScopeError::new(
+            "The Card authorization source is no longer valid. Ask the user for a new intent.",
+        ));
+    }
+    if context.revoked_at.is_some() {
+        return Err(AuthorizationScopeError::new(
+            "The Card authorization was revoked. Ask the user for a new intent.",
+        ));
+    }
+    if context.authorization_revision != current_revision {
+        return Err(AuthorizationScopeError::new(
+            "The Card authorization revision changed. Ask the user for a new intent.",
+        ));
+    }
+    if context
+        .expires_at
+        .as_deref()
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .is_some_and(|expires_at| expires_at.with_timezone(&Utc) <= Utc::now())
+    {
+        return Err(AuthorizationScopeError::new(
+            "The Card authorization expired. Ask the user for a new intent.",
+        ));
+    }
+    if context.target != target_name(&proposal.target) {
+        return Err(AuthorizationScopeError::new(
+            "The operation target is outside the Card authorization scope. Ask the user for a new intent.",
+        ));
+    }
+    let operations = proposal_operations(proposal);
+    if !context
+        .allowed_operations
+        .iter()
+        .any(|allowed| operations.iter().any(|operation| operation == allowed))
+    {
+        return Err(AuthorizationScopeError::new(
+            "The operation is outside the Card authorization scope. Ask the user for a new intent.",
+        ));
+    }
+    let resources = proposal_resources(proposal);
+    if resources.iter().any(|resource| {
+        !context
+            .allowed_resources
+            .iter()
+            .any(|allowed| resource_is_allowed(resource, allowed))
+    }) {
+        return Err(AuthorizationScopeError::new(
+            "The resource is outside the Card authorization scope. Ask the user for a new intent.",
+        ));
+    }
+    Ok(())
 }
 
 /// Database checks inspect committed state. Filesystem checks run before locking it.
@@ -536,13 +731,14 @@ impl Review<'_> {
                 "The operation has no current user request to authorize it.",
             ));
         }
-        // Fixed card content cannot grant permission on behalf of the user.
-        if matches!(self.request, Some(ReviewRequest::Card(response)) if !response.is_text_only())
-            && matches!(
-                matches.request_authorization,
-                Some(RequestAuthorization::Authorized)
-            )
-        {
+        // A Card without a declared authorization scope can never authorize a tool.
+        if matches!(
+            self.request,
+            Some(ReviewRequest::Card { authorization, .. }) if !authorization.has_scope()
+        ) && matches!(
+            matches.request_authorization,
+            Some(RequestAuthorization::Authorized)
+        ) {
             matches.request_authorization = Some(RequestAuthorization::OutOfScope);
         }
         if matches!(matches.rule, RuleMatch::Match | RuleMatch::Uncertain) {

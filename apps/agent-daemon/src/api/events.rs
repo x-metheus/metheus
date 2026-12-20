@@ -611,6 +611,7 @@ mod tests {
                                 summary: "The draft is ready.".into(),
                                 catalog_version: 1,
                                 revision: 1,
+                                authorization_scope: None,
                                 responses: Vec::new(),
                                 messages: serde_json::from_value(json!(messages)).unwrap(),
                             },

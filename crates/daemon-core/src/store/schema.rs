@@ -81,6 +81,10 @@ const MIGRATIONS: &[Migration] = &[
         },
         disable_foreign_keys: false,
     },
+    Migration {
+        apply: |tx| Ok(tx.execute_batch(include_str!("schema/v5.sql"))?),
+        disable_foreign_keys: false,
+    },
 ];
 
 const KNOWLEDGE_MIGRATIONS: &[Migration] = &[

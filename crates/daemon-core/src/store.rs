@@ -1029,6 +1029,22 @@ impl Store {
                             fingerprint,
                         ],
                     )?;
+                    let context = card_responses::authorization_context(
+                        &transaction,
+                        bot,
+                        request_id,
+                        message_id,
+                        &resolved,
+                    )?;
+                    transaction.execute(
+                        "INSERT INTO card_authorization_contexts (message_id, schema_version, context)
+                         VALUES (?1, ?2, ?3)",
+                        params![
+                            message_id,
+                            crate::cards::AUTHORIZATION_CONTEXT_VERSION,
+                            serde_json::to_string(&context)?,
+                        ],
+                    )?;
                     timeline::answer_card(&transaction, bot, &resolved, message_id)?;
                     if question {
                         Some(resolved.response)

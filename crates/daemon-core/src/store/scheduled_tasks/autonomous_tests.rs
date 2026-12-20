@@ -567,6 +567,7 @@ async fn autonomous_runs_publish_only_new_cards_and_necessary_input() {
             summary: "Version 2 is out.".into(),
             catalog_version: catalog_version(),
             revision: 1,
+            authorization_scope: None,
             responses: vec![],
             messages: Box::new(BotCardMessages::new(
                 id,

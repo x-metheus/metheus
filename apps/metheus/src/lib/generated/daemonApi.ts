@@ -77,6 +77,15 @@ export type AttachmentWarning = {
 /**  Why the Bot received the message without this attachment. */
 export type AttachmentWarningCode = "attachment_unavailable" | "attachment_format_unsupported" | "attachment_model_unsupported";
 
+export type AuthorizationScope = {
+	version: number,
+	target: string,
+	operations: string[],
+	resources: string[],
+	credentialScope: string[],
+	expiresAt?: string,
+};
+
 /**  Visual motion style of a Bot Avatar. This choice has no effect on Bot duties or decisions. */
 export type AvatarPersonality = "calm" | "curious" | "playful" | "focused" | "energetic" | "sleepy";
 
@@ -162,7 +171,8 @@ export type CardPart = {
 } & {
 	id: string,
 	blocking: boolean,
-} & QuestionForm | ({ kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; responses?: ResponseRule[]; messages: BotCardMessages }) & { reason?: never } | ({ kind: "withdrawn"; id: string; revision: number; reason: string; messages: [DeleteSurfaceMessage] }) & { catalogVersion?: never; responses?: never; summary?: never };
+	authorizationScope?: AuthorizationScope,
+} & QuestionForm | ({ kind: "bot_card"; id: string; summary: string; catalogVersion: number; revision: number; authorizationScope?: AuthorizationScope; responses?: ResponseRule[]; messages: BotCardMessages }) & { reason?: never } | ({ kind: "withdrawn"; id: string; revision: number; reason: string; messages: [DeleteSurfaceMessage] }) & { authorizationScope?: never; catalogVersion?: never; responses?: never; summary?: never };
 
 export type CardResponse = {
 	card: CardLink,
