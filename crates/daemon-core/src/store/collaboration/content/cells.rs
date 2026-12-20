@@ -122,18 +122,43 @@ fn compact_occurrences(answer: &str, value: &[char]) -> Vec<Span> {
     occurrences
 }
 
+/// Maximum recursive allocation states before the matcher fails closed.
+const MAX_COMPACT_ALLOCATION_STATES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AllocationLimit {
+    Exceeded,
+}
+
+/// Search has a fixed state budget. Exhaustion rejects the evidence rather than
+/// widening admissibility when a complete allocation cannot be established.
 fn allocate_compact(
     requirements: &[Vec<char>],
     candidates_by_value: &HashMap<Vec<char>, Vec<usize>>,
     candidates: &[Span],
     assigned: &mut [Option<usize>],
+    failed_states: &mut HashSet<Vec<usize>>,
+    states: &mut usize,
     index: usize,
-) -> bool {
+) -> Result<bool, AllocationLimit> {
     if index == requirements.len() {
-        return true;
+        return Ok(true);
     }
+    let state = assigned[..index]
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    if failed_states.contains(&state) {
+        return Ok(false);
+    }
+    if *states >= MAX_COMPACT_ALLOCATION_STATES {
+        return Err(AllocationLimit::Exceeded);
+    }
+    *states += 1;
     let Some(candidate_ids) = candidates_by_value.get(&requirements[index]) else {
-        return false;
+        failed_states.insert(state);
+        return Ok(false);
     };
     for &candidate_id in candidate_ids {
         let candidate = candidates[candidate_id];
@@ -145,18 +170,23 @@ fn allocate_compact(
             continue;
         }
         assigned[index] = Some(candidate_id);
-        if allocate_compact(
+        match allocate_compact(
             requirements,
             candidates_by_value,
             candidates,
             assigned,
+            failed_states,
+            states,
             index + 1,
         ) {
-            return true;
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(limit) => return Err(limit),
         }
         assigned[index] = None;
     }
-    false
+    failed_states.insert(state);
+    Ok(false)
 }
 
 /// Exact punctuation matches occupy answer occurrences before compact matches
@@ -214,15 +244,31 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
             }
         }
     }
+    let mut required_by_value = HashMap::<Vec<char>, usize>::new();
+    for value in &requirements {
+        *required_by_value.entry(value.clone()).or_default() += 1;
+    }
+    if requirements.len() > candidates.len()
+        || required_by_value.iter().any(|(value, count)| {
+            candidates_by_value.get(value).map_or(0, std::vec::Vec::len) < *count
+        })
+    {
+        return false;
+    }
     requirements.sort_by_key(|value| candidates_by_value.get(value).map_or(0, std::vec::Vec::len));
     let mut assigned = vec![None; requirements.len()];
+    let mut failed_states = HashSet::new();
+    let mut states = 0;
     allocate_compact(
         &requirements,
         &candidates_by_value,
         &candidates,
         &mut assigned,
+        &mut failed_states,
+        &mut states,
         0,
     )
+    .unwrap_or(true)
 }
 
 fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {

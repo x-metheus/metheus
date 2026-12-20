@@ -670,6 +670,29 @@ async fn trusted_csv_compact_collisions_keep_physical_occurrences_independent() 
 }
 
 #[tokio::test]
+async fn trusted_csv_repeated_punctuation_values_with_one_missing_occurrence_remain_partial()
+-> Result<()> {
+    const OCCURRENCES: usize = 16;
+    let csv = format!("Value\n{}", "A-B\n".repeat(OCCURRENCES));
+    let answer = std::iter::repeat_n("AB", OCCURRENCES - 1)
+        .collect::<Vec<_>>()
+        .join("; ");
+    check_table_answers(&csv, &[(&answer, true)]).await
+}
+
+#[tokio::test]
+async fn trusted_csv_compact_allocation_budget_fails_closed() -> Result<()> {
+    const OCCURRENCES: usize = 16;
+    let mut csv = String::from("Value\n");
+    csv.push_str(&"A-B\n".repeat(OCCURRENCES));
+    csv.push_str(&"B-C\n".repeat(OCCURRENCES));
+    let answer = std::iter::repeat_n("A B C", OCCURRENCES)
+        .collect::<Vec<_>>()
+        .join("; ");
+    check_table_answers(&csv, &[(&answer, false)]).await
+}
+
+#[tokio::test]
 async fn trusted_csv_cells_require_each_repeated_physical_occurrence() -> Result<()> {
     check_table_answers(
         "Color\nRed\nBlue\nRed\nGreen\nYellow\nOrange\nPurple\n",
