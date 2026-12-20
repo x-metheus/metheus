@@ -7,7 +7,10 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use super::transport::destination;
-use super::{DispatchError, Failure, RequestArgs, RequestContext, execute};
+use super::{
+    DispatchError, Failure, HttpMethod, PermissionMode, RequestArgs, RequestContext, execute,
+    read_only_allows_http_method,
+};
 use metheus_daemon_core::store::Store;
 
 #[tokio::test]
@@ -69,6 +72,32 @@ async fn only_get_and_head_retry_transient_http_statuses() {
         assert_eq!(requests.load(Ordering::Relaxed), expected_calls, "{method}");
         server.abort();
     }
+}
+
+#[test]
+fn scheduled_read_only_http_allows_only_get_and_head() {
+    for method in [HttpMethod::Get, HttpMethod::Head] {
+        assert!(read_only_allows_http_method(
+            Some(PermissionMode::ReadOnly),
+            method
+        ));
+    }
+    for method in [
+        HttpMethod::Post,
+        HttpMethod::Put,
+        HttpMethod::Patch,
+        HttpMethod::Delete,
+    ] {
+        assert!(!read_only_allows_http_method(
+            Some(PermissionMode::ReadOnly),
+            method
+        ));
+    }
+    assert!(read_only_allows_http_method(
+        Some(PermissionMode::Normal),
+        HttpMethod::Post
+    ));
+    assert!(read_only_allows_http_method(None, HttpMethod::Delete));
 }
 
 #[test]

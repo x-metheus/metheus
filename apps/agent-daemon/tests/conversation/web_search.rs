@@ -175,9 +175,7 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
     assert_eq!(get(&daemon, &client).await, unconfigured);
     set_permissions(
         &daemon,
-        json!({
-            "mode": "run_all", "alwaysAsk": ["Ask before Web Search"], "allowWithoutAsking": []
-        }),
+        json!({"version": 1, "rules": ["Ask before Web Search"]}),
     )
     .await;
     let bot = daemon.create(&client).await;
@@ -237,11 +235,7 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
         json!({"query":"eclipse maps", "purpose":"Checking eclipse visibility"}),
     )])
     .await;
-    let proposal = review(
-        &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
-    )
-    .await;
+    let proposal = review(&mut provider, r#"{"rule":"match"}"#).await;
     assert_eq!(
         proposal["proposed_call"]["arguments"],
         json!({"query":"eclipse maps", "provider":"tavily"})
@@ -250,7 +244,7 @@ async fn an_existing_bot_turn_uses_live_web_search_settings() {
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
     assert_eq!(pending["tool"], "web_search");
-    assert_eq!(pending["reason"]["code"], "approval_always_ask");
+    assert_eq!(pending["reason"]["code"], "approval_rule_matched");
     let approval_id = pending["id"].as_str().unwrap();
     let response = client
         .post(format!("{}/bots/{bot}/approvals/{approval_id}", daemon.url))

@@ -1,7 +1,7 @@
 use super::*;
 use futures::{FutureExt, StreamExt};
 use metheus_daemon_core::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED;
-use metheus_daemon_core::approvals::{Mode, Settings};
+use metheus_daemon_core::approvals::Settings;
 use metheus_daemon_core::ephemeral_credentials::OneTimeCapture;
 use metheus_daemon_core::host_tools::UNATTENDED;
 use metheus_protocol::operation::{EditArgs, ReadArgs, ShellArgs, WriteArgs};
@@ -227,7 +227,7 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
     let store = Store::open(db.path()).unwrap();
     let sessions = TargetDevices::new(store.clone());
     store
-        .save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec![]))
+        .save_bot_permissions(Settings::new(vec![]))
         .await
         .unwrap();
     let host = call_for(&store, &sessions, "bot_computer").await;

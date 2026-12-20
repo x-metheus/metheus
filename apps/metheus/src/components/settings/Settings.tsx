@@ -58,9 +58,7 @@ const sections: readonly SettingsSection[] = [
   {
     id: "bot", titleKey: "settings.bot.title", Icon: KeyRoundIcon, View: BotPermissions,
     items: [
-      { id: "bot-approval-mode", titleKey: "settings.bot.hostTools", keywordsKey: "settings.keywords.botMode" },
-      { id: "rules-always-ask", titleKey: "settings.bot.alwaysAsk", keywordsKey: "settings.keywords.botRules" },
-      { id: "rules-allow", titleKey: "settings.bot.allowWithoutAsking", keywordsKey: "settings.keywords.botRules" },
+      { id: "bot-approval-rules", titleKey: "settings.bot.hostTools", keywordsKey: "settings.keywords.botRules" },
     ],
   },
   {

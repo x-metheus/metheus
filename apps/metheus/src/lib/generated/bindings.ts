@@ -605,26 +605,18 @@ export type Problem =
 { code: "tool_shell_credential_approval_required" } |
 /**  Open a Credential Request by asking the Bot in the Conversation. */
 { code: "tool_credential_request_needs_conversation" } |
-/**  Bot permissions allow all operations. */
-{ code: "approval_run_all" } |
-/**  Two Bot Approval Rules apply and give different instructions. */
-{ code: "approval_rules_conflict" } |
-/**  Automatic review could not determine which Bot Approval Rules apply. */
-{ code: "approval_rules_uncertain" } |
-/**  A Bot Approval Rule requires approval for this operation. */
-{ code: "approval_always_ask" } |
-/**  A Bot Approval Rule allows this operation without approval. */
-{ code: "approval_allow_without_asking" } |
+/**  A Bot Approval Rule matches this autonomous operation. */
+{ code: "approval_rule_matched" } |
+/**  The reviewer could not determine whether a Bot Approval Rule matches. */
+{ code: "approval_rule_uncertain" } |
+/**  No Bot Approval Rule matches this operation. */
+{ code: "approval_rule_no_match" } |
 /**  The current request authorizes this operation. */
 { code: "approval_request_authorized" } |
 /**  This operation goes beyond the current request. */
 { code: "approval_request_out_of_scope" } |
 /**  Automatic review could not confirm that the current request authorizes this operation. */
 { code: "approval_request_unverified" } |
-/**  No Bot Approval Rule matched this read. */
-{ code: "approval_read_without_matching_rule" } |
-/**  No Bot Approval Rule matched this operation, so approval is required. */
-{ code: "approval_operation_without_matching_rule" } |
 /**  Automatic review could not reach a decision. */
 { code: "approval_review_unavailable" } |
 /**  The MCP Connection requires approval. */
@@ -645,8 +637,6 @@ export type Problem =
 { code: "approval_card_credential_required" } |
 /**  This command can read and copy the attached credential in plaintext. */
 { code: "approval_plaintext_credential_access" } |
-/**  The current Bot Approval Rules require approval for this Precheck. */
-{ code: "approval_precheck_rules" } |
 /**  Bot permissions changed. */
 { code: "approval_settings_changed" } |
 /**  The operation changed while approval was pending. */

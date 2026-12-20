@@ -45,17 +45,13 @@ impl Review {
     pub fn allows_review(&self, settings: &Settings) -> bool {
         match self {
             Self::Explicit => false,
-            Self::ScheduledBrowser(_) => !settings.allow_without_asking.is_empty(),
+            Self::ScheduledBrowser(_) => !settings.rules.is_empty(),
             Self::Windows | Self::Screenshot => true,
         }
     }
 
     pub(crate) fn confirmation(&self) -> Option<&'static str> {
         matches!(self, Self::Explicit).then_some("Confirm this operation on the Bot Computer.")
-    }
-
-    pub(crate) fn verified_read(&self) -> bool {
-        matches!(self, Self::Windows)
     }
 
     pub fn arguments(&self) -> Cow<'_, Value> {
@@ -68,7 +64,7 @@ impl Review {
     pub fn guidance(&self) -> Option<(&'static str, &'static str)> {
         matches!(self, Self::ScheduledBrowser(_)).then_some((
             "This is a Scheduled Task on the Bot Computer. Opening a URL can send signed-in cookies and execute scripts.",
-            " Only match allow_without_asking if a saved rule explicitly covers unattended browser use for the proposed operation and site. Permission to read anonymous text alone does not authorize opening it.",
+            " Only match a saved Bot Approval Rule if it explicitly covers unattended browser use for the proposed operation and site. Permission to read anonymous text alone does not authorize opening it.",
         ))
     }
 }

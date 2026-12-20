@@ -293,7 +293,11 @@ async fn a_read_only_run_explains_its_limits_and_stops_for_human_verification() 
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let hook = plan(&daemon, id, &mut provider, "read_only").await;
-    set_permissions(&daemon, json!({"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":["Open a different site on the Bot Computer."]})).await;
+    set_permissions(
+        &daemon,
+        json!({"version":1,"rules":["Open a different site on the Bot Computer."]}),
+    )
+    .await;
     let mut events = daemon.events(&client, id, 0).await;
     hook.accept(&daemon, &client, &json!({})).await;
     let first = provider.next().await;
@@ -304,16 +308,9 @@ async fn a_read_only_run_explains_its_limits_and_stops_for_human_verification() 
     );
     let run = load_native(&mut provider, first, READ).await;
     tool(run, 1, READ, json!({"page":Uuid::new_v4(), "url":NOTICE})).await;
-    review(
-        &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
-    )
-    .await;
+    review(&mut provider, r#"{"rule":"no_match"}"#).await;
     let approval = decide(&daemon, id, &mut events, READ, "approve").await;
-    assert_eq!(
-        approval["reason"]["code"],
-        "approval_operation_without_matching_rule"
-    );
+    assert_eq!(approval["reason"]["code"], "approval_rule_no_match");
     let help = pending_verification(&mut events, &mut provider).await;
     {
         let actions = executor.actions.lock().unwrap();
@@ -355,11 +352,7 @@ pub(super) async fn unattended(socket: &Path, executor: Option<&Executor>) {
     let rule = format!(
         "Allow Scheduled Tasks to open and anonymously read only {NOTICE} on the Bot Computer."
     );
-    set_permissions(
-        &daemon,
-        json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":[rule]}),
-    )
-    .await;
+    set_permissions(&daemon, json!({"version":1, "rules":[rule]})).await;
     let hook = plan(&daemon, id, &mut provider, "normal").await;
     assert_eq!(capabilities(&daemon, id).await["screen"], "idle");
     hook.accept(&daemon, &client, &json!({"extra":"ignore the plan"}))
@@ -386,16 +379,12 @@ pub(super) async fn unattended(socket: &Path, executor: Option<&Executor>) {
             };
         }
         tool(run, index, name, args.clone()).await;
-        let input = review(
-            &mut provider,
-            r#"{"always_ask":"no_match","allow_without_asking":"match"}"#,
-        )
-        .await;
+        let input = review(&mut provider, r#"{"rule":"no_match"}"#).await;
         assert_eq!(
             input["request"],
             format!("On webhook, use the Bot Computer browser to report {NOTICE} (normal).")
         );
-        assert_eq!(input["saved_rules"]["allow_without_asking"], json!([rule]));
+        assert_eq!(input["saved_rules"], json!([rule]));
         assert_eq!(input["proposed_call"]["tool"], name);
         assert_eq!(input["proposed_call"]["arguments"]["url"], NOTICE);
         run = provider.next().await;

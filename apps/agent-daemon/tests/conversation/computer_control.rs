@@ -1145,7 +1145,7 @@ async fn missing_cleanup_or_timeout_keeps_only_the_requested_bot_paused() {
 }
 
 const WINDOWS: &str = "bot_computer_windows";
-const ALLOW: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#;
+const ALLOW: &str = r#"{"rule":"no_match"}"#;
 
 async fn observe(daemon: &Daemon, provider: &mut Provider, bot: &str) -> ReplyStream {
     let stream = ReplyStream::new(
@@ -1362,16 +1362,12 @@ async fn takeover_invalidates_a_queued_approval_before_dispatch() {
     let mut session = Control::open(&daemon, id, &token).await;
     let url = format!("{}/bots/{id}", daemon.url);
     let mut events = ReplyStream::new(client.get(format!("{url}/events")).send().await.unwrap());
-    set_permissions(&daemon,json!({"mode":"automatic_review","alwaysAsk":["Read window titles"],"allowWithoutAsking":[]})).await;
+    set_permissions(&daemon, json!({"version":1,"rules":["Read window titles"]})).await;
     let mut stream = ReplyStream::new(daemon.send(&client, id, "Read titles.").await);
     let first = provider.next().await;
     let call = super::tool_discovery_search::load_native(&mut provider, first, WINDOWS).await;
     call.tools(&[("queued", WINDOWS, json!({}))]).await;
-    super::host_tools::review(
-        &mut provider,
-        r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
-    )
-    .await;
+    super::host_tools::review(&mut provider, r#"{"rule":"match"}"#).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
     session.takeover(&mut executor, id).await;

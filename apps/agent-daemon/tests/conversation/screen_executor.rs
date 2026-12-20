@@ -474,11 +474,7 @@ sys.exit(37)
         );
     }
     host_tools::pair(&daemon, &unauthenticated_client(), "After loss").await;
-    host_tools::set_permissions(
-        &daemon,
-        json!({"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":[]}),
-    )
-    .await;
+    host_tools::set_permissions(&daemon, json!({"version":1,"rules":[]})).await;
     let mut stream = ReplyStream::new(
         daemon
             .send(&client, id, "Read sample.txt in the workspace.")

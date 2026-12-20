@@ -61,7 +61,7 @@ export type AgentSettings = {
 /**  Only arguments already disclosed by the approval may appear here. */
 export type ApprovalDisplay = { kind: "host_shell"; timeoutSecs: number } | { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "workspace_snapshot"; path: string } | { kind: "workspace_link"; path: string } | { kind: "web_snapshot"; url: string } | { kind: "library_transcription"; plan: TranscriptionPlan } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
 
-export type ApprovalExecutionTarget = { kind: "daemon_host"; id: string } | { kind: "device"; name: string };
+export type ApprovalExecutionTarget = { kind: "bot_computer"; id: string } | { kind: "device"; name: string };
 
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "stale";
 
@@ -140,12 +140,9 @@ export type BotCardMessages = SurfaceMessage[];
 
 export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "queue_full" | "paused" | "available";
 
-export type BotPermissionMode = "automatic_review" | "run_all";
-
 export type BotPermissionSettings = {
-	mode: BotPermissionMode,
-	alwaysAsk: string[],
-	allowWithoutAsking: string[],
+	version: number,
+	rules: string[],
 };
 
 export type BotScreenPreview = {

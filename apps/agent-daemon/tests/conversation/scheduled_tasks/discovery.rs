@@ -90,7 +90,7 @@ async fn scheduled_device_files_use_the_saved_request_and_keep_transfer_consent(
             ].into_iter().enumerate() {
                 if name != "read" { run = load_native(&mut provider, run, name).await; }
                 tool(run, index, name, args).await;
-                let input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#).await;
+                let input = review(&mut provider, r#"{"rule":"no_match","request_authorization":"authorized"}"#).await;
                 assert_eq!(input["request"], text);
                 let request = desktop.expect("request").await;
                 assert_eq!(request["name"], name);

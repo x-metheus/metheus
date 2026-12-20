@@ -37,11 +37,7 @@ async fn credential_delivery(tls: Option<crate::https::Https>) {
         .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
         .env("METHEUS_AGENT_MODEL", MODEL);
     let daemon = Daemon::launch(launch).await;
-    crate::host_tools::set_permissions(
-        &daemon,
-        json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":[]}),
-    )
-    .await;
+    crate::host_tools::set_permissions(&daemon, json!({"version":1, "rules":[]})).await;
     let client =
         crate::versioned_client(tls.as_ref().map_or_else(crate::http_client_builder, |tls| {
             tls.client().timeout(crate::DEADLINE)

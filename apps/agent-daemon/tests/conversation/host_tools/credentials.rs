@@ -134,8 +134,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
             set_permissions(
                 &daemon,
                 json!({
-                    "mode":"automatic_review", "alwaysAsk":[],
-                    "allowWithoutAsking":["Allow every fixture inspection shell command."],
+                    "version": 1,
+                    "rules":["Allow every fixture inspection shell command."],
                 }),
             )
             .await;

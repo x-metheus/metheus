@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentDaemon, type BotPermissionSettings } from "../../lib/agentDaemon.ts";
 import { daemonQueries } from "../../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../../lib/generated/bindings.ts";
@@ -13,11 +12,7 @@ import { useDisplayLanguage } from "../../lib/i18n/displayLanguage.tsx";
 import { problemField, problemFromError } from "../../lib/problems.ts";
 import { ProblemDisplay } from "../ProblemDisplay.tsx";
 
-type Draft = {
-  mode: BotPermissionSettings["mode"];
-  alwaysAsk: string;
-  allowWithoutAsking: string;
-};
+type Draft = { rules: string };
 
 export function BotPermissions({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
@@ -32,16 +27,10 @@ export function BotPermissions({ scope }: { scope: ConnectionScope }) {
       setDraft(undefined);
     },
   });
-  const current = draft ?? (permissions.data && {
-    mode: permissions.data.mode,
-    alwaysAsk: permissions.data.alwaysAsk.join("\n"),
-    allowWithoutAsking: permissions.data.allowWithoutAsking.join("\n"),
-  });
+  const current = draft ?? (permissions.data && { rules: permissions.data.rules.join("\n") });
   const error = save.error ?? permissions.error;
   const problem = error ? problemFromError(error) : undefined;
-  const modeProblem = problemField(problem, "mode", "bot-approval-mode");
-  const askProblem = problemField(problem, "alwaysAsk", "rules-always-ask", "rules-always-ask-help");
-  const allowProblem = problemField(problem, "allowWithoutAsking", "rules-allow", "rules-allow-help");
+  const rulesProblem = problemField(problem, "rules", "bot-approval-rules", "bot-approval-rules-help");
 
   function change(value: Draft) {
     save.reset();
@@ -52,47 +41,23 @@ export function BotPermissions({ scope }: { scope: ConnectionScope }) {
     {permissions.isPending && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner /> {translate(locale, "settings.bot.loading")}
     </p>}
-    {problem && (!current || (!modeProblem.error && !askProblem.error && !allowProblem.error)) && <ProblemDisplay problem={problem}
+    {problem && (!current || !rulesProblem.error) && <ProblemDisplay problem={problem}
       actions={{ retry: () => {
         if (save.error && save.variables) save.mutate(save.variables);
         else void permissions.refetch();
       } }} busy={save.isPending || permissions.isFetching} />}
     {current && <form aria-label={translate(locale, "settings.bot.title")} className="flex flex-col items-start gap-4" onSubmit={event => {
       event.preventDefault();
-      if (!draft || save.isPending) return;
-      save.mutate({
-        mode: draft.mode,
-        alwaysAsk: draft.alwaysAsk.split("\n").map(rule => rule.trim()).filter(Boolean),
-        allowWithoutAsking: draft.allowWithoutAsking.split("\n").map(rule => rule.trim()).filter(Boolean),
-      });
+      if (!draft || save.isPending || !permissions.data) return;
+      save.mutate({ version: permissions.data.version, rules: draft.rules.split("\n").map(rule => rule.trim()).filter(Boolean) });
     }}>
       <FieldGroup>
-        <Field data-disabled={save.isPending} data-invalid={modeProblem.control["aria-invalid"]}>
-          <FieldLabel id="bot-approval-mode" tabIndex={-1}>{translate(locale, "settings.bot.hostTools")}</FieldLabel>
-          <ToggleGroup aria-labelledby="bot-approval-mode" {...modeProblem.control} size="sm" variant="outline" spacing={0}
-            value={[current.mode]} disabled={save.isPending} onValueChange={([mode]) => {
-              if (mode === "automatic_review" || mode === "run_all") change({ ...current, mode });
-            }}>
-            <ToggleGroupItem value="automatic_review">{translate(locale, "settings.bot.automaticReview")}</ToggleGroupItem>
-            <ToggleGroupItem value="run_all">{translate(locale, "settings.bot.runAll")}</ToggleGroupItem>
-          </ToggleGroup>
-          <FieldDescription>{translate(locale, current.mode === "automatic_review"
-            ? "settings.bot.automaticReviewHelp" : "settings.bot.runAllHelp")}</FieldDescription>
-          {modeProblem.error && <ProblemDisplay problem={modeProblem.error} id={modeProblem.id} variant="field" />}
-        </Field>
-        <Field data-disabled={save.isPending} data-invalid={askProblem.control["aria-invalid"]}>
-          <FieldLabel htmlFor="rules-always-ask">{translate(locale, "settings.bot.alwaysAsk")}</FieldLabel>
-          <Textarea id="rules-always-ask" {...askProblem.control} value={current.alwaysAsk}
-            onChange={event => change({ ...current, alwaysAsk: event.target.value })} disabled={save.isPending} rows={3} />
-          <FieldDescription id="rules-always-ask-help">{translate(locale, "settings.bot.ruleHelp")}</FieldDescription>
-          {askProblem.error && <ProblemDisplay problem={askProblem.error} id={askProblem.id} variant="field" />}
-        </Field>
-        <Field data-disabled={save.isPending} data-invalid={allowProblem.control["aria-invalid"]}>
-          <FieldLabel htmlFor="rules-allow">{translate(locale, "settings.bot.allowWithoutAsking")}</FieldLabel>
-          <Textarea id="rules-allow" {...allowProblem.control} value={current.allowWithoutAsking}
-            onChange={event => change({ ...current, allowWithoutAsking: event.target.value })} disabled={save.isPending} rows={3} />
-          <FieldDescription id="rules-allow-help">{translate(locale, "settings.bot.ruleHelp")}</FieldDescription>
-          {allowProblem.error && <ProblemDisplay problem={allowProblem.error} id={allowProblem.id} variant="field" />}
+        <Field data-disabled={save.isPending} data-invalid={rulesProblem.control["aria-invalid"]}>
+          <FieldLabel htmlFor="bot-approval-rules">{translate(locale, "settings.bot.hostTools")}</FieldLabel>
+          <Textarea id="bot-approval-rules" {...rulesProblem.control} value={current.rules}
+            onChange={event => change({ rules: event.target.value })} disabled={save.isPending} rows={5} />
+          <FieldDescription id="bot-approval-rules-help">{translate(locale, "settings.bot.ruleHelp")}</FieldDescription>
+          {rulesProblem.error && <ProblemDisplay problem={rulesProblem.error} id={rulesProblem.id} variant="field" />}
         </Field>
       </FieldGroup>
       <div className="flex items-center gap-3">

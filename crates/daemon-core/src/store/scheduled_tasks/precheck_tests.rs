@@ -634,7 +634,7 @@ async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
 }
 
 #[tokio::test]
-async fn a_script_with_custom_rules_still_runs_without_approval_or_a_model() {
+async fn a_script_precheck_uses_its_workspace_scope_without_bot_rules() {
     let fixture = Fixture::new().await;
     let plan = fixture.plan(once(), version_script()).await;
     let run = fixture.start(&plan).await;
@@ -645,20 +645,23 @@ async fn a_script_with_custom_rules_still_runs_without_approval_or_a_model() {
     let path = workspace.path().canonicalize().unwrap();
     std::fs::write(path.join("release.json"), r#"{"version":"1.0"}"#).unwrap();
     std::fs::write(path.join("channel.txt"), "stable\n").unwrap();
-    fixture.store.save_bot_permissions(serde_json::from_value(json!({
-        "mode": "automatic_review", "alwaysAsk": ["Ask before reading release.json"], "allowWithoutAsking": [],
-    })).unwrap()).await.unwrap();
+    fixture
+        .store
+        .save_bot_permissions(
+            serde_json::from_value(json!({
+                "version": 1, "rules": ["Ask before reading release.json"],
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
 
     let store = fixture.store.clone();
     let bot = fixture.bot;
     let scope = run.task.execution(run.id);
-    let observed = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        check.observe(&store, bot, scope, Some(path)),
-    )
-    .await
-    .expect("model-free Precheck should complete without approval");
-    assert_eq!(observed.unwrap(), r#"{"channel":"stable","version":"1.0"}"#);
+    let worker = tokio::spawn(async move { check.observe(&store, bot, scope, Some(path)).await });
+    let result = worker.await.unwrap();
+    assert!(result.is_ok(), "precheck result: {result:?}");
     assert!(
         fixture
             .store

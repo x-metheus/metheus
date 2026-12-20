@@ -715,7 +715,7 @@ mod tests {
     #[tokio::test]
     async fn parallel_root_approvals_release_only_their_own_call() {
         use crate::approvals::{
-            Check, Decision, Mode, Proposal, ReviewArguments, Settings, Target, authorize_repeat,
+            Check, Decision, Proposal, ReviewArguments, Settings, Target, authorize_repeat,
         };
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path()).unwrap();
@@ -792,7 +792,7 @@ mod tests {
         let expired = ask(owner(newer.turn_id));
         changed(&mut changes).await;
         store
-            .save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec![]))
+            .save_bot_permissions(Settings::new(vec!["Ask before autonomous work".into()]))
             .await
             .unwrap();
         assert!(!expired.await.unwrap());

@@ -331,26 +331,18 @@ pub enum Problem {
     ToolShellCredentialApprovalRequired,
     /// Open a Credential Request by asking the Bot in the Conversation.
     ToolCredentialRequestNeedsConversation,
-    /// Bot permissions allow all operations.
-    ApprovalRunAll,
-    /// Two Bot Approval Rules apply and give different instructions.
-    ApprovalRulesConflict,
-    /// Automatic review could not determine which Bot Approval Rules apply.
-    ApprovalRulesUncertain,
-    /// A Bot Approval Rule requires approval for this operation.
-    ApprovalAlwaysAsk,
-    /// A Bot Approval Rule allows this operation without approval.
-    ApprovalAllowWithoutAsking,
+    /// A Bot Approval Rule matches this autonomous operation.
+    ApprovalRuleMatched,
+    /// The reviewer could not determine whether a Bot Approval Rule matches.
+    ApprovalRuleUncertain,
+    /// No Bot Approval Rule matches this operation.
+    ApprovalRuleNoMatch,
     /// The current request authorizes this operation.
     ApprovalRequestAuthorized,
     /// This operation goes beyond the current request.
     ApprovalRequestOutOfScope,
     /// Automatic review could not confirm that the current request authorizes this operation.
     ApprovalRequestUnverified,
-    /// No Bot Approval Rule matched this read.
-    ApprovalReadWithoutMatchingRule,
-    /// No Bot Approval Rule matched this operation, so approval is required.
-    ApprovalOperationWithoutMatchingRule,
     /// Automatic review could not reach a decision.
     ApprovalReviewUnavailable,
     /// The MCP Connection requires approval.
@@ -371,8 +363,6 @@ pub enum Problem {
     ApprovalCardCredentialRequired,
     /// This command can read and copy the attached credential in plaintext.
     ApprovalPlaintextCredentialAccess,
-    /// The current Bot Approval Rules require approval for this Precheck.
-    ApprovalPrecheckRules,
     /// Bot permissions changed.
     ApprovalSettingsChanged,
     /// The operation changed while approval was pending.

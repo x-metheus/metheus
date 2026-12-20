@@ -1392,7 +1392,11 @@ async fn interactive_http_requires_fresh_approval_for_the_entire_credential_set(
         .env("METHEUS_AGENT_MODEL", MODEL_ID);
     let daemon = Daemon::launch(command).await;
     let client = http_client();
-    set_permissions(&daemon, json!({"mode":"run_all", "alwaysAsk":[], "allowWithoutAsking":["Allow all HTTP requests."]})).await;
+    set_permissions(
+        &daemon,
+        json!({"version":1, "rules":["Allow all HTTP requests."]}),
+    )
+    .await;
     let mut gated = api_token("Demo token", &origin);
     gated["requireApprovalOnUse"] = json!(true);
     let gated = save(&client, &daemon, gated).await;

@@ -17,6 +17,11 @@ async fn mcp_registration_from_chat_uses_settings_and_existing_app_permissions()
     let mut provider = Provider::start().await;
     let server = Mcp::start("find_item").await;
     let (daemon, _) = start(dir.path(), &provider, &server).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let first = daemon.create(&client).await;
     let second = daemon.create(&client).await;

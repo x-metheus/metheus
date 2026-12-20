@@ -95,7 +95,7 @@ docker run -d --name "$name-provider" --label metheus.ephemeral=true --network "
     -e SHELL_CALL="$(tool_call call_shell shell "$(jq -cn --arg command "$command" '{target:"host",command:$command}')")" \
     "$busybox" nc -lk -s 127.0.0.1 -p 5800 -e sh -c "$(<smoke-provider.sh)" >/dev/null
 request /settings -X PUT -d '{"provider":"openai","model":"gpt-4.1-mini","apiKey":"fixture-only"}' >/dev/null
-request /settings/bot-permissions -X PUT -d '{"mode":"run_all","alwaysAsk":[],"allowWithoutAsking":[]}' >/dev/null
+request /settings/bot-permissions -X PUT -d '{"version":1,"rules":[]}' >/dev/null
 bot=$(request /bots -d '{"name":"Smoke"}' | jq -er .id)
 chat() {
     local events

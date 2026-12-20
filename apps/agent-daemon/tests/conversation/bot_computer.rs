@@ -229,13 +229,9 @@ mod graphical {
         );
         let first = provider.next().await;
         let call = load_native(&mut provider, first, TOOL).await;
-        set_permissions(&daemon, json!({"mode":"automatic_review","alwaysAsk":["Read window titles"],"allowWithoutAsking":[]})).await;
+        set_permissions(&daemon, json!({"version":1,"rules":["Read window titles"]})).await;
         call.tools(&[("read", TOOL, json!({}))]).await;
-        review(
-            &mut provider,
-            r#"{"always_ask":"match","allow_without_asking":"no_match"}"#,
-        )
-        .await;
+        review(&mut provider, r#"{"rule":"match"}"#).await;
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
         let approval_id = pending["id"].as_str().unwrap();
@@ -276,14 +272,10 @@ mod graphical {
         let first = provider.next().await;
         let call = load_native(&mut provider, first, TOOL).await;
         call.tools(&[("observe", TOOL, json!({}))]).await;
-        review(
-            &mut provider,
-            r#"{"always_ask":"uncertain","allow_without_asking":"no_match"}"#,
-        )
-        .await;
+        review(&mut provider, r#"{"rule":"uncertain"}"#).await;
         let pending = approval(&mut events).await;
         assert_eq!(pending["status"], "pending");
-        set_permissions(&daemon, json!({"mode":"automatic_review","alwaysAsk":["Read window titles"],"allowWithoutAsking":[]})).await;
+        set_permissions(&daemon, json!({"version":1,"rules":["Read window titles"]})).await;
         let request = pending["id"].as_str().unwrap();
         let response = client
             .post(format!("{}/bots/{id}/approvals/{request}", daemon.url))
@@ -340,9 +332,7 @@ mod graphical {
                 .as_object_mut()
                 .unwrap()
                 .extend(change.as_object().unwrap().clone());
-            reviewer
-                .text(r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#)
-                .await;
+            reviewer.text(r#"{"rule":"no_match"}"#).await;
             let call = provider.next().await;
             assert!(
                 call.last_message()
@@ -410,11 +400,7 @@ mod graphical {
         let first = provider.next().await;
         let call = load_native(&mut provider, first, TOOL).await;
         call.tools(&[("observe", TOOL, json!({}))]).await;
-        let input = review(
-            &mut provider,
-            r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
-        )
-        .await;
+        let input = review(&mut provider, r#"{"rule":"no_match"}"#).await;
         assert_eq!(input["proposed_call"]["target"], "bot_computer");
         let call = provider.next().await;
         assert!(

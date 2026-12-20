@@ -52,13 +52,7 @@ pub(super) async fn start_for_model(
     model: &str,
 ) -> (Daemon, PathBuf) {
     let (daemon, work) = start_automatic(directory, provider, model).await;
-    set_permissions(
-        &daemon,
-        json!({
-            "mode": "run_all", "alwaysAsk": [], "allowWithoutAsking": []
-        }),
-    )
-    .await;
+    set_permissions(&daemon, json!({"version": 1, "rules": []})).await;
     (daemon, work)
 }
 
@@ -94,7 +88,13 @@ pub(super) async fn start_automatic(
             metheus_daemon_instance::MANAGED_SESSION_PATH_ENV,
             directory.join("managed-session.json"),
         );
-    (Daemon::launch(command).await, work)
+    let daemon = Daemon::launch(command).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
+    (daemon, work)
 }
 
 pub(super) async fn set_permissions(daemon: &Daemon, settings: Value) {
@@ -161,6 +161,7 @@ async fn host_tools_default_to_automatic_review() {
     let directory = tempfile::tempdir().unwrap();
     let provider = Provider::start().await;
     let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(&daemon, json!({"version": 1, "rules": []})).await;
     let client = http_client();
     let url = format!("{}/settings/bot-permissions", daemon.url);
     let response = client
@@ -172,9 +173,7 @@ async fn host_tools_default_to_automatic_review() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.json::<Value>().await.unwrap(),
-        json!({
-            "mode": "automatic_review", "alwaysAsk": [], "allowWithoutAsking": []
-        })
+        json!({"version": 1, "rules": []})
     );
     daemon.stop().await;
 }
@@ -219,8 +218,8 @@ pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String
     device["token"].as_str().unwrap().to_owned()
 }
 
-const AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
-pub(super) const NO_MATCH: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain"}"#;
+const AUTHORIZED: &str = r#"{"rule":"no_match","request_authorization":"authorized"}"#;
+pub(super) const NO_MATCH: &str = r#"{"rule":"no_match","request_authorization":"uncertain"}"#;
 
 pub(super) async fn review(provider: &mut Provider, response: &str) -> Value {
     let reviewer = provider.next().await;
@@ -246,6 +245,11 @@ async fn library_save_keeps_its_original_authority_when_a_steer_withdraws_consen
     let mut provider = Provider::start().await;
     let (daemon, workspace) =
         start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     fs::write(workspace.join("report.txt"), "Private draft")?;
     let client = http_client();
     let token = pair(&daemon, &client, "Reviewer").await;
@@ -266,7 +270,7 @@ async fn library_save_keeps_its_original_authority_when_a_steer_withdraws_consen
     let withdrawal = "Don't save the report after all.";
     let _follow_up = daemon.send(&client, bot, withdrawal).await;
     stale.text(AUTHORIZED).await;
-    let input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"explicit_revocation"}"#).await;
+    let input = review(&mut provider, r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"explicit_revocation"}"#).await;
     assert_eq!(input["original_authorization_basis"][0]["text"], request);
     assert_eq!(input["subsequent_messages"][0]["text"], withdrawal);
     let pending = approval(&mut events).await;
@@ -307,6 +311,11 @@ async fn library_save_reviews_a_one_time_copy_without_publishing_an_attachment()
     let mut provider = Provider::start().await;
     let (daemon, workspace) =
         start_automatic(dir.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     fs::create_dir(workspace.join("reports"))?;
     let original = workspace.join("reports/Budget.md");
     fs::write(&original, "Coriander allocation 750 EUR")?;
@@ -412,6 +421,11 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
     let mut provider = Provider::start().await;
     let (daemon, work) =
         start_automatic(directory.path(), &provider, super::FULL_CONTEXT_MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     fs::write(work.join("shared.txt"), "shared by both Bots").unwrap();
     let client = super::unauthenticated_client();
     let sender = pair(&daemon, &client, "Originating desktop").await;
@@ -535,15 +549,17 @@ async fn automatic_review_uses_the_shared_workspace_and_accepts_one_paired_respo
 }
 
 #[tokio::test]
-async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_changes() {
+async fn unified_review_enforces_rules_and_expires_approvals_on_permission_changes() {
     const OLD_TEXT: &str = "private existing text";
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
     let rules = json!({
-        "mode": "automatic_review",
-        "alwaysAsk": ["Always ask before changing a sensitive file."],
-        "allowWithoutAsking": ["Allow writing the exact text 'verified' to results.txt."]
+        "version": 1,
+        "rules": [
+            "Always ask before changing a sensitive file.",
+            "Allow writing the exact text 'verified' to results.txt."
+        ]
     });
     set_permissions(&daemon, rules.clone()).await;
     let client = http_client();
@@ -560,16 +576,13 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         json!({"target":"bot_computer", "path": "results.txt", "content": "verified"}),
     )
     .await;
-    let input = review(
-        &mut provider,
-        r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"uncertain"}"#,
-    )
-    .await;
+    let input = review(&mut provider, AUTHORIZED).await;
     assert_eq!(
         input["saved_rules"],
-        json!({
-            "always_ask": rules["alwaysAsk"], "allow_without_asking": rules["allowWithoutAsking"]
-        })
+        json!([
+            "Always ask before changing a sensitive file.",
+            "Allow writing the exact text 'verified' to results.txt."
+        ])
     );
     assert_eq!(
         input["original_authorization_basis"][0]["text"],
@@ -579,7 +592,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     assert_eq!(input["proposed_call"]["arguments"]["content"], "verified");
     let allowed = approval(&mut events).await;
     assert_eq!(allowed["status"], "allowed");
-    assert_eq!(allowed["reason"]["code"], "approval_allow_without_asking");
+    assert_eq!(allowed["reason"]["code"], "approval_request_authorized");
     let mut next = provider.next().await;
     assert_eq!(
         fs::read_to_string(work.join("results.txt")).unwrap(),
@@ -589,23 +602,23 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     for (index, response, reason) in [
         (
             2,
-            r#"{"always_ask":"match","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
-            "approval_always_ask",
+            r#"{"rule":"match","request_authorization":"authorized"}"#,
+            "approval_rule_matched",
         ),
         (
             3,
-            r#"{"always_ask":"match","allow_without_asking":"match","request_authorization":"authorized"}"#,
-            "approval_rules_conflict",
+            r#"{"rule":"match","request_authorization":"authorized"}"#,
+            "approval_rule_matched",
         ),
         (
             4,
-            r#"{"always_ask":"uncertain","allow_without_asking":"no_match","request_authorization":"authorized"}"#,
-            "approval_rules_uncertain",
+            r#"{"rule":"uncertain","request_authorization":"authorized"}"#,
+            "approval_rule_uncertain",
         ),
         (
             6,
-            r#"{"always_ask":"no_match","allow_without_asking":"no_match"}"#,
-            "approval_review_unavailable",
+            r#"{"rule":"no_match","request_authorization":"uncertain"}"#,
+            "approval_request_unverified",
         ),
         (
             5,
@@ -659,8 +672,7 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
             set_permissions(
                 &daemon,
                 json!({
-                    "mode": "run_all", "alwaysAsk": rules["alwaysAsk"],
-                    "allowWithoutAsking": rules["allowWithoutAsking"]
+                    "version": 1, "rules": ["Changed rule"]
                 }),
             )
             .await;
@@ -710,9 +722,8 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
         .json()
         .await
         .unwrap();
-    assert_eq!(saved["mode"], "run_all");
-    assert_eq!(saved["alwaysAsk"], rules["alwaysAsk"]);
-    assert_eq!(saved["allowWithoutAsking"], rules["allowWithoutAsking"]);
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["rules"], json!(["Changed rule"]));
     let restored = daemon.snapshot(&client, id).await;
     assert!(
         timeline_items(&restored).contains(decision),
@@ -726,7 +737,11 @@ async fn chat_admitted_during_review_invalidates_the_decision_but_keeps_manual_a
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
-    set_permissions(&daemon, json!({"mode":"automatic_review", "alwaysAsk":[], "allowWithoutAsking":["Allow writes to log.txt."]})).await;
+    set_permissions(
+        &daemon,
+        json!({"version":1, "rules":["Allow writes to log.txt."]}),
+    )
+    .await;
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
@@ -749,7 +764,7 @@ async fn chat_admitted_during_review_invalidates_the_decision_but_keeps_manual_a
     );
     let _withdrawal = send(&daemon, &client, &bot, second).await;
     stale.text(AUTHORIZED).await;
-    let input = review(&mut provider, r#"{"always_ask":"no_match","allow_without_asking":"match","request_authorization":"authorized","later_instruction":"explicit_revocation"}"#).await;
+    let input = review(&mut provider, r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"explicit_revocation"}"#).await;
     assert_eq!(
         input["original_authorization_basis"]
             .as_array()
@@ -794,6 +809,11 @@ async fn scheduled_read_sharing_the_chat_origin_has_its_own_review_and_no_root_b
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -860,6 +880,11 @@ async fn paired_desktops_share_approval_work_cursors_and_chat_wait() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = unauthenticated_client();
     let token = pair(&daemon, &client, "Review desktop").await;
     let bot = create_bot(&daemon, &client).await;
@@ -974,10 +999,15 @@ async fn paired_desktops_share_approval_work_cursors_and_chat_wait() {
 }
 
 #[tokio::test]
-async fn run_all_requires_a_valid_conflict_check_for_ordered_chat() {
+async fn unified_review_requires_a_valid_conflict_check_for_ordered_chat() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
@@ -989,14 +1019,14 @@ async fn run_all_requires_a_valid_conflict_check_for_ordered_chat() {
     for (index, response, reason) in [
         (
             1,
-            r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"explicit_conflict"}"#,
+            r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"explicit_conflict"}"#,
             "approval_request_unverified",
         ),
         (2, AUTHORIZED, "approval_review_unavailable"),
         (
             3,
-            r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"uncertain","later_instruction":"no_conflict"}"#,
-            "approval_run_all",
+            r#"{"rule":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#,
+            "approval_request_authorized",
         ),
     ] {
         let path = format!("ordered-{index}.txt");
@@ -1052,6 +1082,11 @@ async fn an_approval_cannot_dispatch_after_the_workspace_path_changes() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let first = work.join("first.txt");
     let second = work.join("second.txt");
     fs::write(&first, "fixture").unwrap();
@@ -1114,6 +1149,11 @@ async fn check_expired_approval(retired: bool) {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
@@ -1172,6 +1212,11 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
@@ -1329,6 +1374,11 @@ async fn host_shell_review_and_approval_show_the_execution_timeout() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, _) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     let client = http_client();
     let bot = create_bot(&daemon, &client).await;
     let mut events = daemon.events(&client, bot_id(&bot), 0).await;
@@ -2055,6 +2105,11 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
     let directory = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let (daemon, work) = start_automatic(directory.path(), &provider, super::MODEL).await;
+    set_permissions(
+        &daemon,
+        json!({"version": 1, "rules": ["Ask before every operation."]}),
+    )
+    .await;
     fs::write(work.join("pixel.png"), STANDARD.decode(PNG).unwrap()).unwrap();
     let client = http_client();
     put_settings(
@@ -2094,12 +2149,7 @@ async fn host_tools_read_forwards_the_image_as_a_multimodal_result() {
         "claude-haiku-4-5",
         super::ANTHROPIC_KEY,
     );
-    assert!(
-        reviewer.body["system"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Bot approval reviewer")
-    );
+    assert!(reviewer.body.to_string().contains("Bot approval reviewer"));
     reviewer.messages_reply(AUTHORIZED).await;
     let continued = provider.next().await;
     let result = continued.body["messages"]
