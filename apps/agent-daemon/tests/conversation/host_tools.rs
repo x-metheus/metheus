@@ -905,31 +905,33 @@ async fn paired_desktops_share_approval_work_cursors_and_chat_wait() {
     assert_eq!(snapshot["provisional"], json!([]));
     let cursor = snapshot["cursor"].as_str().unwrap();
     let mut streams = Vec::new();
-    for version in [PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
-        let paired = get("", version)
+    for path in ["", "/events"] {
+        let response = get(path, PROTOCOL_VERSION + 1).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+    let paired = get("", PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(paired, snapshot);
+    let mut stream = ReplyStream::new(
+        get("/events", PROTOCOL_VERSION)
+            .header(metheus_protocol::conversation::CATCH_UP_HEADER, "1")
+            .header("Last-Event-ID", cursor)
             .send()
             .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
-        assert_eq!(paired, snapshot);
-        let mut stream = ReplyStream::new(
-            get("/events", version)
-                .header(metheus_protocol::conversation::CATCH_UP_HEADER, "1")
-                .header("Last-Event-ID", cursor)
-                .send()
-                .await
-                .unwrap(),
-        );
-        assert_eq!(stream.expect("chat_wait").await, wait);
-        assert_eq!(stream.cursor, None);
-        assert_eq!(stream.expect("caught_up").await, Value::Null);
-        assert_eq!(stream.cursor, None);
-        streams.push(stream);
-    }
+            .unwrap(),
+    );
+    assert_eq!(stream.expect("chat_wait").await, wait);
+    assert_eq!(stream.cursor, None);
+    assert_eq!(stream.expect("caught_up").await, Value::Null);
+    assert_eq!(stream.cursor, None);
+    streams.push(stream);
     let decision = client
         .post(format!(
             "{url}/approvals/{}",

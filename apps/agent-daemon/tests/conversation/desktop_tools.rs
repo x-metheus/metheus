@@ -18,6 +18,15 @@ pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String
     device["token"].as_str().unwrap().to_owned()
 }
 
+async fn pair_with_id(daemon: &Daemon, client: &Client, name: &str) -> (String, Uuid) {
+    let device = pair_exchange(daemon, client, name, None).await;
+    assert!(device.get("nativeCredentialEnrolled").is_none());
+    (
+        device["token"].as_str().unwrap().to_owned(),
+        device["device"]["id"].as_str().unwrap().parse().unwrap(),
+    )
+}
+
 async fn pair_exchange(
     daemon: &Daemon,
     client: &Client,
@@ -156,7 +165,7 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     let mut provider = Provider::start().await;
     let (daemon, _) = start(directory.path(), &provider).await;
     let client = http_client();
-    let token = pair(&daemon, &client, "Laptop").await;
+    let (token, laptop_id) = pair_with_id(&daemon, &client, "Laptop").await;
     let url = format!("{}/api/desktop-tools", daemon.url);
     let connect = |platform| {
         client
@@ -195,7 +204,7 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
         call,
         1,
         "read",
-        json!({"target":"Laptop", "path":"Documents/build.txt"}),
+        json!({"target":laptop_id.to_string(), "path":"Documents/build.txt"}),
     )
     .await;
     let next = provider.next().await;
@@ -212,7 +221,7 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
         next,
         2,
         "read",
-        json!({"target":"Laptop", "path":"Documents/build.txt"}),
+        json!({"target":laptop_id.to_string(), "path":"Documents/build.txt"}),
     )
     .await;
     let request = replacement.expect("request").await;
@@ -427,8 +436,8 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     let mut provider = Provider::start().await;
     let (daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
     let client = http_client();
-    let token = pair(&daemon, &client, "Mac mini").await;
-    let other = pair(&daemon, &client, "Windows").await;
+    let (token, mac_id) = pair_with_id(&daemon, &client, "Mac mini").await;
+    let (other, _windows_id) = pair_with_id(&daemon, &client, "Windows").await;
     let url = format!("{}/api/desktop-tools", daemon.url);
     let connect = |token: &str| {
         client
@@ -485,7 +494,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         first,
         1,
         "write",
-        json!({"target":"Mac mini", "path":"Documents/denied.txt", "content":"calibration\n"}),
+        json!({"target":mac_id.to_string(), "path":"Documents/denied.txt", "content":"calibration\n"}),
     )
     .await;
     let request: Call = serde_json::from_value(desktop.expect("request").await).unwrap();
@@ -533,7 +542,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         call,
         2,
         "read",
-        json!({"target":"mac mini", "path":"Documents/sample.txt"}),
+        json!({"target":mac_id.to_string(), "path":"Documents/sample.txt"}),
     )
     .await;
     let request = desktop.expect("request").await;
@@ -603,7 +612,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         provider.next().await,
         3,
         "read",
-        json!({"target":"Mac mini", "path":"Documents/protected.txt"}),
+        json!({"target":mac_id.to_string(), "path":"Documents/protected.txt"}),
     )
     .await;
     let protected = desktop.expect("request").await;
@@ -637,7 +646,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
     assert!(latest_result(&call).contains("Mac mini: Permission denied by the operating system."));
     chat_reply(call, &mut reply, "Mac mini denied filesystem access.").await;
     let text = "Write Documents/sample.txt on Mac mini.";
-    let arguments = json!({"target":"Mac mini", "path":"Documents/sample.txt", "content":"must stay on desktop"});
+    let arguments = json!({"target":mac_id.to_string(), "path":"Documents/sample.txt", "content":"must stay on desktop"});
     let mut reply = ReplyStream::new(send(text).await.unwrap());
     let call = provider.next().await;
     let call = load_native(&mut provider, call, "write").await;
@@ -681,7 +690,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         6,
         "write",
         json!({
-            "target":"Mac mini", "path":"Documents/offline.txt", "content":"offline fixture",
+            "target":mac_id.to_string(), "path":"Documents/offline.txt", "content":"offline fixture",
         }),
     )
     .await;
@@ -794,7 +803,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         provider.next().await,
         8,
         "write",
-        json!({"target":"Mac mini", "path":"Documents/sample.txt", "content":"must be denied"}),
+        json!({"target":mac_id.to_string(), "path":"Documents/sample.txt", "content":"must be denied"}),
     )
     .await;
     let pending = reconnected.expect("request").await;
@@ -1173,11 +1182,12 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
     let mut provider = Provider::start().await;
     let (daemon, _) = start(directory.path(), &provider).await;
     let client = http_client();
-    let mac = pair(&daemon, &client, "Mac mini").await;
-    let windows = pair(&daemon, &client, "Windows").await;
-    pair(&daemon, &client, "Mac Studio").await;
-    pair(&daemon, &client, "Office").await;
-    pair(&daemon, &client, "OFFICE").await;
+    let (mac, mac_id) = pair_with_id(&daemon, &client, "Mac mini").await;
+    let (windows, windows_id) = pair_with_id(&daemon, &client, "Windows").await;
+    let (_mac_studio, mac_studio_id) = pair_with_id(&daemon, &client, "Mac Studio").await;
+    let (_office, _office_id) = pair_with_id(&daemon, &client, "Office").await;
+    let (_office_upper, _office_upper_id) = pair_with_id(&daemon, &client, "OFFICE").await;
+    let mac_studio_selector = mac_studio_id.to_string();
     let url = format!("{}/api/desktop-tools", daemon.url);
     let mut mac_peer = ReplyStream::new(
         client
@@ -1228,16 +1238,16 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         let directory = call.body["messages"][0]["content"][0]["text"]
             .as_str()
             .unwrap();
-        for live in ["macos", "windows", r#""name":"host""#, "Mac mini"] {
+        for live in ["macos", "windows", r#""target":"bot_computer""#, "Mac mini"] {
             assert!(directory.contains(live), "{directory}");
         }
         assert!(!directory.contains("Mac Studio"));
         for (index, (target, reason)) in [
             (None, "which target"),
             (Some("Mac"), "unknown or revoked"),
-            (Some("Office"), "ambiguous"),
+            (Some("Office"), "unknown or revoked"),
             (Some("Unknown"), "unknown or revoked"),
-            (Some("Mac Studio"), "offline"),
+            (Some(mac_studio_selector.as_str()), "offline"),
         ]
         .into_iter()
         .enumerate()
@@ -1266,7 +1276,7 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
         provider.next().await,
         2,
         "read",
-        json!({"target":"Mac mini"}),
+        json!({"target":mac_id.to_string()}),
     )
     .await;
     let call = provider.next().await;
@@ -1290,12 +1300,12 @@ async fn desktop_operations_resolve_the_sender_and_ask_for_ambiguous_targets_or_
             (
                 "mac_report",
                 "read",
-                json!({"target":"Mac mini", "path":"East/report.txt"}),
+                json!({"target":mac_id.to_string(), "path":"East/report.txt"}),
             ),
             (
                 "windows_notes",
                 "read",
-                json!({"target":"Windows", "path":"West/report.txt"}),
+                json!({"target":windows_id.to_string(), "path":"West/report.txt"}),
             ),
         ])
         .await;
@@ -1501,7 +1511,7 @@ async fn a_failed_device_read_blocks_even_a_literal_workspace_write() {
     let mut provider = Provider::start().await;
     let (daemon, work) = start(directory.path(), &provider).await;
     let client = http_client();
-    let sender = pair(&daemon, &client, "Laptop").await;
+    let (sender, laptop_id) = pair_with_id(&daemon, &client, "Laptop").await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut reply = ReplyStream::new(
@@ -1518,7 +1528,7 @@ async fn a_failed_device_read_blocks_even_a_literal_workspace_write() {
         provider.next().await,
         1,
         "read",
-        json!({"target":"Laptop","path":"Documents/order.txt"}),
+        json!({"target":laptop_id.to_string(), "path":"Documents/order.txt"}),
     )
     .await;
     let call = provider.next().await;
