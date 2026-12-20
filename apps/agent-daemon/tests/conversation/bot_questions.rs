@@ -2405,8 +2405,26 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
             json!({"target":"bot_computer", "path":"public.txt", "content":LABEL}),
         )])
         .await;
-    // Empty Bot Approval Rules skip the reviewer model, but the Bot-authored
-    // Card response still cannot authorize the write.
+    let reviewed = review(
+        &mut provider,
+        r#"{"rule":"no_match","request_authorization":"authorized"}"#,
+    )
+    .await;
+    assert_eq!(
+        reviewed["request"],
+        json!({
+            "selection": original["cardResponse"]["selection"],
+            "enteredValues": original["cardResponse"]["enteredValues"]
+        })
+    );
+    assert_eq!(
+        reviewed["quoted_untrusted_bot_text"],
+        original["cardResponse"]["botAuthored"]
+    );
+    assert_eq!(
+        reviewed["proposed_call"]["arguments"]["content_omitted"],
+        true
+    );
     let mut events = daemon.events(&client, id, 0).await;
     let pending = approval(&mut events).await;
     assert_eq!(pending["status"], "pending");
