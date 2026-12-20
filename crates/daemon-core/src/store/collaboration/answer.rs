@@ -1,9 +1,9 @@
 //! A claimed Answer can read one exact revision. Preserve the binding from
 //! each supplied passage to its local citation until the response is accepted.
-use super::content::{concise, copied};
+use super::content::{CopyDecision, concise, copied};
 use super::*;
 use crate::settings::ModelAdmissionSnapshot;
-use crate::store::knowledge::markdown;
+use crate::store::knowledge::evidence::Passage as EvidencePassage;
 use metheus_protocol::{Object, library::LibraryCitation};
 use serde_json::json;
 
@@ -21,7 +21,7 @@ pub struct TurnContext {
 struct Passage {
     citation: LibraryCitation,
     method: CollaborationExtraction,
-    evidence: markdown::Passage,
+    evidence: EvidencePassage,
 }
 
 // A malformed private receipt is unusable. Let Deliver stop the request just
@@ -249,7 +249,10 @@ impl TurnContext {
         let answer = response.answer.trim();
         if !concise(answer)
             || response.references.is_empty() != self.passages.is_empty()
-            || copied(answer, self.passages.iter().map(|p| &p.evidence))
+            || matches!(
+                copied(answer, self.passages.iter().map(|p| &p.evidence)),
+                CopyDecision::Copied | CopyDecision::Unverifiable
+            )
         {
             return None;
         }

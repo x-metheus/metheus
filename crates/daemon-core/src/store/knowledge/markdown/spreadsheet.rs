@@ -8,7 +8,7 @@ use calamine::{Data, Reader, SheetType, Xls, XlsOptions, Xlsx};
 use metheus_protocol::library::MAX_DOCUMENT_BYTES;
 
 use super::super::assets::{ODS, XLS, XLSX};
-use super::{ExtractionMethod, Locator, MarkdownSection};
+use super::{ExtractionMethod, Locator, MarkdownSection, StructuredEvidence};
 
 mod ods;
 mod xls;
@@ -223,6 +223,7 @@ impl Sheet {
                 row_end: last.max(1),
             },
             extraction_method: ExtractionMethod::Parser,
+            structured_evidence: StructuredEvidence::Unverifiable,
         }
     }
 }

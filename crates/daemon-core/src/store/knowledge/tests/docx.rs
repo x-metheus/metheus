@@ -148,10 +148,10 @@ async fn office_continuations_keep_bounded_fields_beyond_the_heading_width() -> 
         .unwrap()
         .into_passage(&page.document);
     assert!(!last.text.contains("---"));
-    let [records, _] = super::markdown::tables(std::iter::once(&last));
-    let row = records[0].rows.last().unwrap();
-    assert_eq!(row.len(), 33);
-    assert_eq!(&row[..4], ["East", "West|Lake", "", r"A\B"]);
+    assert!(matches!(
+        last.evidence,
+        super::evidence::PassageEvidence::Unverifiable
+    ));
     Ok(())
 }
 

@@ -170,6 +170,7 @@ fn markdown_headings_scope_lists_fences_tables_and_source_locations() -> Result<
         section_path: Some("Appendix".into()),
         locator: Locator::Slide(4),
         extraction_method: ExtractionMethod::Vlm,
+        structured_evidence: super::StructuredEvidence::Plain,
     };
     let chunks = ChunkBudget::default().split([manual, slide])?;
     assert_eq!(

@@ -1769,19 +1769,10 @@ async fn clipped_csv_exposes_only_fully_framed_cells_in_either_reading() -> Resu
     let mut chunk = page.chunks.into_iter().next().unwrap();
     chunk.text.truncate(chunk.text.find("land").unwrap());
     let clipped = chunk.into_passage(&doc);
-    let views = markdown::tables(std::iter::once(&clipped));
-    assert!(
-        views
-            .iter()
-            .flatten()
-            .any(|t| t.rows.iter().flatten().any(|v| v == "North"))
-    );
-    assert!(
-        !views
-            .iter()
-            .flatten()
-            .any(|t| t.rows.iter().flatten().any(|v| v == "Eng"))
-    );
+    assert!(matches!(
+        clipped.evidence,
+        evidence::PassageEvidence::Unverifiable
+    ));
     Ok(())
 }
 
@@ -1801,6 +1792,7 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
                     section_path: Some("Scan".into()),
                     locator: Locator::Page(7),
                     extraction_method: ExtractionMethod::OsOcr,
+                    structured_evidence: markdown::StructuredEvidence::Plain,
                 },
                 MarkdownSection {
                     markdown: "Orchid orchid orchid".into(),
@@ -1811,6 +1803,7 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
                         row_end: 11,
                     },
                     extraction_method: ExtractionMethod::Parser,
+                    structured_evidence: markdown::StructuredEvidence::Plain,
                 },
             ],
             ChunkBudget::default(),
@@ -2119,6 +2112,7 @@ async fn check_late_results(
                             } else {
                                 markdown::ExtractionMethod::Parser
                             },
+                            structured_evidence: markdown::StructuredEvidence::Plain,
                         }],
                         markdown::ChunkBudget::default(),
                     )

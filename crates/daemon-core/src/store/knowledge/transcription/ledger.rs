@@ -2,7 +2,7 @@ use super::*;
 use crate::store::knowledge::{
     self, ParseStatus, PreparedIndex,
     chunks::prepare_append,
-    markdown::{ExtractionMethod, Locator, MarkdownSection},
+    markdown::{ExtractionMethod, Locator, MarkdownSection, StructuredEvidence},
     read::readable_document,
 };
 use chrono::Utc;
@@ -276,6 +276,7 @@ impl Proposal {
                 section_path: None,
                 locator: Locator::Page(page),
                 extraction_method: ExtractionMethod::Vlm,
+                structured_evidence: StructuredEvidence::Plain,
             };
             anyhow::Ok((prepare_append([section], budget)?, markdown))
         })

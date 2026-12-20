@@ -1,7 +1,6 @@
 //! The only transferable model output is short prose. No markup, handles,
 //! tables or verbatim excerpts. These checks cannot establish factual accuracy.
 use super::*;
-use crate::store::knowledge::markdown;
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -97,17 +96,46 @@ pub(super) fn concise(text: &str) -> bool {
     prose(text, MAX_TASK_CHARS) && text.matches(LIST_SEPARATORS).count() < 16
 }
 
+use crate::store::knowledge::evidence::{Passage, PassageEvidence};
+
 mod cells;
 
 pub(super) fn copied<'a>(
     answer: &str,
-    passages: impl Iterator<Item = &'a markdown::Passage> + Clone,
-) -> bool {
-    passages.clone().any(|p| copied_block(answer, &p.text))
-        || cells::copied_cells(answer, &markdown::tables(passages))
+    passages: impl Iterator<Item = &'a Passage> + Clone,
+) -> CopyDecision {
+    let mut unverifiable = false;
+    for passage in passages {
+        match &passage.evidence {
+            PassageEvidence::Plain if copied_block(answer, &passage.text) => {
+                return CopyDecision::Copied;
+            }
+            PassageEvidence::Unverifiable => unverifiable = true,
+            PassageEvidence::TrustedCells {
+                document_id,
+                document_revision,
+                cells,
+            } if cells::copied_cells(answer, *document_id, *document_revision, cells) => {
+                return CopyDecision::Copied;
+            }
+            PassageEvidence::Plain | PassageEvidence::TrustedCells { .. } => {}
+        }
+    }
+    if unverifiable {
+        CopyDecision::Unverifiable
+    } else {
+        CopyDecision::Allowed
+    }
 }
 
-/// Catch copied blocks even when whitespace and punctuation have changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CopyDecision {
+    Allowed,
+    Copied,
+    Unverifiable,
+}
+
+/// Catch copied prose blocks. Structured evidence is checked by physical identity.
 fn copied_block(answer: &str, passage: &str) -> bool {
     if answer.contains(passage.trim()) {
         return true;
@@ -187,6 +215,7 @@ impl Answer {
             &self.citations,
             &self.extraction_methods,
         )?;
-        Ok(passages.is_some_and(|texts| !copied(text, texts.iter())))
+        Ok(passages
+            .is_some_and(|texts| matches!(copied(text, texts.iter()), CopyDecision::Allowed)))
     }
 }

@@ -1,10 +1,13 @@
 //! Parse and tokenize outside the Store. Only the guarded job commit writes chunks.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 use uuid::Uuid;
 
-use super::markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection, parse_text};
+use super::markdown::{
+    ChunkBudget, ExtractionMethod, Locator, MarkdownSection, PhysicalCell, StructuredEvidence,
+    parse_text,
+};
 use super::{BotLibrary, Document, IndexResult, JobProgress, PreparedIndex, Stage, clear_chunks};
 use crate::lexical;
 
@@ -24,7 +27,37 @@ pub struct ChunkHit {
     pub row_start: Option<u32>,
     pub row_end: Option<u32>,
     pub extraction_method: ExtractionMethod,
+    pub(in crate::store) evidence_kind: EvidenceKind,
+    pub(in crate::store) cells: Vec<PhysicalCell>,
     pub rank: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::store) enum EvidenceKind {
+    Plain,
+    Unverifiable,
+    TrustedCells,
+}
+
+impl EvidenceKind {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Unverifiable => "unverifiable",
+            Self::TrustedCells => "trusted_cells",
+        }
+    }
+}
+
+impl rusqlite::types::FromSql for EvidenceKind {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match value.as_str()? {
+            "plain" => Ok(Self::Plain),
+            "unverifiable" => Ok(Self::Unverifiable),
+            "trusted_cells" => Ok(Self::TrustedCells),
+            _ => Err(rusqlite::types::FromSqlError::InvalidType),
+        }
+    }
 }
 
 impl ChunkBudget {
@@ -130,16 +163,19 @@ pub(super) fn repartition(chunks: Vec<ChunkHit>, budget: ChunkBudget) -> Result<
             },
             _ => Locator::Document,
         };
+        let structured_evidence = match chunk.evidence_kind {
+            EvidenceKind::TrustedCells => StructuredEvidence::TrustedCells(chunk.cells),
+            EvidenceKind::Unverifiable => StructuredEvidence::Unverifiable,
+            EvidenceKind::Plain => StructuredEvidence::Plain,
+        };
         let section = MarkdownSection {
             markdown: chunk.text,
             locator,
-            section_path: None,
+            section_path: chunk.section_path,
             extraction_method: chunk.extraction_method,
+            structured_evidence,
         };
-        for mut part in budget.split([section])? {
-            part.section_path.clone_from(&chunk.section_path);
-            sections.push(part);
-        }
+        sections.extend(budget.split([section])?);
     }
     let PreparedIndex(insert) = prepare_insert(sections, budget);
     Ok(IndexResult::Rechunked(PreparedIndex(Box::new(
@@ -179,13 +215,23 @@ fn prepare_insert(sections: Vec<MarkdownSection>, budget: ChunkBudget) -> Prepar
                 params![id.as_bytes(), version],
             )?;
         }
+        let revision: i64 = tx.query_row(
+            "SELECT document_revision FROM documents WHERE document_id = ?1",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )?;
         let mut insert = tx.prepare(
             "INSERT INTO document_chunks(document_id, chunk_index, text, section_path, page_number,
-                     sheet, row_start, row_end, extraction_method)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING chunk_id",
+                     sheet, row_start, row_end, extraction_method, evidence_kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING chunk_id",
         )?;
         let mut index =
             tx.prepare("INSERT INTO document_chunks_fts(rowid, tokens) VALUES (?1, ?2)")?;
+        let mut cells_insert = tx.prepare(
+            "INSERT INTO document_cells(document_id, document_revision, chunk_id, sheet,
+                section_path, physical_row, physical_column, value, source_span_start,
+                source_span_end) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )?;
         for (position, (section, tokens)) in chunks.into_iter().enumerate() {
             let (page, sheet, start, end) = match section.locator {
                 Locator::Document => (None, None, None, None),
@@ -196,21 +242,50 @@ fn prepare_insert(sections: Vec<MarkdownSection>, budget: ChunkBudget) -> Prepar
                     row_end,
                 } => (None, Some(name), Some(row_start), Some(row_end)),
             };
+            let structured_evidence = section.structured_evidence;
+            let evidence_kind = match &structured_evidence {
+                StructuredEvidence::Plain => EvidenceKind::Plain,
+                StructuredEvidence::Unverifiable => EvidenceKind::Unverifiable,
+                StructuredEvidence::TrustedCells(_) => EvidenceKind::TrustedCells,
+            };
+            let markdown = section.markdown;
+            let section_path = section.section_path;
             let row_id: i64 = insert.query_row(
                 params![
                     id.as_bytes(),
                     offset + position,
-                    section.markdown,
-                    section.section_path,
+                    markdown,
+                    section_path,
                     page,
                     sheet,
                     start,
                     end,
-                    section.extraction_method.as_str()
+                    section.extraction_method.as_str(),
+                    evidence_kind.as_str()
                 ],
                 |row| row.get(0),
             )?;
             index.execute(params![row_id, tokens])?;
+            if let StructuredEvidence::TrustedCells(cells) = structured_evidence {
+                for cell in cells {
+                    ensure!(
+                        cell.source_span.end <= markdown.len(),
+                        "cell span exceeds chunk"
+                    );
+                    cells_insert.execute(params![
+                        id.as_bytes(),
+                        revision,
+                        row_id,
+                        cell.sheet,
+                        cell.section_path,
+                        cell.row,
+                        cell.column,
+                        cell.value,
+                        i64::try_from(cell.source_span.start)?,
+                        i64::try_from(cell.source_span.end)?,
+                    ])?;
+                }
+            }
         }
         Ok(())
     }))

@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use xml::{attribute::OwnedAttribute, reader::XmlEvent};
 
 use super::office::{Package, Table};
-use super::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
+use super::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection, StructuredEvidence};
 use properties::{List, Properties};
 
 mod properties;
@@ -135,6 +135,7 @@ struct Document {
     published_bytes: usize,
     paragraph: Paragraph,
     table: Option<Table>,
+    table_seen: bool,
     properties: Properties,
     footnotes: HashMap<u32, String>,
     definitions: String,
@@ -195,6 +196,7 @@ impl Document {
             Event::End("p") => self.finish_paragraph()?,
             Event::Start("tbl", _) => {
                 ensure!(self.table.is_none(), "nested Word table");
+                self.table_seen = true;
                 self.table = Some(Table::default());
             }
             Event::End("tc") => {
@@ -309,7 +311,13 @@ impl Document {
             section_path,
             locator: Locator::Document,
             extraction_method: ExtractionMethod::Parser,
+            structured_evidence: if self.table_seen {
+                StructuredEvidence::Unverifiable
+            } else {
+                StructuredEvidence::Plain
+            },
         });
+        self.table_seen = false;
         Ok(())
     }
 

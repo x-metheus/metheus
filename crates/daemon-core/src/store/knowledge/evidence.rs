@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use super::markdown::{ExtractionMethod, Passage};
+use super::chunks::{ChunkHit, EvidenceKind};
+use super::markdown::{ExtractionMethod, PhysicalCell};
 use anyhow::Result;
 use metheus_protocol::collaboration::CollaborationExtraction;
 use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator, SourceLink};
@@ -13,12 +14,60 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use super::{BotLibrary, ChunkHit, Document, ReadTarget, read::readable_document};
+use super::{BotLibrary, Document, ReadTarget, read::readable_document};
 use crate::store::library::Library;
 
 const MARKER: &str = "[[cite:";
 const SOURCE: &str = "[[source:";
 const MAX_EVIDENCE: usize = 256;
+
+/// Evidence classification carried from Knowledge into collaboration validation.
+///
+/// `TrustedCells` is the only structured form admitted to complete-table and
+/// complete-column checks. `Unverifiable` fails closed at every collaboration
+/// settlement stage when the passage is cited.
+pub(in crate::store) enum PassageEvidence {
+    Plain,
+    Unverifiable,
+    TrustedCells {
+        document_id: Uuid,
+        document_revision: i64,
+        cells: Vec<PhysicalCell>,
+    },
+}
+
+/// One admitted passage with its source-owned evidence classification.
+pub(in crate::store) struct Passage {
+    pub text: String,
+    pub evidence: PassageEvidence,
+}
+
+impl ChunkHit {
+    pub(in crate::store) fn into_passage(self, document: &Document) -> Passage {
+        let evidence = match self.evidence_kind {
+            EvidenceKind::Plain => PassageEvidence::Plain,
+            EvidenceKind::Unverifiable => PassageEvidence::Unverifiable,
+            EvidenceKind::TrustedCells if self.cells.is_empty() => PassageEvidence::Unverifiable,
+            EvidenceKind::TrustedCells
+                if self
+                    .cells
+                    .iter()
+                    .all(|cell| cell.source_span.end <= self.text.len()) =>
+            {
+                PassageEvidence::TrustedCells {
+                    document_id: self.document_id,
+                    document_revision: document.document_revision,
+                    cells: self.cells,
+                }
+            }
+            EvidenceKind::TrustedCells => PassageEvidence::Unverifiable,
+        };
+        Passage {
+            text: self.text,
+            evidence,
+        }
+    }
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::store) enum ReplyReference {
@@ -266,7 +315,7 @@ impl LibraryEvidence {
                 return Ok(None);
             };
             let mut statement = db.prepare_cached(&format!(
-                "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id=?1 AND chunk_index=?2"
+                "SELECT {CHUNK_COLUMNS} FROM document_chunks c WHERE c.document_id=?1 AND c.chunk_index=?2"
             ))?;
             let mut seen = std::collections::HashSet::new();
             let mut passages = Vec::with_capacity(citations.len());
