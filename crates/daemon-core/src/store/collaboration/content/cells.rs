@@ -67,27 +67,28 @@ fn covered(answer: &str, cells: &[&PhysicalCell]) -> bool {
         .all(|(value, count)| found.get(&value).copied().unwrap_or_default() >= count)
 }
 
-/// Reject a complete trusted body column or complete trusted table copy.
-/// Every supply unit comes from a distinct physical cell in one revision.
-pub(super) fn copied_cells(
-    answer: &str,
-    _document_id: uuid::Uuid,
-    _document_revision: i64,
-    cells: &[PhysicalCell],
-) -> bool {
-    let Some(first_row) = cells.iter().map(|cell| cell.row).min() else {
-        return false;
-    };
-    let body = cells
-        .iter()
-        .filter(|cell| cell.row > first_row)
-        .collect::<Vec<_>>();
-    if body.is_empty() {
-        return false;
+fn copied_view(answer: &str, cells: &[&PhysicalCell]) -> bool {
+    if cells.is_empty() || covered(answer, cells) {
+        return !cells.is_empty();
     }
 
+    let mut columns = HashMap::<u32, Vec<&PhysicalCell>>::new();
+    for cell in cells {
+        columns.entry(cell.column).or_default().push(cell);
+    }
+    columns
+        .values()
+        .any(|column| column.len() > 1 && covered(answer, column))
+}
+
+/// Reject complete trusted physical views without assigning a header role.
+///
+/// CSV has no reliable header metadata. The validator therefore checks the
+/// complete physical table and also the conservative view that omits its first
+/// physical row. Every supply unit remains a distinct cell in one revision.
+pub(super) fn copied_cells(answer: &str, cells: &[PhysicalCell]) -> bool {
     let mut tables = HashMap::<TableKey, Vec<&PhysicalCell>>::new();
-    for cell in &body {
+    for cell in cells {
         tables
             .entry(TableKey {
                 sheet: cell.sheet.clone(),
@@ -96,17 +97,19 @@ pub(super) fn copied_cells(
             .or_default()
             .push(cell);
     }
-    if tables.values().any(|table| covered(answer, table)) {
-        return true;
-    }
 
     tables.values().any(|table| {
-        let mut columns = HashMap::<u32, Vec<&PhysicalCell>>::new();
-        for cell in table {
-            columns.entry(cell.column).or_default().push(cell);
+        if copied_view(answer, table) {
+            return true;
         }
-        columns
-            .values()
-            .any(|column| column.len() > 1 && covered(answer, column))
+        let Some(first_row) = table.iter().map(|cell| cell.row).min() else {
+            return false;
+        };
+        let possible_body = table
+            .iter()
+            .copied()
+            .filter(|cell| cell.row > first_row)
+            .collect::<Vec<_>>();
+        copied_view(answer, &possible_body)
     })
 }

@@ -1768,7 +1768,7 @@ async fn clipped_csv_exposes_only_fully_framed_cells_in_either_reading() -> Resu
         .unwrap();
     let mut chunk = page.chunks.into_iter().next().unwrap();
     chunk.text.truncate(chunk.text.find("land").unwrap());
-    let clipped = chunk.into_passage(&doc);
+    let clipped = chunk.into_passage();
     assert!(matches!(
         clipped.evidence,
         evidence::PassageEvidence::Unverifiable

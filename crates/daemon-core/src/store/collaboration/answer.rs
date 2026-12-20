@@ -178,7 +178,7 @@ impl Store {
                 passages.push(Passage {
                     citation,
                     method,
-                    evidence: chunk.into_passage(&page.document),
+                    evidence: chunk.into_passage(),
                 });
             }
             if passages.is_empty() {

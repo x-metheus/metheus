@@ -29,11 +29,7 @@ const MAX_EVIDENCE: usize = 256;
 pub(in crate::store) enum PassageEvidence {
     Plain,
     Unverifiable,
-    TrustedCells {
-        document_id: Uuid,
-        document_revision: i64,
-        cells: Vec<PhysicalCell>,
-    },
+    TrustedCells { cells: Vec<PhysicalCell> },
 }
 
 /// One admitted passage with its source-owned evidence classification.
@@ -43,7 +39,7 @@ pub(in crate::store) struct Passage {
 }
 
 impl ChunkHit {
-    pub(in crate::store) fn into_passage(self, document: &Document) -> Passage {
+    pub(in crate::store) fn into_passage(self) -> Passage {
         let evidence = match self.evidence_kind {
             EvidenceKind::Plain => PassageEvidence::Plain,
             EvidenceKind::Unverifiable => PassageEvidence::Unverifiable,
@@ -54,11 +50,7 @@ impl ChunkHit {
                     .iter()
                     .all(|cell| cell.source_span.end <= self.text.len()) =>
             {
-                PassageEvidence::TrustedCells {
-                    document_id: self.document_id,
-                    document_revision: document.document_revision,
-                    cells: self.cells,
-                }
+                PassageEvidence::TrustedCells { cells: self.cells }
             }
             EvidenceKind::TrustedCells => PassageEvidence::Unverifiable,
         };
@@ -331,7 +323,7 @@ impl LibraryEvidence {
                     || *method != CollaborationExtraction::from(chunk.extraction_method) {
                     return Ok(None);
                 }
-                passages.push(chunk.into_passage(&document));
+                passages.push(chunk.into_passage());
             }
             Ok(Some(passages))
         })

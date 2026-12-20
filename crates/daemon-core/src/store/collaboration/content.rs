@@ -111,14 +111,11 @@ pub(super) fn copied<'a>(
                 return CopyDecision::Copied;
             }
             PassageEvidence::Unverifiable => unverifiable = true,
-            PassageEvidence::TrustedCells {
-                document_id,
-                document_revision,
-                cells,
-            } if cells::copied_cells(answer, *document_id, *document_revision, cells) => {
+            PassageEvidence::TrustedCells { cells } if cells::copied_cells(answer, cells) => {
                 return CopyDecision::Copied;
             }
-            PassageEvidence::Plain | PassageEvidence::TrustedCells { .. } => {}
+            PassageEvidence::TrustedCells { .. } => {}
+            PassageEvidence::Plain => {}
         }
     }
     if unverifiable {

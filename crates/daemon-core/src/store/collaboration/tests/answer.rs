@@ -528,6 +528,33 @@ async fn trusted_csv_cells_count_repeated_values_by_physical_cell() -> Result<()
 }
 
 #[tokio::test]
+async fn headerless_csv_first_record_is_evidence_without_header_guessing() -> Result<()> {
+    check_table_answers(
+        "Ada,Bo,Cam,Dee,Eli,Flo,Gil\nHal,Ian,Jay,Kay,Lou,Mae,Ned\n",
+        &[
+            ("Gil, Flo, Eli, Dee, Cam, Bo, Ada", true),
+            (
+                "Ada, Bo, Cam, Dee, Eli, Flo, Gil, Hal, Ian, Jay, Kay, Lou, Mae and Ned.",
+                false,
+            ),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn headerless_csv_partial_summary_keeps_the_first_record() -> Result<()> {
+    check_table_answers(
+        "Alpha,Red\nBeta,Blue\nGamma,Green\nDelta,Yellow\nEpsilon,Orange\nZeta,Purple\nEta,White\n",
+        &[
+            ("Alpha, Beta, Gamma, Delta, Epsilon and Zeta.", true),
+            ("Alpha, Beta, Gamma, Delta, Epsilon, Zeta and Eta.", false),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn trusted_csv_cells_keep_compounds_and_headers_out_of_column_supply() -> Result<()> {
     check_table_answers(
         "Name,Manager\nWest Lake,Ann\nBob,Red\nCam,Red\nDee,Red\nEli,Red\nFlo,Red\nGil,Red\n",

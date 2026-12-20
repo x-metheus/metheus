@@ -141,12 +141,7 @@ async fn office_continuations_keep_bounded_fields_beyond_the_heading_width() -> 
         .read_chunks(id, None, super::ReadTarget::Start)
         .await?
         .unwrap();
-    let last = page
-        .chunks
-        .into_iter()
-        .last()
-        .unwrap()
-        .into_passage(&page.document);
+    let last = page.chunks.into_iter().last().unwrap().into_passage();
     assert!(!last.text.contains("---"));
     assert!(matches!(
         last.evidence,
