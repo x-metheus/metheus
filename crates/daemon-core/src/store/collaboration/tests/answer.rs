@@ -573,6 +573,24 @@ async fn check_table_answers(csv: &str, examples: &[(&str, bool)]) -> Result<()>
 }
 
 #[tokio::test]
+async fn trusted_csv_range_summary_survives_rechunking() -> Result<()> {
+    let csv = format!(
+        "district,date\n{}",
+        (1..=30)
+            .map(|day| format!("area{day:02},2026-04-{day:02}\n"))
+            .collect::<String>()
+    );
+    check_table_answers(
+        &csv,
+        &[(
+            "Voting ran from 2026-04-01 to 2026-04-30 across 30 districts.",
+            true,
+        )],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn trusted_csv_cells_count_repeated_values_by_physical_cell() -> Result<()> {
     check_table_answers(
         "Language\nC++\nC#\nRust\nGo\nJava\nLua\nRuby\nPython\n",

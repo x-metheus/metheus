@@ -109,7 +109,7 @@ impl Writer<'_> {
                         continue;
                     }
                     // Preserve source outside parsed blocks, e.g. link definitions.
-                    self.block(&source[cursor..span.start], TagEnd::Paragraph)?;
+                    self.block(&source[cursor..span.start], TagEnd::Paragraph, cursor)?;
                     if let TagEnd::Heading(level) = tag {
                         self.flush();
                         headings.retain(|(n, _)| *n < level as u8);
@@ -129,12 +129,13 @@ impl Writer<'_> {
                         );
                     }
                     cursor = span.end;
-                    self.block(&source[span], tag)?;
+                    let source_offset = span.start;
+                    self.block(&source[span], tag, source_offset)?;
                 }
                 _ => {}
             }
         }
-        self.block(&source[cursor..], TagEnd::Paragraph)?;
+        self.block(&source[cursor..], TagEnd::Paragraph, cursor)?;
         self.flush();
         Ok(())
     }
@@ -151,8 +152,10 @@ impl Writer<'_> {
         self.last_paragraph = None;
     }
 
-    fn block(&mut self, text: &str, tag: TagEnd) -> Result<()> {
+    fn block(&mut self, text: &str, tag: TagEnd, source_offset: usize) -> Result<()> {
+        let leading_newlines = text.len() - text.trim_start_matches('\n').len();
         let text = text.trim_matches('\n');
+        let source_offset = source_offset + leading_newlines;
         if text.trim().is_empty() {
             return Ok(());
         }
@@ -189,9 +192,9 @@ impl Writer<'_> {
                 if let Some((header, rows)) = table_parts(text)
                     && token_ends(header).count() <= self.budget.max_tokens / 2
                 {
-                    self.windows(rows, header, "", 0)
+                    self.windows(rows, header, "", 0, source_offset + header.len())
                 } else {
-                    self.windows(text, "", "", 0)
+                    self.windows(text, "", "", 0, source_offset)
                 }
             }
             TagEnd::CodeBlock
@@ -209,9 +212,15 @@ impl Writer<'_> {
                         last.trim().starts_with(&fence) && last.trim().chars().all(|c| c == marker)
                     })
                     .map_or(body, |(code, _)| code);
-                self.windows(body, &format!("{opening}\n"), &format!("\n{fence}"), 0)
+                self.windows(
+                    body,
+                    &format!("{opening}\n"),
+                    &format!("\n{fence}"),
+                    0,
+                    source_offset + opening.len() + 1,
+                )
             }
-            _ => self.windows(text, "", "", self.budget.overlap),
+            _ => self.windows(text, "", "", self.budget.overlap, source_offset),
         }
     }
 
@@ -221,12 +230,10 @@ impl Writer<'_> {
         prefix: &str,
         suffix: &str,
         overlap: usize,
+        mut body_offset: usize,
     ) -> Result<()> {
-        // A window can cut through a generated row or cell. Its rendered text
-        // no longer carries a trustworthy structured span.
-        if !matches!(self.section.structured_evidence, StructuredEvidence::Plain) {
-            self.section.structured_evidence = StructuredEvidence::Unverifiable;
-        }
+        let evidence = self.section.structured_evidence.clone();
+        let prefix_offset = body_offset - prefix.len();
         let framing = token_ends(prefix).count() + token_ends(suffix).count();
         ensure!(
             framing < self.budget.max_tokens,
@@ -255,13 +262,22 @@ impl Writer<'_> {
                     end = ends[count - 1];
                 }
             }
-            self.section.markdown =
-                format!("{prefix}{}{suffix}", text[..end].trim_end_matches('\n'));
+            let body = text[..end].trim_end_matches('\n');
+            self.section.structured_evidence = structured_evidence_for_window(
+                &evidence,
+                prefix_offset,
+                prefix.len(),
+                body_offset,
+                body.len(),
+            );
+            self.section.markdown = format!("{prefix}{body}{suffix}");
             self.flush();
             if end == text.len() {
                 break;
             }
-            text = &text[ends[count - overlap - 1]..];
+            let next = ends[count - overlap - 1];
+            text = &text[next..];
+            body_offset += next;
         }
         Ok(())
     }
@@ -270,4 +286,45 @@ impl Writer<'_> {
 fn table_parts(text: &str) -> Option<(&str, &str)> {
     let (divider, _) = text.match_indices('\n').nth(1)?;
     Some(text.split_at(divider + 1))
+}
+
+// Repeat the table header in every window while translating each retained cell span
+// into that window's coordinate space. A partial cell keeps the window unverifiable.
+fn structured_evidence_for_window(
+    evidence: &StructuredEvidence,
+    prefix_start: usize,
+    prefix_len: usize,
+    body_start: usize,
+    body_len: usize,
+) -> StructuredEvidence {
+    let StructuredEvidence::TrustedCells(cells) = evidence else {
+        return evidence.clone();
+    };
+
+    let prefix_end = prefix_start + prefix_len;
+    let body_end = body_start + body_len;
+    let mut retained = Vec::new();
+    for cell in cells {
+        let in_prefix = cell.source_span.start < prefix_end && prefix_start < cell.source_span.end;
+        let in_body = cell.source_span.start < body_end && body_start < cell.source_span.end;
+        if !in_prefix && !in_body {
+            continue;
+        }
+
+        let (source_start, chunk_start, source_end) =
+            if cell.source_span.start >= prefix_start && cell.source_span.end <= prefix_end {
+                (prefix_start, 0, prefix_end)
+            } else if cell.source_span.start >= body_start && cell.source_span.end <= body_end {
+                (body_start, prefix_len, body_end)
+            } else {
+                return StructuredEvidence::Unverifiable;
+            };
+        debug_assert!(cell.source_span.start >= source_start);
+        debug_assert!(cell.source_span.end <= source_end);
+        let mut cell = cell.clone();
+        cell.source_span = (chunk_start + cell.source_span.start - source_start)
+            ..(chunk_start + cell.source_span.end - source_start);
+        retained.push(cell);
+    }
+    StructuredEvidence::TrustedCells(retained)
 }
