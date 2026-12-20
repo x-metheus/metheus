@@ -567,6 +567,8 @@ export type Metadata = {
 export type PairedDevice = {
 	id: string,
 	name: string,
+	account?: string,
+	accessibleScope?: string,
 	createdAt: number,
 	revokedAt: number | null,
 };
