@@ -689,7 +689,14 @@ async fn trusted_csv_compact_allocation_budget_fails_closed() -> Result<()> {
     let answer = std::iter::repeat_n("A B C", OCCURRENCES)
         .collect::<Vec<_>>()
         .join("; ");
-    check_table_answers(&csv, &[(&answer, false)]).await
+    let before = super::super::content::allocation_limit_hits();
+    check_table_answers(&csv, &[(&answer, false)]).await?;
+    let after = super::super::content::allocation_limit_hits();
+    assert!(
+        after > before,
+        "the production matcher must hit its allocation budget"
+    );
+    Ok(())
 }
 
 #[tokio::test]

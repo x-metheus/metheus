@@ -100,6 +100,11 @@ use crate::store::knowledge::evidence::{Passage, PassageEvidence};
 
 mod cells;
 
+#[cfg(test)]
+pub(super) fn allocation_limit_hits() -> usize {
+    cells::allocation_limit_hits()
+}
+
 pub(super) fn copied<'a>(
     answer: &str,
     passages: impl Iterator<Item = &'a Passage> + Clone,
