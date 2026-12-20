@@ -239,7 +239,17 @@ pub(super) async fn authorize_attempt(
         {
             *subsequent = store.subsequent_chat(proposal.bot, last.message_id).await?;
         }
-        let matches = if settings.rules.is_empty() {
+        let card_requires_confirmation = matches!(
+            request.as_ref(),
+            Some(ReviewRequest::Card(response)) if !response.is_text_only()
+        );
+        let matches = if card_requires_confirmation {
+            Some(Matches {
+                later_instruction: LaterInstruction::NoConflict,
+                rule: RuleMatch::NoMatch,
+                request_authorization: Some(RequestAuthorization::OutOfScope),
+            })
+        } else if settings.rules.is_empty() {
             Some(Matches {
                 later_instruction: LaterInstruction::NoConflict,
                 rule: RuleMatch::NoMatch,
