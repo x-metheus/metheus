@@ -75,6 +75,86 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
 }
 
 #[test]
+fn knowledge_v4_migration_marks_legacy_evidence_and_cascades_cells() -> anyhow::Result<()> {
+    let file = NamedTempFile::new()?;
+    let library = super::KNOWLEDGE.open(file.path(), &super::KNOWLEDGE_MIGRATIONS[..4])?;
+    let bot = [1_u8; 16];
+    let asset = [2_u8; 16];
+    let document = [3_u8; 16];
+    library.execute(
+        "INSERT INTO library_assets (asset_id, bot_id, filename, media_type, byte_size,
+                                    content_hash, created_at)
+         VALUES (?1, ?2, 'legacy.csv', 'text/csv', 10, x'01', 1)",
+        (asset, bot),
+    )?;
+    library.execute(
+        "INSERT INTO documents (document_id, bot_id, asset_id, origin, storage_mode,
+                                title, kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'chat_upload', 'private_asset', 'Legacy', 'csv', 1, 1)",
+        (document, bot, asset),
+    )?;
+    library.execute(
+        "INSERT INTO document_chunks (document_id, chunk_index, text, extraction_method)
+         VALUES (?1, 0, 'Legacy body', 'parser')",
+        [document],
+    )?;
+    drop(library);
+
+    let library = super::open_knowledge(file.path())?;
+    let evidence_kind: String = library.query_row(
+        "SELECT evidence_kind FROM document_chunks WHERE document_id=?1",
+        [document],
+        |row| row.get(0),
+    )?;
+    assert_eq!(evidence_kind, "unverifiable");
+    assert_eq!(
+        library.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='document_cells'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?,
+        1
+    );
+    assert!(
+        library
+            .execute(
+                "UPDATE document_chunks SET evidence_kind='invalid' WHERE document_id=?1",
+                [document],
+            )
+            .is_err()
+    );
+    let chunk_id: i64 = library.query_row(
+        "SELECT chunk_id FROM document_chunks WHERE document_id=?1",
+        [document],
+        |row| row.get(0),
+    )?;
+    assert!(library
+        .execute(
+            "INSERT INTO document_cells (document_id, document_revision, chunk_id, physical_row,
+                                        physical_column, value, source_span_start, source_span_end)
+             VALUES (?1, 1, ?2, 0, 1, 'Legacy', 0, 6)",
+            (document, chunk_id),
+        )
+        .is_err());
+    library.execute(
+        "INSERT INTO document_cells (document_id, document_revision, chunk_id, physical_row,
+                                    physical_column, value, source_span_start, source_span_end)
+         VALUES (?1, 1, ?2, 1, 1, 'Legacy', 0, 6)",
+        (document, chunk_id),
+    )?;
+    library.execute("DELETE FROM document_chunks WHERE chunk_id=?1", [chunk_id])?;
+    assert_eq!(
+        library.query_row(
+            "SELECT count(*) FROM document_cells WHERE chunk_id=?1",
+            [chunk_id],
+            |row| row.get::<_, i64>(0),
+        )?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn private_documents_have_one_owner_and_can_link_multiple_messages() -> anyhow::Result<()> {
     let file = NamedTempFile::new()?;
     let library = super::open_knowledge(file.path())?;
