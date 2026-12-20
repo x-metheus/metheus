@@ -1,0 +1,99 @@
+# B3 Execution Targets and Lifecycle
+
+本规范定义 Agent Daemon、Bot Computer、Target Device、Agent Workspace 和统一执行恢复。它是 [B3 BoxLite 执行架构总览](boxlite-b3-execution-architecture.md)的一部分。
+
+## Problem Statement
+
+Bot 需要在共享的持久化 Linux 环境中安装软件、运行 Shell 和使用浏览器，也需要在用户指定的真实设备上原地读取和写回文件。旧 `host` 目标把 Daemon Host、Bot Computer 和真实设备混在一起，设备配对还可能为同一台机器创建多个身份或互相替换执行会话。
+
+Box 停机后，Daemon 仍应继续聊天、调度、审批、Workspace 和设备管理。Box 重启、设备断线、清理失败和回执丢失时，系统必须保留原操作状态，不自动改投其他目标。
+
+## Solution
+
+Agent Daemon 在 Box 外运行并管理至多一个持久化 Bot Computer。Bot Computer 和 Target Device 是仅有的 Execution Target。没有设备特定意图时使用 Bot Computer，明确指定真实设备时在该设备原地处理。
+
+Bot Computer 的文件工具由 Daemon 直接访问 Agent Workspace，不启动 Box。Bot Computer 的 Shell 和浏览器操作在 Box 内执行，并同时拉起当前 Bot 的 Bot Screen。Box 通过 virtio-fs 只挂载 Agent Workspace，不挂载 Daemon Home、Credential Vault、数据库或真实设备目录。
+
+## User Stories
+
+1. 作为用户，我希望普通工作默认在 Bot Computer 执行，以便不必重复说明环境。
+2. 作为用户，我希望每个操作显示明确 Execution Target，以便知道文件和命令在哪里执行。
+3. 作为用户，我希望目标缺失、未知、关闭或不可用时操作失败，以便系统不会自动换目标。
+4. 作为用户，我希望 `host` 执行目标和宿主 Shell 被删除，以便 Daemon Host 不再成为第三类目标。
+5. 作为用户，我希望一个 Daemon 至多管理一个 Bot Computer，以便电脑身份稳定。
+6. 作为用户，我希望首次获准的 Linux 操作或显式唤醒时才创建 Bot Computer，以便纯聊天不依赖 Box。
+7. 作为用户，我希望 Bot Computer 停机后保留系统盘、软件、配置、浏览器 Profile 和登录状态，以便恢复同一环境。
+8. 作为用户，我希望 Box 停机时聊天、审批、调度、Workspace 和 Target Device 继续可用。
+9. 作为用户，我希望即使只执行一条 Shell 命令，当前 Bot 的 Bot Screen 也会一起就绪，以便桌面状态和命令状态一致。
+10. 作为用户，我希望被动预览、能力探测和缩略图刷新不唤醒或保活 Box，以便观察不会改变生命周期。
+11. 作为用户，我希望不同 Bot 拥有独立 Bot Screen 和 Chromium Profile，以便接管一个 Bot 不影响其他 Bot。
+12. 作为用户，我希望本机设备随 Daemon 启动直接可用，以便无头 Daemon 也能执行本机工作。
+13. 作为用户，我希望远程设备配对后默认可用，并且每台设备只有一个稳定身份和一个有效执行入口。
+14. 作为用户，我希望同机 Desktop 复用本机设备身份，但不能抢占 Daemon 的执行会话。
+15. 作为用户，我希望用户指定设备后文件默认留在该设备，只有明确要求时才跨设备传输。
+16. 作为用户，我希望普通任务结束或取消后清理派生进程，清理无法确认时保持未决。
+17. 作为用户，我希望明确要求的后台服务可以持续运行，但 Box 停机或 Daemon 重启后不会被伪报为仍在运行。
+18. 作为用户，我希望 BoxLite 断线或回执丢失时系统核查原操作，不自动重放命令或传输。
+
+## Implementation Decisions
+
+### Target Contract
+
+- wire contract 只接受 `bot_computer` 和稳定设备 ID。用户界面可以显示 `bot-computer`，两者必须在协议边界归一化。`host`、`bot-computer` 和 `bot_computer` 都是保留名称，设备配对不能使用这些名称。
+- `read`、`edit`、`write` 和 `shell` 都携带明确目标。目标不明确时先询问用户，系统不得根据上下文猜测，也不得把失败的目标自动替换成另一目标。
+- Bot Computer 的 `read`、`edit` 和 `write` 使用 Agent Workspace 相对路径，由 Daemon 直接处理，不启动 Box。访问 Box 系统目录使用 Bot Computer Shell，并受同一目标和授权边界约束。
+- 真实设备的文件操作默认在目标设备原地完成。跨设备传输是独立的高影响步骤，必须由用户明确要求。
+- Scheduled Task 的权限由 Unified Approval 规范统一定义。执行目标层只执行已经通过权限检查的结果。设备 Shell 继续禁止，只读 Scheduled Task 只允许 Agent Workspace 的只读操作，不得读取真实设备。
+
+### Bot Computer Lifecycle
+
+- 使用 BoxLite Embedded Runtime 和随 Daemon 安装的 Local OCI Bundle。Box 以普通 Linux 用户运行，允许免密 `sudo`、软件安装、项目依赖、配置修改和默认出站网络。来宾管理权限止于 Box，不赋予 Target Device 额外权限。多个 Bot 共享 Linux 用户、软件、文件和命令行登录状态。
+- 创建 Box 时显式启用本地持久化，等价于 `auto_delete = Some(0)`，不使用正数本地 `auto_stop`。
+- `stop()` 是冷启动边界。磁盘保留，内存、未保存编辑和运行中进程不保留。恢复使用原始 Box ID 和原始 Box 数据目录，不使用 `get_or_create` 创建空白替代实例。
+- Daemon 持久化 Box ID 和所引用的 OCI 镜像目录。更新发布物时不能删除仍被持久 Box 引用的镜像目录。
+- Daemon 自己管理 15 分钟 Box 空闲停机。执行、下载、观看、接管、求助、后台服务和未决操作阻止停机。被动预览不算活动。空闲 Bot 即使其他 Bot 正在使用 Box，也保留自己的唤醒入口和休眠状态。右侧抽屉只表达 Bot Screen 使用中或休眠，不增加 shell-only 状态。Desktop 退出不关闭 Daemon 本机 Target Device 的可用性。
+- Daemon 退出与 BoxLite 停止共享一个截止时间。超过 Daemon 退出预算时进入未决清理状态。
+- Bot Screen 的跨 VM 控制和 RFB 中继由 Daemon 持有。接管前暂停同 Bot 自动化并获得执行器确认。客户端断线撤销输入权并保持暂停，显式交还后重新观察。旧屏幕帧和旧输入被拒绝。
+
+### Device Identity
+
+- 客户端配对身份、Target Device 身份和 Active Executor 租约是三个概念。多个 Desktop 可以认证和观看同一设备，但同一时间只有一个执行入口。
+- Daemon 启动时直接提供本机 Target Device，使用 Daemon 运行账户。远程设备使用已配对 Desktop 的账户。首版不提供账户切换和多账户执行器。
+- 同机 Desktop 关联已有本机设备身份，不生成第二个 UUID，不注册第二个执行器。重连、改名、升级和重启不改变设备身份。
+- “这台电脑”绑定发送消息的 Desktop 所在设备。Daemon 账户 A 与 Desktop 账户 B 不自动合并。请求账户 B 的专属目录时报告限制，不能把账户 A 的家目录当成账户 B 的目录。
+- 设备操作开关逐台持久化。关闭只阻止该设备的新操作，不关闭聊天、审批、观看和设备管理。重启和重连不能重新开启。
+- 本机 Target Device Shell 以 Daemon 运行账户执行，`cwd` 不提供目录隔离。界面和审批必须披露实际账户及其可访问范围。
+
+### Workspace and Transfer
+
+- Agent Daemon 管理唯一 Agent Workspace。每个 Bot 使用 `/workspace/bots/<bot-id>/`，下载使用 `Downloads/<bot-id>/`。
+- Workspace Link 继续锚定 Daemon 的 Workspace 根和授权相对路径。根替换、文件身份变化、不安全符号链接或撤销授权时立即断开。
+- Precheck 绑定 Workspace 身份，Box 关闭时仍可执行。virtio-fs 写入、替换和删除不能重复触发文件变更事件。
+- 附件默认进入 Bot Library。只有用户授权 Bot Computer 处理时才复制到 Workspace。获准复制时提示副本对其他 Bot 可见，拒绝时不得残留副本。
+- 回复附件形成不可变 Library Snapshot。Workspace 中的临时文件不会自动进入 Library。
+
+### Execution and Recovery
+
+- 统一执行器负责派发、取消、清理、回执和恢复。普通任务结束或取消时清理该任务及其派生进程。
+- BoxLite `kill()`、宿主信号和执行列表不能证明所有后代进程已终止。无法确认清理时任务保持未决，并阻止相关 Box 空闲停机。
+- 明确要求的后台服务可以超出普通任务生命周期，但不新增独立的服务注册系统。Box 停机和 Daemon 重启后，服务必须报告为未运行或状态未知。
+- 回执缺失、Box 重启、设备重连或清理未确认时不自动重发命令、凭据或传输。只允许原目标、原预算和原授权内的安全基础设施重试。
+
+## Testing Decisions
+
+- 使用统一 Daemon 操作派发入口验证目标、授权、执行、清理和回执。
+- 覆盖 `bot_computer`、稳定设备 ID、保留配对名称、旧 `host` 拒绝、目标关闭、同机 Desktop 身份复用、Active Executor 抢占拒绝、同机异账户、Scheduled Task 设备 Shell 拒绝和只读任务设备读取拒绝。
+- 覆盖 Local OCI Bundle、首次创建、原 Box ID 恢复、持久系统盘、镜像目录保留、软件和浏览器 Profile 保留、15 分钟空闲停机、活动阻止停机、无显示 Shell 和多 Bot Screen 并行。
+- 覆盖接管暂停、断线保持暂停、旧帧和旧输入拒绝、派生进程清理、后台服务、回执丢失和结果未知。
+- 覆盖 Workspace Link 在 Box 关闭时仍锚定原 Workspace、Precheck 在 Box 关闭时继续运行、virtio-fs 写入不重复触发变更事件、附件复制的其他 Bot 可见性、拒绝复制不残留副本、Library Snapshot 不可变，以及旧数据库、旧设备记录和旧 Box 状态被拒绝且原文件保持不变。
+- 覆盖无 KVM 或无虚拟化时聊天、调度、Workspace 和 Target Device 继续可用。DNS、共享内存和具体平台虚拟化按平台验收处理。
+
+## Out of Scope
+
+- 旧版本兼容、数据库迁移、Docker 兼容、多个 Bot Computer、资源池、跨节点同步和系统级 Bot 隔离。
+- 自动换目标、自动重放、账户切换、第二执行账户和额外软件或网络策略。
+- Bot Computer 系统盘重置、重装、快照、克隆、导入导出和来宾内自动托管本地程序型 MCP。
+
+## Further Notes
+
+BoxLite 的本地持久化、原始 Box ID、Local OCI Bundle 和派生进程限制来自现有研究文档。平台验证没有完成前，不能宣称 macOS、Linux 和 Windows 三端支持完成。

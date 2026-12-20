@@ -119,7 +119,7 @@ _Avoid_: desktop daemon, bundled daemon, owned daemon
 
 **Agent Workspace**
 
-The directory on the **Agent Daemon** host that serves as the shared root for file operations by all of its **Bots**.
+The shared directory the **Agent Daemon** manages for all its **Bots**, with a default working folder for each **Bot** that other **Bots** can also access. Its files remain available to the running **Agent Daemon** even while the **Bot Computer** is off.
 
 **Bot Library**
 
@@ -135,7 +135,7 @@ An explicitly authorized reference from a **Bot Library** to a file in the share
 
 **Bot Computer**
 
-A Linux environment that belongs to its **Bots** and hosts their **Agent Daemon**. **Bots** share its installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own **Bot Screen** and browser sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
+The optional Linux computer shared by all **Bots** on one **Agent Daemon**, where they normally work unless the user specifies a **Target Device**. They share a Linux account, can install software and manage the guest, and share files and command-line sign-ins. Each has its own **Bot Screen** and browser profile.
 
 **Bot Screen**
 
@@ -259,13 +259,17 @@ A saved pairing of a model provider and a selected model for an **Agent Daemon**
 
 The token ceilings for a model offered by a provider. The context window limits the combined input and output, and the output limit caps the generated reply. Providers can offer the same model ID with different limits.
 
+**Daemon Host**
+
+The machine running the **Agent Daemon**. It is available by default as a **Target Device** under the daemon's operating system account, even without a desktop client.
+
 **Target Device**
 
-A device paired with the **Agent Daemon** that the user names in a **Conversation** as the place to carry out an operation. “This computer” refers to the device that sent the request.
+The **Daemon Host** or a paired remote computer where a **Bot** can perform approved operations. Each computer has one device identity and one execution account. Users can disable device operations while staying connected to chat. “This computer” refers to the sender of that instruction, even when the **Agent Daemon** runs elsewhere.
 
 **Execution Target**
 
-The machine on which a **Bot** carries out a file or command operation: the **Agent Daemon** host or a **Target Device**.
+The **Bot Computer** or **Target Device** a **Bot** explicitly addresses for a file or command operation.
 _Avoid_: route, destination, location
 
 **Connector**
@@ -290,7 +294,7 @@ The permission mode for all tools in one **Connector**, shared across its **MCP 
 
 **Bot Approval Rule**
 
-A user-authored instruction that tells **Bots** when an operation under automatic review should ask for approval or proceed without asking.
+A condition that requires a **Bot** to ask the user before performing an otherwise permitted operation. If no rule matches, the **Agent Daemon** lets the operation proceed.
 
 **Credential Vault**
 
@@ -298,7 +302,7 @@ The **Agent Daemon**-level store of user-provided credentials shared across **Bo
 
 **Vault Credential**
 
-A saved credential entry in the **Credential Vault** that a **Bot** references by an opaque handle.
+A saved entry in the **Credential Vault** that a **Bot** references by an opaque handle. The **Agent Daemon** controls delivery of selected fields for a particular operation, including a command or browser sign-in on the **Bot Computer**. An application can keep its own signed-in session after delivery.
 
 **Ephemeral Secret**
 
