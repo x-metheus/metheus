@@ -85,9 +85,9 @@ impl Pairing {
 pub(super) fn routes(routes: &mut Routes<'_>) {
     routes.local(Local::Operator, "/api/pairing/codes", post(issue));
     routes.local(Local::Operator, "/api/devices/paired", get(devices));
-    routes.local(Local::Operator, "/api/devices/targets", get(targets));
-    routes.local(
-        Local::Operator,
+    routes.both(Shared::Settings, "/api/devices/targets", get(targets));
+    routes.both(
+        Shared::Settings,
         "/api/devices/targets/{id}/operations",
         post(set_operations),
     );
