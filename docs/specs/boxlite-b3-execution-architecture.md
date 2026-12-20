@@ -42,10 +42,13 @@ Metheus 需要同时支持两类工作环境。Bot 可以在一个持久化的 L
 
 ### Operation Dispatch Contract
 
-- Daemon 在接受一次操作后，先检查结构化的目标可用性、任务权限、撤回或冲突、Takeover 状态和 Scheduled Task 限制。失败时不进入凭据交付或执行。
+- Bot 先把自然语言意图转换为 `OperationProposal` 和受来源约束的 `AuthorizationContext`。Daemon 不解释自然语言，也不接受只有 `authorized: true` 的宽泛授权。
+- `AuthorizationContext` 至少绑定 Conversation 或 Scheduled Task Run、Bot、来源消息或 Card Response、目标、允许的操作、允许的资源或路径、凭据范围、授权修订、过期或撤回状态，以及明确用户确认的来源。Card Response 还必须保留 Card ID、Response ID、原始范围、已执行和未执行的操作及当前审批状态。
+- Daemon 在接受一次操作后，先检查结构化的目标可用性、授权范围、来源和撤回或冲突、Takeover 状态和 Scheduled Task 限制。失败时不进入凭据交付或执行。Card Response 只能授权 Card 定义的操作和资源范围，不能授权任意写入、发布、对外发送、购买、生产变更或高风险凭据使用。
+- 操作超出 Card 或其他 `AuthorizationContext` 时，Daemon 返回结构化的范围错误或 `needs_user_intent`。Bot 负责向用户询问新的明确意图，新的高影响确认必须形成新的授权记录。Daemon 不把范围错误实现成第二套 Card 黑名单。
 - Vault 随后检查凭据字段、主机绑定、版本和接收方资格。Vault 只返回资格结果和非秘密元数据，不返回秘密值给审批模型。
 - Approval 根据用户意图和 Bot Approval Rule 判断是否需要询问。规则为空时跳过审核模型。高影响用户意图门禁由 Bot 在规划和调用前处理，Daemon 只执行可结构化验证的硬门禁，例如跨设备传输、目标限制、Scheduled Task、Takeover、凭据资格和结果未知恢复。
-- Execution 在所有前置条件满足且必要批准完成后派发一次，负责清理、回执、取消和结果未知恢复。任何模块都不能在失败后替换目标或扩大授权。
+- Execution 在所有前置条件满足且必要批准完成后派发一次，负责清理、回执、取消和结果未知恢复。排队恢复、Daemon 重启和 retry 必须保留原始来源和授权范围，不能把 Card Response 扩大成新的全局授权。任何模块都不能在失败后替换目标或扩大授权。
 
 ## Testing Decisions
 

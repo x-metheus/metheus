@@ -296,6 +296,14 @@ The permission mode for all tools in one **Connector**, shared across its **MCP 
 
 A condition that requires a **Bot** to ask the user before performing an otherwise permitted operation. If no rule matches, the **Agent Daemon** lets the operation proceed.
 
+**Authorization Context**
+
+A structured, source-bound grant for one proposed operation. It records the **Conversation** or **Scheduled Task** **Run**, **Bot**, source message or **Bot Card** response, target, allowed operations, allowed resources or paths, credential scope, revision, expiry or revocation, and any explicit user confirmation. A **Bot Card** response can authorize only the scope defined by that card.
+
+**Operation Proposal**
+
+A structured request produced by a **Bot** from its current intent and **Authorization Context**. The **Agent Daemon** validates its target, operation, resource, source, scope, and execution conditions without interpreting the original natural-language intent.
+
 **Credential Vault**
 
 The **Agent Daemon**-level store of user-provided credentials shared across **Bots**, separate from provider, MCP, and Web Search infrastructure keys.

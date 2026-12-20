@@ -44,6 +44,8 @@
 ### User Intent and Deterministic Gates
 
 - 明确用户意图优先于规则。完成该意图所需的普通子步骤不逐步重复审批。
+- Bot 必须把自然语言意图和 Bot Card 回答转换为受来源约束的 `AuthorizationContext`。Card Response 只能授权 Card 明确允许的操作和资源，不能扩大成全局授权。Daemon 验证来源、目标、资源、操作、凭据范围、修订和撤回状态，不解释自然语言。
+- 操作超出 Card 或其他授权上下文时，Daemon 返回结构化范围错误或 `needs_user_intent`。Bot 负责向用户询问新的明确意图。这个结果不等同于 Bot Approval Rule 命中，也不调用审核模型。
 - 高影响操作必须在用户指令中单独明确说明。它们属于 Bot 的用户意图处理门禁，不新增一套隐藏的可配置黑名单，也不在规则为空时调用审核模型。Bot 在规划和调用前负责询问，产品行为测试验证用户是否看到了询问。
 - 缺少单独明确说明或无法判断是否明确说明时，Bot 先询问用户。不能以完成目标需要为理由执行。Daemon 只对结构化的跨设备传输、目标限制、Scheduled Task、Takeover、凭据资格和 `OutcomeUnknown` 执行硬门禁。
 - 目标可用性、任务权限、Takeover 暂停、凭据资格、Scheduled Task 限制、撤回和冲突检查以及 `OutcomeUnknown` 人工确认独立于规则匹配。用户批准不能使禁止的操作变得可用。
@@ -67,7 +69,7 @@
 ## Testing Decisions
 
 - 测试从 Daemon 的统一审批入口验证规则为空、规则未命中、规则命中、审核模型失败、超时、无法判断、无法解析和拒绝。
-- 验证明确用户意图覆盖普通子步骤，高影响操作缺少单独说明时由 Bot 询问，撤回和冲突使尚未派发的操作失效。Daemon 测试只验证结构化硬门禁，产品行为测试验证语义询问。
+- 验证明确用户意图覆盖普通子步骤，高影响操作缺少单独说明时由 Bot 询问，Card Response 的来源和授权范围在排队恢复、Daemon 重启和 retry 后保持不变。超出 Card 范围时返回结构化范围错误或 `needs_user_intent`，不把所有 Card 调用变成 hard gate。Daemon 测试只验证结构化硬门禁，产品行为测试验证语义询问。
 - 验证目标关闭、Scheduled Task 设备 Shell、只读 Scheduled Task 设备读取、Takeover、凭据资格和 `OutcomeUnknown` 不受空规则影响。
 - 验证 WorkspaceAttach、WorkspaceLink、跨设备传输和 MCP Tool Permission 进入统一授权编排，Scheduled Task Precheck 独立验证变更检测和 Workspace 作用域。
 - 验证旧审批设置和旧 wire/problem 类型被拒绝，原状态保持不变。
@@ -80,4 +82,4 @@
 
 ## Further Notes
 
-这个规范不决定具体审核模型实现。规则为空时不调用审核模型。高影响用户意图门禁属于 Bot 的正常意图处理和执行前检查，不应重新实现成第二套审批规则。
+这个规范不决定具体审核模型实现。规则为空时不调用审核模型。高影响用户意图门禁和 Card 范围超限属于 Bot 的正常意图处理与结构化执行前检查，不应重新实现成第二套审批规则。Daemon 只验证 `AuthorizationContext`，不从自然语言猜测授权。
