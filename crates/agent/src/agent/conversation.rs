@@ -1186,9 +1186,12 @@ impl Conversations {
         let tools = world.resource::<ConversationTools>();
         let tools = ToolAccess::only(tools.all());
         let choice = ModelChoice(model.spec.reference());
-        let work_dir = world
-            .get_resource::<WorkspaceRoot>()
-            .map(|workspace| WorkDir(workspace.0.clone()));
+        let work_dir = world.get_resource::<WorkspaceRoot>().map(|workspace| {
+            if let Err(error) = workspace.prepare_bot_directories(bot) {
+                tracing::warn!(%error, bot = %bot, "Could not prepare the Bot Workspace directories");
+            }
+            WorkDir(workspace.0.clone())
+        });
         let mut agent = spawn_root(
             world,
             (

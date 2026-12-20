@@ -245,7 +245,9 @@ async fn load_files(
         source,
         target: approvals::Target::bot_computer(host),
         tool: NAME.to_owned(),
-        operation: format!("Attach Agent Workspace files to this Conversation: {paths:?}"),
+        operation: format!(
+            "Attach shared Agent Workspace files to this Conversation: {paths:?}. Other Bots can see the Workspace copies."
+        ),
         arguments: ReviewArguments::WorkspaceAttach,
     };
     let check = approvals::Check::bot_exists(bot);

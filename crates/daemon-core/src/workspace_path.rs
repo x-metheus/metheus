@@ -1,10 +1,16 @@
 //! Descriptor-relative access to files in the Agent Workspace.
 
+use std::ffi::OsStr;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, File, OpenOptions};
-use metheus_private_fs::{is_regular_file, open_dir};
+use metheus_private_fs::{create_private_dir_at, is_regular_file, open_absolute_dir, open_dir};
+use uuid::Uuid;
+
+const BOTS: &str = "bots";
+const DOWNLOADS: &str = "Downloads";
 
 pub fn validate(path: &str) -> Result<(), &'static str> {
     if path.len() > 1024
@@ -19,6 +25,26 @@ pub fn validate(path: &str) -> Result<(), &'static str> {
         );
     }
     Ok(())
+}
+
+/// Create and return the stable per-Bot Workspace and download directories.
+///
+/// Both directories are children of the one Agent Workspace. The directory
+/// handles are opened without following aliases before any missing child is
+/// created.
+///
+/// # Errors
+///
+/// Returns an error when the Workspace is unavailable, aliased, or cannot be
+/// updated.
+pub fn prepare_bot_directories(root: &Path, bot: Uuid) -> io::Result<(PathBuf, PathBuf)> {
+    let root_dir = open_absolute_dir(root)?;
+    let bots = create_private_dir_at(&root_dir, OsStr::new(BOTS))?;
+    let downloads = create_private_dir_at(&root_dir, OsStr::new(DOWNLOADS))?;
+    let name = bot.to_string();
+    create_private_dir_at(&bots, OsStr::new(&name))?;
+    create_private_dir_at(&downloads, OsStr::new(&name))?;
+    Ok((root.join(BOTS).join(&name), root.join(DOWNLOADS).join(name)))
 }
 
 pub(crate) fn open_parent(mut directory: Dir, path: &str) -> io::Result<(Dir, &str)> {
@@ -55,6 +81,25 @@ pub fn open_regular(directory: Dir, path: &str) -> io::Result<(File, &str)> {
 mod tests {
     use super::*;
     use metheus_private_fs::open_absolute_dir;
+
+    #[test]
+    fn each_bot_has_stable_workspace_and_download_directories() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let bot = Uuid::from_u128(7);
+        let expected_workspace = root.join("bots").join(bot.to_string());
+        let expected_downloads = root.join("Downloads").join(bot.to_string());
+
+        assert_eq!(
+            prepare_bot_directories(&root, bot)?,
+            (expected_workspace.clone(), expected_downloads.clone())
+        );
+        assert!(expected_workspace.is_dir());
+        assert!(expected_downloads.is_dir());
+        assert_eq!(prepare_bot_directories(&root, bot)?.0, expected_workspace);
+
+        Ok(())
+    }
 
     #[test]
     fn regular_workspace_reads_require_canonical_relative_names() -> io::Result<()> {

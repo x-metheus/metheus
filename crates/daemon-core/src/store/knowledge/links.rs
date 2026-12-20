@@ -32,20 +32,28 @@ pub(in crate::store) struct Workspace {
     wake: Arc<Notify>,
 }
 
-fn identity(path: &Path, root: &Dir) -> Result<String> {
-    let metadata = root.dir_metadata()?;
-    let path = digest(&SHA256, path.as_os_str().as_encoded_bytes());
+fn metadata_identity(metadata: &cap_std::fs::Metadata) -> String {
     // Creation time also distinguishes reused inode numbers where supported.
     let created = metadata
         .created()
         .ok()
         .and_then(|time| time.into_std().duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |age| age.as_nanos());
+    format!("{}:{}:{created}", metadata.dev(), metadata.ino())
+}
+
+fn identity(path: &Path, root: &Dir, relative: &str) -> Result<String> {
+    let root_metadata = root.dir_metadata()?;
+    let file = workspace_path::open_regular(root.try_clone()?, relative)?.0;
+    let file_metadata = file.metadata()?;
+    let root_path = digest(&SHA256, path.as_os_str().as_encoded_bytes());
+    let relative_path = digest(&SHA256, relative.as_bytes());
     Ok(format!(
-        "{}:{}:{}:{created}",
-        URL_SAFE_NO_PAD.encode(path),
-        metadata.dev(),
-        metadata.ino()
+        "{}:{}:{}:{}",
+        URL_SAFE_NO_PAD.encode(root_path),
+        URL_SAFE_NO_PAD.encode(relative_path),
+        metadata_identity(&root_metadata),
+        metadata_identity(&file_metadata)
     ))
 }
 
@@ -75,7 +83,10 @@ impl Workspace {
         workspace_path::validate(relative).map_err(anyhow::Error::msg)?;
         let path = self.path()?;
         let root = open_absolute_dir(path)?;
-        ensure!(identity(path, &root)? == root_id, "Workspace changed");
+        ensure!(
+            identity(path, &root, relative)? == root_id,
+            "Workspace or linked file changed"
+        );
         let (file, name) = workspace_path::open_regular(root.try_clone()?, relative)?;
         let before = file.metadata()?;
         let format = Format::for_file(name, None)?;
@@ -89,6 +100,10 @@ impl Workspace {
         ensure!(
             (before.dev(), before.ino()) == (after.dev(), after.ino()),
             "Workspace file moved during read"
+        );
+        ensure!(
+            identity(path, &root, relative)? == root_id,
+            "Workspace or linked file changed during read"
         );
         let hash = digest(&SHA256, &bytes);
         Ok(Original {
@@ -286,7 +301,7 @@ impl BotLibrary {
             db.library.access(&db.connection, bot, |knowledge, _, _| {
                 ensure!(crate::store::approvals::revision(&db.connection)? == revision, "Approval expired");
                 ensure_dir_identity(&root, workspace.path()?)?;
-                let root_id = identity(workspace.path()?, &root)?;
+                let root_id = identity(workspace.path()?, &root, &path)?;
                 let original = workspace.read(&root_id, &path)?;
                 let format = original.format;
                 format.verify(&original.bytes)?;
