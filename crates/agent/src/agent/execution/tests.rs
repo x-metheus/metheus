@@ -27,6 +27,13 @@ async fn call_for(store: &Store, sessions: &TargetDevices, selector: &str) -> Ca
         seen: Some(Seen::default()),
         files: None,
         scope: None,
+        dispatch: Arc::new(std::sync::Mutex::new(
+            metheus_daemon_core::execution_dispatch::DispatchContract::admit(
+                Uuid::new_v4(),
+                selector,
+            )
+            .unwrap(),
+        )),
     }
 }
 
@@ -63,13 +70,14 @@ async fn refused_shell(
     let connection = sessions.connect(id, None, false);
     futures::pin_mut!(connection);
     assert_eq!(connection.next().await.unwrap().name, "ready");
-    let mut call = call_for(&store, &sessions, "Laptop").await;
+    let mut call = call_for(&store, &sessions, &id.to_string()).await;
     call.unattended = unattended;
     let (scope, credentials) = attachment.unzip();
     call.scope = scope;
     let mut context = ToolContext::new().with_scope(Arc::new(call));
+    let target = id.to_string();
     let error = tokio::select! {
-        result = run(&mut context, None, "Laptop", command(), credentials.into_iter().collect()) => result.unwrap_err(),
+        result = run(&mut context, None, &target, command(), credentials.into_iter().collect()) => result.unwrap_err(),
         _ = connection.next() => panic!("refused shell reached the device"),
     };
     assert!(connection.next().now_or_never().is_none());
@@ -80,14 +88,14 @@ async fn refused_shell(
 async fn invalid_edit_is_reported_before_an_offline_device() {
     let file = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(file.path()).unwrap();
-    pair(&store).await;
-    let call = call_for(&store, &TargetDevices::new(store.clone()), "Laptop").await;
+    let id = pair(&store).await;
+    let call = call_for(&store, &TargetDevices::new(store.clone()), &id.to_string()).await;
     let mut context = ToolContext::new().with_scope(Arc::new(call));
     let edit = Operation::Edit(EditArgs {
         path: "Documents/file".into(),
         edits: vec![],
     });
-    let error = run(&mut context, None, "Laptop", edit, vec![])
+    let error = run(&mut context, None, &id.to_string(), edit, vec![])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), rig_core::tool::ToolErrorKind::InvalidArgs);
@@ -162,13 +170,13 @@ async fn scheduled_host_shell_cannot_attach_credentials() {
     let db = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(db.path()).unwrap();
     let sessions = TargetDevices::new(store.clone());
-    let mut host = call_for(&store, &sessions, "host").await;
+    let mut host = call_for(&store, &sessions, "bot_computer").await;
     host.unattended = true;
     let mut context = ToolContext::new().with_scope(Arc::new(host));
     let error = run(
         &mut context,
         Some(&place),
-        "host",
+        "bot_computer",
         command(),
         vec![attachment().1],
     )
@@ -184,16 +192,16 @@ async fn dispatch_rejects_a_changed_selector_and_paths_outside_the_workspace() {
     let db = tempfile::NamedTempFile::new().unwrap();
     let store = Store::open(db.path()).unwrap();
     let sessions = TargetDevices::new(store.clone());
-    let host = call_for(&store, &sessions, "host").await;
+    let host = call_for(&store, &sessions, "bot_computer").await;
     let mut context = ToolContext::new().with_scope(Arc::new(host));
-    let err = run(&mut context, Some(&place), "Laptop", command(), vec![])
+    let err = run(&mut context, Some(&place), "host", command(), vec![])
         .await
         .unwrap_err();
     assert!(err.message().contains("changed after admission"));
     let err = run(
         &mut context,
         Some(&place),
-        "host",
+        "bot_computer",
         read("../private.txt"),
         vec![],
     )
@@ -222,7 +230,7 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
         .save_bot_permissions(Settings::new(Mode::RunAll, vec![], vec![]))
         .await
         .unwrap();
-    let host = call_for(&store, &sessions, "host").await;
+    let host = call_for(&store, &sessions, "bot_computer").await;
     let directory = tempfile::tempdir().unwrap();
     let base = directory.path().canonicalize().unwrap();
     let path = base.join("fixture.txt");
@@ -230,7 +238,7 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
     let place = workspace(base);
     let mut context = ToolContext::new().with_scope(Arc::new(host));
     let mut independent =
-        ToolContext::new().with_scope(Arc::new(call_for(&store, &sessions, "host").await));
+        ToolContext::new().with_scope(Arc::new(call_for(&store, &sessions, "bot_computer").await));
     let write = Operation::Write(WriteArgs {
         path: "fixture.txt".into(),
         content: "replacement".into(),
@@ -238,7 +246,7 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
     let output = run(
         &mut context,
         Some(&place),
-        "host",
+        "bot_computer",
         read("fixture.txt"),
         vec![],
     )
@@ -249,7 +257,7 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
         run(
             &mut independent,
             Some(&place),
-            "host",
+            "bot_computer",
             write.clone(),
             vec![]
         )
@@ -262,15 +270,21 @@ async fn agent_observations_are_isolated_from_other_agents_and_overlay_writes() 
         overlaid: true,
         ..place.clone()
     };
-    run(&mut context, Some(&overlay), "host", write.clone(), vec![])
-        .await
-        .unwrap();
+    run(
+        &mut context,
+        Some(&overlay),
+        "bot_computer",
+        write.clone(),
+        vec![],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         overlay.workspace.read(&path, 40).unwrap().bytes,
         b"replacement"
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
-    run(&mut context, Some(&place), "host", write, vec![])
+    run(&mut context, Some(&place), "bot_computer", write, vec![])
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "replacement");

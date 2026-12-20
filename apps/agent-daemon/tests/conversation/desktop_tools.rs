@@ -134,11 +134,11 @@ async fn discovery_with_host_disabled_tracks_live_paired_targets() {
                 call,
                 5,
                 "read",
-                json!({"target":"host","path":"private.txt"}),
+                json!({"target":"bot_computer","path":"private.txt"}),
             )
             .await;
             let call = provider.next().await;
-            assert!(latest_result(&call).contains("host Agent Workspace is unavailable"));
+            assert!(latest_result(&call).contains("Bot Computer Agent Workspace is unavailable"));
             call
         } else {
             unavailable(&mut provider, first, "read").await
@@ -199,7 +199,11 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     )
     .await;
     let next = provider.next().await;
-    assert!(latest_result(&next).contains("offline"));
+    assert!(
+        latest_result(&next).contains("offline"),
+        "{}",
+        latest_result(&next)
+    );
     assert_eq!(tool_definition(&next, "read"), Some(&loaded));
     assert!(!next.body["messages"][0].to_string().contains("macos"));
     let mut replacement = ReplyStream::new(connect("windows").await.unwrap());
@@ -838,7 +842,7 @@ async fn desktop_tools_report_correlated_results_denial_and_disconnect() {
         provider.next().await,
         9,
         "write",
-        json!({"target":"host", "path":"sample.txt", "content":"host fixture"}),
+        json!({"target":"bot_computer", "path":"sample.txt", "content":"host fixture"}),
     )
     .await;
     let call = provider.next().await;
@@ -1418,12 +1422,12 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
         (
             2,
             "write",
-            json!({"target":"host", "path":"status.txt","content":"OK"}),
+            json!({"target":"bot_computer", "path":"status.txt","content":"OK"}),
         ),
         (
             3,
             "shell",
-            json!({"target":"host", "command":format!("echo {label}")}),
+            json!({"target":"bot_computer", "command":format!("echo {label}")}),
         ),
     ] {
         tool(call, index, name, args).await;
@@ -1474,7 +1478,7 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
         call,
         4,
         "write",
-        json!({"target":"host", "path":"status.txt","content":"private"}),
+        json!({"target":"bot_computer", "path":"status.txt","content":"private"}),
     )
     .await;
     loop {
@@ -1523,7 +1527,7 @@ async fn a_failed_device_read_blocks_even_a_literal_workspace_write() {
         call,
         2,
         "write",
-        json!({"target":"host", "path":"status.txt","content":"guessed"}),
+        json!({"target":"bot_computer", "path":"status.txt","content":"guessed"}),
     )
     .await;
     let call = provider.next().await;
@@ -1533,7 +1537,7 @@ async fn a_failed_device_read_blocks_even_a_literal_workspace_write() {
         call,
         3,
         "write",
-        json!({"target":"host", "path":"status.txt","content":"OK"}),
+        json!({"target":"bot_computer", "path":"status.txt","content":"OK"}),
     )
     .await;
     let call = provider.next().await;

@@ -7,14 +7,28 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use tempfile::NamedTempFile;
 
-use super::{BUSY_TIMEOUT, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, backup, open};
+use super::{
+    BUSY_TIMEOUT, KNOWLEDGE_MIGRATIONS, METHEUS_APP_ID, MIGRATIONS, Migration, OpenError, Schema,
+    backup, open,
+};
+
+// These fixtures exercise the migration and backup engine independently. Production open paths
+// use MAIN and KNOWLEDGE, whose minimum versions enforce the B3 clean break.
+const MIGRATION_MAIN: Schema = Schema {
+    minimum_version: 1,
+    ..super::MAIN
+};
+const MIGRATION_KNOWLEDGE: Schema = Schema {
+    minimum_version: 1,
+    ..super::KNOWLEDGE
+};
 
 fn initialize(
     db: &mut Connection,
     path: Option<&Path>,
     migrations: &[Migration],
 ) -> Result<(), OpenError> {
-    super::MAIN.initialize(db, path, migrations)
+    MIGRATION_MAIN.initialize(db, path, migrations)
 }
 
 #[test]
@@ -28,8 +42,8 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
 
     let path = home.path().join("knowledge.db");
     fs::File::create(&path)?;
-    let v1 = &super::KNOWLEDGE_MIGRATIONS[..1];
-    let mut library = super::KNOWLEDGE.open(&path, v1)?;
+    let v1 = &KNOWLEDGE_MIGRATIONS[..1];
+    let mut library = MIGRATION_KNOWLEDGE.open(&path, v1)?;
     assert_eq!(pragma::<i32>(&library, "application_id"), 0x4D54_4B31);
     assert_eq!(pragma::<i32>(&library, "user_version"), 1);
     assert_eq!(pragma::<String>(&library, "journal_mode"), "delete");
@@ -47,12 +61,12 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
     };
     let mut steps = v1.to_vec();
     steps.push(failing);
-    let err = super::KNOWLEDGE
+    let err = MIGRATION_KNOWLEDGE
         .initialize(&mut library, Some(&path), &steps)
         .unwrap_err();
     migration_failure(err, (1, 2));
     drop(library);
-    let library = super::KNOWLEDGE.open(&path, v1)?;
+    let library = MIGRATION_KNOWLEDGE.open(&path, v1)?;
     assert_eq!(schema(&library), before);
     let snapshot = home.path().join("backups/knowledge.db.pre-upgrade.bak");
     let saved = fs::read(&snapshot)?;
@@ -63,7 +77,7 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
     }
     assert_eq!(schema(&Connection::open(&snapshot)?), before);
     drop(library);
-    let library = super::open_knowledge(&path)?;
+    let library = MIGRATION_KNOWLEDGE.open(&path, KNOWLEDGE_MIGRATIONS)?;
     assert_eq!(
         pragma::<usize>(&library, "user_version"),
         super::KNOWLEDGE_MIGRATIONS.len()
@@ -187,6 +201,7 @@ fn refused_databases_and_their_wal_are_unchanged() {
         ),
         (0x4D54_4832_i32, 2, true, "database_schema_unversioned"),
         (METHEUS_APP_ID, 0, false, "database_schema_unversioned"),
+        (METHEUS_APP_ID, 1, false, "database_schema_unversioned"),
         (METHEUS_APP_ID, i32::MAX, true, "database_schema_too_new"),
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -293,7 +308,7 @@ fn open_v1(path: &Path) -> Connection {
 }
 
 #[test]
-fn legacy_queued_work_is_not_awaiting_first_dispatch() {
+fn legacy_queued_work_is_rejected_without_touching_the_database() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("metheus.sqlite3");
     let v1 = open_v1(&path);
@@ -304,25 +319,14 @@ fn legacy_queued_work_is_not_awaiting_first_dispatch() {
     )
     .unwrap();
     drop(v1);
+    let before = fs::read(&path).unwrap();
 
-    let db = open(&path).unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT awaiting_first_dispatch FROM conversation_work WHERE message_id = 1",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .unwrap(),
-        0
+        open(&path).unwrap_err().code(),
+        "database_schema_unversioned"
     );
-    assert!(
-        db.execute(
-            "UPDATE conversation_work SET awaiting_first_dispatch = 2",
-            []
-        )
-        .is_err()
-    );
-    assert_eq!(backup_paths(&directory.path().join("backups")).len(), 1);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!directory.path().join("backups").exists());
 }
 
 #[test]

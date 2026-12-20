@@ -203,13 +203,13 @@ pub enum Target {
     rename = "ApprovalExecutionTarget"
 )]
 pub enum ExecutionTarget {
-    DaemonHost { id: Uuid },
+    BotComputer { id: Uuid },
     Device { name: String },
 }
 
 impl Target {
-    pub const fn daemon_host(id: Uuid) -> Self {
-        Self::Execution(ExecutionTarget::DaemonHost { id })
+    pub const fn bot_computer(id: Uuid) -> Self {
+        Self::Execution(ExecutionTarget::BotComputer { id })
     }
 
     pub fn device(name: String) -> Self {
@@ -389,7 +389,7 @@ impl ReviewArguments {
             | Self::WorkspaceSnapshot { .. }
             | Self::WorkspaceEdit(_)
             | Self::WorkspaceWrite(_)
-            | Self::WorkspaceShell(_) => Some(PlaceKind::Host),
+            | Self::WorkspaceShell(_) => Some(PlaceKind::BotComputer),
             Self::Device(_) => Some(PlaceKind::Device),
             _ => None,
         }
@@ -871,7 +871,7 @@ mod tests {
         let proposal = Proposal {
             bot: bot.id,
             source: None,
-            target: Target::daemon_host(Uuid::new_v4()),
+            target: Target::bot_computer(Uuid::new_v4()),
             tool: "write".into(),
             operation: "report.txt".into(),
             display: None,

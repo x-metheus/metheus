@@ -45,7 +45,7 @@ async fn run_all_bypasses_unavailable_review_for_file_operations_but_not_web_sea
         display: None,
         bot,
         source: None,
-        target: approvals::Target::daemon_host(Uuid::new_v4()),
+        target: approvals::Target::bot_computer(Uuid::new_v4()),
         tool: "read".into(),
         operation: "notes.txt".into(),
         arguments: ReviewArguments::WorkspaceRead(metheus_protocol::operation::ReadArgs {

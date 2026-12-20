@@ -233,7 +233,7 @@ impl Definition {
             .map_err(|message| Failure::new(Problem::PrecheckDefinitionInvalid, message))?;
         if !scope
             .mode
-            .allows_operation(PlaceKind::Host, OperationKind::Read)
+            .allows_operation(PlaceKind::BotComputer, OperationKind::Read)
         {
             return Err(Failure::new(
                 Problem::PrecheckReadDenied,
@@ -243,7 +243,7 @@ impl Definition {
         }
         let workspace = workspace.ok_or(Failure::new(
             Problem::PrecheckWorkspaceUnavailable,
-            "No Agent Workspace is configured for Daemon-host reads.",
+            "No Agent Workspace is configured for Bot Computer reads.",
         ))?;
         let (revision, settings, bot_name, _, _) =
             store.approval_context(bot, None).await.map_err(|_| {

@@ -419,7 +419,7 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     run.tools(&[(
         "write",
         "write",
-        json!({"target":"host", "path":"forbidden.txt", "content":"should not be written"}),
+        json!({"target":"bot_computer", "path":"forbidden.txt", "content":"should not be written"}),
     )])
     .await;
     let run = provider.next().await;
@@ -976,7 +976,7 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
         .tools(&[(
             "write",
             "write",
-            json!({"target":"host", "path":"retry-marker.txt", "content":"saved"}),
+            json!({"target":"bot_computer", "path":"retry-marker.txt", "content":"saved"}),
         )])
         .await;
     let continued = provider.next().await;

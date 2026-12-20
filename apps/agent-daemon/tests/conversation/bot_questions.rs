@@ -1795,7 +1795,7 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
         .await;
         let call = provider.next().await;
         assert_delivered(&call, &receipt);
-        let operation = json!({"target":"host", "command":APPEND_FIXTURE});
+        let operation = json!({"target":"bot_computer", "command":APPEND_FIXTURE});
         tool(call, 1, "shell", operation.clone()).await;
         let held = provider.next().await;
         assert_eq!(std::fs::read_to_string(&report).unwrap(), "seedx");
@@ -1842,7 +1842,7 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
                 resumed,
                 2,
                 "write",
-                json!({"target":"host", "path":"retargeted.txt","content":"invalid"}),
+                json!({"target":"bot_computer", "path":"retargeted.txt","content":"invalid"}),
             )
             .await;
             let refused = provider.next().await;
@@ -2406,7 +2406,7 @@ async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance(
         .tools(&[(
             "write",
             "write",
-            json!({"target":"host", "path":"public.txt", "content":LABEL}),
+            json!({"target":"bot_computer", "path":"public.txt", "content":LABEL}),
         )])
         .await;
     let reviewed = review(

@@ -490,7 +490,7 @@ sys.exit(37)
         call,
         1,
         "read",
-        json!({"target":"host", "path":"sample.txt"}),
+        json!({"target":"bot_computer", "path":"sample.txt"}),
     )
     .await;
     let read = provider.next().await;

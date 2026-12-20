@@ -155,7 +155,7 @@ async fn a_run_must_authorize_a_workspace_transfer_before_entering_text_into_chr
         run,
         0,
         "read",
-        json!({"target":"host", "path":"private.txt"}),
+        json!({"target":"bot_computer", "path":"private.txt"}),
     )
     .await;
     let run = provider.next().await;

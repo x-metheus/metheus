@@ -132,7 +132,7 @@ fn attach(
     };
     if !access.allows(agent) {
         call_commands.insert(refuse(
-            "Attachments require Daemon-host reads and a reply published to the Conversation.",
+            "Attachments require Bot Computer reads and a reply published to the Conversation.",
         ));
         return;
     }
@@ -243,7 +243,7 @@ async fn load_files(
         }),
         bot,
         source,
-        target: approvals::Target::daemon_host(host),
+        target: approvals::Target::bot_computer(host),
         tool: NAME.to_owned(),
         operation: format!("Attach Agent Workspace files to this Conversation: {paths:?}"),
         arguments: ReviewArguments::WorkspaceAttach,

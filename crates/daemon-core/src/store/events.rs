@@ -736,7 +736,7 @@ mod tests {
                 let proposal = Proposal {
                     bot,
                     source: None,
-                    target: Target::daemon_host(Uuid::new_v4()),
+                    target: Target::bot_computer(Uuid::new_v4()),
                     tool: "read".into(),
                     operation: "notes.txt".into(),
                     display: None,

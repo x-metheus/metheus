@@ -228,7 +228,7 @@ async fn dense_tool_result_is_compacted_without_replaying_a_completed_write() {
         provider.next().await,
         1,
         "write",
-        json!({"target":"host", "path":"note.txt", "content":"saved"}),
+        json!({"target":"bot_computer", "path":"note.txt", "content":"saved"}),
     )
     .await;
     let chat = provider.next().await;
@@ -237,7 +237,7 @@ async fn dense_tool_result_is_compacted_without_replaying_a_completed_write() {
         chat,
         2,
         "read",
-        json!({"target":"host", "path":"dense.txt"}),
+        json!({"target":"bot_computer", "path":"dense.txt"}),
     )
     .await;
     let continued = tokio::select! {

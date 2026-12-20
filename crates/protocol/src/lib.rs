@@ -42,7 +42,7 @@ pub const SERVICE: &str = "metheus-agent-daemon";
 /// Returns whether the desktop supports the Agent Daemon's reported protocol version.
 #[must_use]
 pub fn accepts_daemon(version: u32) -> bool {
-    version >= MIN_DAEMON_PROTOCOL_VERSION
+    version == PROTOCOL_VERSION && version >= MIN_DAEMON_PROTOCOL_VERSION
 }
 
 /// Identity and compatibility reported by the Agent Daemon’s health endpoint.

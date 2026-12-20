@@ -119,7 +119,7 @@ async fn retry_after_restart_keeps_the_sender_and_cannot_transfer_after_a_failed
         call,
         5,
         "write",
-        json!({"target":"host", "path":"copy.txt","content":"guessed data"}),
+        json!({"target":"bot_computer", "path":"copy.txt","content":"guessed data"}),
     )
     .await;
     let call = tokio::select! {
@@ -197,7 +197,7 @@ async fn transfer_is_a_separate_decision_even_when_workspace_permissions_allow_e
             call,
             attempt + 2,
             "write",
-            json!({"target":"host", "path":"copy.txt","content":"local data"}),
+            json!({"target":"bot_computer", "path":"copy.txt","content":"local data"}),
         )
         .await;
         let pending = loop {
@@ -260,7 +260,7 @@ async fn explicit_host_reads_use_the_workspace_even_with_a_screen_executor() {
         call,
         1,
         "read",
-        json!({"target":"host", "path":"private.txt"}),
+        json!({"target":"bot_computer", "path":"private.txt"}),
     )
     .await;
     let call = provider.next().await;

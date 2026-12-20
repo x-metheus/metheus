@@ -129,7 +129,7 @@ async fn admission_can_excerpt_a_result_just_below_the_compaction_threshold() {
             .tools(&[(
                 "dense",
                 "read",
-                json!({"target":"host", "path":"dense.txt"}),
+                json!({"target":"bot_computer", "path":"dense.txt"}),
             )])
             .await;
         let call = provider.next().await;
@@ -178,7 +178,7 @@ async fn later_pressure_preserves_complete_schemas_on_each_agent_and_model() {
             let reads = ["dense1", "dense2", "dense3", "dense4", "dense5"].map(|id| {
                 let path = format!("{id}.txt");
                 std::fs::write(workspace.join(&path), &dense).unwrap();
-                (id, "read", json!({"target":"host", "path":path}))
+                (id, "read", json!({"target":"bot_computer", "path":path}))
             });
             call.tools(&reads).await;
             let call = provider.next().await;

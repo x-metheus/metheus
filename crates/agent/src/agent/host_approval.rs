@@ -1,4 +1,4 @@
-//! Enforce Bot approval immediately before a Daemon-host tool starts.
+//! Enforce Bot approval immediately before a Bot Computer tool starts.
 
 pub(super) mod read_workspace;
 
@@ -20,7 +20,7 @@ use super::host_tools::{resolve, run_shell};
 use super::tool_errors::dispatch_error;
 use metheus_daemon_core::approvals::{self, Proposal, ReviewArguments};
 use metheus_daemon_core::credential_attachments::Attachment;
-use metheus_daemon_core::execution_target::is_host;
+use metheus_daemon_core::execution_target::BOT_COMPUTER;
 use metheus_daemon_core::host_tools::{
     EDIT, READ, SHELL, WRITE, WorkspaceEdit, WorkspaceShell, WorkspaceWrite,
 };
@@ -38,7 +38,7 @@ pub(super) fn guard_root_shell(
         let function = &request.call.function;
         if !decision.is_decided()
             && function.name == SHELL
-            && selector(function).is_some_and(is_host)
+            && selector(function).is_some_and(|target| target.eq_ignore_ascii_case(BOT_COMPUTER))
             && roots.contains(agent)
             && scopes.for_call(call, agent).is_none()
             && let Some(value) = function.arguments.get("timeout_secs")
@@ -66,7 +66,7 @@ pub(super) struct HostCall<'a> {
 impl<'a> HostCall<'a> {
     pub(super) fn new(call: &'a Call, place: &'a CallPlace) -> Result<Self, ToolExecutionError> {
         let seen = call.seen.as_ref().ok_or_else(|| {
-            ToolExecutionError::refused("Daemon-host files require an Agent observation scope.")
+            ToolExecutionError::refused("Bot Computer files require an Agent observation scope.")
         })?;
         Ok(Self {
             call,
@@ -108,7 +108,7 @@ impl<'a> HostCall<'a> {
         let proposal = Proposal {
             bot: self.call.bot,
             source: self.call.source,
-            target: approvals::Target::daemon_host(self.call.host),
+            target: approvals::Target::bot_computer(self.call.host),
             display: None,
             tool: READ.to_owned(),
             operation: format!("{canonical:?}"),
@@ -131,7 +131,7 @@ impl<'a> HostCall<'a> {
         let proposal = Proposal {
             bot: self.call.bot,
             source: self.call.source,
-            target: approvals::Target::daemon_host(self.call.host),
+            target: approvals::Target::bot_computer(self.call.host),
             display: None,
             tool: tool.to_owned(),
             operation: format!("{canonical:?}"),
@@ -170,7 +170,7 @@ impl<'a> HostCall<'a> {
             })?
             .ok_or_else(|| {
                 ToolExecutionError::refused(
-                    "The Daemon-host operation was denied or its approval expired.",
+                    "The Bot Computer operation was denied or its approval expired.",
                 )
             })?;
         let reservation = if let Some(effect) = effect {
@@ -240,7 +240,7 @@ pub(super) async fn authorize_shell(
     let proposal = Proposal {
         bot: host.call.bot,
         source: host.call.source,
-        target: approvals::Target::daemon_host(host.call.host),
+        target: approvals::Target::bot_computer(host.call.host),
         display: Some(display),
         tool: SHELL.to_owned(),
         operation,

@@ -12,7 +12,7 @@ use super::recovery::Journal;
 use super::staged_reply::CARD_TOOLS;
 use metheus_daemon_core::approvals::Source;
 use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
-use metheus_daemon_core::execution_target::{PlaceKind, is_host};
+use metheus_daemon_core::execution_target::{BOT_COMPUTER, PlaceKind};
 use metheus_daemon_core::logging::agent_wait;
 
 #[derive(Component, Clone, Copy)]
@@ -177,7 +177,7 @@ fn restrict_run_tools(
         model.request_mut().tools.retain(|tool| {
             let name = tool.name.as_str();
             name != super::credential_requests::NAME
-                && allows_tool(scope.mode, name, PlaceKind::Host)
+                && allows_tool(scope.mode, name, PlaceKind::BotComputer)
         });
     }
 }
@@ -196,8 +196,10 @@ fn guard(
         }
         let function = &tool.call.function;
         let name = function.name.as_str();
-        let place = if super::execution::selector(function).is_some_and(is_host) {
-            PlaceKind::Host
+        let place = if super::execution::selector(function)
+            .is_some_and(|selector| selector.eq_ignore_ascii_case(BOT_COMPUTER))
+        {
+            PlaceKind::BotComputer
         } else {
             PlaceKind::Device
         };
@@ -318,7 +320,12 @@ mod tests {
             (grandchild, "mcp_register"),
             (scheduled_subagent, "edit"),
         ] {
-            blocked.push(tool(world, agent, name, json!({"target":"Laptop"})));
+            blocked.push(tool(
+                world,
+                agent,
+                name,
+                json!({"target":Uuid::new_v4().to_string()}),
+            ));
         }
         blocked.push(tool(
             world,
@@ -347,13 +354,28 @@ mod tests {
             TASK,
             WAIT,
         ] {
-            allowed.push(tool(world, grandchild, name, json!({"target":"host"})));
+            allowed.push(tool(
+                world,
+                grandchild,
+                name,
+                json!({"target":"bot_computer"}),
+            ));
         }
         allowed.push(tool(world, action, MESSAGE, json!({"agent": "child"})));
         allowed.push(tool(world, root, "write", json!({})));
         allowed.push(tool(world, normal, "write", json!({})));
-        allowed.push(tool(world, normal, "read", json!({"target":"Laptop"})));
-        allowed.push(tool(world, normal, "shell", json!({"target":"host"})));
+        allowed.push(tool(
+            world,
+            normal,
+            "read",
+            json!({"target":Uuid::new_v4().to_string()}),
+        ));
+        allowed.push(tool(
+            world,
+            normal,
+            "shell",
+            json!({"target":"bot_computer"}),
+        ));
         world.run_schedule(AgentPass);
         for call in blocked {
             assert!(

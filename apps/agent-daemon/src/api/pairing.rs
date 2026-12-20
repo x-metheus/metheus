@@ -122,8 +122,9 @@ async fn authorize(
                         .and_then(|value| value.to_str().ok())
                         .and_then(|value| value.parse::<u32>().ok());
                     if !matches!(access, Access::Update)
-                        && (!version.is_some_and(|version| version >= MIN_CLIENT_PROTOCOL_VERSION)
-                            || versions.next().is_some())
+                        && (!version.is_some_and(|version| {
+                            version == PROTOCOL_VERSION && version >= MIN_CLIENT_PROTOCOL_VERSION
+                        }) || versions.next().is_some())
                     {
                         return uncached(
                             (
@@ -273,11 +274,11 @@ async fn issue(
             "name",
         ));
     }
-    if metheus_daemon_core::execution_target::is_host(name) {
+    if metheus_daemon_core::execution_target::is_reserved_target_name(name) {
         return Err(ApiError::field(
             StatusCode::BAD_REQUEST,
             DaemonProblem::DeviceNameInvalid,
-            "The name host is reserved for the Agent Daemon.",
+            "That target name is reserved for the Agent Daemon.",
             "name",
         ));
     }

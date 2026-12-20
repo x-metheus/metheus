@@ -117,7 +117,7 @@ async fn browser_text_requires_transfer_consent_before_a_host_write() {
         call,
         1,
         "write",
-        json!({"target":"host", "path":"notice.txt", "content":"Private notice"}),
+        json!({"target":"bot_computer", "path":"notice.txt", "content":"Private notice"}),
     )
     .await;
     let event = tokio::select! {
@@ -159,7 +159,7 @@ async fn a_workspace_read_does_not_authorize_a_browser_form_transfer() {
         call,
         0,
         "read",
-        json!({"target":"host", "path":"private.txt"}),
+        json!({"target":"bot_computer", "path":"private.txt"}),
     )
     .await;
     let call = provider.next().await;

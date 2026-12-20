@@ -13,6 +13,7 @@ pub mod desktop_tools;
 pub mod duties;
 pub mod embedder;
 pub mod ephemeral_credentials;
+pub mod execution_dispatch;
 pub mod execution_scope;
 pub mod execution_target;
 pub mod file_changes;

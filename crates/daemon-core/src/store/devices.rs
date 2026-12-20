@@ -36,8 +36,8 @@ impl Store {
         expires_at: u64,
     ) -> Result<()> {
         anyhow::ensure!(
-            !crate::execution_target::is_host(&name),
-            "The device name host is reserved"
+            !crate::execution_target::is_reserved_target_name(&name),
+            "The device target name is reserved"
         );
         self.run(move |db| {
             let tx = db.connection.transaction()?;
@@ -68,7 +68,7 @@ impl Store {
                 "DELETE FROM device_pairing_codes WHERE digest = ?1 AND expires_at > ?2 RETURNING name",
                 params![code.as_ref(), now], |row| row.get::<_, String>(0),
             ).optional()? else { return Ok(None) };
-            if crate::execution_target::is_host(&name) {
+            if crate::execution_target::is_reserved_target_name(&name) {
                 tx.commit()?;
                 return Ok(None);
             }
@@ -199,6 +199,19 @@ mod tests {
     use super::*;
     use ring::digest::{SHA256, digest};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn reserved_target_names_cannot_be_issued_for_pairing() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        for name in ["host", "bot-computer", "bot_computer"] {
+            let error = store
+                .issue_pairing_code(digest(&SHA256, name.as_bytes()), name.into(), 1, 10)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("reserved"));
+        }
+    }
 
     #[tokio::test]
     async fn a_pairing_code_issued_before_host_was_reserved_cannot_create_a_device() {

@@ -27,15 +27,18 @@ use metheus_daemon_core::desktop_tools::credentials::{AttachmentRequest, Credent
 use metheus_daemon_core::desktop_tools::{
     Consent, DesktopApproval, Destination, DispatchFailure, TargetDevices,
 };
+use metheus_daemon_core::execution_dispatch::DispatchContract;
 use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_ONLY_REFUSAL};
-use metheus_daemon_core::execution_target::{Place, PlaceKind, ResolvedDevice, is_host};
+use metheus_daemon_core::execution_target::{
+    BOT_COMPUTER, Place, PlaceKind, ResolvedDevice, is_host,
+};
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
 use metheus_daemon_core::store::{Device, Store};
 
 const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Agent Workspace file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
 const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
 
-const GUIDANCE: &str = "For read, edit, write and shell, set target to host or the full paired device name the user chose. Ask in Chat if the target is unclear, ambiguous or unavailable. Do not switch targets after a refusal or failure. On host use Agent Workspace paths. On a device give an absolute path, ~/ path or named folder such as Documents, and specify cwd for shell. Use PowerShell on Windows and a POSIX shell on macOS or Linux. Device credential attachments require native approval over HTTPS.";
+const GUIDANCE: &str = "For read, edit, write and shell, set target to bot_computer or the stable Target Device ID shown in live targets. Ask in Chat if the target is unclear or unavailable. Do not switch targets after a refusal or failure. On bot_computer use Agent Workspace paths. On a device give an absolute path, ~/ path or named folder such as Documents, and specify cwd for shell. Use PowerShell on Windows and a POSIX shell on macOS or Linux. Device credential attachments require native approval over HTTPS.";
 
 use metheus_daemon_core::activity_problems::DESKTOP_CREDENTIAL_APPROVAL_REQUIRED as UNATTENDED_CODE;
 const UNATTENDED: &str = "Credentialed desktop shell commands require approval on the Target Device. Review the Credential Vault in Desktop Settings. Use interactive Chat for a command that needs a desktop credential attachment.";
@@ -366,7 +369,7 @@ impl DeviceAccess<'_, '_> {
         devices.iter().filter(|d| d.revoked_at.is_none() && !is_host(&d.name))
             .filter_map(|device| {
                 let (_, platform) = desktops.sessions.presence(device.id)?;
-                Some(json!({"name": device.name, "sending_device": Some(device.id) == sender, "platform": platform}))
+                Some(json!({"target": device.id.to_string(), "name": device.name, "sending_device": Some(device.id) == sender, "platform": platform}))
             }).collect()
     }
 
@@ -392,7 +395,9 @@ fn guide(
     for (call, &ForAgent(agent), mut request) in &mut requests {
         let mut targets = Vec::new();
         if host.as_ref().is_some_and(|workspace| workspace.available()) {
-            targets.push(json!({"name":"host", "scope":"Agent Workspace"}));
+            targets.push(
+                json!({"target": BOT_COMPUTER, "name":"bot-computer", "scope":"Agent Workspace"}),
+            );
         }
         let scope = scopes.for_call(call, agent);
         targets.extend(access.live(call, scope));
@@ -493,7 +498,7 @@ fn select_target(
         // looking up a pairing, regardless of whether that name exists.
         if let Some(scope) = scope
             && !selector.is_empty()
-            && !is_host(selector)
+            && !selector.eq_ignore_ascii_case(BOT_COMPUTER)
             && !scope.mode.allows_operation(PlaceKind::Device, operation)
         {
             let refusal = if operation == OperationKind::Shell {
@@ -535,10 +540,10 @@ fn select_target(
         // Record the source before a refusal so transfer consent also sees failed reads.
         call.insert(target.clone());
         match &target.place {
-            Place::Host(_) => {
+            Place::BotComputer => {
                 let Some(root) = host.root.as_ref().filter(|root| root.available()) else {
                     call.insert(Outcome::refused(
-                        "The host Agent Workspace is unavailable. Ask in Chat which target to use.",
+                        "The Bot Computer Agent Workspace is unavailable. Ask in Chat which target to use.",
                     ));
                     continue;
                 };
@@ -590,6 +595,7 @@ fn select_target(
             call.insert(Outcome::refused("The selected operation is unavailable."));
             continue;
         };
+        let dispatch_target = target.place.selector();
         let execution = Call {
             target,
             store: desktops.store.clone(),
@@ -606,6 +612,10 @@ fn select_target(
                 .flatten(),
             files: host.files.as_ref().map(|files| files.0.clone()),
             seen: host.seen.get(agent).ok().map(|seen| seen.0.clone()),
+            dispatch: std::sync::Arc::new(std::sync::Mutex::new(
+                DispatchContract::admit(Uuid::new_v4(), dispatch_target)
+                    .expect("resolved target must satisfy the dispatch contract"),
+            )),
             runtime: runtime.0.clone(),
         };
         call.insert(execution.bind(handler, roots.capture(entity)));

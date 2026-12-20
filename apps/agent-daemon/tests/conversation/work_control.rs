@@ -333,7 +333,7 @@ async fn only_the_corrected_subagent_step_can_write_the_label() {
     let (root, log) = provider.delegated_calls(TASK).await;
     let target = task_id(&root, "Save label").to_owned();
     chat_reply(root, &mut initial, "Saving the label.").await;
-    let write = |path| json!({"target": "host", "path": path, "content": "label"});
+    let write = |path| json!({"target": "bot_computer", "path": path, "content": "label"});
     log.tools(&[("logged", "write", write("job.txt"))]).await;
     let old = provider.next().await;
     assert_eq!(

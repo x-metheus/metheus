@@ -1,6 +1,6 @@
 //! Bind one resolved Execution Target to an admitted Rig call before dispatch.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use metheus_daemon_core::approvals::Source;
 use metheus_daemon_core::credential_attachments::Attachment;
@@ -27,6 +27,7 @@ use super::approvals::RootScope;
 use super::host_approval::HostCall;
 use super::tool_errors::dispatch_reply;
 use metheus_daemon_core::desktop_tools::TargetDevices;
+use metheus_daemon_core::execution_dispatch::DispatchContract;
 use metheus_daemon_core::store::Store;
 use metheus_daemon_core::store::recovery::dispatch::DispatchError;
 
@@ -52,7 +53,7 @@ pub(super) fn selector(function: &ToolFunction) -> Option<&str> {
 
 pub(super) fn parameters(mut schema: Value) -> Value {
     schema["properties"]["target"] = json!({"type":"string", "minLength":1,
-        "description":"Use host or the full paired device name from the current live targets. Ask in Chat if unclear."});
+        "description":"Use bot_computer or the stable Target Device ID from the current live targets. Ask in Chat if unclear."});
     schema["required"]
         .as_array_mut()
         .expect("operation has required fields")
@@ -79,7 +80,7 @@ impl Target {
     pub(super) fn device(&self) -> Option<&ResolvedDevice> {
         match &self.place {
             Place::Device(device) => Some(device),
-            Place::Host(_) => None,
+            Place::BotComputer => None,
         }
     }
 }
@@ -97,6 +98,7 @@ pub(super) struct Call {
     pub(super) scope: Option<CredentialScope>,
     pub(super) files: Option<CredentialFiles>,
     pub(super) seen: Option<Seen>,
+    pub(super) dispatch: Arc<Mutex<DispatchContract>>,
 }
 
 impl Call {
@@ -168,8 +170,13 @@ pub(super) async fn run(
             "The Execution Target changed after admission.",
         ));
     }
+    let _operation_id = call
+        .dispatch
+        .lock()
+        .expect("dispatch contract poisoned")
+        .operation_id();
     match &call.target.place {
-        Place::Host(_) => {
+        Place::BotComputer => {
             let workspace = workspace.ok_or_else(|| {
                 ToolExecutionError::refused("The host Agent Workspace is unavailable.")
             })?;

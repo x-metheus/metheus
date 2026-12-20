@@ -134,7 +134,7 @@ async fn a_direct_host_review_blocks_but_a_subagent_review_on_the_same_bot_does_
         let proposal = Proposal {
             bot,
             source: origin,
-            target: Target::daemon_host(Uuid::new_v4()),
+            target: Target::bot_computer(Uuid::new_v4()),
             tool: "read".into(),
             operation: "notes.txt".into(),
             display: None,
@@ -316,7 +316,7 @@ async fn review(
     let prompt = if let Some(place) = proposal.arguments.execution_place() {
         use metheus_daemon_core::execution_target::PlaceKind;
         input["proposed_call"]["place"] = match place {
-            PlaceKind::Host => json!("host"),
+            PlaceKind::BotComputer => json!("bot_computer"),
             PlaceKind::Device => json!("device"),
         };
         EXECUTION_REVIEW_PROMPT

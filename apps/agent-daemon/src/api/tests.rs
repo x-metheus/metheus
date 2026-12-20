@@ -368,18 +368,18 @@ async fn diagnostics_requires_a_paired_device_and_protocol_header() {
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["code"], "protocol_version_mismatch");
     }
-    for version in [PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
-        let response = paired()
-            .header(PROTOCOL_VERSION_HEADER, version)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            response.status(),
-            StatusCode::OK,
-            "client protocol {version}"
-        );
-    }
+    let response = paired()
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = paired()
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION + 1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
 }
 
 #[tokio::test]

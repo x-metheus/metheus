@@ -1850,7 +1850,7 @@ async fn an_interrupted_response_neither_publishes_text_nor_executes_a_tool() {
         "choices":[{"index":0, "finish_reason":null, "delta":{
             "role":"assistant", "content":"Unaccepted draft", "tool_calls":[{
                 "index":0, "id":"partial", "type":"function", "function":{"name":"write",
-                "arguments":json!({"target":"host", "path":"note.txt", "content":"unaccepted"}).to_string()}
+                "arguments":json!({"target":"bot_computer", "path":"note.txt", "content":"unaccepted"}).to_string()}
             }]
         }}]
     });

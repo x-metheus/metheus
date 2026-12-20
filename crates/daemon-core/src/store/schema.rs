@@ -90,13 +90,13 @@ struct Schema {
 
 const MAIN: Schema = Schema {
     application_id: METHEUS_APP_ID,
-    minimum_version: 1,
+    minimum_version: MIGRATIONS.len() as i32,
     backup_path: crate::instance::database_backup_path,
     staging: ".metheus.sqlite3.pre-upgrade.tmp",
 };
 const KNOWLEDGE: Schema = Schema {
     application_id: 0x4D54_4B31, // MTK1
-    minimum_version: 1,
+    minimum_version: KNOWLEDGE_MIGRATIONS.len() as i32,
     backup_path: crate::instance::knowledge_backup_path,
     staging: ".knowledge.db.pre-upgrade.tmp",
 };

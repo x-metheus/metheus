@@ -161,7 +161,7 @@ async fn the_first_schema_survives_pressure_from_a_parallel_result() {
             (
                 "dense",
                 "read",
-                json!({"target":"host", "path":"dense.txt"}),
+                json!({"target":"bot_computer", "path":"dense.txt"}),
             ),
         ])
         .await;

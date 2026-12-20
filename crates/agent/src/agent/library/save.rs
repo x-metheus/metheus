@@ -126,7 +126,7 @@ fn called(
                         .is_ok_and(|tools| tools.allows(READ))
             }) else {
                 call.insert(Outcome::refused(
-                    "Library saves require Daemon-host Workspace reads.",
+                    "Library saves require Bot Computer Agent Workspace reads.",
                 ));
                 return;
             };
@@ -201,7 +201,7 @@ async fn save_workspace(
         }),
         bot,
         source,
-        target: approvals::Target::daemon_host(host),
+        target: approvals::Target::bot_computer(host),
         tool: NAME.into(),
         operation: if link {
             format!(

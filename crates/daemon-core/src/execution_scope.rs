@@ -31,7 +31,7 @@ impl PermissionMode {
     /// cannot start a command on a paired device.
     pub fn allows_operation(self, place: PlaceKind, operation: OperationKind) -> bool {
         match self {
-            Self::ReadOnly => (place, operation) == (PlaceKind::Host, OperationKind::Read),
+            Self::ReadOnly => (place, operation) == (PlaceKind::BotComputer, OperationKind::Read),
             Self::Normal => (place, operation) != (PlaceKind::Device, OperationKind::Shell),
         }
     }
@@ -97,11 +97,11 @@ mod tests {
 
     #[test]
     fn scheduled_permissions_distinguish_workspace_reads_and_paired_device_operations() {
-        use crate::execution_target::PlaceKind::{Device, Host};
+        use crate::execution_target::PlaceKind::{BotComputer, Device};
         use metheus_protocol::operation::OperationKind::{Edit, Read, Shell, Write};
-        assert!(PermissionMode::ReadOnly.allows_operation(Host, Read));
+        assert!(PermissionMode::ReadOnly.allows_operation(BotComputer, Read));
         assert!(!PermissionMode::ReadOnly.allows_operation(Device, Read));
-        for place in [Host, Device] {
+        for place in [BotComputer, Device] {
             for operation in [Write, Edit, Shell] {
                 assert!(!PermissionMode::ReadOnly.allows_operation(place, operation));
             }
@@ -109,7 +109,7 @@ mod tests {
                 assert!(PermissionMode::Normal.allows_operation(place, operation));
             }
         }
-        assert!(PermissionMode::Normal.allows_operation(Host, Shell));
+        assert!(PermissionMode::Normal.allows_operation(BotComputer, Shell));
         assert!(!PermissionMode::Normal.allows_operation(Device, Shell));
     }
 }

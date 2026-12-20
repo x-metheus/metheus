@@ -4,7 +4,20 @@ use uuid::Uuid;
 
 use crate::desktop_tools::TargetDevices;
 
-/// The daemon reserves this target name at pairing and at dispatch.
+/// The wire value for the shared Bot Computer target.
+pub const BOT_COMPUTER: &str = "bot_computer";
+/// The display value reserved for the shared Bot Computer target.
+pub const BOT_COMPUTER_DISPLAY: &str = "bot-computer";
+
+/// Returns whether a selector is one of the names reserved by the target contract.
+pub fn is_reserved_target_name(target: &str) -> bool {
+    matches!(
+        target.trim().to_ascii_lowercase().as_str(),
+        "host" | BOT_COMPUTER | BOT_COMPUTER_DISPLAY
+    )
+}
+
+/// Returns whether a selector is the retired host target.
 pub fn is_host(target: &str) -> bool {
     target.trim().eq_ignore_ascii_case("host")
 }
@@ -12,15 +25,15 @@ pub fn is_host(target: &str) -> bool {
 /// Class of target for policy decisions before a specific session is selected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlaceKind {
-    Host,
+    BotComputer,
     Device,
 }
 
 /// A place obtained by resolving an explicit Execution Target.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Place {
-    /// The Agent Daemon host.
-    Host(Host),
+    /// The shared Bot Computer, whose file operations use Agent Workspace directly.
+    BotComputer,
     /// Paired identity, including the session observed at resolution time.
     Device(ResolvedDevice),
 }
@@ -28,18 +41,21 @@ pub enum Place {
 impl Place {
     /// Ensure that the arguments still name the destination admitted for this call.
     pub fn matches(&self, selector: &str) -> bool {
+        let selector = selector.trim();
         match self {
-            Self::Host(_) => is_host(selector),
-            Self::Device(device) => {
-                device.name.trim().to_lowercase() == selector.trim().to_lowercase()
-            }
+            Self::BotComputer => selector.eq_ignore_ascii_case(BOT_COMPUTER),
+            Self::Device(device) => Uuid::parse_str(selector).is_ok_and(|id| id == device.id),
+        }
+    }
+
+    /// Return the stable wire selector for this resolved target.
+    pub fn selector(&self) -> String {
+        match self {
+            Self::BotComputer => BOT_COMPUTER.into(),
+            Self::Device(device) => device.id.to_string(),
         }
     }
 }
-
-/// Proof that the caller selected the Agent Daemon host.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Host(());
 
 /// Keep the selected identity even when offline so a failed read records its source.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -71,17 +87,24 @@ pub enum ResolveError {
     Unknown,
     /// More than one paired device matches the target.
     Ambiguous,
+    /// A retired or display-only target name was supplied.
+    Reserved,
 }
 
 impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Missing => "Ask in Chat which target to use, host or a named paired device.",
+            Self::Missing => {
+                "Ask in Chat which target to use, bot_computer or a stable Target Device ID."
+            }
             Self::Unknown => {
-                "That paired desktop is unknown or revoked. Ask in Chat which device to use."
+                "That Target Device ID is unknown or revoked. Ask in Chat which device to use."
             }
             Self::Ambiguous => {
-                "That device name is ambiguous. Ask in Chat which paired desktop to use."
+                "That device name is ambiguous. Ask in Chat which paired device to use."
+            }
+            Self::Reserved => {
+                "That target name is reserved. Use bot_computer or a stable Target Device ID."
             }
         })
     }
@@ -90,29 +113,27 @@ impl std::fmt::Display for ResolveError {
 impl std::error::Error for ResolveError {}
 
 impl TargetDevices {
-    /// Resolve the reserved host name or match the full paired name and pin its session.
+    /// Resolve the Bot Computer wire value or a stable paired Target Device ID.
     ///
     /// # Errors
-    /// Rejects missing, ambiguous, unknown or revoked names.
+    /// Rejects missing, reserved, ambiguous, unknown or revoked selectors.
     pub fn resolve(&self, selector: &str) -> Result<Place, ResolveError> {
-        if is_host(selector) {
-            return Ok(Place::Host(Host(())));
-        }
-        let selector = selector.trim().to_lowercase();
+        let selector = selector.trim();
         if selector.is_empty() {
             return Err(ResolveError::Missing);
         }
-        let devices = self.paired_devices();
-        let mut matches = devices.iter().filter(|device| {
-            device.revoked_at.is_none()
-                && !is_host(&device.name)
-                && device.name.trim().to_lowercase() == selector
-        });
-        let device = matches.next().ok_or(ResolveError::Unknown)?;
-        if matches.next().is_some() {
-            return Err(ResolveError::Ambiguous);
+        if selector.eq_ignore_ascii_case(BOT_COMPUTER) {
+            return Ok(Place::BotComputer);
         }
-        let id = device.id;
+        if is_reserved_target_name(selector) {
+            return Err(ResolveError::Reserved);
+        }
+        let id = Uuid::parse_str(selector).map_err(|_| ResolveError::Unknown)?;
+        let devices = self.paired_devices();
+        let device = devices
+            .iter()
+            .find(|device| device.id == id && device.revoked_at.is_none())
+            .ok_or(ResolveError::Unknown)?;
         Ok(Place::Device(ResolvedDevice {
             id,
             name: device.name.clone(),
@@ -123,7 +144,7 @@ impl TargetDevices {
 
 #[cfg(test)]
 mod tests {
-    use super::{Place, ResolveError};
+    use super::{BOT_COMPUTER, Place, ResolveError, is_reserved_target_name};
     use crate::{desktop_tools::TargetDevices, store::Store};
     use ring::digest::{SHA256, digest};
     use uuid::Uuid;
@@ -153,18 +174,18 @@ mod tests {
         let _other = devices.connect(other, None, false);
         let _connection = devices.connect(id, None, false);
         let (session, _) = devices.presence(id).unwrap();
-        let place = devices.resolve("  MAC mini ").unwrap();
-        assert!(place.matches("Mac mini"));
-        assert!(!place.matches("host"));
+        let place = devices.resolve(&format!("  {id} ")).unwrap();
+        assert!(place.matches(&id.to_string()));
+        assert!(!place.matches(BOT_COMPUTER));
         let Place::Device(device) = place else {
             panic!("expected device")
         };
         assert_eq!(device.id(), id);
         assert_eq!(device.session(), Some(session));
         assert!(
-            matches!(devices.resolve("this computer"), Ok(Place::Device(d)) if d.id() == other)
+            matches!(devices.resolve(&other.to_string()), Ok(Place::Device(d)) if d.id() == other)
         );
-        assert_eq!(devices.resolve("Mac"), Err(ResolveError::Unknown));
+        assert_eq!(devices.resolve("Mac mini"), Err(ResolveError::Unknown));
     }
 
     #[tokio::test]
@@ -174,23 +195,49 @@ mod tests {
         let sender = pair(&store, "Mac Studio").await;
         let devices = TargetDevices::new(store.clone());
         let _connection = devices.connect(sender, None, false);
-        let resolve = |name| devices.resolve(name);
-        assert_eq!(resolve("Mac mini"), Err(ResolveError::Unknown));
+        let resolve = |selector| devices.resolve(selector);
+        let unknown = Uuid::new_v4().to_string();
+        assert_eq!(resolve(&unknown), Err(ResolveError::Unknown));
         let mini = pair(&store, "Mac mini").await;
-        assert!(matches!(resolve("Mac mini"), Ok(Place::Device(d)) if d.session().is_none()));
-        pair(&store, "mac STUDIO").await;
-        assert_eq!(resolve("Mac Studio"), Err(ResolveError::Ambiguous));
+        let mini_selector = mini.to_string();
+        assert!(matches!(resolve(&mini_selector), Ok(Place::Device(d)) if d.session().is_none()));
+        assert_eq!(resolve("Mac Studio"), Err(ResolveError::Unknown));
         let _mini_connection = devices.connect(mini, None, false);
         store.revoke_device(mini, 3).await.unwrap();
-        assert_eq!(resolve("Mac mini"), Err(ResolveError::Unknown));
+        assert_eq!(resolve(&mini_selector), Err(ResolveError::Unknown));
     }
 
     #[test]
-    fn only_an_explicit_host_selector_resolves_to_the_host() {
+    fn only_the_bot_computer_wire_value_resolves_to_the_shared_target() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let devices = TargetDevices::new(Store::open(file.path()).unwrap());
-        assert!(matches!(devices.resolve(" Host "), Ok(Place::Host(_))));
+        assert!(matches!(
+            devices.resolve(BOT_COMPUTER),
+            Ok(Place::BotComputer)
+        ));
+        assert_eq!(devices.resolve("bot-computer"), Err(ResolveError::Reserved));
+        assert_eq!(devices.resolve("host"), Err(ResolveError::Reserved));
         assert_eq!(devices.resolve(" "), Err(ResolveError::Missing));
         assert_eq!(devices.resolve("localhost"), Err(ResolveError::Unknown));
+    }
+
+    #[test]
+    fn target_names_are_reserved_without_becoming_wire_selectors() {
+        assert!(is_reserved_target_name(" host "));
+        assert!(is_reserved_target_name("bot-computer"));
+        assert!(is_reserved_target_name(BOT_COMPUTER));
+        assert!(!is_reserved_target_name("Laptop"));
+    }
+
+    #[tokio::test]
+    async fn paired_devices_resolve_only_by_stable_id() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = Store::open(file.path()).unwrap();
+        let id = pair(&store, "Laptop").await;
+        let devices = TargetDevices::new(store);
+        assert!(
+            matches!(devices.resolve(&id.to_string()), Ok(Place::Device(device)) if device.id() == id)
+        );
+        assert_eq!(devices.resolve("Laptop"), Err(ResolveError::Unknown));
     }
 }

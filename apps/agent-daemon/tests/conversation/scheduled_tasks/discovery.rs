@@ -104,7 +104,7 @@ async fn scheduled_device_files_use_the_saved_request_and_keep_transfer_consent(
                 run,
                 4,
                 "write",
-                json!({"target":"host","path":"copy.txt","content":"old"}),
+                json!({"target":"bot_computer","path":"copy.txt","content":"old"}),
             )
             .await;
             loop {

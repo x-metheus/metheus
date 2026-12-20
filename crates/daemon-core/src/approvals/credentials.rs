@@ -214,7 +214,7 @@ impl CredentialApproval {
                 display,
             } => (
                 SHELL,
-                Target::daemon_host(host),
+                Target::bot_computer(host),
                 description,
                 Some(display),
                 CredentialDetail {
