@@ -16,7 +16,7 @@ Metheus 需要同时支持两类工作环境。Bot 可以在一个持久化的 L
 
 ## Solution
 
-一个 Agent Daemon 负责聊天、模型、记忆、调度、审批、Credential Vault、Bot Library 和 Agent Workspace。它可以按需管理至多一个持久化的 Bot Computer。Bot Computer 和 Target Device 是仅有的两类 Execution Target。Daemon Host 只是部署位置，不提供第三类宿主执行目标。
+一个 Agent Daemon 负责聊天、模型、记忆、调度、审批、Credential Vault、Bot Library 和 Agent Workspace。它可以按需管理一个共享的持久化 Bot Computer。多个 Bot 在同一个 Bot Computer 中工作，共享 Linux 用户、已安装软件、命令行登录状态和系统资源。Bot Computer 和 Target Device 是仅有的两类 Execution Target。Daemon Host 只是部署位置，不提供第三类宿主执行目标。
 
 普通工作在没有设备特定意图时选择 Bot Computer。用户明确指定真实设备时，文件操作默认在该设备原地完成。每个 `read`、`edit`、`write` 和 `shell` 操作都携带明确目标。所有目标都使用统一的操作 ID、授权、执行、清理和回执模型。
 
@@ -24,10 +24,10 @@ Metheus 需要同时支持两类工作环境。Bot 可以在一个持久化的 L
 
 1. 作为用户，我希望普通工作默认在 Bot Computer 执行，指定真实设备后在该设备原地处理，以便目标和文件位置符合我的指令。
 2. 作为用户，我希望每次操作都绑定明确目标，目标不可用时看到失败，以便系统不会自动换设备或降级任务。
-3. 作为用户，我希望一个 Daemon 至多管理一个持久化 Bot Computer，以便软件、配置、浏览器 Profile 和环境身份可以恢复。
+3. 作为用户，我希望一个 Daemon 至多管理一个共享的持久化 Bot Computer，以便多个 Bot 共享软件和环境，同时保留稳定的电脑身份。
 4. 作为用户，我希望 Bot Computer 停机时聊天、调度、审批、Workspace 和设备管理继续可用，以便电脑生命周期不阻塞 Daemon。
 5. 作为用户，我希望本机和远程设备拥有稳定身份和单一执行入口，以便 Desktop 不会互相抢占执行会话。
-6. 作为用户，我希望普通任务清理、回执和结果未知都有明确状态，以便系统不会重复执行可能已生效的操作。
+6. 作为用户，我希望每个任务有独立的 Guest Task Scope，并在清理完成后收到结构化回执，以便任务级派生进程不会被错误地当成已结束。
 7. 作为用户，我希望凭据交付和审批遵守统一边界，以便秘密、目标和用户意图不会被不同执行路径分别解释。
 8. 作为维护者，我希望旧 `host`、旧版本兼容和旧迁移路径全部删除，以便 B3 只有一个可维护的运行模型。
 
@@ -39,6 +39,10 @@ Metheus 需要同时支持两类工作环境。Bot 可以在一个持久化的 L
 - 新实现不兼容旧 Daemon、旧 Desktop、旧协议、旧数据库、旧配置、旧设备记录、旧审批设置、旧 Docker 部署和旧 Box 状态。不提供迁移、配置转换、协议降级、双读双写、旧字段回退或兼容别名。
 - 新数据库、协议和 Box 状态必须有可拒绝的版本标识和格式校验。Daemon 在接受连接和业务操作前拒绝旧格式，保留旧文件原样，不迁移、删除或猜测转换含义。`card_responses` 及其关联的 Card authorization schema 使用新的 clean-break 版本。缺少版本化 `authorization_scope` 或不可变 `AuthorizationContext` 的旧 Card response 被拒绝，原数据库和 WAL 保持不变，不添加临时字段、内存状态或兼容迁移。
 - B3 只支持发布物明确声明的 Daemon、Desktop、协议、数据库、配置和 BoxLite runtime 组合。B3 之前的版本、不同兼容族和未声明的组合不互操作。后续 B3 发布物是否兼容由新的 ADR 和版本契约单独声明，不默认形成兼容承诺。
+- 一个 Daemon 至多管理一个共享的持久化 Bot Computer。多个 Bot 使用各自的 Bot Screen 和 Chromium Profile，但共享 Bot Computer 的 Linux 用户、已安装软件、命令行登录状态、端口空间和资源配额。Bot 之间的信任边界由 Daemon 的授权、Workspace 路径和凭据交付边界维护，不宣称系统级 Linux 隔离。
+- 每个普通 Shell、浏览器或复合工具任务都必须由 Bot Computer 内的 Guest Task Scope 接收。Task Scope 是正式的受控来宾组件，不是 shell wrapper。它负责任务范围内的启动、取消、派生进程收敛、等待和结构化清理回执。`Execution::kill()`、宿主信号和执行列表不能替代 Task Scope 回执。
+- Task Scope 的清理回执是普通任务完成的必要条件。回执缺失、scope 失联、无法等待后代或发现超出 scope 保证范围的进程时，任务进入 `cleanup_unconfirmed` 和 `OutcomeUnknown`，不得自动重放、换目标、扩大授权或让共享 Box 进入空闲停机。
+- 共享 Box 的停机由 Daemon 维护统一活动引用。任意 Bot 的任务、下载、传输、Screen 观看、Takeover、求助、明确授权的后台服务、未决操作或 `cleanup_unconfirmed` 都阻止 Box 停机。只有所有引用清零且 Box 达到 15 分钟空闲后，Daemon 才可调用 `stop()`。
 
 ### Operation Dispatch Contract
 
@@ -69,4 +73,4 @@ Metheus 需要同时支持两类工作环境。Bot 可以在一个持久化的 L
 
 ## Further Notes
 
-三份规范之间的实现顺序由 tickets 管理。目标和协议接口通常先于 Box 生命周期和设备身份，审批和凭据交付可以在统一操作契约确定后分别实现。Scheduled Task 的操作权限由 Unified Approval 规范拥有唯一决策归属，Execution Targets 只描述目标执行能力，Credential Delivery 只描述凭据对 Scheduled Task 的限制。规范拆分不改变 B3 已确认的产品边界。
+三份规范之间的实现顺序由 tickets 管理。目标和协议接口通常先于共享 Box 生命周期、Guest Task Scope 和设备身份，审批和凭据交付可以在统一操作契约确定后分别实现。Scheduled Task 的操作权限由 Unified Approval 规范拥有唯一决策归属，Execution Targets 只描述目标执行能力，Credential Delivery 只描述凭据对 Scheduled Task 的限制。共享 Box、Task Scope 和清理回执的契约由 Execution Targets 规范及其 owner ticket 统一维护，其他规范不得复制或发明清理状态。规范拆分不改变 B3 已确认的产品边界。

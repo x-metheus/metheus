@@ -135,7 +135,15 @@ An explicitly authorized reference from a **Bot Library** to a file in the share
 
 **Bot Computer**
 
-The optional Linux computer shared by all **Bots** on one **Agent Daemon**, where they normally work unless the user specifies a **Target Device**. They share a Linux account, can install software and manage the guest, and share files and command-line sign-ins. Each has its own **Bot Screen** and browser profile.
+The optional persistent Linux computer shared by all **Bots** on one **Agent Daemon**, where they normally work unless the user specifies a **Target Device**. It has one shared Linux account, software environment, port space and command-line sign-in environment. Each **Bot** has its own **Bot Screen** and browser profile, but the computer is not a system-level isolation boundary between Bots.
+
+**Guest Task Scope**
+
+The controlled component inside the **Bot Computer** that receives one authorized task, starts its work, manages ordinary descendants, handles cancellation and timeout, waits for cleanup, and returns a structured cleanup receipt. It is the task-level process boundary for a shared Bot Computer. It is not a shell wrapper, and a missing or inconclusive receipt leaves the task unresolved.
+
+**Cleanup Unconfirmed**
+
+The state of a task whose **Guest Task Scope** did not return a complete, valid cleanup receipt, or reported a process outside its guarantee. The **Agent Daemon** treats the task as having an unknown outcome, prevents automatic Box idle shutdown, and does not replay or retarget the operation.
 
 **Bot Screen**
 

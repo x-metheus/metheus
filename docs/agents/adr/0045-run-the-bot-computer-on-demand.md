@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for the design of [Plan B3](../../research/boxlite-external-daemon.md). Amends [ADR 0036](0036-name-the-execution-target-in-every-operation.md) for the new architecture. Plan B replaces the earlier deployment model. It provides no compatibility mode for older clients, daemons or Docker deployments.
+Accepted for the design of [Plan B3](../../research/boxlite-external-daemon.md). The shared Box cleanup boundary is amended by [ADR 0048](0048-shared-box-task-scope.md). Amends [ADR 0036](0036-name-the-execution-target-in-every-operation.md) for the new architecture. Plan B replaces the earlier deployment model. It provides no compatibility mode for older clients, daemons or Docker deployments.
 
 ## Decision
 
@@ -38,9 +38,9 @@ Bots can use selected **Vault Credential** fields in guest commands and through 
 
 ### Guest lifetime
 
-The daemon owns the guest's lifetime. A remote desktop connects to the daemon, which still uses the local SDK on its server. The daemon counts active work across Bots, including managed background commands and explicit viewing or control. A passive preview never wakes or keeps the guest running. An active Bot has its own preview. An idle Bot has a wake action, even when another Bot uses the computer. The drawer needs no separate shell-only state.
+The daemon owns the shared guest's lifetime. A remote desktop connects to the daemon, which still uses the local SDK on its server. The daemon counts active work across all Bots, including managed background commands, explicit viewing or control, transfers, pending operations and unresolved cleanup. A passive preview never wakes or keeps the guest running. The drawer expresses each Bot Screen's use or sleep without creating a separate shell-only lifetime state.
 
-An ordinary guest task waits for required work and cleans up its remaining processes before reporting completion. Cancellation stops only that task's processes. Only an explicitly requested, managed background service may outlive it. If the daemon cannot confirm cleanup, the task remains unresolved and prevents idle shutdown.
+Every ordinary guest task runs through a formal Guest Task Scope inside the shared Box. The scope starts the task, manages ordinary descendants, handles cancellation, waits for cleanup and returns a structured receipt. Cancellation stops only that task's scope. Only an explicitly requested, managed background service may outlive it. If the daemon cannot confirm cleanup, the task becomes unresolved and prevents idle shutdown. The daemon may stop the shared Box only after all Bot activity references are clear and the idle threshold has elapsed.
 
 ## Consequences
 

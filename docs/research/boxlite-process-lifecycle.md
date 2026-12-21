@@ -124,6 +124,25 @@ BoxLite v0.17.1 内部有 Linux cgroup v2 的 `cgroup.kill`。官方源码注释
 
 每个任务拥有独立 Box，任务结束时停止整个 Box 以回收其所有进程。这可以利用 Box 级回收，但改变了 B3 的“一台持久 Bot Computer、共享软件和环境”模型，并引入任务 Box 创建、磁盘、浏览器状态和跨任务软件持久化问题。它不应作为无说明的实现细节采用。
 
-## 当前建议
+## 已采用的 B3 方向
 
-在用户重新指定前，维持 #654 阻塞。优先在方案 1 和方案 2 之间选择。方案 3 是安全的首版收窄，方案 4 是架构变化最大、与当前 B3 共享持久电脑模型冲突最大的选择。
+B3 已选择保留一个共享持久化 Bot Computer，因为多个 Bot 共享软件、命令行登录状态和同一台 Bot Computer 更符合产品目标。这个选择不把 BoxLite 的 execution API 误认为任务级清理能力。
+
+当前架构采用：
+
+```text
+Daemon
+└── 一个共享持久化 Bot Computer Box
+    ├── Bot A Screen / Browser Profile
+    ├── Bot B Screen / Browser Profile
+    └── Guest Task Scope per ordinary task
+```
+
+- BoxLite `stop()` 只作为整个共享 Bot Computer 的冷停机边界
+- 任意 Bot 的任务、Screen、Takeover、传输、后台服务、未决操作或清理未确认都会阻止 Box 停机
+- 普通任务的清理由 Guest Task Scope 负责，不使用 `ps`、`pkill`、shell wrapper 或宿主 PID 猜测
+- Task Scope 回执缺失或无法确认时进入 `cleanup_unconfirmed` 和 `OutcomeUnknown`
+- 该状态阻止共享 Box 空闲停机，禁止自动重放、换目标、换 Box 或扩大授权
+- Embedded Runtime 的空闲停机由 Daemon 活动引用和计时器管理，不能依赖正数 `auto_stop`
+
+因此，#654 不再等待 BoxLite 提供单次 execution 的 descendant API，而是新增正式的 Guest Task Scope 契约。Task Scope 的保证范围、结构化回执、凭据接收边界和越界进程处理必须由独立实现 ticket 维护。Box 级 stop 的平台行为仍需按目标平台验收，不能描述成跨平台绝对清理证明。
