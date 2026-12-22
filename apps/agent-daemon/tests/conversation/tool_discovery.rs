@@ -503,7 +503,7 @@ async fn scenario(api: Api, connection: Connection) {
         traffic(&peer)
     );
     // Follow-up checks are separate from the fixed task counts above.
-    for (id, first) in [(bot_id(&bot), TOOL), (bot_id(&other), "ask_question")] {
+    for (id, first) in [(bot_id(&bot), TOOL), (bot_id(&other), "ask_bot")] {
         let mut stream = send_text(&daemon, id, SETTINGS_TOKEN, "Which tools are available?").await;
         let call = script.next().await;
         assert_eq!(call.serialized_tools, initial);
@@ -517,6 +517,12 @@ async fn scenario(api: Api, connection: Connection) {
             .await;
         let result: Value = serde_json::from_str(&result).unwrap();
         assert_eq!(result["candidates"][0]["target"], first, "{result}");
+        if id == bot_id(&other) {
+            assert_eq!(
+                result["candidates"][1]["target"], "ask_question",
+                "{result}"
+            );
+        }
         assert_eq!(next.serialized_tools, initial);
         script.reply(next, &mut stream, "Checked.").await;
     }

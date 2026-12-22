@@ -20,6 +20,7 @@ import {
   type CardState,
   type CardResponseInput,
   type CardResponseRequest,
+  type Collaboration,
   type ConversationFrame,
   type ConversationItem,
   type ReplyCard,
@@ -70,6 +71,7 @@ const timelinePageSize = 30;
 type ConversationTimelinePart = { liveArrival?: true } & (
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
   | { kind: "approval"; approval: BotApproval }
+  | { kind: "collaboration"; collaboration: Collaboration }
   | { kind: "computer_help"; help: ComputerHelp }
   | { kind: "credential_request"; request: CredentialRequest }
 );
@@ -85,10 +87,12 @@ export interface ConversationFeed {
   placements: Map<number | string, ItemPlacement>;
   before?: string;
   timelineRequest?: TimelineRequest;
+  earlierSourceLinks: Map<string, Set<string>>;
   timelineError?: DisplayProblem;
   cardOutcomes: Map<number, CardState[]>;
   work: Map<number, AgentWork>;
   approvals: Map<string, BotApproval>;
+  collaborations: Map<string, Extract<ConversationItem, { kind: "collaboration" }>>;
   computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
   activityStatus: ActivityStatusUpdate | null;
@@ -134,11 +138,13 @@ export function createConversationFeed(drafts?: ConversationFeed["drafts"]): Con
     cursor: "0",
     messages: new Map(),
     placements: new Map(),
+    earlierSourceLinks: new Map(),
     cardOutcomes: new Map(),
     cardSubmissions: new Map(),
     cardResponseFeedback: new Map(),
     work: new Map(),
     approvals: new Map(),
+    collaborations: new Map(),
     computerHelp: new Map(),
     credentialRequests: new Map(),
     activityStatus: null,
@@ -207,11 +213,15 @@ export function applyConversationFrame(
       const wireItem = frame.data as WireTimelineItem | null;
       if (!wireItem || typeof wireItem.kind !== "string" || typeof wireItem.position !== "string"
         || !/^\d+$/.test(wireItem.position) || typeof wireItem.settled !== "boolean") return false;
+      const item = decodeTimelineItem(wireItem, feed, "live");
+      if (!item && wireItem.kind === "collaboration") return false;
       recordItem?.(wireItem);
       const outsidePage = feed.before !== undefined && BigInt(wireItem.position) < BigInt(feed.before);
-      if (outsidePage) feed.timelineRequest?.items.set(wireItem.position, wireItem);
-      const item = decodeTimelineItem(wireItem);
+      if (outsidePage && wireItem.kind !== "collaboration") feed.timelineRequest?.items.set(wireItem.position, wireItem);
       if (!item) return false;
+      if (outsidePage && item.kind === "message" && item.message.role === "assistant") {
+        feed.earlierSourceLinks.set(item.position, new Set(item.message.sourceLinks?.map(link => link.id)));
+      }
       const failedId = feed.error?.messageId;
       const clearedError = failedId !== undefined && item.kind === "message" && (
         (item.message.id === failedId && !item.work) || itemWork(item).some(work =>
@@ -221,7 +231,12 @@ export function applyConversationFrame(
       // A settled item outside the page will be shown in its place when paged in.
       const id = timelineItemId(item);
       if (!feed.placements.has(id)) {
-        if (outsidePage && item.settled) return clearedError;
+        if (outsidePage && item.settled) {
+          // A replacement may precede its page by several requests. Keep the version
+          // without placing it until the matching position enters loaded history.
+          if (item.kind === "collaboration") feed.collaborations.set(item.collaboration.id, item);
+          return clearedError;
+        }
         if (!outsidePage) activity?.recordArrival(id);
       }
       placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
@@ -264,13 +279,37 @@ export function getWorkNoticeProblem(work: AgentWork): DisplayProblem | undefine
   } else if (work.status === "interrupted") return { code: "turn_daemon_interrupted" };
 }
 
-function decodeTimelineItem(wire: WireTimelineItem): ConversationItem | undefined {
+function validProvenance({ progress, source, referencesUnavailable }: Collaboration) {
+  if (progress.status !== "completed") return true;
+  const { citations, extraction_methods: methods } = progress;
+  if (!Array.isArray(citations) || !Array.isArray(methods) ||
+    !methods.every(method => ["parser", "os_ocr", "vlm", "unknown"].includes(method))) return false;
+  // Retirement keeps the original uncertainty even after all locators are erased.
+  if (referencesUnavailable) return citations.length === 0;
+  return citations.length === methods.length && (source ? citations.length > 0 : citations.length === 0);
+}
+
+function decodeTimelineItem(wire: WireTimelineItem, feed: ConversationFeed, source: "live" | "page" = "page"): ConversationItem | undefined {
   const item = wire as ConversationItem;
   switch (item.kind) {
     case "message": {
       const { cards } = item.message;
       const known = cards?.filter(card => card?.kind === "question" || card?.kind === "bot_card" || card?.kind === "withdrawn");
       return known && known.length !== cards?.length ? { ...item, message: { ...item.message, cards: known } } : item;
+    }
+    case "collaboration": {
+      const card = item.collaboration;
+      if (!card || !feed.bot || !Number.isSafeInteger(card.version) || card.version < 1 || card.sender === card.recipient) return;
+      const bot = card.direction === "outgoing" ? card.sender : card.direction === "incoming" ? card.recipient : undefined;
+      if (bot !== feed.bot.id || !validProvenance(card) || (card.direction === "incoming" && (card.deadline === null ||
+        card.progress.status === "awaiting_approval" || card.progress.status === "reviewing"))) return;
+      const previous = feed.collaborations.get(card.id);
+      if (!previous) return item;
+      if (previous.position !== item.position || previous.collaboration.sender !== card.sender ||
+        previous.collaboration.recipient !== card.recipient) return;
+      if (card.version > previous.collaboration.version) return item;
+      // A page fetched before a live update can still bring the position into view.
+      return source === "page" ? previous : undefined;
     }
     case "approval":
     case "computer_help":
@@ -283,6 +322,7 @@ function timelineItemId(item: ConversationItem): number | string {
   switch (item.kind) {
     case "message": return item.message.id;
     case "approval": return item.approval.id;
+    case "collaboration": return item.collaboration.id;
     case "computer_help": return item.help.id;
     case "credential_request": return item.credentialRequest.id;
   }
@@ -307,6 +347,9 @@ function placeTimelineItem(
       reconcileCardSubmission(feed, item.message);
       break;
     }
+    case "collaboration":
+      feed.collaborations.set(item.collaboration.id, item);
+      break;
     case "approval":
       feed.approvals.set(item.approval.id, item.approval);
       break;
@@ -336,9 +379,11 @@ export function reconcileConversationSnapshot(
   else delete feed.before;
   feed.messages.clear();
   feed.placements.clear();
+  feed.earlierSourceLinks.clear();
   feed.cardOutcomes.clear();
   feed.work.clear();
   feed.approvals.clear();
+  feed.collaborations.clear();
   feed.computerHelp.clear();
   feed.activityStatus = snapshot.activityStatus ?? (snapshot.activityStep ? { ...snapshot.activityStep, text: null } : null);
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
@@ -348,11 +393,11 @@ export function reconcileConversationSnapshot(
   feed.cursor = snapshot.cursor;
   for (const work of snapshot.work) feed.work.set(work.messageId, work);
   for (const wire of snapshot.items) {
-    const item = decodeTimelineItem(wire);
+    const item = decodeTimelineItem(wire, feed);
     if (item) placeTimelineItem(feed, item);
   }
   for (const wire of snapshot.unsettled) {
-    const item = decodeTimelineItem(wire);
+    const item = decodeTimelineItem(wire, feed);
     if (item) placeTimelineItem(feed, item, { outsidePage: true });
   }
 }
@@ -372,10 +417,18 @@ export async function loadEarlierTimelinePage(
     const page = cached ?? await fetchPage(before, timelinePageSize, request.controller.signal);
     if (request.controller.signal.aborted) return;
     // Keep item updates delivered while the older page was in flight.
-    const items = page.items.map(item => request.items.get(item.position) ?? item);
+    const items = page.items.map(row => {
+      const item = request.items.get(row.position) ?? row;
+      // A saved discovery link may also have been retired before this request began.
+      const retained = feed.earlierSourceLinks.get(row.position);
+      feed.earlierSourceLinks.delete(row.position);
+      if (!retained || !("message" in item) || !item.message.sourceLinks) return item;
+      const sourceLinks = item.message.sourceLinks.filter(link => retained.has(link.id));
+      return { ...item, message: { ...item.message, sourceLinks } };
+    });
     if (!cached) void cache?.savePage(before, { ...page, items });
     for (const wire of items) {
-      const item = decodeTimelineItem(wire);
+      const item = decodeTimelineItem(wire, feed);
       if (item) placeTimelineItem(feed, item);
     }
     if (page.hasEarlier && page.items[0]) feed.before = page.items[0].position;
@@ -435,6 +488,9 @@ export function selectConversationTimeline(
       blockingDecision(card) || (card.work && getWorkNoticeProblem(card.work)));
     add(message.id, visibleCards?.length ? { kind: "message", message, cards: visibleCards } : { kind: "message", message },
       pendingWork || Boolean(visibleCards?.length));
+  }
+  for (const { collaboration, settled } of feed.collaborations.values()) {
+    add(collaboration.id, { kind: "collaboration", collaboration }, !settled);
   }
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
@@ -699,6 +755,7 @@ export function useConversationSession(
   // A revisited Bot may still have the target in its old feed until the snapshot replaces it.
   const targetAnchor = target && [...timeline, ...pending].some(part =>
     (connection === "connected" && part.kind === "message" && String(part.message.id) === target.messageId) ||
+    (connection === "connected" && part.kind === "collaboration" && `collaboration-${part.collaboration.id}` === target.messageId) ||
     (part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId))
     ? target.messageId : undefined;
   const { before, timelineError, timelineRequest } = feed;
@@ -815,6 +872,8 @@ export function useConversationSession(
     bot: feed.bot,
     timeline,
     targetAnchor,
+    isCurrentCollaboration: (card: Collaboration) => connection === "connected" && feed.bot?.id === botId &&
+      feed.collaborations.get(card.id)?.collaboration === card,
     loadingEarlier: Boolean(timelineRequest),
     loadEarlier,
     work: feed.work,

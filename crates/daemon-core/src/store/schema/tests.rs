@@ -75,6 +75,86 @@ fn knowledge_upgrade_retries_retain_both_snapshots() -> anyhow::Result<()> {
 }
 
 #[test]
+fn knowledge_v4_migration_marks_legacy_evidence_and_cascades_cells() -> anyhow::Result<()> {
+    let file = NamedTempFile::new()?;
+    let library = super::KNOWLEDGE.open(file.path(), &super::KNOWLEDGE_MIGRATIONS[..4])?;
+    let bot = [1_u8; 16];
+    let asset = [2_u8; 16];
+    let document = [3_u8; 16];
+    library.execute(
+        "INSERT INTO library_assets (asset_id, bot_id, filename, media_type, byte_size,
+                                    content_hash, created_at)
+         VALUES (?1, ?2, 'legacy.csv', 'text/csv', 10, x'01', 1)",
+        (asset, bot),
+    )?;
+    library.execute(
+        "INSERT INTO documents (document_id, bot_id, asset_id, origin, storage_mode,
+                                title, kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'chat_upload', 'private_asset', 'Legacy', 'csv', 1, 1)",
+        (document, bot, asset),
+    )?;
+    library.execute(
+        "INSERT INTO document_chunks (document_id, chunk_index, text, extraction_method)
+         VALUES (?1, 0, 'Legacy body', 'parser')",
+        [document],
+    )?;
+    drop(library);
+
+    let library = super::open_knowledge(file.path())?;
+    let evidence_kind: String = library.query_row(
+        "SELECT evidence_kind FROM document_chunks WHERE document_id=?1",
+        [document],
+        |row| row.get(0),
+    )?;
+    assert_eq!(evidence_kind, "unverifiable");
+    assert_eq!(
+        library.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='document_cells'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?,
+        1
+    );
+    assert!(
+        library
+            .execute(
+                "UPDATE document_chunks SET evidence_kind='invalid' WHERE document_id=?1",
+                [document],
+            )
+            .is_err()
+    );
+    let chunk_id: i64 = library.query_row(
+        "SELECT chunk_id FROM document_chunks WHERE document_id=?1",
+        [document],
+        |row| row.get(0),
+    )?;
+    assert!(library
+        .execute(
+            "INSERT INTO document_cells (document_id, document_revision, chunk_id, physical_row,
+                                        physical_column, value, source_span_start, source_span_end)
+             VALUES (?1, 1, ?2, 0, 1, 'Legacy', 0, 6)",
+            (document, chunk_id),
+        )
+        .is_err());
+    library.execute(
+        "INSERT INTO document_cells (document_id, document_revision, chunk_id, physical_row,
+                                    physical_column, value, source_span_start, source_span_end)
+         VALUES (?1, 1, ?2, 1, 1, 'Legacy', 0, 6)",
+        (document, chunk_id),
+    )?;
+    library.execute("DELETE FROM document_chunks WHERE chunk_id=?1", [chunk_id])?;
+    assert_eq!(
+        library.query_row(
+            "SELECT count(*) FROM document_cells WHERE chunk_id=?1",
+            [chunk_id],
+            |row| row.get::<_, i64>(0),
+        )?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn private_documents_have_one_owner_and_can_link_multiple_messages() -> anyhow::Result<()> {
     let file = NamedTempFile::new()?;
     let library = super::open_knowledge(file.path())?;
@@ -290,6 +370,50 @@ fn open_v1(path: &Path) -> Connection {
     let mut db = Connection::open(path).unwrap();
     initialize(&mut db, Some(path), &MIGRATIONS[..1]).unwrap();
     db
+}
+
+#[test]
+fn collaboration_upgrade_preserves_wal_work_order_and_evidence() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("metheus.sqlite3");
+    let mut legacy = Connection::open(&path)?;
+    initialize(&mut legacy, Some(&path), &MIGRATIONS[..3])?;
+    legacy.pragma_update(None, "journal_mode", "WAL")?;
+    legacy.pragma_update(None, "wal_autocheckpoint", 0)?;
+    legacy.execute_batch(
+        r#"
+        INSERT INTO bots(id,name) VALUES(x'01','Bot');
+        INSERT INTO messages VALUES(41,x'01',0,'question',123),(90,x'01',1,'deleted',124);
+        INSERT INTO conversation_work VALUES(41,'queued',NULL,x'11',41,1);
+        INSERT INTO desktop_work VALUES(41,x'02');
+        INSERT INTO conversation_delegations VALUES(5,x'01','agent','request',41);
+        INSERT INTO conversation_timeline(position,bot_id,kind,message_id,settled)
+            VALUES(55,x'01','message',41,0),(100,x'01','message',90,1);
+        DELETE FROM messages WHERE id = 90;
+        INSERT INTO attachments VALUES(x'03','name','text/plain');
+        INSERT INTO message_attachments VALUES(41,0,x'03');
+        INSERT INTO message_citations VALUES(41,'[{"revision":7}]');
+        INSERT INTO pending_library_deletions VALUES(zeroblob(16));
+    "#,
+    )?;
+    let upgraded = open(&path)?;
+    assert_eq!(pragma::<i32>(&upgraded, "user_version"), 4);
+    let backup = Connection::open(home.path().join("backups/metheus.sqlite3.pre-upgrade.bak"))?;
+    assert_eq!(pragma::<i32>(&backup, "user_version"), 3);
+    for db in [&backup, &upgraded] {
+        assert!(db.prepare(r#"SELECT 1 FROM conversation_work w JOIN desktop_work USING(message_id)
+            JOIN conversation_delegations USING(message_id) JOIN conversation_timeline USING(message_id)
+            JOIN message_attachments USING(message_id) JOIN message_citations USING(message_id)
+            WHERE w.message_id=41 AND w.status='queued' AND w.turn_id=x'11' AND w.retry_leader=41
+            AND awaiting_first_dispatch=1 AND sender=x'02' AND conversation_timeline.position=55
+            AND attachment_id=x'03' AND citations='[{"revision":7}]'
+            AND EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id=zeroblob(16))
+            AND (SELECT high_water FROM message_order)=90
+            AND (SELECT seq FROM sqlite_sequence WHERE name='conversation_timeline')=100"#)?.exists([])?);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    }
+    assert_eq!(schema(&super::open_in_memory()?), schema(&upgraded));
+    Ok(())
 }
 
 #[test]

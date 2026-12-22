@@ -13,7 +13,9 @@ use tokio::sync::{Semaphore, oneshot};
 use uuid::Uuid;
 
 use super::jobs::WorkerPermit;
-use super::markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
+use super::markdown::{
+    ChunkBudget, ExtractionMethod, Locator, MarkdownSection, StructuredEvidence,
+};
 use super::{BotLibrary, IndexResult, PreparedIndex, chunks::prepare_chunks, clear_chunks};
 
 pub(super) const VERSION: &str = "pdf-v1";
@@ -231,6 +233,7 @@ fn prepare_pages(
                 section_path: None,
                 locator: Locator::Page(page_number),
                 extraction_method: ExtractionMethod::Parser,
+                structured_evidence: StructuredEvidence::Plain,
             });
         }
     }

@@ -12,6 +12,8 @@ use tokio::sync::{SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+mod collaboration_recovery;
+mod collaboration_wakes;
 use crate::duties;
 use crate::file_changes::{InitialSnapshot, Watches};
 use crate::logging::agent_wait;
@@ -23,18 +25,22 @@ use crate::runtime_port::{
 };
 use crate::settings::providers::{Error as ProviderError, Mutation, Status as ProviderStatus};
 use crate::settings::{SettingsUpdate, SwitchConfirmation, Update};
+use crate::store::collaboration;
 use crate::store::scheduled_tasks::{
     Arguments, Change, EventAdmission, Published, Release, Report as ScheduledReport, Run, Stage,
     WebhookPendingFull, events::Event as TriggerEvent,
 };
 use crate::store::work::{
-    Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
+    QueuedWork, Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
 };
 use crate::store::{
     ActiveExecution, Admission, CardRejection, History, MessageInput, Receipt, Reply, ReplySegment,
     Store, TurnEvent,
 };
 use crate::stream_event::StreamEvent;
+pub use collaboration_recovery::CollaborationClaim;
+use collaboration_recovery::{LocalWrite, Pending};
+use collaboration_wakes::Wakes;
 
 /// Domain failure returned by [`ConversationWriter`] across its seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +126,20 @@ pub fn channel() -> (
 }
 
 impl ConversationWriter {
+    /// Wait for restored projections, pending deliveries and the ordered queue
+    /// to be loaded. If recovery stops the writer, the reply channel closes.
+    pub async fn wait_until_ready(&self) -> anyhow::Result<()> {
+        self.request_raw(|ready| {
+            ConversationCommand::run(move |_| {
+                Box::pin(async move {
+                    let _ = ready.send(());
+                })
+            })
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("writer startup failed: {error:?}"))
+    }
+
     pub fn drain(&self) {
         let _ = self.0.send(ConversationCommand::Drain);
     }
@@ -398,12 +418,20 @@ impl ConversationWriter {
         self.request_blocking("delete_bot", |committed| {
             ConversationCommand::run(move |ctx| {
                 Box::pin(async move {
-                    let result = ctx.store.delete_bot(bot).await.map_err(log_storage_error);
-                    if matches!(result, Ok(true)) {
+                    let result = ctx
+                        .store
+                        .delete_bot_data(bot)
+                        .await
+                        .map_err(log_storage_error);
+                    let _ = committed.send(result.map(|schedule| {
+                        let Some(schedule) = schedule else {
+                            return false;
+                        };
                         ctx.live.remove(&bot);
                         ctx.watches.discard_bot(bot);
-                    }
-                    let _ = committed.send(result);
+                        ctx.reconcile_collaboration(schedule);
+                        true
+                    }));
                 })
             })
         })
@@ -445,6 +473,95 @@ impl ConversationWriter {
             })
         })
         .await
+    }
+
+    /// Freeze a root question and reserve at most one intent review. A replay
+    /// returns the current receipt without permission to call the reviewer.
+    pub async fn begin_collaboration(
+        &self,
+        root: collaboration::Root,
+        question: collaboration::Question,
+    ) -> Result<Result<collaboration::Start, collaboration::Rejection>, WriterError> {
+        let owner = self.clone();
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let mut result = ctx
+                        .store
+                        .begin_collaboration(root, question)
+                        .await
+                        .map_err(log_storage_error);
+                    if let Ok(Ok(collaboration::Start::Review(review))) = &mut result {
+                        review.claim = Some(owner.own_claim(review.request()));
+                    }
+                    let _ = reply.send(result);
+                })
+            })
+        })
+        .await
+    }
+
+    /// Apply a decision from the authenticated desktop on its displayed card.
+    pub async fn collaboration_action(
+        &self,
+        desktop: Uuid,
+        bot: Uuid,
+        request: Uuid,
+        version: i64,
+        action: collaboration::Action,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        self.collaborate(collaboration::Command::Act(collaboration::PairedAction {
+            desktop,
+            bot,
+            request,
+            version,
+            action,
+        }))
+        .await
+    }
+
+    /// Return only after the transition and any new work commit together.
+    pub(crate) async fn collaborate(
+        &self,
+        command: collaboration::Command,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        self.request(|reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let _ = reply.send(ctx.transition(command).await);
+                })
+            })
+        })
+        .await
+    }
+
+    /// Called from the exclusive Agent pass, like `started`. Only acquiring the
+    /// foreground slot is synchronous. Evidence and inference run independently.
+    pub fn claim_collaboration(
+        &self,
+        work: collaboration::Work,
+    ) -> Result<Result<CollaborationClaim, collaboration::Rejection>, WriterError> {
+        let owner = self.clone();
+        self.request_blocking("claim_collaboration", |reply| {
+            ConversationCommand::run(move |ctx| {
+                Box::pin(async move {
+                    let outcome = if ctx.wakes.claim_deferred(work.request) {
+                        Ok(Err(collaboration::Rejection::Busy))
+                    } else {
+                        match ctx.transition(collaboration::Command::Claim(work)).await {
+                            Err(WriterError::Storage) => {
+                                ctx.wakes.defer_claim(work.request);
+                                Ok(Err(collaboration::Rejection::Busy))
+                            }
+                            result => result,
+                        }
+                    };
+                    let _ = reply.send(
+                        outcome.map(|result| result.map(|request| owner.own_claim(&request))),
+                    );
+                })
+            })
+        })
     }
 
     pub async fn retry_work(&self, source: UserMessageSource) -> Result<Retry, WriterError> {
@@ -692,10 +809,61 @@ pub struct WriterCtx<'store> {
     runtime: Arc<dyn RuntimeSubmit>,
     live: HashSet<Uuid>,
     watches: Watches,
+    wakes: Wakes,
+    pending: Vec<Pending>,
     recall: Recall,
 }
 
 impl WriterCtx<'_> {
+    async fn transition(
+        &mut self,
+        command: collaboration::Command,
+    ) -> Result<collaboration::Outcome, WriterError> {
+        // A failed expiry write must never reopen a monotonic deadline,
+        // even if the wall clock has moved backwards.
+        let deadlines = self.wakes.deadlines();
+        if command
+            .expected()
+            .and_then(|(id, _)| deadlines.get(&id))
+            .is_some_and(|at| tokio::time::Instant::now() >= *at)
+        {
+            return Ok(Err(collaboration::Rejection::Stopped(
+                collaboration::Reason::TimedOut,
+            )));
+        }
+        let (outcome, schedule) = self
+            .store
+            .apply_collaboration_at(command, deadlines)
+            .await
+            .map_err(log_storage_error)?;
+        if let Some(schedule) = schedule {
+            // Acceptance is durable even if its caller or this writer disappears
+            // before the separate delivery transaction runs.
+            if let Ok(request) = &outcome {
+                match request.progress.state {
+                    collaboration::State::PendingDelivery => self
+                        .pending
+                        .push(Pending::new(LocalWrite::Deliver(request.id))),
+                    collaboration::State::Reported { .. } => self.recall.history_changed(),
+                    _ => {}
+                }
+            }
+            self.reconcile_collaboration(schedule);
+        }
+        Ok(outcome)
+    }
+
+    fn reconcile_collaboration(&mut self, schedule: Vec<collaboration::Scheduled>) {
+        let (new, stopped) = self.wakes.reconcile(schedule);
+        for wake in new {
+            let _ = self.runtime.submit(RuntimeCommand::Collaboration(wake));
+        }
+        if stopped {
+            self.pending.retain(|write| write.active(&self.wakes));
+            let _ = self.runtime.submit(RuntimeCommand::RecheckWork);
+        }
+    }
+
     fn send_schedule_change(
         &self,
         change: Change,
@@ -752,25 +920,66 @@ pub async fn run(
     recall: Recall,
     startup: ConversationStartup,
 ) {
+    // Subscribe before checking restored work. The Daemon has bound its
+    // Workspace by now, so recovered links can be checked before any wake.
+    let mut policy = store.collaboration_policy_changes.subscribe();
+    let mut library = store.subscribe_library_changes();
+    if let Err(error) = store
+        .revalidate_collaborations(collaboration::Recheck::All, collaboration::Deadlines::new())
+        .await
+    {
+        log_storage_error(error);
+        return;
+    }
     let watches = Watches::new(startup.workspace, runtime.clone());
     let mut ctx = WriterCtx {
         store: &store,
         runtime,
         live: HashSet::new(),
         watches,
+        wakes: Wakes::default(),
+        pending: match store.pending_collaboration_deliveries().await {
+            Ok(ids) => ids
+                .into_iter()
+                .map(|id| Pending::new(LocalWrite::Deliver(id)))
+                .collect(),
+            Err(error) => {
+                log_storage_error(error);
+                return;
+            }
+        },
         recall,
     };
     ctx.recall.history_changed();
-    let queued = match ctx.store.recovery_queue().await {
+    let mut wakes = match ctx.store.collaboration_schedule().await {
+        Ok(schedule) => ctx.wakes.reconcile(schedule).0,
+        Err(error) => {
+            log_storage_error(error);
+            return;
+        }
+    };
+    let queued = match ctx.store.ordered_queue().await {
         Ok(queued) => queued,
         Err(error) => {
             log_storage_error(error);
             return;
         }
     };
-    for source in queued {
-        ctx.live.insert(source.bot);
-        if ctx.runtime.submit(RuntimeCommand::Recover(source)).is_err() {
+    for item in queued {
+        let command = match item {
+            QueuedWork::Message(source) => {
+                ctx.live.insert(source.bot);
+                RuntimeCommand::Recover(source)
+            }
+            QueuedWork::Collaboration(work) => {
+                let Some(wake) = wakes.pop_front().filter(|wake| wake.work == work) else {
+                    tracing::error!(error_code = "collaboration_recovery_order");
+                    return;
+                };
+                RuntimeCommand::Collaboration(wake)
+            }
+        };
+        if ctx.runtime.submit(command).is_err() {
             return;
         }
     }
@@ -803,9 +1012,48 @@ pub async fn run(
     const INITIAL_RETRY: Duration = Duration::from_millis(100);
     let mut retry_at = None;
     let mut backoff = INITIAL_RETRY;
+    let mut recheck_at = None;
     // Keep SQLite admission and reply commits in order with their runtime handoff.
     loop {
         let command = tokio::select! {
+            change = async {
+                use collaboration::Recheck;
+                if let Some(at) = recheck_at {
+                    tokio::time::sleep_until(at).await;
+                    return Recheck::All;
+                }
+                tokio::select! {
+                    _ = policy.changed() => Recheck::Policy,
+                    event = library.recv() => event.map_or(Recheck::All, |change| Recheck::Library(change.bot_id)),
+                }
+            }, if !stopping => {
+                recheck_at = None;
+                match store.revalidate_collaborations(change, ctx.wakes.deadlines()).await {
+                    Ok(Some(schedule)) => ctx.reconcile_collaboration(schedule),
+                    Ok(None) => (),
+                    Err(error) => {
+                        log_storage_error(error);
+                        recheck_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                    }
+                }
+                continue;
+            }
+            index = Pending::next(&ctx.pending), if !stopping => {
+                ctx.pending.remove(index).apply(&mut ctx).await;
+                continue;
+            }
+            expiry = ctx.wakes.next(), if !stopping => {
+                if let Some((request, deadline)) = expiry {
+                    if let Err(error) = store.expire_collaboration(request, deadline).await {
+                        log_storage_error(error);
+                        ctx.wakes.defer_expiry(request);
+                        continue;
+                    }
+                    ctx.wakes.remove(request);
+                }
+                let _ = ctx.runtime.submit(RuntimeCommand::RecheckWork);
+                continue;
+            }
             command = commands.recv() => command,
             _ = async {
                 let released = store.scheduled_pauses.released.notified();

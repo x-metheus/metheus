@@ -109,6 +109,9 @@ pub enum Content {
     ComputerHelp {
         help: ComputerHelp,
     },
+    Collaboration {
+        collaboration: metheus_protocol::collaboration::Collaboration,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -417,6 +420,16 @@ impl Store {
     }
 }
 
+pub(super) fn publish_collaboration(
+    db: &Connection,
+    bot: Uuid,
+    item: &metheus_protocol::collaboration::Collaboration,
+    settled: bool,
+) -> Result<()> {
+    let position = save_activity(db, bot, "collaboration", item.id, item, settled)?;
+    publish_item(db, bot, position, true)
+}
+
 fn save_activity(
     db: &Connection,
     bot: Uuid,
@@ -622,6 +635,9 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         })?;
     let content = match (kind.as_str(), message_id, data.as_deref()) {
         ("message", Some(id), _) => read_message(db, id, configured)?,
+        ("collaboration", _, Some(data)) => Content::Collaboration {
+            collaboration: serde_json::from_str(data)?,
+        },
         ("computer_help", _, Some(data)) => Content::ComputerHelp {
             help: serde_json::from_str(data)?,
         },

@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use encoding_rs::GB18030;
+use std::ops::Range;
 
 mod chunker;
 mod docx;
@@ -30,12 +31,33 @@ pub enum Locator {
     },
 }
 
+/// A parser-owned physical cell with an exact span in its generated section.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PhysicalCell {
+    pub sheet: Option<String>,
+    pub section_path: Option<String>,
+    pub row: u32,
+    pub column: u32,
+    pub value: String,
+    pub source_span: Range<usize>,
+}
+
+/// Structured evidence classification preserved through chunk publication.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum StructuredEvidence {
+    #[default]
+    Plain,
+    Unverifiable,
+    TrustedCells(Vec<PhysicalCell>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkdownSection {
     pub markdown: String,
     pub section_path: Option<String>,
     pub locator: Locator,
     pub extraction_method: ExtractionMethod,
+    pub structured_evidence: StructuredEvidence,
 }
 
 /// Decode a text asset strictly. GB18030 includes the two-byte GBK repertoire.
@@ -65,9 +87,10 @@ pub fn parse_text(filename: &str, bytes: &[u8]) -> Result<MarkdownSection> {
         .rsplit_once('.')
         .map_or("", |(_, ext)| ext)
         .to_ascii_lowercase();
-    let markdown = match extension.as_str() {
+    let (markdown, structured_evidence) = match extension.as_str() {
         "csv" => csv_table(&text)?,
-        "" | "txt" | "text" | "log" | "md" | "markdown" | "mdown" => text,
+        "" | "txt" | "text" | "log" => (text, StructuredEvidence::Plain),
+        "md" | "markdown" | "mdown" => (text.clone(), markdown_has_table(&text)),
         // Keep source, JSON and YAML literal, including comments resembling headings.
         language => {
             let language =
@@ -79,7 +102,10 @@ pub fn parse_text(filename: &str, bytes: &[u8]) -> Result<MarkdownSection> {
             let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let fence = "`".repeat(3.max(longest + 1));
             let newline = if text.ends_with('\n') { "" } else { "\n" };
-            format!("{fence}{language}\n{text}{newline}{fence}")
+            (
+                format!("{fence}{language}\n{text}{newline}{fence}"),
+                StructuredEvidence::Plain,
+            )
         }
     };
     Ok(MarkdownSection {
@@ -87,36 +113,62 @@ pub fn parse_text(filename: &str, bytes: &[u8]) -> Result<MarkdownSection> {
         section_path: None,
         locator: Locator::Document,
         extraction_method: ExtractionMethod::Parser,
+        structured_evidence,
     })
 }
 
-fn csv_table(text: &str) -> Result<String> {
+fn markdown_has_table(text: &str) -> StructuredEvidence {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+
+    if Parser::new_ext(text, Options::ENABLE_TABLES)
+        .any(|event| matches!(event, Event::Start(Tag::Table(_))))
+    {
+        StructuredEvidence::Unverifiable
+    } else {
+        StructuredEvidence::Plain
+    }
+}
+
+fn csv_table(text: &str) -> Result<(String, StructuredEvidence)> {
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
         .from_reader(text.as_bytes());
     let mut table = String::new();
-    for (index, record) in reader.records().enumerate() {
+    let mut cells = Vec::new();
+    for (row, record) in reader.records().enumerate() {
         let record = record?;
         table.push('|');
-        for cell in &record {
+        for (column, cell) in record.iter().enumerate() {
             table.push(' ');
+            let start = table.len();
             table.push_str(
                 &cell
                     .replace('\\', "\\\\")
                     .replace('|', "\\|")
                     .replace('\n', "<br>"),
             );
+            let end = table.len();
             table.push_str(" |");
+            if !cell.is_empty() {
+                cells.push(PhysicalCell {
+                    sheet: None,
+                    section_path: None,
+                    row: u32::try_from(row + 1)?,
+                    column: u32::try_from(column + 1)?,
+                    value: cell.to_owned(),
+                    source_span: start..end,
+                });
+            }
         }
         table.push('\n');
-        if index == 0 {
+        if row == 0 {
             table.push('|');
             table.push_str(&" --- |".repeat(record.len()));
             table.push('\n');
         }
     }
-    Ok(table)
+    Ok((table, StructuredEvidence::TrustedCells(cells)))
 }
 
 #[cfg(test)]

@@ -118,6 +118,58 @@ fn oversized_table_headers_and_headings_do_not_expand_every_chunk() -> Result<()
 }
 
 #[test]
+fn csv_rechunking_preserves_trusted_cells_with_local_spans() -> Result<()> {
+    let csv = format!(
+        "district,date\n{}",
+        (1..=30)
+            .map(|day| format!("area{day:02},2026-04-{day:02}\n"))
+            .collect::<String>()
+    );
+    let chunks = ChunkBudget::default().split([parse_text("votes.csv", csv.as_bytes())?])?;
+    assert!(chunks.len() > 1);
+    assert!(chunks.iter().all(|chunk| {
+        matches!(
+            chunk.structured_evidence,
+            StructuredEvidence::TrustedCells(ref cells) if !cells.is_empty()
+        )
+    }));
+    for chunk in chunks {
+        let markdown_len = chunk.markdown.len();
+        let StructuredEvidence::TrustedCells(cells) = chunk.structured_evidence else {
+            panic!("structured CSV chunk lost trusted evidence");
+        };
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.source_span.end <= markdown_len),
+            "cell span exceeds chunk markdown"
+        );
+        for cell in cells {
+            assert_eq!(
+                &chunk.markdown[cell.source_span.clone()],
+                cell.value,
+                "local span points to the wrong cell at row {}, column {}",
+                cell.row,
+                cell.column
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn csv_window_that_splits_a_cell_remains_unverifiable() -> Result<()> {
+    let csv = format!("key,value\nrow,{}\n", "x".repeat(2_000));
+    let chunks = ChunkBudget::default().split([parse_text("wide.csv", csv.as_bytes())?])?;
+    assert!(
+        chunks
+            .iter()
+            .any(|chunk| { matches!(chunk.structured_evidence, StructuredEvidence::Unverifiable) })
+    );
+    Ok(())
+}
+
+#[test]
 fn large_blocks_fit_the_budget_and_repeat_only_safe_context() -> Result<()> {
     let budget = ChunkBudget::default();
     let text = format!(
@@ -170,6 +222,7 @@ fn markdown_headings_scope_lists_fences_tables_and_source_locations() -> Result<
         section_path: Some("Appendix".into()),
         locator: Locator::Slide(4),
         extraction_method: ExtractionMethod::Vlm,
+        structured_evidence: super::StructuredEvidence::Plain,
     };
     let chunks = ChunkBudget::default().split([manual, slide])?;
     assert_eq!(

@@ -159,7 +159,7 @@ def offline_problems(summary):
     """Report failed rules without dumping requests, observations or full trial bundles into CI."""
     problems = {}
     keys = ("statuses", "verdicts", "failures", "violations", "missing_checks", "extra_checks", "unavailable")
-    for group in ("cases", "historical", "delegation"):
+    for group in ("cases", "historical", "delegation", "collaboration"):
         rows = summary.get(group, {})
         if not isinstance(rows, dict):
             raise ValueError("invalid offline group")
@@ -172,6 +172,8 @@ def offline_problems(summary):
                 name = f"cross.delegation.{name}"
             elif row.get("complete") and not row.get("failed"):
                 continue
+            elif group == "collaboration":
+                name = f"cross.collaboration.{name}"
             problems[name] = {key: row[key] for key in keys if row.get(key)}
     return problems
 

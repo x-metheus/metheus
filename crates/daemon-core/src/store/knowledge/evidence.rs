@@ -4,19 +4,62 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use super::chunks::{ChunkHit, EvidenceKind};
+use super::markdown::{ExtractionMethod, PhysicalCell};
 use anyhow::Result;
+use metheus_protocol::collaboration::CollaborationExtraction;
 use metheus_protocol::library::{LibraryCitation, LibraryFilter, LibraryLocator, SourceLink};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
-use super::{BotLibrary, ChunkHit, Document, ReadTarget, read::readable_document};
+use super::{BotLibrary, Document, ReadTarget, read::readable_document};
 use crate::store::library::Library;
 
 const MARKER: &str = "[[cite:";
 const SOURCE: &str = "[[source:";
 const MAX_EVIDENCE: usize = 256;
+
+/// Evidence classification carried from Knowledge into collaboration validation.
+///
+/// `TrustedCells` is the only structured form admitted to complete-table and
+/// complete-column checks. `Unverifiable` fails closed at every collaboration
+/// settlement stage when the passage is cited.
+pub(in crate::store) enum PassageEvidence {
+    Plain,
+    Unverifiable,
+    TrustedCells { cells: Vec<PhysicalCell> },
+}
+
+/// One admitted passage with its source-owned evidence classification.
+pub(in crate::store) struct Passage {
+    pub text: String,
+    pub evidence: PassageEvidence,
+}
+
+impl ChunkHit {
+    pub(in crate::store) fn into_passage(self) -> Passage {
+        let evidence = match self.evidence_kind {
+            EvidenceKind::Plain => PassageEvidence::Plain,
+            EvidenceKind::Unverifiable => PassageEvidence::Unverifiable,
+            EvidenceKind::TrustedCells if self.cells.is_empty() => PassageEvidence::Unverifiable,
+            EvidenceKind::TrustedCells
+                if self
+                    .cells
+                    .iter()
+                    .all(|cell| cell.source_span.end <= self.text.len()) =>
+            {
+                PassageEvidence::TrustedCells { cells: self.cells }
+            }
+            EvidenceKind::TrustedCells => PassageEvidence::Unverifiable,
+        };
+        Passage {
+            text: self.text,
+            evidence,
+        }
+    }
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::store) enum ReplyReference {
@@ -29,11 +72,52 @@ pub(in crate::store) enum ReplyReference {
     },
 }
 
+/// Only live selection needs competition data. Published links keep their
+/// existing wire and storage shape and identify the exact saved observation.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Competition {
+    #[default]
+    Unique,
+    SameName,
+    SameOwner,
+}
+
+struct Retrieved {
+    reference: ReplyReference,
+    competition: Competition,
+}
+
+impl Retrieved {
+    /// Repeated observations of one revision retain any previously seen tie.
+    fn competition_with(&self, owner: Uuid, name: &str, id: Uuid, rev: i64) -> Competition {
+        let ReplyReference::Source {
+            link,
+            document,
+            revision,
+            ..
+        } = &self.reference
+        else {
+            return Competition::Unique;
+        };
+        if link.bot_id == owner {
+            if (*document, *revision) == (id, rev) {
+                self.competition
+            } else {
+                Competition::SameOwner
+            }
+        } else if link.bot_name == name {
+            Competition::SameName
+        } else {
+            Competition::Unique
+        }
+    }
+}
+
 /// Clones share the retrieved passages of one root turn, including concurrent
 /// tool calls. No bodies or credentials are retained in this registry.
 #[derive(Clone, Default)]
 pub struct LibraryEvidence {
-    retrieved: Arc<Mutex<HashMap<Uuid, ReplyReference>>>,
+    retrieved: Arc<Mutex<HashMap<Uuid, Retrieved>>>,
     pub(in crate::store) bound: Vec<ReplyReference>,
 }
 
@@ -134,6 +218,17 @@ fn title(doc: &Document) -> String {
         .collect()
 }
 
+fn citation(bot_id: Uuid, doc: &Document, locator: LibraryLocator) -> LibraryCitation {
+    LibraryCitation {
+        after_utf16: 0,
+        bot_id,
+        document_id: doc.id,
+        document_revision: doc.document_revision,
+        title: title(doc),
+        locator,
+    }
+}
+
 fn metadata(doc: &Document) -> Value {
     // Even a web URL can contain a signed path, query string or userinfo.
     let origin = doc
@@ -154,7 +249,21 @@ fn metadata(doc: &Document) -> Value {
     item
 }
 
+impl From<ExtractionMethod> for CollaborationExtraction {
+    fn from(method: ExtractionMethod) -> Self {
+        match method {
+            ExtractionMethod::Parser => Self::Parser,
+            ExtractionMethod::OsOcr => Self::OsOcr,
+            ExtractionMethod::Vlm => Self::Vlm,
+        }
+    }
+}
+
 impl ChunkHit {
+    pub(in crate::store) fn citation(&self, bot: Uuid, doc: &Document) -> LibraryCitation {
+        citation(bot, doc, self.locator(doc))
+    }
+
     pub(super) fn locator(&self, doc: &Document) -> LibraryLocator {
         // The index stores physical page and presentation slide in one column.
         let slides = doc.media_type.as_deref() == Some(super::assets::PPTX);
@@ -178,6 +287,95 @@ impl ChunkHit {
 }
 
 impl LibraryEvidence {
+    /// Return only verified cited chunks for local revalidation. Never bind
+    /// references to the sender. The caller has checked revision and workspace.
+    pub(in crate::store) fn verified_passages(
+        main: &Connection,
+        library: &mut Library,
+        owner: Uuid,
+        id: Uuid,
+        revision: i64,
+        citations: &[LibraryCitation],
+        methods: &[CollaborationExtraction],
+    ) -> Result<Option<Vec<Passage>>> {
+        use super::read::{CHUNK_COLUMNS, read_chunk};
+        if citations.len() != methods.len() || citations.len() > super::search::PASSAGES {
+            return Ok(None);
+        }
+        library.access(main, owner, |db, _, _| {
+            let Some(document) = readable_document(db, owner, id, Some(revision))? else {
+                return Ok(None);
+            };
+            let mut statement = db.prepare_cached(&format!(
+                "SELECT {CHUNK_COLUMNS} FROM document_chunks c WHERE c.document_id=?1 AND c.chunk_index=?2"
+            ))?;
+            let mut seen = std::collections::HashSet::new();
+            let mut passages = Vec::with_capacity(citations.len());
+            for (citation, method) in citations.iter().zip(methods) {
+                let Some(index) = citation.locator.chunk_index else { return Ok(None) };
+                if citation.bot_id != owner || citation.document_id != id
+                    || citation.document_revision != revision || !seen.insert(index) {
+                    return Ok(None);
+                }
+                let Some(chunk) = statement.query_row(params![id.as_bytes(), index],
+                    |row| read_chunk(row, id, 0.0)).optional()? else { return Ok(None) };
+                if chunk.locator(&document) != citation.locator
+                    || *method != CollaborationExtraction::from(chunk.extraction_method) {
+                    return Ok(None);
+                }
+                passages.push(chunk.into_passage());
+            }
+            Ok(Some(passages))
+        })
+    }
+
+    /// A later search can reveal a competitor for an earlier marker even if
+    /// no more markers fit. Compare at most two observations per matching
+    /// owner. A second distinct document settles every same-owner conflict.
+    pub(super) fn observe_source(&self, owner: Uuid, name: &str, document: Uuid, revision: i64) {
+        let Ok(mut items) = self.retrieved.lock() else {
+            return;
+        };
+        for item in items.values_mut() {
+            item.competition = item
+                .competition
+                .max(item.competition_with(owner, name, document, revision));
+        }
+    }
+
+    /// All hits for the observed name compete unless the user identified the
+    /// owner. Even then the marker cannot choose between documents or revisions.
+    pub(super) fn unique_source(
+        &self,
+        marker: Uuid,
+        authored_owner: Option<Uuid>,
+    ) -> Option<ReplyReference> {
+        let items = self.retrieved.lock().ok()?;
+        let selected = items.get(&marker)?;
+        let ReplyReference::Source {
+            link,
+            document,
+            revision,
+            ..
+        } = &selected.reference
+        else {
+            return None;
+        };
+        let competition = items
+            .values()
+            .map(|item| item.competition_with(link.bot_id, &link.bot_name, *document, *revision))
+            .max()?;
+        match competition {
+            Competition::SameOwner => None,
+            Competition::SameName if authored_owner != Some(link.bot_id) => None,
+            _ => Some(selected.reference.clone()),
+        }
+    }
+
+    fn lookup(&self, id: Uuid) -> Option<ReplyReference> {
+        Some(self.retrieved.lock().ok()?.get(&id)?.reference.clone())
+    }
+
     fn describe(&self, item: &mut Value, bot: Uuid, doc: &Document, chunk: &ChunkHit) {
         let locator = chunk.locator(doc);
         item["chunk_index"] = json!(locator.chunk_index);
@@ -204,14 +402,10 @@ impl LibraryEvidence {
         doc: &Document,
         locator: LibraryLocator,
     ) -> Option<String> {
-        self.register(ReplyReference::Citation(LibraryCitation {
-            after_utf16: 0,
-            bot_id,
-            document_id: doc.id,
-            document_revision: doc.document_revision,
-            title: title(doc),
-            locator,
-        }))
+        self.register(
+            ReplyReference::Citation(citation(bot_id, doc, locator)),
+            Competition::Unique,
+        )
     }
 
     pub(super) fn issue_source(
@@ -220,16 +414,20 @@ impl LibraryEvidence {
         document: Uuid,
         revision: i64,
         link: SourceLink,
+        competition: Competition,
     ) -> Option<String> {
-        self.register(ReplyReference::Source {
-            link,
-            reader,
-            document,
-            revision,
-        })
+        self.register(
+            ReplyReference::Source {
+                link,
+                reader,
+                document,
+                revision,
+            },
+            competition,
+        )
     }
 
-    fn register(&self, reference: ReplyReference) -> Option<String> {
+    fn register(&self, reference: ReplyReference, competition: Competition) -> Option<String> {
         let (marker, key) = match &reference {
             ReplyReference::Citation(_) => (MARKER, Uuid::new_v4()),
             ReplyReference::Source { link, .. } => (SOURCE, link.id),
@@ -238,7 +436,13 @@ impl LibraryEvidence {
         if registry.len() >= MAX_EVIDENCE {
             return None;
         }
-        registry.insert(key, reference);
+        registry.insert(
+            key,
+            Retrieved {
+                reference,
+                competition,
+            },
+        );
         Some(format!("{marker}{key}]]"))
     }
 
@@ -283,11 +487,7 @@ impl LibraryEvidence {
             if offset == 0 || pending.len() + self.bound.len() >= MAX_EVIDENCE {
                 continue;
             }
-            let reference = self
-                .retrieved
-                .lock()
-                .ok()
-                .and_then(|registry| registry.get(&id).cloned());
+            let reference = self.lookup(id);
             match reference {
                 Some(ReplyReference::Citation(mut citation))
                     if marker == MARKER && citation.bot_id == bot =>

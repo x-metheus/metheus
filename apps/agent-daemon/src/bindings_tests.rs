@@ -72,6 +72,7 @@ const UPDATE_COMMAND: &str =
 fn daemon_api_matches_the_checked_in_typescript() {
     let types = crate::api::register_response_types(Types::default())
         .register::<ConversationSnapshot>()
+        .register::<metheus_protocol::collaboration::CollaborationDecision>()
         .register::<crate::store::ConversationPreview>()
         .register::<crate::store::MessageSearchPage>()
         .register::<ConversationTimelinePage>()
@@ -115,7 +116,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             MIN_CLIENT_PROTOCOL_VERSION,
             MIN_DAEMON_PROTOCOL_VERSION
         ),
-        (20, 20, 20)
+        (21, 21, 21)
     );
     let bot = Uuid::from_u128(1);
     let card = Uuid::from_u128(2);

@@ -1,6 +1,9 @@
 //! Rig transports and model connections for configured providers.
 
+mod bounded;
+mod messages;
 mod responses;
+pub(super) use bounded::bounded_text;
 mod transcription;
 pub use transcription::VisualTranscription;
 #[cfg(test)]
@@ -463,7 +466,10 @@ fn builtin_with_http(
             // Rig supplies catalog limits. Messages requires a limit for gateway aliases too.
             wire.default_max_tokens.get_or_insert(1024);
             let accepts = wire.accepts(model_id);
-            (Model::new(wire, http).into(), accepts)
+            (
+                Model::new(wire, messages::CheckedInputs(http)).into(),
+                accepts,
+            )
         }
     };
     Ok(model_connection(
@@ -584,16 +590,21 @@ impl<H: Serve> Serve for WholeCompletions<H> {
                 Reply::Stream(events) => events,
             },
         };
+        let mut asks = super::collaboration::AskArguments::default();
         loop {
             let frame = tokio::select! {
                 biased;
                 _ = sleep_until(deadline) => return transport_timeout(),
                 frame = events.next() => frame,
             };
+            if let Some(Ok(Relayed::Item(Item::Event(event)))) = &frame {
+                asks.observe(event);
+            }
             match frame {
                 None => return Reply::Outcome(Err(stream_truncated())),
                 Some(Err(error)) => return Reply::Outcome(Err(error)),
-                Some(Ok(Relayed::Done(response))) => {
+                Some(Ok(Relayed::Done(mut response))) => {
+                    asks.validate(&mut response);
                     return Reply::Outcome(Ok(Answered::Completion(response)));
                 }
                 Some(Ok(frame)) if content_progress(&frame) => {

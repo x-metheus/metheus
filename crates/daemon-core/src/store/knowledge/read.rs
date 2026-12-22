@@ -5,13 +5,21 @@ use metheus_protocol::library::LibraryLocator;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
-use super::markdown::spreadsheet::{self, SheetRows};
+use super::markdown::spreadsheet::SheetRows;
+use super::markdown::{PhysicalCell, spreadsheet};
 use super::{BotLibrary, ChunkHit, Document, SELECT_DOCUMENT, assets, read_document};
 
 pub(super) const READABLE: &str =
     "AND d.source_status = 'available' AND d.authorization_revoked = 0";
-pub(super) const CHUNK_COLUMNS: &str =
-    "chunk_index, text, section_path, page_number, sheet, row_start, row_end, extraction_method";
+pub(super) const CHUNK_COLUMNS: &str = "c.chunk_index, c.text, c.section_path, c.page_number,
+    c.sheet, c.row_start, c.row_end, c.extraction_method, c.evidence_kind,
+    coalesce((SELECT json_group_array(json_object(
+        'sheet', cell.sheet, 'section_path', cell.section_path, 'row', cell.physical_row,
+        'column', cell.physical_column, 'value', cell.value,
+        'source_span', json_object('start', cell.source_span_start, 'end', cell.source_span_end)
+    ) ORDER BY cell.source_span_start, cell.source_span_end,
+        cell.physical_row, cell.physical_column
+    ) FROM document_cells cell WHERE cell.chunk_id = c.chunk_id), '[]')";
 
 pub(super) fn read_chunk(
     row: &Row<'_>,
@@ -28,6 +36,16 @@ pub(super) fn read_chunk(
         row_start: row.get(5)?,
         row_end: row.get(6)?,
         extraction_method: row.get(7)?,
+        evidence_kind: row.get(8)?,
+        cells: serde_json::from_str::<Vec<PhysicalCell>>(&row.get::<_, String>(9)?).map_err(
+            |error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    9,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            },
+        )?,
         rank,
     })
 }
@@ -151,7 +169,7 @@ impl BotLibrary {
                 ReadTarget::Section(path) => (0, Some(path), 3),
             };
             let mut statement = db.prepare_cached(&format!(
-                "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE document_id = ?1
+                "SELECT {CHUNK_COLUMNS} FROM document_chunks c WHERE c.document_id = ?1
                  AND chunk_index >= ?2 AND (?3 IS NULL OR section_path = ?3)
                  ORDER BY chunk_index LIMIT ?4"
             ))?;

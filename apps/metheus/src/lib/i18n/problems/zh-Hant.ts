@@ -194,6 +194,7 @@ export const zhHantProblems = problemMessages({
   approval_approved_in_chat: "已在對話中核准。",
   approval_denied_in_chat: "已在對話中拒絕。",
   approval_stale: "此核准請求已結束。請查看對話活動。",
+  collaboration_stale: "此協作請求已變更或不再可用。請查看對話中的最新狀態。",
   precheck_definition_invalid: "預先檢查的設定無效。請檢查排程任務的設定。",
   precheck_workspace_unavailable: "預先檢查無法存取工作區。請確認工作區可用。",
   precheck_read_denied: "預先檢查未獲核准讀取輸入。",

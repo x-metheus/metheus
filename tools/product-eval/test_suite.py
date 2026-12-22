@@ -64,6 +64,7 @@ class OfflineSuite(unittest.TestCase):
         self.assertEqual(report["observed"], 1)
         remaining = set(selected) - {first} | set(suite.historical_cases(selected))
         remaining.update("cross.delegation." + scenario for scenario in suite.delegation.SCENARIOS)
+        remaining.update("cross.collaboration." + scenario for scenario in ("summary", "suggestion", "original", "ambiguous"))
         self.assertEqual(set(report["undispatched"]), remaining)
         for row in report["undispatched"].values():
             self.assertEqual(row["status"], "skipped")
@@ -177,6 +178,11 @@ class OfflineSuite(unittest.TestCase):
         self.assertEqual(report["criteria"], 170)
         self.assertEqual(report["covered"], 0)
         self.assertEqual(set(report["delegation"]), {"success", "partial", "misleading", "interrupted"})
+        self.assertEqual(set(report["collaboration"]), {"summary", "suggestion", "original", "ambiguous"})
+        for row in report["collaboration"].values():
+            self.assertFalse(row["complete"])
+            self.assertEqual(row["checks"], 0)
+            self.assertEqual(row["unavailable"], ["daemon"])
         for scenario, row in report["delegation"].items():
             self.assertEqual(row["expected_checks"], 8 if scenario == "interrupted" else 7)
             self.assertFalse(row["complete"])

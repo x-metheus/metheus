@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::read::{CHUNK_COLUMNS, READABLE, read_chunk};
 use anyhow::Result;
 use metheus_protocol::{SearchMode, library::LibraryFilter};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Rows, Statement, params};
 use uuid::Uuid;
 
 use super::embeddings::MISSING;
@@ -14,6 +14,10 @@ use super::{
 };
 use crate::embedder::{Availability, dot_product};
 use crate::lexical;
+
+mod passages;
+
+pub(super) const PASSAGES: usize = 3;
 
 pub struct SearchHits {
     pub library_revision: i64,
@@ -70,24 +74,14 @@ impl BotLibrary {
         offset: u32,
     ) -> Result<SearchHits> {
         let bot = self.bot;
-        let fts = lexical::build_fts_query(query);
-        let vector = if fts.is_some() {
-            self.query_vector(query).await?
-        } else {
-            None
-        };
+        let query = self.prepare_query(query, Corpus::Library(media)).await?;
         self.store
             .with_verified_library(bot, None, move |db, _, _, _| {
                 let mut ranking = Ranking::default();
-                if let Some(fts) = fts {
-                    ranking.lexical(db, bot, media, &fts, &results)?;
+                if let Some(fts) = &query.fts {
+                    ranking.metadata(db, bot, media, fts, &results)?;
                 }
-                let model_id = match vector {
-                    Some((model, vector)) if ranking.dense(db, bot, media, &model, &vector)? => {
-                        Some(model)
-                    }
-                    _ => None,
-                };
+                let model_id = ranking.body(db, query)?;
                 let hybrid = model_id.is_some();
                 Ok(SearchHits {
                     library_revision: revision(db, bot)?,
@@ -105,7 +99,22 @@ impl BotLibrary {
             .await
     }
 
-    async fn query_vector(&self, text: &str) -> Result<Option<(String, Vec<f32>)>> {
+    async fn prepare_query(&self, text: &str, corpus: Corpus) -> Result<Query> {
+        let fts = lexical::build_fts_query(text);
+        let vector = if fts.is_some() {
+            self.query_vector(text, corpus).await?
+        } else {
+            None
+        };
+        Ok(Query {
+            bot: self.bot,
+            corpus,
+            fts,
+            vector,
+        })
+    }
+
+    async fn query_vector(&self, text: &str, corpus: Corpus) -> Result<Option<(String, Vec<f32>)>> {
         let Some(provider) = &self.store.library_provider else {
             return Ok(None);
         };
@@ -118,13 +127,40 @@ impl BotLibrary {
         let model = provider.model_id().to_owned();
         let width = provider.dimensions();
         let version = self.chunk_budget().version();
-        let incomplete: bool = self.store.with_library(bot, move |db, _, _| {
-            Ok(db.query_row(&format!(
-                "SELECT EXISTS (SELECT 1 FROM documents d JOIN document_chunks c ON c.document_id = d.document_id
-                 WHERE d.bot_id = ?1 AND d.removed_from_library = 0 {READABLE} AND (d.chunker_version IS NOT ?4 OR {MISSING}))"
-            ), params![bot.as_bytes(), model, width * 4, version], |row| row.get(0))?)
-        }).await?;
-        if incomplete {
+        let ready: bool = self
+            .store
+            .with_library(bot, move |db, _, _| {
+                let chunks = format!(
+                    "FROM documents d JOIN document_chunks c ON c.document_id = d.document_id
+                WHERE d.bot_id = ?1 AND d.removed_from_library = 0 {READABLE}"
+                );
+                let missing = format!("d.chunker_version IS NOT ?4 OR {MISSING}");
+                Ok(match corpus {
+                    Corpus::Library(_) => db.query_row(
+                        &format!("SELECT NOT EXISTS (SELECT 1 {chunks} AND ({missing}))"),
+                        params![bot.as_bytes(), model, width * 4, version],
+                        |row| row.get(0),
+                    )?,
+                    Corpus::Document { id, revision } => db.query_row(
+                        &format!(
+                            "SELECT count(*) > ?7 AND count(*) FILTER (WHERE {missing}) = 0
+                        {chunks} AND d.document_id = ?5 AND d.document_revision = ?6"
+                        ),
+                        params![
+                            bot.as_bytes(),
+                            model,
+                            width * 4,
+                            version,
+                            id.as_bytes(),
+                            revision,
+                            PASSAGES
+                        ],
+                        |row| row.get(0),
+                    )?,
+                })
+            })
+            .await?;
+        if !ready {
             return Ok(None);
         }
         Ok(provider
@@ -139,6 +175,52 @@ impl BotLibrary {
 const VISIBLE: &str = "FROM documents d LEFT JOIN library_assets a
     ON a.bot_id = d.bot_id AND a.asset_id = d.asset_id";
 
+// Carry the same scope from vector coverage through both ranking passes.
+struct Query {
+    bot: Uuid,
+    corpus: Corpus,
+    fts: Option<String>,
+    vector: Option<(String, Vec<f32>)>,
+}
+
+#[derive(Clone, Copy)]
+enum Corpus {
+    Library(Option<bool>),
+    Document { id: Uuid, revision: i64 },
+}
+
+impl Corpus {
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::Library(_) => VISIBLE_DOCUMENTS,
+            Self::Document { .. } => {
+                "WHERE d.bot_id = ?1 AND d.removed_from_library = 0
+                AND d.document_id = ?2 AND d.document_revision = ?4"
+            }
+        }
+    }
+
+    fn query<'stmt>(
+        self,
+        stmt: &'stmt mut Statement<'_>,
+        bot: Uuid,
+        term: &str,
+    ) -> rusqlite::Result<Rows<'stmt>> {
+        match self {
+            Self::Library(media) => stmt.query(params![bot.as_bytes(), media, term]),
+            Self::Document { id, revision } => {
+                stmt.query(params![bot.as_bytes(), id.as_bytes(), term, revision])
+            }
+        }
+    }
+}
+
+fn chunk_reader(db: &Connection) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+    db.prepare_cached(&format!(
+        "SELECT {CHUNK_COLUMNS} FROM document_chunks c WHERE c.chunk_id = ?1 AND c.document_id = ?2"
+    ))
+}
+
 #[derive(Default)]
 struct Ranking {
     metadata: HashMap<i64, usize>,
@@ -146,7 +228,21 @@ struct Ranking {
 }
 
 impl Ranking {
-    fn lexical(
+    fn body(&mut self, db: &Connection, query: Query) -> Result<Option<String>> {
+        if let Some(fts) = query.fts {
+            self.lexical(db, query.bot, query.corpus, &fts)?;
+        }
+        match query.vector {
+            Some((model, vector))
+                if self.dense(db, query.bot, query.corpus, &model, &vector)? =>
+            {
+                Ok(Some(model))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn metadata(
         &mut self,
         db: &Connection,
         bot: Uuid,
@@ -170,15 +266,20 @@ impl Ranking {
         {
             self.metadata.insert(id?, rank);
         }
+        Ok(())
+    }
+
+    fn lexical(&mut self, db: &Connection, bot: Uuid, corpus: Corpus, fts: &str) -> Result<()> {
+        let scope = corpus.predicate();
         let mut chunks = db.prepare_cached(&format!(
             "SELECT d.id, c.chunk_id {VISIBLE}
              JOIN document_chunks c ON c.document_id = d.document_id
              JOIN document_chunks_fts ON document_chunks_fts.rowid = c.chunk_id
-             {VISIBLE_DOCUMENTS} {READABLE} AND document_chunks_fts MATCH ?3 ORDER BY rank, c.chunk_id"
+             {scope} {READABLE} AND document_chunks_fts MATCH ?3 ORDER BY rank, c.chunk_id"
         ))?;
-        let rows = chunks.query_map(params![bot.as_bytes(), media, fts], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+        let rows = corpus
+            .query(&mut chunks, bot, fts)?
+            .mapped(|row| Ok((row.get(0)?, row.get(1)?)));
         for (rank, key) in rows.enumerate() {
             self.chunks
                 .insert(key?, lexical::rrf_score(Some(rank), None, 0));
@@ -190,17 +291,18 @@ impl Ranking {
         &mut self,
         db: &Connection,
         bot: Uuid,
-        media: Option<bool>,
+        corpus: Corpus,
         model: &str,
         query: &[f32],
     ) -> Result<bool> {
+        let scope = corpus.predicate();
         let mut stmt = db.prepare_cached(&format!(
             "SELECT d.id, c.chunk_id, e.embedding {VISIBLE}
              JOIN document_chunks c ON c.document_id = d.document_id
              LEFT JOIN chunk_embeddings e ON e.chunk_id = c.chunk_id AND e.model_id = ?3
-             {VISIBLE_DOCUMENTS} {READABLE}"
+             {scope} {READABLE}"
         ))?;
-        let mut rows = stmt.query(params![bot.as_bytes(), media, model])?;
+        let mut rows = corpus.query(&mut stmt, bot, model)?;
         let mut scores = Vec::new();
         while let Some(row) = rows.next()? {
             let rusqlite::types::ValueRef::Blob(bytes) = row.get_ref(2)? else {
@@ -224,13 +326,7 @@ impl Ranking {
         Ok(true)
     }
 
-    fn page(
-        self,
-        db: &Connection,
-        results: Results,
-        limit: u32,
-        offset: u32,
-    ) -> Result<Vec<LibraryHit>> {
+    fn keys(self, results: &Results) -> Vec<(i64, Option<i64>, f32)> {
         // Metadata adds one vote per matching chunk. It never manufactures body evidence
         // or lets a document with many chunks accumulate more votes than a short one.
         let mut keys = Vec::new();
@@ -243,7 +339,7 @@ impl Ranking {
                 score + lexical::rrf_score(self.metadata.get(&doc).copied(), None, 0),
             ));
         }
-        if results != Results::Chunks {
+        if *results != Results::Chunks {
             for (doc, rank) in self.metadata {
                 if !matched.contains(&doc) {
                     keys.push((doc, None, lexical::rrf_score(Some(rank), None, 0)));
@@ -251,11 +347,20 @@ impl Ranking {
             }
         }
         keys.sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
-        matched.clear();
+        keys
+    }
+
+    fn page(
+        self,
+        db: &Connection,
+        results: Results,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<LibraryHit>> {
+        let keys = self.keys(&results);
+        let mut matched = HashSet::new();
         let mut documents = db.prepare_cached(&format!("{SELECT_DOCUMENT} WHERE d.id = ?1"))?;
-        let mut chunks = db.prepare_cached(&format!(
-            "SELECT {CHUNK_COLUMNS} FROM document_chunks WHERE chunk_id = ?1 AND document_id = ?2"
-        ))?;
+        let mut chunks = chunk_reader(db)?;
         keys.into_iter()
             .filter(|(doc, _, _)| results != Results::Documents || matched.insert(*doc))
             .skip(offset as usize)

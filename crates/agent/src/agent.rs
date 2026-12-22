@@ -5,6 +5,7 @@ mod autonomous_tasks;
 mod bot_cards;
 mod bot_computer;
 mod bot_questions;
+mod collaboration;
 mod conversation;
 mod credential_requests;
 mod credential_scopes;

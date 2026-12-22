@@ -15,7 +15,7 @@ use crate::lexical;
 pub mod assets;
 mod chunks;
 mod embeddings;
-mod evidence;
+pub(super) mod evidence;
 pub use embeddings::EmbeddingProvider;
 pub use evidence::LibraryEvidence;
 pub(super) use evidence::ReplyReference;
@@ -24,6 +24,8 @@ pub(super) mod links;
 pub(super) mod ocr;
 mod pdf;
 mod provenance;
+pub use provenance::{ObservedDocument, SourceSelection};
+pub(super) use provenance::{current_source, purge_source_links, visible_revision};
 mod read;
 mod search;
 pub mod transcription;
@@ -37,7 +39,7 @@ pub use search::{LibraryHit, SearchHits};
 pub(super) const WORKER_LIMIT: usize = 2;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The owning Bot is absent or has entered Permanent Deletion.
 #[derive(Debug)]

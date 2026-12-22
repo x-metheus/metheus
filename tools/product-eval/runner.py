@@ -67,6 +67,9 @@ def _packet(case_id, revision):
     if case_id.startswith("cross.delegation."):
         import delegation
         return delegation.packet(case_id, revision)
+    if case_id.startswith("cross.collaboration."):
+        import collaboration
+        return collaboration.packet(case_id, revision)
     return catalog.load_case(case_id, revision)
 
 
@@ -74,6 +77,9 @@ def executor(packet):
     if packet.pins["id"].startswith("cross.delegation."):
         import delegation
         return delegation
+    if packet.pins["id"].startswith("cross.collaboration."):
+        import collaboration
+        return collaboration
     module = catalog.executors().get((packet.pins["id"], packet.pins["revision"]))
     if module is None:
         raise ValueError("no offline executor for this revision")

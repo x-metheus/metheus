@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 
 use super::jobs::WorkerPermit;
-use super::markdown::{ExtractionMethod, Locator, MarkdownSection};
+use super::markdown::{ExtractionMethod, Locator, MarkdownSection, StructuredEvidence};
 use super::{BotLibrary, Document, IndexResult, PreparedIndex, chunks::prepare_append, pdf};
 use crate::attachments::image_format;
 
@@ -88,6 +88,7 @@ impl BotLibrary {
                 section_path: None,
                 locator: page.map_or(Locator::Document, Locator::Page),
                 extraction_method: ExtractionMethod::OsOcr,
+                structured_evidence: StructuredEvidence::Plain,
             });
         }
         ensure!(!sections.is_empty(), "OCR returned no text");

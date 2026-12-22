@@ -85,6 +85,65 @@ pub(crate) async fn override_model(
 }
 
 #[tokio::test]
+async fn bounded_text_limits_the_wire_and_rejects_an_incomplete_stream() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let (send, mut received) = mpsc::unbounded_channel();
+    let redirected = send.clone();
+    let router = Router::new().route("/responses", post(move |Json(body): Json<Value>| async move {
+        use axum::response::IntoResponse;
+        let wire = body.to_string();
+        send.send(body).unwrap();
+        if wire.contains("redirect me") {
+            return axum::response::Redirect::temporary("/destination").into_response();
+        }
+        if wire.contains("unavailable") {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        ([("content-type", "text/event-stream")], "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\",\"output_index\":0,\"content_index\":0,\"item_id\":\"msg_1\"}\n\n").into_response()
+    })).route("/destination", post(move || async move { redirected.send(json!("resend")).unwrap(); }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let file = tempfile::NamedTempFile::new()?;
+    let db = schema::open(file.path())?;
+    let id = Uuid::new_v4();
+    db.execute("INSERT INTO provider_configurations(id,name,base_url,model,api_key) VALUES (?1,'Text',?2,'gpt-4.1-mini','fixture')",params![id.as_bytes(),endpoint])?;
+    db.execute(
+        "INSERT INTO current_provider_configuration VALUES (1,?1)",
+        [id.as_bytes()],
+    )?;
+    let snapshot = Settings::load(&db)?.admission_snapshot().unwrap();
+    assert!(
+        super::bounded_text(&snapshot, "instruction", &"x".repeat(5_000_000), 256)
+            .await
+            .is_err()
+    );
+    assert!(
+        super::bounded_text(&snapshot, "instruction", "only this", 256)
+            .await
+            .is_err()
+    );
+    let request = received.try_recv()?;
+    assert_eq!(request["stream"], true);
+    assert_eq!(request["max_output_tokens"], 256);
+    assert_eq!(request["store"], false);
+    assert!(request.to_string().contains("only this"));
+    assert!(request.to_string().contains("instruction"));
+    assert!(request.get("tools").is_none());
+    assert!(received.try_recv().is_err());
+    for input in ["redirect me", "unavailable"] {
+        assert!(
+            super::bounded_text(&snapshot, "instruction", input, 768)
+                .await
+                .is_err()
+        );
+        assert_eq!(received.try_recv()?["max_output_tokens"], 768);
+        assert!(received.try_recv().is_err());
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn transcription_sends_one_bounded_image_and_no_chat_or_tools() -> anyhow::Result<()> {
     use metheus_daemon_core::store::knowledge::transcription::Vision;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -363,7 +422,7 @@ impl Wire {
     async fn request(
         self,
         request: CompletionRequest,
-        frames: &[Value],
+        frames: &[impl std::fmt::Display],
     ) -> (Value, Result<Arc<CompletionResponse>, ErrorReport>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -676,6 +735,228 @@ async fn messages_without_tools_drop_tool_choice_and_end_on_the_stop_reason() {
     assert_eq!(response.usage.input_tokens, Some(8));
     assert_eq!(response.usage.output_tokens, Some(4));
     assert_eq!(response.stop(), StopReason::Stop);
+}
+
+#[tokio::test]
+async fn chat_checks_each_ask_bot_call_even_when_reasoning_arrives_last() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"North","recipient":"South","task":"Explain the result","output":"answer"}"#;
+    for late in [false, true] {
+        for pair in [false, true] {
+            let mut calls = vec![json!({"index":0,"type":"function","id":"first","function":{
+                "name":"ask_bot","arguments":if pair { duplicate } else { valid }
+            }})];
+            if pair {
+                calls.push(json!({"index":1,"type":"function","id":"second","function":{"name":"ask_bot","arguments":valid}}));
+            }
+            let mut frames = [
+                json!({"choices":[{"index":0,"delta":{"reasoning_content":"consider"}}]}),
+                json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+            ];
+            if late {
+                frames.swap(0, 1);
+            }
+            let (_, result) = Wire::Chat
+                .request(CompletionRequest::new("Hello"), &frames)
+                .await;
+            let response = result.unwrap();
+            let decisions: Vec<_> = response
+                .tool_calls()
+                .map(|call| {
+                    (
+                        call.id.to_string(),
+                        call.function.invalid_arguments.is_some(),
+                    )
+                })
+                .collect();
+            let mut expected = vec![("first".to_owned(), pair)];
+            if pair {
+                expected.push(("second".to_owned(), false));
+            }
+            assert_eq!(decisions, expected, "late reasoning = {late}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_rejects_an_ask_with_lost_identity_without_affecting_the_other_tools() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let calls = json!([
+        {"index":0,"id":"same","type":"function","function":{"name":"read","arguments":"{}"}},
+        {"index":1,"id":"same","type":"function","function":{"name":"ask_bot","arguments":valid}},
+        {"index":2,"id":"distinct","type":"function","function":{"name":"ask_bot","arguments":valid}}
+    ]);
+    let frame =
+        json!({"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+    let (_, result) = Wire::Chat
+        .request(CompletionRequest::new("Hello"), &[frame])
+        .await;
+    let response = result.unwrap();
+    let decisions: Vec<_> = response
+        .tool_calls()
+        .map(|call| {
+            (
+                call.function.name.as_str(),
+                call.function.invalid_arguments.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [("read", false), ("ask_bot", true), ("ask_bot", false)]
+    );
+}
+
+#[tokio::test]
+async fn messages_checks_the_original_announced_input_before_normalization() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"South","recip\u0069ent":"North","task":"Explain the result","output":"answer"}"#;
+    for (raw, refused) in [(valid, false), (duplicate, true)] {
+        // Keep the actual input bytes. Building the frame with json! would lose a key.
+        let frames = [
+            format!(
+                r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"first","name":"ask_bot","input":{raw}}}}}"#
+            ),
+            json!({"type":"content_block_stop","index":0}).to_string(),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}).to_string(),
+        ];
+        let (_, result) = Wire::Messages
+            .request(CompletionRequest::new("Hello"), &frames)
+            .await;
+        let response = result.unwrap();
+        let call = response.tool_calls().next().unwrap();
+        assert_eq!(call.function.invalid_arguments.is_some(), refused, "{raw}");
+    }
+}
+
+#[tokio::test]
+async fn messages_checks_each_announced_input_in_a_whole_reply_frame() {
+    let frame = concat!(
+        r#"{"type":"message","role":"assistant","stop_reason":"tool_use","content":["#,
+        r#"{"type":"tool_use","id":"a","name":"ask_bot","input":{"recipient":"North","recipient":"South","task":"Explain","output":"answer"}},"#,
+        r#"{"type":"tool_use","id":"b","name":"read","input":{"path":"notes"}},"#,
+        r#"{"type":"tool_use","id":"c","name":"ask_bot","input":{"recipient":"West","task":"Explain","output":"answer"}}]}"#,
+    );
+    let (_, result) = Wire::Messages
+        .request(CompletionRequest::new("Hello"), &[frame])
+        .await;
+    let response = result.unwrap();
+    let calls: Vec<_> = response.tool_calls().collect();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].function.invalid_arguments.is_some());
+    assert_eq!(calls[1].function.arguments["path"], "notes");
+    assert!(calls[1].function.invalid_arguments.is_none());
+    assert_eq!(calls[2].function.arguments["recipient"], "West");
+    assert!(calls[2].function.invalid_arguments.is_none());
+}
+
+#[tokio::test]
+async fn messages_keeps_unrelated_inputs_and_rejects_ambiguous_ask_identity() {
+    let input = json!({"recipient":"North", "task":"Explain the result", "output":"answer"});
+    let mut frames = Vec::new();
+    for (index, id, name, args) in [
+        (0, "same", "read", json!({"path":"notes"})),
+        (1, "same", "ask_bot", input.clone()),
+        (2, "other", "ask_bot", input),
+    ] {
+        frames.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":id,"name":name,"input":args}}));
+        frames.push(json!({"type":"content_block_stop","index":index}));
+    }
+    frames.push(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}));
+    let (_, result) = Wire::Messages
+        .request(CompletionRequest::new("Hello"), &frames)
+        .await;
+    let response = result.unwrap();
+    let calls: Vec<_> = response.tool_calls().collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].function.arguments["path"], "notes");
+    assert!(calls[0].function.invalid_arguments.is_none());
+    assert!(calls[1].function.invalid_arguments.is_some());
+    assert!(calls[2].function.invalid_arguments.is_none());
+}
+
+#[tokio::test]
+async fn ask_bot_checks_the_completed_arguments_even_when_responses_restates_them() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"South","recipient":"North","task":"Explain the result","output":"answer"}"#;
+    for (raw, refused) in [(valid, false), (duplicate, true)] {
+        let messages = [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_1","name":"ask_bot","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":raw}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        ];
+        let mut item = json!({"type":"function_call","id":"fc_1","call_id":"call_1","name":"ask_bot","arguments":"","status":"in_progress"});
+        let start = json!({"type":"response.output_item.added","output_index":0,"item":item});
+        item["arguments"] = json!(raw);
+        item["status"] = json!("completed");
+        let responses = [
+            start,
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":valid}),
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
+            json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[item]}}),
+        ];
+        for (wire, frames) in [
+            (Wire::Messages, &messages),
+            (Wire::Responses, &responses),
+            (Wire::Custom, &responses),
+        ] {
+            let (_, result) = wire.request(CompletionRequest::new("Hello"), frames).await;
+            let response = result.unwrap();
+            let call = response.tool_calls().next().unwrap();
+            assert_eq!(
+                call.function.invalid_arguments.is_some(),
+                refused,
+                "{wire:?}: {raw}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn responses_checks_the_final_ask_even_without_a_stable_provider_call_id() {
+    let valid = r#"{"recipient":"North","task":"Explain the result","output":"answer"}"#;
+    let duplicate = r#"{"recipient":"South","recipient":"North","task":"Explain the result","output":"answer"}"#;
+    for (initial, final_id) in [
+        (None, None),
+        (Some(""), Some("")),
+        (Some("first"), Some("other")),
+    ] {
+        for (delta, restated, refused) in [
+            (valid, duplicate, true),
+            (duplicate, valid, false),
+            (duplicate, "", true),
+            (valid, "", false),
+        ] {
+            let mut item = json!({"type":"function_call","id":"fc_1","name":"ask_bot","arguments":"","status":"in_progress"});
+            if let Some(id) = initial {
+                item["call_id"] = json!(id);
+            }
+            let start = json!({"type":"response.output_item.added","output_index":0,"item":item});
+            if let Some(id) = final_id {
+                item["call_id"] = json!(id);
+            }
+            item["arguments"] = json!(restated);
+            item["status"] = json!("completed");
+            let frames = [
+                start,
+                json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":delta}),
+                json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[item]}}),
+            ];
+            let (_, result) = Wire::Custom
+                .request(CompletionRequest::new("Hello"), &frames)
+                .await;
+            let response = result.unwrap();
+            let calls: Vec<_> = response.tool_calls().collect();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].function.invalid_arguments.is_some(),
+                refused,
+                "{item}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

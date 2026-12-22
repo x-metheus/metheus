@@ -7,11 +7,15 @@ use specta::Type;
 use uuid::Uuid;
 
 pub mod bot_card;
+pub mod collaboration;
 pub mod conversation;
 pub mod diagnostics;
 pub mod library;
+mod object;
 pub mod operation;
 pub mod target_device;
+
+pub use object::{Object, string_enum};
 
 /// Retrieval used for a Recall or Library query.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
@@ -22,16 +26,16 @@ pub enum SearchMode {
 }
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// HTTP/1.1 upgrade token for a paired Bot Screen watch connection.
 pub const RFB_UPGRADE: &str = "rfb";
 
 /// Oldest desktop protocol version accepted by the Agent Daemon.
-pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 20;
+pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 21;
 
 /// Oldest Agent Daemon protocol version accepted by the desktop.
-pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 20;
+pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 21;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";
@@ -387,6 +391,8 @@ pub enum Problem {
     ApprovalDeniedInChat,
     /// This approval is no longer pending.
     ApprovalStale,
+    /// This Collaboration Request has changed or is no longer available.
+    CollaborationStale,
     /// The Precheck configuration is invalid.
     PrecheckDefinitionInvalid,
     /// The Precheck could not access the workspace.

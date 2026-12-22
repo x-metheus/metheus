@@ -11,7 +11,7 @@ import type { ScreenChannel } from "./screenChannel.ts";
 import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
 import type {
   ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
-  ChatWait, ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage, SourceLink,
+  ChatWait, CollaborationDecision, ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage, SourceLink,
   DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
   Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
   ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
@@ -23,7 +23,7 @@ import { deviceRevoked } from "./pairing.ts";
 export type {
   ActivityStatus, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
   CardPart as ReplyCard, CardResponse, CardState, Receipt as CardReceipt, ChatWait, ConversationSnapshot, ConversationTimelinePage,
-  CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
+  Collaboration, CollaborationAction, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
   ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, Space, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
@@ -251,6 +251,7 @@ const spacePath = (id: string) => `/spaces/${encodeURIComponent(id)}`;
 export type LibrarySearch = { filter: LibraryFilter; query: string };
 
 const botPath = (id: string) => `/bots/${encodeURIComponent(id)}`;
+const collaborationPath = (bot: string, id: string) => `${botPath(bot)}/collaborations/${encodeURIComponent(id)}`;
 const libraryItemPath = (botId: string, id: string) => `${botPath(botId)}/library/${encodeURIComponent(id)}`;
 const transcriptionPath = (botId: string, id: string) => `${libraryItemPath(botId, id)}/transcription`;
 const attachmentPath = (botId: string, id: string) => `${botPath(botId)}/attachments/${encodeURIComponent(id)}`;
@@ -640,6 +641,13 @@ export const agentDaemon = {
   async removeMcpConnection(app: string, connection: string, scope: ConnectionScope) {
     await request(mcpConnectionPath(app, connection), { method: "DELETE" }, scope);
   },
+  async collaborationAction(bot: string, id: string, version: number, action: CollaborationDecision["action"], scope: ConnectionScope) {
+    await request(collaborationPath(bot, id), {
+      method: "POST", body: JSON.stringify({ version, action } satisfies CollaborationDecision),
+    }, scope);
+  },
+  collaborationDestination: (bot: string, id: string, signal: AbortSignal, scope: ConnectionScope) =>
+    json<SourceLink>(`${collaborationPath(bot, id)}/destination`, { signal }, scope),
   async respondApproval(id: string, approval: string, decision: ApprovalDecision, scope: ConnectionScope) {
     await request(`${botPath(id)}/approvals/${encodeURIComponent(approval)}`, {
       method: "POST", body: JSON.stringify({ decision }),

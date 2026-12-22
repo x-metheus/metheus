@@ -118,7 +118,11 @@ async fn upload_pdf(owner: &BotLibrary, name: &str) -> Result<Document> {
     upload_and_parse(owner, name, bytes).await
 }
 
-async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Result<Document> {
+pub(in crate::store) async fn upload_and_parse(
+    owner: &BotLibrary,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<Document> {
     let mut upload = stage(name);
     upload.target = metheus_protocol::library::UploadTarget::Library;
     let receipt = owner
@@ -127,7 +131,7 @@ async fn upload_and_parse(owner: &BotLibrary, name: &str, bytes: Vec<u8>) -> Res
     wait_for_parse(owner, receipt.document_id.unwrap()).await
 }
 
-async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
+pub(in crate::store) async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
     timeout(DEADLINE, async {
         loop {
             let (_, doc) = owner.document(id).await?.unwrap();
@@ -180,6 +184,282 @@ async fn citations_and_source_links_share_one_turn_limit() -> Result<()> {
         .search_evidence("Marina", LibraryFilter::All, &LibraryEvidence::default())
         .await?;
     assert!(fresh["hits"][0]["citation"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
+async fn provenance_ranking_cannot_resolve_competing_collaboration_sources() -> Result<()> {
+    use super::SourceSelection;
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Reader".into()).await?.id;
+    let other = store.knowledge_index(store.create_bot("Other".into()).await?.id);
+    let twin = store.knowledge_index(store.create_bot("Owner".into()).await?.id);
+    let doc = upload_and_parse(&owner, "results.md", b"private".to_vec()).await?;
+    for i in 0..5 {
+        upload_and_parse(&other, "results.md", format!("entry {i}").into_bytes()).await?;
+    }
+    let check = async |by_name: bool, by_id: bool| -> Result<()> {
+        let evidence = LibraryEvidence::default();
+        let results = store
+            .search_library_provenance(
+                crate::recall::RecallScope {
+                    bot_id: reader,
+                    through: i64::MAX,
+                },
+                "results.md",
+                LibraryFilter::All,
+                &evidence,
+            )
+            .await?;
+        let hits = results["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 6);
+        assert!(hits.iter().all(|hit| hit["title"] == "results.md"));
+        let hit = hits
+            .iter()
+            .find(|hit| hit["document_id"] == doc.id.to_string())
+            .unwrap();
+        let marker = hit["source_link"].as_str().unwrap();
+        let link = Uuid::parse_str(
+            marker
+                .trim_start_matches("[[source:")
+                .trim_end_matches("]]"),
+        )?;
+        for (authored_owner, selectable) in [(None, by_name), (Some(owner.bot), by_id)] {
+            let selection = SourceSelection::Live {
+                evidence: evidence.clone(),
+                link,
+                authored_owner,
+            };
+            let observed = store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?;
+            assert_eq!(
+                observed.map(|d| d.document_id()),
+                selectable.then_some(doc.id),
+                "{authored_owner:?}"
+            );
+        }
+        Ok(())
+    };
+    check(true, true).await?;
+    let unrelated = upload_and_parse(&other, "old results.md", b"unrelated".to_vec()).await?;
+    check(true, true).await?;
+    other.remove(unrelated.id).await?;
+    let competing = upload_and_parse(&twin, "old results.md", b"other owner".to_vec()).await?;
+    check(false, true).await?;
+    twin.remove(competing.id).await?;
+    upload_and_parse(&owner, "older results.md", b"same owner".to_vec()).await?;
+    check(false, false).await
+}
+
+#[tokio::test]
+async fn the_last_evidence_slot_cannot_hide_an_alternative_from_earlier_markers() -> Result<()> {
+    use super::SourceSelection;
+    let (_dir, _home, owner) = private_library().await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Reader".into()).await?.id;
+    let scope = crate::recall::RecallScope {
+        bot_id: reader,
+        through: i64::MAX,
+    };
+    upload_and_parse(&owner, "agenda.md", b"first".to_vec()).await?;
+    let evidence = LibraryEvidence::default();
+    let search =
+        || store.search_library_provenance(scope, "agenda.md", LibraryFilter::All, &evidence);
+    let first = search().await?;
+    for _ in 1..255 {
+        assert!(search().await?["hits"][0]["source_link"].is_string());
+    }
+    upload_and_parse(&owner, "old agenda.md", b"second".to_vec()).await?;
+    let last = search().await?;
+    assert!(last["hits"][1]["source_link"].is_null());
+    for result in [last, first] {
+        let marker = result["hits"][0]["source_link"].as_str().unwrap();
+        let selection = SourceSelection::Live {
+            evidence: evidence.clone(),
+            link: Uuid::parse_str(
+                marker
+                    .trim_start_matches("[[source:")
+                    .trim_end_matches("]]"),
+            )?,
+            authored_owner: Some(owner.bot),
+        };
+        assert!(
+            store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn collaboration_source_requires_the_observed_live_or_published_revision() -> Result<()> {
+    use super::SourceSelection;
+    let (_dir, _home, owner) = private_library().await?;
+    let doc = upload_and_parse(&owner, "records.md", b"private".to_vec()).await?;
+    let store = &owner.store;
+    let reader = store.create_bot("Viewer".into()).await?.id;
+    let foreign = store.create_bot("Foreign".into()).await?.id;
+    let search = async |evidence: &LibraryEvidence| {
+        store
+            .search_library_provenance(
+                crate::recall::RecallScope {
+                    bot_id: reader,
+                    through: i64::MAX,
+                },
+                "records",
+                LibraryFilter::All,
+                evidence,
+            )
+            .await
+    };
+    let evidence = LibraryEvidence::default();
+    let hits = search(&evidence).await?;
+    let hits = hits["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    let hit = &hits[0];
+    let marker = hit["source_link"].as_str().unwrap();
+    let link = Uuid::parse_str(
+        marker
+            .trim_start_matches("[[source:")
+            .trim_end_matches("]]"),
+    )?;
+    let live = || SourceSelection::Live {
+        evidence: evidence.clone(),
+        link,
+        authored_owner: None,
+    };
+    let observed = store
+        .collaboration_source(reader, owner.bot, live())
+        .await?
+        .unwrap();
+    assert_eq!(observed.document_id(), doc.id);
+    assert_eq!(observed.revision(), doc.document_revision);
+    assert_eq!(observed.title(), "records.md");
+    assert!(
+        store
+            .collaboration_source(foreign, owner.bot, live())
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .collaboration_source(reader, foreign, live())
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .collaboration_source(
+                reader,
+                owner.bot,
+                SourceSelection::Live {
+                    evidence: evidence.clone(),
+                    link: Uuid::new_v4(),
+                    authored_owner: None,
+                }
+            )
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .collaboration_source(
+                reader,
+                owner.bot,
+                SourceSelection::Live {
+                    evidence: LibraryEvidence::default(),
+                    authored_owner: None,
+                    link
+                }
+            )
+            .await?
+            .is_none()
+    );
+    let mut reply = crate::store::Reply::from(format!("See the record.{marker}"));
+    reply.parts.evidence = evidence.clone();
+    let (event, _) = store
+        .commit_reply(reader, Uuid::new_v4(), reply, None, Default::default())
+        .await?;
+    let message = serde_json::from_str::<serde_json::Value>(&event.data)?["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        store
+            .previous_collaboration_link(reader, i64::MAX)
+            .await?
+            .unwrap()
+            .1
+            .id,
+        link
+    );
+    assert!(
+        store
+            .previous_collaboration_link(reader, message)
+            .await?
+            .is_none()
+    );
+    upload_and_parse(&owner, "records.md", b"other".to_vec()).await?;
+    let alternatives = LibraryEvidence::default();
+    let hits = search(&alternatives).await?;
+    let hits = hits["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    let first = hits[0]["source_link"].as_str().unwrap();
+    let second = hits[1]["source_link"].as_str().unwrap();
+    for authored_owner in [None, Some(owner.bot)] {
+        let selection = SourceSelection::Live {
+            evidence: alternatives.clone(),
+            link: Uuid::parse_str(first.trim_start_matches("[[source:").trim_end_matches("]]"))?,
+            authored_owner,
+        };
+        assert!(
+            store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?
+                .is_none()
+        );
+    }
+    let mut ambiguous = crate::store::Reply::from(format!("Which record?{first}{second}"));
+    ambiguous.parts.evidence = alternatives;
+    store
+        .commit_reply(reader, Uuid::new_v4(), ambiguous, None, Default::default())
+        .await?;
+    assert!(
+        store
+            .previous_collaboration_link(reader, i64::MAX)
+            .await?
+            .is_none()
+    );
+    let saved = || SourceSelection::Published { message, link };
+    // The published Phase 2 SourceLink itself has no document ID.
+    let bound = store
+        .collaboration_source(reader, owner.bot, saved())
+        .await?
+        .unwrap();
+    assert_eq!(
+        (bound.document_id(), bound.revision()),
+        (doc.id, doc.document_revision)
+    );
+    assert!(
+        store
+            .collaboration_source(foreign, owner.bot, saved())
+            .await?
+            .is_none()
+    );
+    owner
+        .reindex(doc.id, TEXT_PARSER_VERSION.into(), None)
+        .await?;
+    for selection in [live(), saved()] {
+        assert!(
+            store
+                .collaboration_source(reader, owner.bot, selection)
+                .await?
+                .is_none()
+        );
+    }
     Ok(())
 }
 
@@ -1478,6 +1758,59 @@ async fn text_processor_publishes_only_the_claimed_revision_to_bot_scoped_bm25()
 }
 
 #[tokio::test]
+async fn persisted_csv_cells_are_returned_in_source_order() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let csv = format!(
+        "district,date\n{}",
+        (1..=30)
+            .map(|day| format!("area{day:02},2026-04-{day:02}\n"))
+            .collect::<String>()
+    );
+    let doc = upload_and_parse(&owner, "votes.csv", csv.into()).await?;
+    let page = owner
+        .read_chunks(doc.id, None, ReadTarget::Start)
+        .await?
+        .unwrap();
+    assert!(page.chunks.len() > 1);
+    for chunk in page.chunks {
+        assert_eq!(
+            chunk.cells.first().map(|cell| cell.value.as_str()),
+            Some("district")
+        );
+        assert!(chunk.cells.windows(2).all(|cells| {
+            (cells[0].source_span.start, cells[0].source_span.end)
+                <= (cells[1].source_span.start, cells[1].source_span.end)
+        }));
+        assert!(
+            chunk
+                .cells
+                .iter()
+                .all(|cell| cell.source_span.end <= chunk.text.len())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn clipped_csv_exposes_only_fully_framed_cells_in_either_reading() -> Result<()> {
+    let (_dir, _home, owner) = private_library().await?;
+    let doc =
+        upload_and_parse(&owner, "sample.csv", "Region,Value\nNorth,England\n".into()).await?;
+    let page = owner
+        .read_chunks(doc.id, None, ReadTarget::Start)
+        .await?
+        .unwrap();
+    let mut chunk = page.chunks.into_iter().next().unwrap();
+    chunk.text.truncate(chunk.text.find("land").unwrap());
+    let clipped = chunk.into_passage();
+    assert!(matches!(
+        clipped.evidence,
+        evidence::PassageEvidence::Unverifiable
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_locators() -> Result<()>
 {
     use markdown::{ChunkBudget, ExtractionMethod, Locator, MarkdownSection};
@@ -1493,6 +1826,7 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
                     section_path: Some("Scan".into()),
                     locator: Locator::Page(7),
                     extraction_method: ExtractionMethod::OsOcr,
+                    structured_evidence: markdown::StructuredEvidence::Plain,
                 },
                 MarkdownSection {
                     markdown: "Orchid orchid orchid".into(),
@@ -1503,6 +1837,7 @@ async fn structured_publication_rolls_back_on_second_chunk_then_retries_with_loc
                         row_end: 11,
                     },
                     extraction_method: ExtractionMethod::Parser,
+                    structured_evidence: markdown::StructuredEvidence::Plain,
                 },
             ],
             ChunkBudget::default(),
@@ -1811,6 +2146,7 @@ async fn check_late_results(
                             } else {
                                 markdown::ExtractionMethod::Parser
                             },
+                            structured_evidence: markdown::StructuredEvidence::Plain,
                         }],
                         markdown::ChunkBudget::default(),
                     )

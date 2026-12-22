@@ -9,6 +9,34 @@ use super::{
     timeline_items, timeline_position,
 };
 
+/// A Collaboration Response must never join the next user input as a
+/// Subagent Report. Only the visible assistant message belongs in chat.
+pub(super) fn assert_collaboration_separate(
+    snapshot: &Value,
+    call: &ProviderCall,
+    answer: &str,
+    report: &str,
+) {
+    let messages = call.body["messages"].to_string();
+    assert!(!messages.contains(answer));
+    assert_eq!(messages.matches(report).count(), 1);
+    let items = timeline_items(snapshot);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item["message"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(report)))
+            .count(),
+        1
+    );
+    assert!(
+        items
+            .iter()
+            .all(|item| !item["message"].to_string().contains(answer))
+    );
+}
+
 async fn answer(call: ProviderCall, text: &str) {
     call.text(text).await;
 }

@@ -1,5 +1,8 @@
 //! Script the provider's choices. Check only evidence the daemon really returns and commits.
 
+#[path = "library_tools/collaboration.rs"]
+mod collaboration;
+
 use super::{
     Daemon, Provider, ProviderCall, ReplyStream, attachments, bot_id, chat_reply,
     committed_message, host_tools, http_client, scheduled_tasks::tool_definition, timeline_items,
@@ -250,6 +253,8 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
             .await,
     );
     let call = provider.next().await;
+    assert!(tool_definition(&call, "ask_bot").is_none());
+    let call = load_native(&mut provider, call, "ask_bot").await;
     let call = load_native(&mut provider, call, "library_search").await;
     let query = json!({"query":"NORTH.md", "scope":"source_bot", "kind":"files"});
     call.tools(&[("locate", "library_search", query.clone())])
@@ -331,6 +336,7 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         "library_search",
         "library_save",
         "library_transcribe",
+        "ask_bot",
     ] {
         let (next, result) = super::scheduled_tasks::discovery::search(
             &mut provider,
@@ -347,6 +353,11 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         .tools(&[
             ("guess", "library_read", json!({"document_id":first})),
             (
+                "forward",
+                "ask_bot",
+                json!({"recipient":bot_id(&reader),"task":"Answer me","output":"answer"}),
+            ),
+            (
                 "archive",
                 "library_save",
                 json!({"mode":"snapshot","path":"private.txt"}),
@@ -355,6 +366,7 @@ async fn repeated_attachment_can_be_read_directly_but_not_by_a_subagent() -> any
         .await;
     let child = provider.next().await;
     assert!(!output(&child, "guess").contains("Kestrel"));
+    assert!(!output(&child, "forward").contains("request_id"));
     assert!(!output(&child, "archive").contains("document_id"));
     child.text("Unavailable.").await;
     provider.next().await.text("Checked.").await;
