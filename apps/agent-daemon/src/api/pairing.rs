@@ -46,9 +46,6 @@ pub(super) struct Pairing {
 #[derive(Clone, Copy)]
 pub(super) struct PairedDevice(pub(super) Uuid);
 
-#[derive(Clone)]
-pub(super) struct Revocation(pub(super) watch::Receiver<()>);
-
 #[derive(Clone, Copy)]
 pub(super) enum Access {
     Conversation,
@@ -143,8 +140,6 @@ async fn authorize(
                         .subscribe();
                     drop(sessions);
                     request.extensions_mut().insert(PairedDevice(device));
-                    // Upgraded connections outlive the HTTP response body.
-                    request.extensions_mut().insert(Revocation(revoked.clone()));
                     let mut response = tokio::select! {
                         biased;
                         _ = revoked.changed() => return denied(access),
@@ -366,7 +361,6 @@ async fn revoke(
         let revoked = daemon.store.revoke_device(device, now()).await?;
         daemon.desktops.disconnect_device(device);
         sessions.remove(&device);
-        daemon.computer.disconnect_device(device);
         Ok(revoked)
     })
     .await

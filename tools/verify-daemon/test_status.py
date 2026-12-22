@@ -74,25 +74,9 @@ class PrProgress(unittest.TestCase):
             status.inspect(self.report, 'abc', False, dict(ci, headSha='old'))
         self.assertEqual(self.report.read_bytes(), original)
 
-    def test_headless_host_checks_snapshots_and_cannot_reuse_graphical_ci_as_local_evidence(self):
-        graphical = 'test-bot-screen-graphical'
-        self.host['unavailable'][graphical] = 'missing Xtigervnc'
-        code, ran = self.run_plan(['test-workspace', 'generated-diff', graphical])
-        self.assertEqual((code, ran), (2, ['test-workspace', 'generated-diff']))
-        ci = {'headSha': 'abc', 'checkRuns': [{'name': 'bot-screen-executor', 'status': 'success'}]}
-        snapshot = status.inspect(self.report, 'abc', False, ci)
-        self.assertEqual(snapshot['status'], 'incomplete')
-        self.assertEqual(snapshot['checks'][graphical], {
-            'status': 'unavailable', 'reason': 'missing Xtigervnc', 'ci': 'bot-screen-executor',
-            'observations': [{'status': 'success', 'url': None}],
-        })
-        self.assertEqual(set(verify.resume_checks(self.report, 'abc', False)), set(ran))
-
     def test_hard_error_precedes_cargo_and_no_archive_on_incomplete_host(self):
         for host, flags in [(dict(self.host, errors=['old python']), []),
-                            (dict(self.host, unavailable={'eval-offline': 'requires Linux'}), ['--evidence-dir', 'proof']),
-                            (dict(self.host, unavailable={'test-bot-screen-graphical': 'missing Xtigervnc'}),
-                             ['--evidence-dir', 'proof'])]:
+                            (dict(self.host, unavailable={'eval-offline': 'requires Linux'}), ['--evidence-dir', 'proof'])]:
             with patch.object(verify.preflight, 'probe', return_value=host), patch.object(verify.target_lock, 'hold') as hold, \
                  patch.object(sys, 'argv', ['verify.py', 'pr', *flags]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 if flags:

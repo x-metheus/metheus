@@ -297,9 +297,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
 }
 
 #[tokio::test]
-async fn pending_card_and_computer_help_share_the_timeline_across_restart() -> anyhow::Result<()> {
-    use crate::store::timeline::{ComputerHelp, HelpReason, HelpStatus};
-
+async fn pending_card_stays_on_the_timeline_across_restart() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("daemon.db");
     std::fs::File::create(&path)?;
@@ -340,16 +338,6 @@ async fn pending_card_and_computer_help_share_the_timeline_across_restart() -> a
     drop(db);
 
     let store = Store::open(&path)?;
-    store
-        .computer_help(
-            bot,
-            ComputerHelp {
-                id: Uuid::new_v4(),
-                reason: HelpReason::Verification,
-                status: HelpStatus::Pending,
-            },
-        )
-        .await?;
     let snapshot = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
     assert!(snapshot["bot"].get("avatar").is_none());
     let items = &snapshot["items"];
@@ -359,16 +347,11 @@ async fn pending_card_and_computer_help_share_the_timeline_across_restart() -> a
     assert_eq!(items[1]["message"]["cards"][0]["id"], json!(id));
     assert_eq!(items[1]["cardStates"][0]["outcome"], "pending");
     assert_eq!(items[1]["settled"], false);
-    assert_eq!(items[2]["position"], "13");
-    assert_eq!(items[2]["kind"], "computer_help");
-    assert_eq!(items[2]["help"]["status"], "pending");
     drop(store);
 
     let store = Store::open(&path)?;
     let recovered = serde_json::to_value(store.conversation_snapshot(bot).await?)?;
     assert_eq!(recovered["items"][1], items[1]);
-    assert_eq!(recovered["items"][2]["help"]["status"], "stale");
-    assert_eq!(recovered["items"][2]["settled"], true);
     drop(store);
     Ok(())
 }

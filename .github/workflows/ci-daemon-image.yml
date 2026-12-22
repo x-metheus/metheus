@@ -8,7 +8,6 @@ on:
       - ready_for_review
     paths:
       - 'deploy/agent-daemon/**'
-      - 'apps/bot-screen-executor/chromium-policy.json'
   workflow_dispatch:
   workflow_call:
 permissions:

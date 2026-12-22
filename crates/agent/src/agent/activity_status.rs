@@ -23,7 +23,7 @@ use super::credential_scopes::CredentialScopes;
 use super::execution_permissions::ExecutionScopes;
 use super::recovery::Journal;
 use super::tool_discovery::ConversationTools;
-use super::{bot_computer, http_request, reply_files, web_fetch};
+use super::{http_request, reply_files, web_fetch};
 
 const MAX_SCALARS: usize = 80;
 
@@ -52,7 +52,6 @@ fn tool(name: &str) -> Option<(ActivityKind, bool)> {
         super::library::TRANSCRIBE => (ContactingService, false),
         TASK => (Delegating, true),
         MESSAGE | WAIT => (Delegating, false),
-        name if bot_computer::is_computer_tool(name) => (UsingComputer, true),
         _ => return None,
     })
 }

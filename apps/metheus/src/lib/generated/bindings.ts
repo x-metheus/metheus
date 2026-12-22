@@ -29,13 +29,6 @@ export const commands = {
 	downloadDaemonAttachment: (scope: ConnectionScope, request: AttachmentDownload, cancellationId: CancellationId | null, options?: InvokeOptions) => typedError<AttachmentResponse<string>, ShellError>(__TAURI_INVOKE("download_daemon_attachment", { scope, request, cancellationId }, options)),
 	/**  Stream paired events for a registered request. */
 	streamDaemonEvents: (handle: CancellationHandle, request: StreamRequest, frames: Channel<StreamFrame>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("stream_daemon_events", { handle, request, frames }, options)),
-	/**
-	 *  Stream raw RFB chunks. Acknowledge each chunk with acknowledgeDaemonStream
-	 *  on the same handle, using consecutive sequence numbers starting at zero.
-	 */
-	watchBotScreen: (handle: CancellationHandle, bot: string, grant: ScreenGrant | null, frames: Channel<ArrayBuffer>, options?: InvokeOptions) => typedError<JsonResponse, ShellError>(__TAURI_INVOKE("watch_bot_screen", { handle, bot, grant, frames }, options)),
-	/**  Send up to 64 KiB of RFB protocol bytes. Await each write before sending the next. */
-	writeBotScreen: (handle: CancellationHandle, bytes: number[], options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("write_bot_screen", { handle, bytes }, options)),
 	/**  Release the next frame only after the WebView has processed this delivery. */
 	acknowledgeDaemonStream: (handle: CancellationHandle, sequence: number, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("acknowledge_daemon_stream", { handle, sequence }, options)),
 	/**  Read verified health, including the identity of an Agent Daemon below the protocol floor. */
@@ -847,11 +840,6 @@ export type ReadyUpdate = {
 	protocolVersion: number | null,
 	/**  Unsigned minimum Agent Daemon protocol accepted by this release. */
 	minDaemonProtocol: number | null,
-};
-
-export type ScreenGrant = {
-	connection: string,
-	revision: string,
 };
 
 /**  A command failure or the frozen protocol-mismatch response. */

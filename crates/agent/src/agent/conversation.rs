@@ -1812,9 +1812,7 @@ fn finish_turns(world: &mut World) {
             if let Some(turn) = settled.get::<ReplyTurn>() {
                 staged.evidence = turn.evidence.clone();
             }
-            let cancelled = settled.contains::<super::bot_computer::help::Cancelled>();
             let answer = match settled.get::<TurnOutcome>() {
-                Some(TurnOutcome::Stopped(_)) if cancelled => Some(None),
                 Some(TurnOutcome::Answered(Message::Assistant(message))) => terminal_reply(
                     message,
                     staged,
@@ -1844,10 +1842,7 @@ fn finish_turns(world: &mut World) {
                     TurnFailure::BotFailed
                 }
             });
-            let duties = settled
-                .take::<DutyTurn>()
-                .filter(|_| !cancelled)
-                .and_then(|turn| turn.update);
+            let duties = settled.take::<DutyTurn>().and_then(|turn| turn.update);
             let turn = settled.take::<ReplyTurn>();
             let (mut streams, mut executions) = settled
                 .take::<TurnDelivery>()

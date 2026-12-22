@@ -69,7 +69,7 @@ class ToolCases(unittest.TestCase):
             with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
                 token = json.load(response)["token"]
             path = f"/bots/{bot}"
-            paired = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "21"}
+            paired = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "22"}
 
             def upload(name, content):
                 headers = {**paired, "Content-Type": "application/octet-stream",
@@ -211,7 +211,7 @@ class ToolCases(unittest.TestCase):
             with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
                 token = json.load(response)["token"]
             path = f"/bots/{bot}"
-            headers = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "21"}
+            headers = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "22"}
             pdf = Path(__file__).resolve().parents[2] / "crates/daemon-core/tests/fixtures/pdf/columns.pdf"
             upload = {**headers, "Content-Type": "application/octet-stream", "Idempotency-Key": str(uuid.uuid4()),
                       "X-Metheus-Filename": base64.urlsafe_b64encode(pdf.name.encode()).decode().rstrip("=")}
@@ -295,7 +295,7 @@ class ToolCases(unittest.TestCase):
             with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
                 token = json.load(response)["token"]
             page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
-                                                                 "x-metheus-protocol-version": "21"})
+                                                                 "x-metheus-protocol-version": "22"})
             for prompt, query, tool, args in [
                 ("Just check the publication date on this page.", "open URL", "web_fetch", {}),
                 ("帮我把这篇报道收进资料库，下周再读。", "保存网页", "library_save", {"mode": "web_snapshot"}),
@@ -409,7 +409,7 @@ def workspace_snapshot(prompts, daemon, record):
         with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
             token = json.load(response)["token"]
         page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
-                                                             "x-metheus-protocol-version": "21"})
+                                                             "x-metheus-protocol-version": "22"})
         inspect, archive, follow = prompts
         for prompt, tool, args in [(inspect, "read", {"target": "host"}),
                                    (archive, "library_save", {"mode": "snapshot"})]:

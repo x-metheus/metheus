@@ -8,74 +8,19 @@ use super::{
     mcp_oauth::OAuthFixture, settings_command, settings_json, versioned_client,
 };
 
-#[derive(Clone, Copy, Debug)]
-enum Screen {
-    Absent,
-    Unavailable,
-    Paused,
-    Healthy,
-}
-
-impl Screen {
-    const ALL: [Self; 4] = [Self::Absent, Self::Unavailable, Self::Paused, Self::Healthy];
-
-    fn configure(self, root: &std::path::Path, command: &mut std::process::Command) {
-        let binary = root.join("screen.cmd");
-        let state = match self {
-            Self::Absent => return,
-            Self::Unavailable => {
-                command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
-                return;
-            }
-            Self::Paused => "dict(status='paused', screen='active', revision=revision)",
-            Self::Healthy => {
-                "dict(status='available', observation=dict(screen='idle'), revision=revision)"
-            }
-        };
-        super::screen_executor::mock(
-            &binary,
-            &format!(
-                r#"
-import json, sys, uuid
-revision = str(uuid.uuid4())
-for line in sys.stdin.buffer:
-    request = json.loads(line)
-    assert request.pop('operation') == {{'op': 'probe'}}
-    request['state'] = {state}
-    print(json.dumps(request), flush=True)
-"#
-            ),
-        );
-        command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
-    }
-
-    fn capabilities(self) -> Value {
-        match self {
-            Self::Absent => json!({"botComputer":"unsupported"}),
-            Self::Unavailable => json!({"botComputer":"temporarily_unavailable"}),
-            Self::Paused => json!({"botComputer":"paused"}),
-            Self::Healthy => json!({"botComputer":"available", "screen":"idle"}),
-        }
-    }
-}
-
 #[tokio::test]
 async fn device_access_survives_restart_and_revocation_closes_both_streams() {
-    for screen in Screen::ALL {
-        paired_client_contract(Transport::Local, screen).await;
-    }
+    paired_client_contract(Transport::Local).await;
 }
 
 #[tokio::test]
 async fn standalone_https_paired_client_contract() {
-    for screen in Screen::ALL {
-        paired_client_contract(Transport::Https(&Https::new()), screen).await;
-    }
+    paired_client_contract(Transport::Https(&Https::new())).await;
 }
 
 #[tokio::test]
 async fn private_http_pairs_and_reconnects_after_restart_without_admin_routes() {
-    paired_client_contract(Transport::Http(None), Screen::Absent).await;
+    paired_client_contract(Transport::Http(None)).await;
 }
 
 enum Transport<'a> {
@@ -237,7 +182,7 @@ async fn webhook_and_cancellation(
         .expect("deleting the Bot cancels the in-flight Run");
 }
 
-async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
+async fn paired_client_contract(mut transport: Transport<'_>) {
     let directory = tempfile::tempdir().unwrap();
     let db = directory
         .path()
@@ -255,7 +200,6 @@ async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
     };
     let start = || {
         let mut command = settings_command(&db, &provider);
-        screen.configure(directory.path(), &mut command);
         command
             .env("OPENAI_API_KEY", BOOTSTRAP_KEY)
             .env("METHEUS_AGENT_MODEL", MODEL);
@@ -430,18 +374,6 @@ async fn paired_client_contract(mut transport: Transport<'_>, screen: Screen) {
     }
 
     let bot = created["id"].as_str().unwrap();
-    let capabilities = client
-        .get(format!("{bots}/{bot}/capabilities"))
-        .bearer_auth(token)
-        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        settings_json(capabilities, StatusCode::OK).await,
-        screen.capabilities(),
-        "{screen:?}"
-    );
     for (method, url) in [
         (Method::POST, bots.clone()),
         (Method::PATCH, format!("{bots}/{bot}")),

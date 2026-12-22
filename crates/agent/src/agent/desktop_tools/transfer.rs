@@ -9,13 +9,10 @@ use uuid::Uuid;
 
 use super::{Desktops, Target};
 use crate::agent::AbortOnDrop;
-use crate::agent::{bot_computer, execution};
+use crate::agent::execution;
 
-// A browser or screen observation can contain signed-in data. Moving it to
-// the host workspace (including a shell command) still crosses a boundary.
 #[derive(Clone, PartialEq, Eq)]
 enum Location {
-    Computer,
     Workspace,
     Desktop(Uuid, String),
 }
@@ -23,7 +20,6 @@ enum Location {
 impl Location {
     fn display(&self) -> TransferLocation {
         match self {
-            Self::Computer => TransferLocation::Computer,
             Self::Workspace => TransferLocation::Workspace,
             Self::Desktop(_, name) => TransferLocation::Device { name: name.clone() },
         }
@@ -31,18 +27,12 @@ impl Location {
 
     fn label(&self) -> String {
         match self {
-            Self::Computer => "Bot Computer".into(),
             Self::Workspace => "Agent Workspace".into(),
             Self::Desktop(_, name) => format!("Target Device {name:?}"),
         }
     }
 
-    fn of(request: &ToolRequest, target: Option<&Target>) -> Option<Self> {
-        let function = &request.call.function;
-        let name = function.name.as_str();
-        if bot_computer::observes(name) {
-            return Some(Self::Computer);
-        }
+    fn of(target: Option<&Target>) -> Option<Self> {
         target.map(|target| match target.device() {
             Some(device) => Self::Desktop(device.id(), device.name().to_owned()),
             None => Self::Workspace,
@@ -76,13 +66,10 @@ fn observed(
     };
     let name = request.call.function.name.as_str();
     let operation = execution::operation(name);
-    if !bot_computer::observes(name)
-        && !matches!(operation, Some(OperationKind::Read | OperationKind::Shell))
-    {
+    if !matches!(operation, Some(OperationKind::Read | OperationKind::Shell)) {
         return;
     }
-    let (Some(source), Ok(mut sources)) = (Location::of(request, target), turns.get_mut(turn))
-    else {
+    let (Some(source), Ok(mut sources)) = (Location::of(target), turns.get_mut(turn)) else {
         return;
     };
     if let Ok(Answered::ToolResult { result }) = &outcome.0
@@ -139,15 +126,14 @@ fn gate(
         let name = function.name.as_str();
         let operation = execution::operation(name);
         if decision.is_decided()
-            || !(bot_computer::sends_data(name)
-                || matches!(
-                    operation,
-                    Some(OperationKind::Write | OperationKind::Edit | OperationKind::Shell)
-                ))
+            || !matches!(
+                operation,
+                Some(OperationKind::Write | OperationKind::Edit | OperationKind::Shell)
+            )
         {
             continue;
         }
-        let Some(destination) = Location::of(request, target) else {
+        let Some(destination) = Location::of(target) else {
             continue;
         };
         let Ok(sources) = turns.get(turn) else {
@@ -196,15 +182,6 @@ fn gate(
         {
             Some(path) => format!("{label} {path}"),
             None => label.to_owned(),
-        };
-        // Show the destination origin without disclosing the form value or URL query.
-        let description = if bot_computer::sends_data(name)
-            && let Some(url) = function.arguments.get("url").and_then(|v| v.as_str())
-            && let Ok(url) = url::Url::parse(url)
-        {
-            format!("{description} ({})", url.origin().ascii_serialization())
-        } else {
-            description
         };
         let Some(bot) = crate::agent::conversation::owning_bot(agent, &agents) else {
             decision.decide(

@@ -29,8 +29,6 @@ mod bot_card_lookup;
 mod bot_card_repair;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
-#[path = "conversation/bot_computer.rs"]
-mod bot_computer;
 #[path = "conversation/bot_placement.rs"]
 mod bot_placement;
 #[path = "conversation/bot_questions.rs"]
@@ -41,9 +39,6 @@ mod card_functions;
 mod card_recall;
 #[path = "conversation/card_withdrawal.rs"]
 mod card_withdrawal;
-#[cfg(unix)]
-#[path = "conversation/computer_control.rs"]
-mod computer_control;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]
@@ -76,8 +71,6 @@ mod recovery;
 mod request_problems;
 #[path = "conversation/scheduled_tasks.rs"]
 mod scheduled_tasks;
-#[path = "conversation/screen_executor.rs"]
-mod screen_executor;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
 #[path = "../../../crates/agent/src/agent/conversation/tests/steer.rs"]
@@ -139,7 +132,6 @@ impl Daemon {
             .env("HOME", profile)
             .env("USERPROFILE", profile)
             .env("CREDENTIALS_DIRECTORY", profile)
-            .env_remove("METHEUS_BOT_SCREEN_EXECUTOR")
             .env_remove("METHEUS_HOST_TOOLS")
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")

@@ -17,7 +17,7 @@ async fn collaboration_requires_one_current_paired_identity_before_any_action() 
         for unpaired in [action(), destination()] {
             let response = unpaired
                 .bearer_auth(&fixture.operator)
-                .header(PROTOCOL_VERSION_HEADER, 21)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
                 .send()
                 .await?;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -37,7 +37,7 @@ async fn collaboration_requires_one_current_paired_identity_before_any_action() 
         let paired = |request: reqwest::RequestBuilder| {
             request
                 .bearer_auth(second["token"].as_str().unwrap())
-                .header(PROTOCOL_VERSION_HEADER, 21)
+                .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         };
         let forged = paired(fixture.client.post(&url))
             .json(&json!({

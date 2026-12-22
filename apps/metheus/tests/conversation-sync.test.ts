@@ -1290,7 +1290,7 @@ test("the Bot Avatar follows work through an Interim Reply and ignores legacy sn
     expect(session().avatar).toBe(working);
     for (const [kind, pose] of [
       ["thinking", "thinking"], ["searching", "searching"], ["reading", "reading"], ["writing", "writing"],
-      ["using_computer", "executing"], ["using_app", "working"], ["contacting_service", "working"],
+      ["using_app", "working"], ["contacting_service", "working"],
       ["delegating", "working"], ["running_command", "executing"],
     ] as const) {
       await receive({ event: "activity_status", data: { turnId: "draft", kind, text: null } });
@@ -1362,24 +1362,6 @@ test("only the last completed message of an observed batch can trigger done", as
     expect(gestures).toEqual([]);
     await receive(messageFrame("25", "2", plain, { messageId: plain.id, status: "completed" }));
     expect(gestures).toEqual(["done"]);
-  });
-});
-
-test("cancelled computer help settles work without playing done, even in one delivery", async () => {
-  await withConversationSession(async open => {
-    const { session, gestures, receive } = await open(messageSnapshot([]));
-    await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
-    const help = { id: "verification", reason: { kind: "verification" } } as const;
-    await receive(itemFrame("23", { kind: "computer_help", position: "2", settled: false, help: { ...help, status: "pending" } }));
-    expect(session().timeline.at(-1)?.liveArrival).toBe(true);
-    expect(session().avatar.pose).toBe("attention");
-    await receive(
-      itemFrame("24", { kind: "computer_help", position: "2", settled: true, help: { ...help, status: "cancelled" } }),
-      { id: "25", event: "settled", data: { turnId: "help" } },
-      messageFrame("26", "1", user, { messageId: user.id, status: "completed" }),
-    );
-    expect(session().avatar.pose).toBe("idle");
-    expect(gestures).toEqual([]);
   });
 });
 

@@ -1,7 +1,6 @@
 mod approvals;
 pub(crate) use approvals::revision as approval_revision;
 pub mod autonomous_tasks;
-mod bot_computer;
 mod card_history;
 mod card_responses;
 pub mod collaboration;
@@ -396,7 +395,6 @@ struct Database {
     connection: Connection,
     library: library::Library,
     cleaning: HashSet<Uuid>,
-    scheduled_pauses: Arc<bot_computer::Pauses>,
     settings: Settings,
     web_search_configured: bool,
     active_executions: Arc<AtomicUsize>,
@@ -450,7 +448,6 @@ pub struct Store {
     changes: watch::Sender<u64>,
     pub(crate) mcp_directory_changes: watch::Sender<()>,
     pub(crate) collaboration_policy_changes: watch::Sender<()>,
-    pub(crate) scheduled_pauses: Arc<bot_computer::Pauses>,
     live: Arc<events::LiveReplies>,
     shutdown: Shutdown,
     effect_recovery: Arc<recovery::dispatch::EffectRecovery>,
@@ -465,7 +462,6 @@ impl Store {
             .context("begin startup recovery")?;
         approvals::expire_on_restart(&tx).context("recover Bot approval requests")?;
         credential_requests::expire_on_restart(&tx).context("recover Credential Requests")?;
-        timeline::expire_help(&tx).context("expire interrupted Bot Computer requests")?;
         recovery::recover_guards(&tx).context("recover external effect guards")?;
         tx.commit().context("commit startup recovery")
     }
@@ -518,11 +514,9 @@ impl Store {
                 policy.send_replace(());
             }
         }));
-        let scheduled_pauses = Arc::new(bot_computer::Pauses::load(&connection)?);
         let library_events = broadcast::Sender::new(256);
         let library = library::Library::new(knowledge, &library_events)?;
         Ok(Self {
-            scheduled_pauses: scheduled_pauses.clone(),
             mcp_directory_changes,
             collaboration_policy_changes,
             desktop_devices: watch::Sender::new(devices::paired_devices(&connection)?.into()),
@@ -536,7 +530,6 @@ impl Store {
             library_cleanup: Arc::new(tokio::sync::Notify::new()),
             library_events,
             db: Arc::new(connection::Slot::new(Database {
-                scheduled_pauses,
                 web_search_configured: web_search::configured(&connection),
                 connection,
                 library,
@@ -856,7 +849,7 @@ impl Store {
         .await
     }
 
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     pub(crate) async fn delete_bot(&self, bot: Uuid) -> Result<bool> {
         Ok(self.delete_bot_data(bot).await?.is_some())
     }
@@ -866,45 +859,54 @@ impl Store {
         bot: Uuid,
     ) -> Result<Option<Vec<collaboration::Scheduled>>> {
         let store = self.clone();
-        self.run(move |db| {
-            let tx = db.connection.transaction()?;
-            if !events::bot_exists(&tx, bot)? {
-                return Ok(None);
+        let outcome = self
+            .run(move |db| {
+                let tx = db.connection.transaction()?;
+                if !events::bot_exists(&tx, bot)? {
+                    return Ok(None);
+                }
+                let key = bot.as_bytes();
+                // Purge FTS5 rows and rebuild the index before deleting messages so SQLite
+                // secure_delete overwrites every tombstoned term in the FTS shadow tables.
+                tx.execute(
+                    "DELETE FROM recall_fts WHERE rowid IN (SELECT id FROM messages WHERE bot_id = ?1)",
+                    [key],
+                )?;
+                tx.execute("INSERT INTO recall_fts(recall_fts) VALUES('rebuild')", [])?;
+                // The cascades below remove requests and work but do not own the
+                // other participant's Conversation items or their event copies.
+                collaboration::retire_participant(&tx, bot)?;
+                knowledge::purge_source_links(&tx, bot)?;
+                // Existing databases require an explicit message delete before removing the Bot.
+                tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
+                anyhow::ensure!(
+                    tx.execute("DELETE FROM bots WHERE id = ?1", [key])? == 1,
+                    "Bot deletion interrupted"
+                );
+                tx.execute("INSERT INTO pending_library_deletions VALUES (?1)", [key])?;
+                let schedule = collaboration::active(&tx)?;
+                tx.commit()?;
+                store.live.discard_bot(bot);
+                db.cleaning.insert(bot);
+                store.activities.discard_bot(bot);
+                store.bot_list_changed();
+                store.events_changed();
+                db.library.publish_deletion(bot, &store.library_events);
+                db.finish_library_deletion(bot);
+                let retry = db.library_deletion_marked(bot).unwrap_or(true);
+                if !retry {
+                    db.cleaning.remove(&bot);
+                }
+                Ok(Some((schedule, retry)))
+            })
+            .await?;
+        if let Some((schedule, retry)) = outcome {
+            if retry {
+                self.schedule_library_cleanup(bot, false);
             }
-            let key = bot.as_bytes();
-            // Purge FTS5 rows and rebuild the index before deleting messages so SQLite
-            // secure_delete overwrites every tombstoned term in the FTS shadow tables.
-            tx.execute(
-                "DELETE FROM recall_fts WHERE rowid IN (SELECT id FROM messages WHERE bot_id = ?1)",
-                [key],
-            )?;
-            tx.execute("INSERT INTO recall_fts(recall_fts) VALUES('rebuild')", [])?;
-            // The cascades below remove requests and work but do not own the
-            // other participant's Conversation items or their event copies.
-            collaboration::retire_participant(&tx, bot)?;
-            knowledge::purge_source_links(&tx, bot)?;
-            // Existing databases require an explicit message delete before removing the Bot.
-            tx.execute("DELETE FROM messages WHERE bot_id = ?1", [key])?;
-            anyhow::ensure!(
-                tx.execute("DELETE FROM bots WHERE id = ?1", [key])? == 1,
-                "Bot deletion interrupted"
-            );
-            tx.execute("INSERT INTO pending_profile_deletions VALUES (?1)", [key])?;
-            tx.execute("INSERT INTO pending_library_deletions VALUES (?1)", [key])?;
-            let schedule = collaboration::active(&tx)?;
-            tx.commit()?;
-            store.live.discard_bot(bot);
-            // Reserve cleanup until the runtime hands off to the profile worker.
-            // No retry can observe committed markers before this lease ends.
-            db.cleaning.insert(bot);
-            store.activities.discard_bot(bot);
-            store.bot_list_changed();
-            store.events_changed();
-            db.library.publish_deletion(bot, &store.library_events);
-            db.finish_library_deletion(bot);
-            Ok(Some(schedule))
-        })
-        .await
+            return Ok(Some(schedule));
+        }
+        Ok(None)
     }
 
     #[cfg(any(test, feature = "test-util"))]

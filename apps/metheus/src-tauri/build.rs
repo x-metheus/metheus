@@ -12,8 +12,6 @@ const COMMANDS: &[&str] = &[
     "write_daemon_upload_chunk",
     "download_daemon_attachment",
     "stream_daemon_events",
-    "watch_bot_screen",
-    "write_bot_screen",
     "acknowledge_daemon_stream",
     "probe_daemon_protocol",
     "register_daemon_request",

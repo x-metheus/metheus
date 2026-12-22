@@ -301,4 +301,4 @@ mise run eval-rescore -- --run "${PRIVATE_RUN:?}" --rubric "${RUBRIC_VERSION:?}"
 mise run eval-report -- --run "${PRIVATE_RUN:?}"
 ```
 
-Keep the existing independent live studies separate. Defer graphical Bot Computer tasks, cross-device evidence, live web and third-party accounts, automatic user feedback collection and large external benchmarks. If a future model adds unfamiliar accounting or execution behavior, keep unsupported claims unknown until a matching fixture and independent observation establish the semantics.
+Keep the existing independent live studies separate. Defer cross-device evidence, live web and third-party accounts, automatic user feedback collection and large external benchmarks. If a future model adds unfamiliar accounting or execution behavior, keep unsupported claims unknown until a matching fixture and independent observation establish the semantics.

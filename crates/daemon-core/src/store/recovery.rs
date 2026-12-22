@@ -23,7 +23,6 @@ mod tests;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EffectScope {
     Daemon,
-    BotComputer,
     Desktop {
         device: Uuid,
     },
@@ -301,7 +300,6 @@ pub(crate) fn completed_effect_labels(receipts: Vec<EffectReceipt>) -> Vec<Strin
         .map(|receipt| {
             let scope = match receipt.effect.scope {
                 EffectScope::Daemon => "Agent Daemon",
-                EffectScope::BotComputer => "Bot Computer",
                 EffectScope::Desktop { .. } => "paired desktop",
                 EffectScope::Mcp { .. } => "MCP connection",
                 EffectScope::Http { .. } => "HTTP destination",

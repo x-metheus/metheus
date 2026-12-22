@@ -262,11 +262,10 @@ pub(super) async fn authorize_attempt(
         let matches = match (model.as_ref(), request.as_ref()) {
             (Some(model), Some(request))
                 if !approvals::bypasses_review(&settings, &proposal, Some(request))
-                    && match &proposal.arguments {
-                        ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink => false,
-                        ReviewArguments::BotComputer(review) => review.allows_review(&settings),
-                        _ => true,
-                    } =>
+                    && !matches!(
+                        &proposal.arguments,
+                        ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink
+                    ) =>
             {
                 review(store, model, request, &settings, &proposal)
                     .await
@@ -351,12 +350,6 @@ async fn review(
         REVIEW_PROMPT
     };
     let mut prompt = Cow::Borrowed(prompt);
-    if let ReviewArguments::BotComputer(review) = &proposal.arguments
-        && let Some((context, guidance)) = review.guidance()
-    {
-        input["review_context"] = json!(context);
-        prompt.to_mut().push_str(guidance);
-    }
     match request {
         ReviewRequest::Text(text) => input["request"] = json!(text),
         ReviewRequest::Card(response) => {
@@ -442,7 +435,6 @@ fn arguments_for_request<'args>(
         ReviewArguments::Mcp { arguments, .. } => return Cow::Borrowed(arguments),
         ReviewArguments::PublicWeb(value) => return Cow::Borrowed(value),
         ReviewArguments::WebSnapshot { url } => json!({"mode":"web_snapshot", "url":url}),
-        ReviewArguments::BotComputer(review) => return review.arguments(),
         ReviewArguments::WorkspaceAttach | ReviewArguments::WorkspaceLink => {
             return Cow::Owned(json!({}));
         }

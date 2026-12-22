@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use super::{Candidate, Discovery, SEARCH, Search, Source};
 use crate::agent::{
     AbortOnDrop,
-    bot_computer::{Access, Computer, is_computer_tool},
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
     execution_permissions::ExecutionScopes,
     mcp::Connections,
@@ -128,13 +127,12 @@ pub(super) struct Lookup {
     agent: Entity,
     scope: Option<ExecutionScope>,
     query: Search,
-    directory: Result<Option<Directory>, DiscoveryError>,
-    computer: Option<Access>,
+    directory: Result<Directory, DiscoveryError>,
 }
 
 pub(super) fn search(
     called: On<ToolCalled<Search>>,
-    (registry, computer): (Option<Res<Connections>>, Option<Res<Computer>>),
+    registry: Option<Res<Connections>>,
     (scopes, sources): (ExecutionScopes, Query<&UserMessageOrigin>),
     owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     (runtime, wake): (Res<TokioRuntime>, Res<Wake>),
@@ -142,19 +140,16 @@ pub(super) fn search(
     mut discovery: Discovery,
 ) {
     let agent = called.agent;
-    let registry = registry
+    let Some(registry) = registry
         .filter(|_| called.args.source != Some(Source::Builtin))
-        .map(|r| r.0.clone());
-    let computer =
-        computer.and_then(|service| Some((Computer::clone(&service), owning_bot(agent, &owners)?)));
-    if registry.is_none() && computer.is_none() {
+        .map(|r| r.0.clone())
+    else {
         discovery.resolve(called.call, agent, SEARCH, |state, access, history| {
-            state.update_computer(None);
             let result = state.search(&called.args, access, history, None);
             ToolResult::success(result.to_string().into()).into()
         });
         return;
-    }
+    };
     let scope = scopes.for_call(called.call, agent);
     let query = called.args.clone();
     let mode = scope.map(|s| s.mode).unwrap_or_default();
@@ -170,10 +165,7 @@ pub(super) fn search(
         });
         return;
     }
-    let directory = async move {
-        let Some(registry) = registry else {
-            return Ok(None);
-        };
+    let job = runtime.0.spawn(async move {
         if let Some((target, account, source)) = target {
             let id = target
                 .as_deref()
@@ -182,35 +174,22 @@ pub(super) fn search(
             registry
                 .discover_directory(id, account.as_deref(), source, mode)
                 .await
-                .map(Some)
         } else {
             registry
                 .search_directory(mode)
                 .await
-                .map(Some)
                 .map_err(DiscoveryError::from)
         }
-    };
-    let probe = async move {
-        let (computer, bot) = computer?;
-        computer.discover(bot, scope).await
-    };
-    let job = runtime
-        .0
-        .spawn(async move { tokio::join!(directory, probe) });
+    });
     commands.entity(called.call).insert(spawn_lookup(
         AsyncComputeTaskPool::get(),
         &wake,
         job,
-        move |result| {
-            let (directory, computer) = result.unwrap_or((Err(DiscoveryError::Storage), None));
-            Lookup {
-                agent,
-                scope,
-                query,
-                directory,
-                computer,
-            }
+        move |result| Lookup {
+            agent,
+            scope,
+            query,
+            directory: result.unwrap_or(Err(DiscoveryError::Storage)),
         },
     ));
 }
@@ -246,8 +225,6 @@ pub(super) fn searched(
     lookups: Query<(&Done<Lookup>, &ToolRequest), Without<Outcome>>,
     mut commands: Commands,
     scopes: ExecutionScopes,
-    computer: Option<Res<Computer>>,
-    owners: Query<(Option<&BotAgent>, Option<&SpawnedBy>)>,
     mut discovery: Discovery,
 ) {
     let Ok((Done(lookup), request)) = lookups.get(ready.entity) else {
@@ -269,24 +246,13 @@ pub(super) fn searched(
             if lookup.query.targets_mcp() && !eligible {
                 return Outcome::refused("MCP discovery unavailable.");
             }
-            let available = Access::recheck(lookup.computer, computer.as_deref(), owning_bot(lookup.agent, &owners));
-            let blocked = lookup.scope.is_some() && available.is_err()
-                && !matches!(lookup.query.select(
-                    state.builtins(access).filter(|c| is_computer_tool(c.name)), history,
-                ), super::Selection::NoMatch);
-            state.update_computer(available.ok());
-            let mut result = match &lookup.directory {
-                Ok(directory) => state.search(&lookup.query, access, history, directory.as_ref().filter(|_| eligible).map(|d| (d, &request.call.id))),
+            let result = match &lookup.directory {
+                Ok(directory) => state.search(&lookup.query, access, history, eligible.then_some((directory, &request.call.id))),
                 Err(DiscoveryError::Ambiguous) => json!({"status":"ambiguous", "hint":"Ask the user which account or workspace to use."}),
                 Err(DiscoveryError::Unavailable) => json!({"status":"unavailable", "hint":"Check the target ID and reconnect the requested account."}),
                 Err(DiscoveryError::Changed) => json!({"status":"changed", "hint":"MCP connections changed. Search again."}),
                 Err(DiscoveryError::Storage) => return Outcome::refused("MCP directory unavailable. Retry or specify source builtin."),
             };
-            // Keep the discovery contract and any matching non-computer results.
-            if blocked && result["status"] == "no_match" && let Err((reason, hint)) = available {
-                result["reason"] = reason.into();
-                result["hint"] = hint.into();
-            }
             ToolResult::success(result.to_string().into()).into()
         },
     );

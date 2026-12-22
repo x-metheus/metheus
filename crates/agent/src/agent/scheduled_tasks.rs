@@ -61,8 +61,6 @@ struct ScheduledSpawn(ScheduledRun);
 #[derive(Clone, Component)]
 pub(super) struct ActionAttempt {
     request: SpawnSubagent,
-    // Retain the original grant across replacement Agents and delegated work.
-    pub(super) control: super::bot_computer::RunControl,
     prechecked: bool,
     transient_retries: u8,
     retried_findings: bool,
@@ -543,9 +541,7 @@ pub(super) fn spawn(
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
     let prechecked = finding.is_some();
-    let control = super::bot_computer::RunControl::capture(world, root);
     let attempt = ActionAttempt {
-        control,
         request: SpawnSubagent::task(task.name, brief(task.instructions, finding)),
         prechecked,
         transient_retries: 0,

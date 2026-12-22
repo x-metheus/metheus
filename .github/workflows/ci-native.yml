@@ -13,7 +13,6 @@ on:
       # Include new crates by default. These hold no platform code beyond two Unix guards.
       - 'crates/**'
       - '!crates/agent/**'
-      - '!crates/bot-screen-protocol/**'
       - '!crates/credential-redaction/**'
       - '!crates/egress/**'
       - '!crates/protocol/**'

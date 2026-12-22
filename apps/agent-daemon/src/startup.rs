@@ -24,7 +24,6 @@ pub(crate) struct Tls {
 
 pub(crate) struct Options {
     pub(crate) remote: Option<Remote>,
-    pub(crate) screen_executor: Option<PathBuf>,
     vault_key_file: Option<PathBuf>,
     pub(crate) file_logs: bool,
     listen_port: Option<u16>,
@@ -45,13 +44,8 @@ impl Options {
             let value = match flag {
                 "--file-logs" | "--no-self-update" => OsString::from("true"),
                 "--host-tools" => OsString::from(inline.unwrap_or("true")),
-                "--listen-port"
-                | "--workspace"
-                | "--vault-key-file"
-                | "--remote-listen"
-                | "--tls-cert"
-                | "--tls-key"
-                | "--bot-screen-executor" => args
+                "--listen-port" | "--workspace" | "--vault-key-file" | "--remote-listen"
+                | "--tls-cert" | "--tls-key" => args
                     .next()
                     .filter(|value| {
                         !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--")
@@ -98,8 +92,6 @@ impl Options {
         }
         Ok(Self {
             remote: address.map(|address| Remote { address, tls }),
-            screen_executor: value("--bot-screen-executor", "METHEUS_BOT_SCREEN_EXECUTOR")
-                .map(PathBuf::from),
             vault_key_file,
             file_logs: flags.contains_key("--file-logs"),
             listen_port: parse(

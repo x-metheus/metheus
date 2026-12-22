@@ -64,7 +64,7 @@ CREATE INDEX conversation_work_active ON conversation_work(work_id) WHERE status
 CREATE TABLE timeline_v4 (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'computer_help', 'collaboration')),
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'collaboration')),
     message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
     item_id TEXT,
     data TEXT,

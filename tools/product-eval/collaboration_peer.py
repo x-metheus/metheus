@@ -1,4 +1,4 @@
-"""Paired protocol 21 and loopback Provider observations for Collaboration."""
+"""Paired protocol 22 and loopback Provider observations for Collaboration."""
 
 import base64
 import json
@@ -26,7 +26,7 @@ def until(read, ready):
 class Desktop:
     def __init__(self, api, base, token):
         self.api, self.base = api, base
-        self.headers = {"Authorization": "Bearer " + token, "x-metheus-protocol-version": "21"}
+        self.headers = {"Authorization": "Bearer " + token, "x-metheus-protocol-version": "22"}
 
     def open(self, path, data=None, **headers):
         if isinstance(data, dict):

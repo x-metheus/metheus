@@ -2,7 +2,6 @@
 
 mod transfer;
 
-use super::bot_computer::{Computer, is_computer_tool};
 use bevy_ecs::system::SystemParam;
 use metheus_protocol::operation::{Operation, OperationKind};
 use metheus_protocol::target_device::{CompletedOutput, ContentItem, Execution};
@@ -31,9 +30,6 @@ use metheus_daemon_core::execution_scope::{ExecutionScope, PermissionMode, READ_
 use metheus_daemon_core::execution_target::{Place, PlaceKind, ResolvedDevice, is_host};
 use metheus_daemon_core::store::recovery::dispatch::{DispatchError, EffectPermit};
 use metheus_daemon_core::store::{Device, Store};
-
-const READ_ONLY_COMPUTER: &str = "This Scheduled Task is read-only. Use tool_search for Agent Workspace file reads or structured browser inspection of existing pages. Only use approved reads. Do not navigate or change data. Report blocked steps, including Takeover or verification, without switching targets or guessing results.";
-const SCHEDULED_COMPUTER: &str = "Use tool_search for Bot Computer operations, including structured browser tools. Keep each step on the target in the saved plan. Each operation and cross-environment transfer needs its own authorization. Never run commands on a paired desktop. Report unavailable, paused or uncertain steps without changing targets or assuming success. For verification, stop and request human help.";
 
 const GUIDANCE: &str = "For read, edit, write and shell, set target to host or the full paired device name the user chose. Ask in Chat if the target is unclear, ambiguous or unavailable. Do not switch targets after a refusal or failure. On host use Agent Workspace paths. On a device give an absolute path, ~/ path or named folder such as Documents, and specify cwd for shell. Use PowerShell on Windows and a POSIX shell on macOS or Linux. Device credential attachments require native approval over HTTPS.";
 
@@ -386,7 +382,6 @@ fn guide(
     mut requests: NewModelRequests,
     host: Option<Res<WorkspaceRoot>>,
     access: DeviceAccess,
-    computer: Option<Res<Computer>>,
     scopes: ExecutionScopes,
 ) {
     for (call, &ForAgent(agent), mut request) in &mut requests {
@@ -418,17 +413,6 @@ fn guide(
             prompt
                 .sections
                 .push(Section::new("execution_targets", &directory));
-            if computer.is_some()
-                && let Some(scope) = scope
-            {
-                let guidance = match scope.mode {
-                    PermissionMode::ReadOnly => READ_ONLY_COMPUTER,
-                    PermissionMode::Normal => SCHEDULED_COMPUTER,
-                };
-                prompt
-                    .sections
-                    .push(Section::new("scheduled_computer", guidance));
-            }
         }
     }
 }
@@ -461,7 +445,7 @@ struct HostAccess<'w, 's> {
 fn select_target(
     calls: AdmittedToolCalls,
     desktops: Res<Desktops>,
-    (host, computer): (HostAccess, Option<Res<Computer>>),
+    host: HostAccess,
     (scopes, credential_scopes, owners): (ExecutionScopes, CredentialScopes, EffectOwners),
     agents: Query<(Option<&super::conversation::BotAgent>, Option<&SpawnedBy>)>,
     (runtime, roots): (Res<TokioRuntime>, super::approvals::RootCalls),
@@ -474,16 +458,6 @@ fn select_target(
         let name = function.name.as_str();
         let mut call = commands.entity(entity);
         let scope = scopes.for_call(entity, agent);
-        if is_computer_tool(name) {
-            if scope.is_some()
-                && let Some(service) = &computer
-                && let Some(bot) = super::conversation::owning_bot(agent, &agents)
-                && service.paused(bot)
-            {
-                call.insert(Outcome::refused(super::bot_computer::PAUSED));
-            }
-            continue;
-        }
         let Some(operation) = execution::operation(name) else {
             continue;
         };

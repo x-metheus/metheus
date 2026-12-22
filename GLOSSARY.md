@@ -133,18 +133,6 @@ A fixed copy of a source as it appeared when saved to a **Bot Library**. Later c
 
 An explicitly authorized reference from a **Bot Library** to a file in the shared **Agent Workspace**. The **Bot** can follow changes to that file while the authorization remains valid.
 
-**Bot Computer**
-
-A Linux environment that belongs to its **Bots** and hosts their **Agent Daemon**. **Bots** share its installed software, OS user settings, files, and command-line sign-ins. Each **Bot** has its own **Bot Screen** and browser sign-ins. The user enters through a **Bot Screen**, even when the **Bot** is idle.
-
-**Bot Screen**
-
-The independent graphical desktop of one **Bot** on the **Bot Computer**. The user can watch the **Bot** work in several windows at once or take control of the screen. Input, pop-ups, and takeover on one screen must leave every other **Bot** free to use its own screen.
-
-**Takeover**
-
-The period when the user controls a **Bot Screen** and its **Bot** pauses computer operations and observation across all its tasks. It lasts until the user explicitly hands control back, even if they disconnect.
-
 **Conversation**
 
 The continuous exchange of messages between the user and one **Bot**. As in a chat between people, each message appears only once its author has finished writing it.
@@ -164,11 +152,7 @@ A web address shared by the user or a **Bot** in a **Conversation**, together wi
 
 **Conversation Timeline**
 
-The durable, ordered record of messages, approvals, **Credential Requests**, and **Computer Help Requests** in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
-
-**Computer Help Request**
-
-A **Bot**’s explanation of why a step needs the user’s help, with a choice to take control of the screen or cancel the work. The request and its outcome share one position in the **Conversation Timeline**.
+The durable, ordered record of messages, approvals, and **Credential Requests** in a **Conversation**. Each item has a stable position assigned by the **Agent Daemon**.
 
 **Conversation Snapshot**
 

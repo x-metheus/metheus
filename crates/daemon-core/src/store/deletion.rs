@@ -1,7 +1,7 @@
-//! Only the two durable markers authorize cleanup. The in-memory reservation
-//! spans the runtime handoff, executor shutdown and all delayed attempts.
+//! Durable Bot Library deletion markers and bounded retry coordination.
 use anyhow::Result;
 use serde::Serialize;
+use std::time::Duration;
 use uuid::Uuid;
 
 use super::{Database, Store};
@@ -21,42 +21,26 @@ enum CleanupState {
     Failed,
 }
 
-struct Markers {
-    library: bool,
-    profile: bool,
-}
-
 impl Database {
-    fn deletion_markers(&self, bot: Uuid) -> Result<Markers> {
+    pub(super) fn library_deletion_marked(&self, bot: Uuid) -> Result<bool> {
         Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1),
-                    EXISTS(SELECT 1 FROM pending_profile_deletions WHERE bot_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM pending_library_deletions WHERE bot_id = ?1)",
             [bot.as_bytes()],
-            |row| {
-                Ok(Markers {
-                    library: row.get(0)?,
-                    profile: row.get(1)?,
-                })
-            },
+            |row| row.get(0),
         )?)
-    }
-
-    fn marked(&self, bot: Uuid) -> Result<bool> {
-        let markers = self.deletion_markers(bot)?;
-        Ok(markers.library || markers.profile)
     }
 }
 
 impl Store {
-    /// List committed deletions with at least one outstanding marker.
+    /// List committed deletions with an outstanding Library cleanup marker.
     ///
     /// # Errors
     /// Returns an error if the markers cannot be read.
     pub async fn pending_deletions(&self) -> Result<Vec<PendingDeletion>> {
         self.run(|db| {
-            let mut stmt = db.connection.prepare(
-                "SELECT bot_id FROM pending_library_deletions UNION SELECT bot_id FROM pending_profile_deletions",
-            )?;
+            let mut stmt = db
+                .connection
+                .prepare("SELECT bot_id FROM pending_library_deletions")?;
             let rows = stmt.query_map([], |row| {
                 let bot = Uuid::from_bytes(row.get(0)?);
                 let state = if db.cleaning.contains(&bot) {
@@ -71,36 +55,65 @@ impl Store {
         .await
     }
 
-    /// Re-read both permissions under the Store lease. A previous attempt may
-    /// have completed either half. Library failure must never skip the profile.
-    pub(crate) async fn prepare_profile_deletion(
-        &self,
-        bot: Uuid,
-        retry_library: bool,
-    ) -> Result<bool> {
-        self.run(move |db| {
-            let markers = db.deletion_markers(bot)?;
-            if markers.library && retry_library {
-                db.finish_library_deletion(bot);
-            }
-            Ok(markers.profile)
-        })
-        .await
+    /// Retry pending Library cleanup for a previously deleted Bot.
+    ///
+    /// # Errors
+    /// Returns an error if the marker check fails.
+    pub async fn retry_deletion(&self, bot: Uuid) -> Result<()> {
+        let claimed = self
+            .run(move |db| Ok(db.library_deletion_marked(bot)? && db.cleaning.insert(bot)))
+            .await?;
+        if claimed {
+            self.schedule_library_cleanup(bot, true);
+        }
+        Ok(())
     }
 
-    pub(crate) async fn continue_deletion(&self, bot: Uuid, exhausted: bool) -> Result<bool> {
-        self.run(move |db| {
-            if !exhausted && db.marked(bot).unwrap_or(true) {
-                return Ok(true);
+    pub(super) fn schedule_library_cleanup(&self, bot: Uuid, immediate: bool) {
+        let store = self.clone();
+        tokio::spawn(async move {
+            let shutdown = store.shutdown();
+            let mut delays = immediate
+                .then_some(0)
+                .into_iter()
+                .chain([1, 2, 4])
+                .peekable();
+            while let Some(seconds) = delays.next() {
+                if seconds > 0 {
+                    tokio::select! {
+                        _ = shutdown.wait_for_request() => return,
+                        _ = tokio::time::sleep(Duration::from_secs(seconds)) => (),
+                    }
+                } else if shutdown.requested() {
+                    return;
+                }
+                let exhausted = delays.peek().is_none();
+                let keep_retrying = store
+                    .run(move |db| {
+                        match db.library_deletion_marked(bot) {
+                            Ok(true) => db.finish_library_deletion(bot),
+                            Ok(false) => {
+                                db.cleaning.remove(&bot);
+                                return Ok(false);
+                            }
+                            Err(_) => {
+                                tracing::error!(
+                                    error_code = "library_deletion_failed",
+                                    "Library deletion remains pending"
+                                );
+                            }
+                        }
+                        if !exhausted && db.library_deletion_marked(bot).unwrap_or(true) {
+                            return Ok(true);
+                        }
+                        db.cleaning.remove(&bot);
+                        Ok(false)
+                    })
+                    .await;
+                if !matches!(keep_retrying, Ok(true)) {
+                    return;
+                }
             }
-            db.cleaning.remove(&bot);
-            Ok(false)
-        })
-        .await
-    }
-
-    pub(crate) async fn claim_deletion(&self, bot: Uuid) -> Result<bool> {
-        self.run(move |db| Ok(db.marked(bot)? && db.cleaning.insert(bot)))
-            .await
+        });
     }
 }

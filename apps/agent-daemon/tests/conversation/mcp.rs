@@ -108,19 +108,6 @@ impl Mcp {
         self.state.discoveries.load(Ordering::SeqCst)
     }
 
-    pub(super) async fn subscribed(&self) {
-        // Selection validates a temporary subscription before the real watcher starts.
-        timeout(DEADLINE, self.state.subscriptions.acquire_many(2))
-            .await
-            .unwrap()
-            .unwrap()
-            .forget();
-    }
-
-    pub(super) fn update_inventory(&self) {
-        self.state.release.notify_waiters();
-    }
-
     pub(super) fn draft(&self) -> Value {
         json!({"name":"Fixture inventory", "description":"Controlled MCP", "endpoint":self.endpoint,
             "account":"Warehouse A", "authentication":"bearer", "credential":CREDENTIAL})

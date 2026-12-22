@@ -34,7 +34,6 @@ import { upsertCredentialRequest, type CredentialRequest } from "./credentialReq
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
 import { daemonSupportsProtocol, ProtocolMismatch, subscribeDaemonHealthProtocol } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
-import type { ComputerHelp } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeDaemonProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
@@ -72,7 +71,6 @@ type ConversationTimelinePart = { liveArrival?: true } & (
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
   | { kind: "approval"; approval: BotApproval }
   | { kind: "collaboration"; collaboration: Collaboration }
-  | { kind: "computer_help"; help: ComputerHelp }
   | { kind: "credential_request"; request: CredentialRequest }
 );
 
@@ -93,7 +91,6 @@ export interface ConversationFeed {
   work: Map<number, AgentWork>;
   approvals: Map<string, BotApproval>;
   collaborations: Map<string, Extract<ConversationItem, { kind: "collaboration" }>>;
-  computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
   activityStatus: ActivityStatusUpdate | null;
   nativeDesktopConsentPending: boolean;
@@ -145,7 +142,6 @@ export function createConversationFeed(drafts?: ConversationFeed["drafts"]): Con
     work: new Map(),
     approvals: new Map(),
     collaborations: new Map(),
-    computerHelp: new Map(),
     credentialRequests: new Map(),
     activityStatus: null,
     nativeDesktopConsentPending: false,
@@ -312,7 +308,6 @@ function decodeTimelineItem(wire: WireTimelineItem, feed: ConversationFeed, sour
       return source === "page" ? previous : undefined;
     }
     case "approval":
-    case "computer_help":
     case "credential_request":
       return item;
   }
@@ -323,7 +318,6 @@ function timelineItemId(item: ConversationItem): number | string {
     case "message": return item.message.id;
     case "approval": return item.approval.id;
     case "collaboration": return item.collaboration.id;
-    case "computer_help": return item.help.id;
     case "credential_request": return item.credentialRequest.id;
   }
 }
@@ -353,9 +347,6 @@ function placeTimelineItem(
     case "approval":
       feed.approvals.set(item.approval.id, item.approval);
       break;
-    case "computer_help":
-      feed.computerHelp.set(item.help.id, item.help);
-      break;
     case "credential_request":
       upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
       break;
@@ -384,7 +375,6 @@ export function reconcileConversationSnapshot(
   feed.work.clear();
   feed.approvals.clear();
   feed.collaborations.clear();
-  feed.computerHelp.clear();
   feed.activityStatus = snapshot.activityStatus ?? (snapshot.activityStep ? { ...snapshot.activityStep, text: null } : null);
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
   if (feed.error?.problem.code !== "turn_result_unsaved") feed.error = undefined;
@@ -456,7 +446,6 @@ function blockingDecision({ card, outcome, decisions }: ConversationCard) {
 
 function selectUserInput(feed: ConversationFeed, timeline = selectConversationTimeline(feed), pending = selectConversationTimeline(feed, "pending")) {
   const waitingForUser = feed.nativeDesktopConsentPending ||
-    [...feed.computerHelp.values()].some(help => help.status === "pending" || help.status === "waiting_for_handback") ||
     [...feed.approvals.values()].some(approval => approval.status === "pending") ||
     [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id));
   // Cards can require an answer without hiding the existing Activity Status.
@@ -494,9 +483,6 @@ export function selectConversationTimeline(
   }
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
-  }
-  for (const help of feed.computerHelp.values()) {
-    add(help.id, { kind: "computer_help", help }, help.status === "pending" || help.status === "waiting_for_handback");
   }
   for (const request of feed.credentialRequests.values()) {
     add(request.id, { kind: "credential_request", request }, request.status === "pending");

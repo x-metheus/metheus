@@ -39,7 +39,6 @@ pub struct RootBlockingRequest {
 pub enum RootBlockerKind {
     Approval,
     CredentialRequest,
-    ComputerHelp,
 }
 
 /// Provisional text for a reply segment, sent as a delta or a reconnect snapshot.
@@ -85,7 +84,6 @@ pub enum ActivityKind {
     Reading,
     Writing,
     RunningCommand,
-    UsingComputer,
     UsingApp,
     ContactingService,
     Delegating,

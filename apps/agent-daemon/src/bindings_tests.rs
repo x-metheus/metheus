@@ -116,7 +116,7 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
             MIN_CLIENT_PROTOCOL_VERSION,
             MIN_DAEMON_PROTOCOL_VERSION
         ),
-        (21, 21, 21)
+        (22, 22, 22)
     );
     let bot = Uuid::from_u128(1);
     let card = Uuid::from_u128(2);

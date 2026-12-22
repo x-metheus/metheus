@@ -49,7 +49,6 @@ All verification tasks live in [mise.toml](mise.toml). Run `mise tasks` to list 
 | `mise run test-execution-targets` | Focused host, device, transfer, discovery, scheduling and recovery tests in one Cargo invocation |
 | `mise run check-changed -- --base origin/main --dry-run` | Preview [focused local checks](tools/verify-daemon/README.md) for committed and working changes. Omit `--dry-run` to run them. |
 | `mise run test-stress -- --repeat N …` | [Repeat a test](tools/verify-daemon/README.md#repeat-a-test) with separate logs and a nonzero exit on any failure |
-| `mise run test-linux-graphical` | Executor Clippy, real Chromium and daemon Takeover restart in ephemeral Docker, shared with Linux CI |
 | `mise run check-rust-headless` | Rust formatting, headless workspace Clippy, and headless documentation without WebKitGTK |
 | `mise run check-rust` | Rust formatting, Clippy, and documentation |
 | `mise run check-invariants` | Workspace lint inheritance, Specta pinning, crate boundaries, Debug redaction, and doc links (`--group static\|cargo` available on [check.py](tools/repo-invariants/check.py)) |
@@ -63,7 +62,7 @@ Choose a focused check during development and match final local verification to 
 - **Docs-only or downloaded-skills-only PRs**: run `python3 tools/repo-invariants/check.py --group static` (no `verify-pr`).
 - **Frontend-only PRs** (`apps/metheus/**`, excluding `apps/metheus/src-tauri/**` and generated contract files `apps/metheus/src/lib/generated/**` and `apps/metheus/tests/helpers/conversation-snapshot-wire.ts`): run `bun --cwd=apps/metheus run typecheck`, `bun test` in `apps/metheus` (at most once per final commit), `bun --cwd=apps/metheus run build:frontend` if build config or bundling is affected, and `python3 tools/repo-invariants/check.py --group static` (no full Rust `verify-pr`).
 - **Avatar-only PRs** (`packages/avatar/**`, `apps/metheus-avatars/**`, `apps/avatar-playground/**`): run the affected Avatar build/tests and desktop frontend checks (no full Rust `verify-pr`).
-- **Rust, protocol, generated contracts, persistence, or cross-module integration PRs**: run `mise run verify-pr` once on the clean integrated commit (after review edits settle, not on intermediate commits). It already runs the binding tests, so a separate `gen-types` pass is only needed to refresh snapshots independently. Run `mise run test-linux-graphical` separately for affected changes.
+- **Rust, protocol, generated contracts, persistence, or cross-module integration PRs**: run `mise run verify-pr` once on the clean integrated commit (after review edits settle, not on intermediate commits). It already runs the binding tests, so a separate `gen-types` pass is only needed to refresh snapshots independently.
 
 Run `mise run verify-preflight` to check the selected Python 3.11+ interpreter, SQLite grammar and temporary storage, build directory access and Linux isolation. `verify-pr` runs this automatically before taking the Cargo lock. If macOS selects an older system Python, put a supported interpreter first on `PATH` (for example `export PATH="$(dirname "$(uv python find --managed-python 3.13)"):$PATH"` with a managed Python 3.13 already installed).
 

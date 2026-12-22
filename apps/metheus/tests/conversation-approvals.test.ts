@@ -66,26 +66,6 @@ test("host shell approvals localize only the structured timeout and preserve his
   }
 });
 
-test("historical Bot Computer operations retain localized details in every catalog", () => {
-  const approval = {
-    id: "historical", bot: "bot", botName: "Editor", target: "bot_computer", tool: "bot_computer_write",
-    operation: "Write report.txt", status: "allowed", reason: "Approved",
-  } as const;
-  const labels = new Set<string>();
-  for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
-    const label = approvalOperation(locale, { ...approval, display: { kind: "write", path: "report.txt", bytes: 42 } });
-    expect(label).toContain("report.txt");
-    expect(label).toContain("42");
-    labels.add(label);
-    const attach = approvalOperation(locale, { ...approval, display: { kind: "attach", path: "old.csv" } });
-    expect(attach).toContain("old.csv");
-    for (const operation of ["inspect_controls", "click_button", "append_text"]) {
-      expect(approvalOperation(locale, { ...approval, tool: "bot_computer_controls", operation })).not.toBe(operation);
-    }
-  }
-  expect(labels.size).toBe(4);
-});
-
 test("visual transcription approval identifies the host disclosure and budget in every catalog", () => {
   const plan = {
     bot_id: "proofreader", document_id: "invoice-id", document_revision: 19, filename: "statement.pdf",
@@ -215,11 +195,11 @@ test.each([
 });
 
 test.each([
-  ["en", "Bot Computer", "Agent Workspace", "Target Device"],
-  ["zh-Hans", "Bot 电脑", "Agent 工作区", "目标设备"],
-  ["zh-Hant", "Bot 電腦", "Agent 工作區", "目標裝置"],
-  ["ja", "Bot のコンピューター", "Agent ワークスペース", "対象デバイス"],
-] as const)("%s localizes Workspace attachments and transfers without translating arguments", (locale, computer, workspace, device) => {
+  ["en", "Agent Workspace", "Target Device"],
+  ["zh-Hans", "Agent 工作区", "目标设备"],
+  ["zh-Hant", "Agent 工作區", "目標裝置"],
+  ["ja", "Agent ワークスペース", "対象デバイス"],
+] as const)("%s localizes Workspace attachments and transfers without translating arguments", (locale, workspace, device) => {
   const render = (approval: BotApproval) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
     preferredLanguages: [locale], children: createElement(ConversationApproval, {
       approval, disabled: false, respond: async () => true,
@@ -233,61 +213,20 @@ test.each([
     };
     for (const tool of ["read", "edit", "write", "shell"]) {
       const onDevice = render({ id: "device", bot: "bot", botName: "Proofreader", tool, status,
-        target: { kind: "device", name: "Laptop → Bot Computer" }, operation: "draft.txt", reason: "User rule" });
-      for (const text of [device, "Laptop → Bot Computer", tool]) expect(onDevice).toContain(text);
+        target: { kind: "device", name: "Laptop → Agent Workspace" }, operation: "draft.txt", reason: "User rule" });
+      for (const text of [device, "Laptop → Agent Workspace", tool]) expect(onDevice).toContain(text);
     }
     const file = render(approval);
     for (const text of [workspace, "projects/Target Device/note.txt", "chart.png", approval.tool]) expect(file).toContain(text);
     expect(file).not.toContain(approval.operation);
     const route = render({ ...approval, target: "legacy route", tool: "transfer", operation: "write sample.txt",
-      display: { kind: "transfer", sources: [{ kind: "workspace" }, { kind: "device", name: "Laptop → Bot Computer" }], destination: { kind: "computer" } } });
-    for (const text of [workspace, device, "Laptop → Bot Computer", computer, "write sample.txt"]) expect(route).toContain(text);
+      display: { kind: "transfer", sources: [{ kind: "workspace" }], destination: { kind: "device", name: "Laptop → Agent Workspace" } } });
+    for (const text of [workspace, device, "Laptop → Agent Workspace", "write sample.txt"]) expect(route).toContain(text);
     expect(route).not.toContain("legacy route");
     const legacy = { ...approval };
     delete legacy.display;
     expect(render(legacy)).toContain(approval.operation);
   }
-});
-
-test.each([
-  ["windows", "list_window_titles", "List window titles"],
-  ["screenshot", "capture_screen", "Capture the screen"],
-  ["controls", "inspect_controls", "Inspect application controls"],
-  ["click", "click_button", "Click a button"],
-  ["type_text", "append_text", "Append text"],
-])("Bot Screen approvals localize current and historical operations for %s", (kind, operation, expected) => {
-  const html = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
-    preferredLanguages: ["en"], children: createElement(ConversationApproval, {
-      approval: { id: "screen", bot: "bot", botName: "Demo", tool: `bot_computer_${kind}`,
-        target: "bot_computer", status: "allowed", operation, reason: "" },
-      disabled: false, respond: async () => true,
-    }),
-  }));
-  expect(html).toContain(expected);
-});
-
-test.each([
-  ["en", "anonymous text only", "[omitted]"],
-  ["zh-Hans", "仅匿名读取文本", "[已省略]"],
-  ["zh-Hant", "僅匿名讀取文字", "[已省略]"],
-  ["ja", "匿名でテキストのみ読み取り", "[省略済み]"],
-] as const)("%s translates only the browser approval markers", (locale, access, omitted) => {
-  const url = "https://example.invalid/[omitted]";
-  const render = (kind: string, operation: string) => renderToStaticMarkup(createElement(DisplayLanguageProvider, {
-    preferredLanguages: [locale], children: createElement(ConversationApproval, {
-      approval: { id: "browser", bot: "bot", botName: "Demo", tool: `bot_computer_browser_${kind}`,
-        target: "bot_computer", status: "pending", operation, reason: "" },
-      disabled: false, respond: async () => true,
-    }),
-  }));
-  const read = render("read", JSON.stringify({ op: "web_read", url, access: "anonymous text only" }));
-  expect(read).toContain(access);
-  expect(read).toContain(url);
-  if (locale !== "en") expect(read).not.toContain("anonymous text only");
-  const fill = render("fill", JSON.stringify({ op: "web_fill", url, account: "anonymous text only", text: "[omitted]" }));
-  for (const text of [url, "anonymous text only", omitted]) expect(fill).toContain(text);
-  if (locale !== "en") expect(fill.split("[omitted]")).toHaveLength(2);
-  expect(render("fill", "legacy [omitted]")).toContain("legacy [omitted]");
 });
 
 test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving an unknown outcome in %s", locale => {

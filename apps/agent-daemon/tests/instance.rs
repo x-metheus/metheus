@@ -1465,17 +1465,6 @@ async fn managed_shutdown_exits_at_the_deadline_with_a_blocked_sqlite_write() {
     let home = configured_home(profile.path());
     let path = profile.path().join("managed-session");
     let command = managed_daemon(profile.path(), &path, "managed-token");
-    #[cfg(unix)]
-    let command = {
-        use std::os::unix::fs::PermissionsExt;
-        // Ignore transport EOF so an extra executor grace period would exceed the deadline.
-        let binary = profile.path().join("stalled-executor");
-        fs::write(&binary, "#!/bin/sh\nexec sleep 15\n").unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut command = command;
-        command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
-        command
-    };
     let (mut child, endpoint) = listening(command).await;
     let client = Client::builder()
         .no_proxy()

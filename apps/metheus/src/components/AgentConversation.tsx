@@ -33,7 +33,6 @@ import { BotAvatar } from "./BotAvatar.tsx";
 import { ActionAnswer, BotCard } from "./BotCard.tsx";
 import { BotQuestionCard } from "./BotQuestionCard.tsx";
 import { CollaborationCard, hasActiveCollaborationWork, type OpenCollaboration } from "./CollaborationCard.tsx";
-import { ComputerHelpPrompt } from "./ComputerHelpPrompt.tsx";
 import { TranscriptionApproval } from "./TranscriptionDialog.tsx";
 import { ConversationInput } from "./ConversationInput.tsx";
 import { CredentialRequestCard } from "./CredentialRequestCard.tsx";
@@ -51,7 +50,7 @@ function activityLabel(locale: Locale, status: ConversationFeed["activityStatus"
       ? translate(locale, "conversation.activityStatus.usingApp", { app: status.app })
       : translate(locale, "conversation.activityStatus.unnamedApp");
     case "thinking": case "searching": case "reading": case "writing": case "delegating":
-    case "running_command": case "using_computer": case "contacting_service":
+    case "running_command": case "contacting_service":
       return translate(locale, `conversation.activityStatus.${status.kind}`);
     default: return translate(locale, "conversation.activityStatus.working");
   }
@@ -290,13 +289,6 @@ export function ConversationRows({ session, bot, bots, scope, onSource, onCollab
         }
         return <TimelineItem key={id} messageId={id} live={live}>{prompt}</TimelineItem>;
       }
-      case "computer_help": {
-        const id = `computer-help-${part.help.id}`;
-        return <TimelineItem key={id} messageId={id} live={live}>
-          <ComputerHelpPrompt key={`${bot.id}:${scope.expectedOrigin}:${scope.connectionGeneration}`} botId={bot.id}
-            scope={scope} help={part.help} disabled={connection !== "connected"} />
-        </TimelineItem>;
-      }
       case "credential_request": {
         const { request } = part;
         const id = `credential-request-${request.id}`;
@@ -363,12 +355,6 @@ function chatWaitLabel(wait: ChatWait, bot: AgentBot, rows: ReturnType<typeof us
   for (const row of rows) {
     if (row.kind === "message") {
       if (row.message.id === wait.latestMessageId) below = true;
-      continue;
-    }
-    if (row.kind === "computer_help") {
-      if (!isBlocker(row.kind, row.help.id)) continue;
-      if (row.help.status === "waiting_for_handback") return "conversation.chatWait.handback";
-      if (row.help.status === "pending") return below ? "conversation.chatWait.requestBelow" : "conversation.chatWait.requestAbove";
       continue;
     }
     if (row.kind === "collaboration") continue;

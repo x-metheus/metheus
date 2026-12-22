@@ -289,18 +289,21 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
         )
     };
     assert_eq!(pending()?, 1);
-    // Neither a duplicate retry nor a second marker may bypass runtime teardown.
-    assert!(!store.claim_deletion(bot).await?);
     assert_eq!(
         serde_json::to_value(store.pending_deletions().await?)?,
         json!([{"bot": bot, "state": "cleaning"}])
     );
     let knowledge = rusqlite::Connection::open(&instance.knowledge_database)?;
     knowledge.execute_batch("DROP TRIGGER block_cleanup")?;
-    store.recover_library_deletions(&home).await?;
+    // A transient Library fault clears automatically on the bounded retry schedule.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !store.pending_deletions().await.unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
     assert_eq!(pending()?, 0);
-    // The profile alone still prevents a completion announcement.
-    assert_eq!(store.pending_deletions().await?.len(), 1);
+    assert!(store.pending_deletions().await?.is_empty());
     assert!(index.search("private", 1).await.is_err());
     assert!(late_commit().await.is_err());
     assert!(store.watch_library_deletion(bot).await.is_err());
@@ -313,50 +316,80 @@ async fn library_jobs_cannot_read_or_recreate_a_pending_or_deleted_bot() -> Resu
     Ok(())
 }
 
-#[tokio::test]
-async fn profile_cleanup_retries_only_the_remaining_marker_after_restart() -> Result<()> {
+#[tokio::test(start_paused = true)]
+async fn marker_read_errors_release_cleaning_claim_after_retries_exhaust() -> Result<()> {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
     let directory = tempfile::tempdir()?;
     let mut home = DaemonHome::at(directory.path())?.lock()?;
     let instance = Instance::initialize(&mut home)?;
-    let open = || {
-        Store::recover_on_startup(
-            schema::open(&instance.database)?,
-            schema::open_knowledge(&instance.knowledge_database)?,
-            vault::KeySource::Fixture,
-        )
-    };
-    let store = open()?;
+    let store = Store::recover_on_startup(
+        schema::open(&instance.database)?,
+        schema::open_knowledge(&instance.knowledge_database)?,
+        vault::KeySource::Fixture,
+    )?;
     store.recover_library_deletions(&home).await?;
     let bot = store.create_bot("Owner".into()).await?.id;
+    store
+        .with_library(bot, move |db, _, _| {
+            db.execute(
+                "INSERT INTO library_revisions VALUES (?1, 0)",
+                [bot.as_bytes()],
+            )?;
+            db.execute_batch(
+                "CREATE TRIGGER block_cleanup BEFORE DELETE ON library_revisions
+                 BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+            )?;
+            Ok(())
+        })
+        .await?;
     assert!(store.delete_bot(bot).await?);
-    drop(store);
-    let assets = directory.path().join(LIBRARY_ASSETS).join(bot.to_string());
-    fs::create_dir_all(&assets)?;
-    let root = directory.path().join("chromium");
-    fs::create_dir_all(&root)?;
-    let profile = root.join(bot.to_string());
-    fs::write(&profile, b"not a directory")?;
-    let store = open()?;
-    store.recover_library_deletions(&home).await?;
-    let profiles =
-        crate::bot_computer::Profiles::recover(&store, home.directory().try_clone()?, None).await;
+
+    // Deny reading the marker table so every retry attempt hits a marker-read error.
+    store
+        .with_connection(|db| {
+            db.authorizer(Some(|context: AuthContext<'_>| match context.action {
+                AuthAction::Read {
+                    table_name: "pending_library_deletions",
+                    ..
+                } => Authorization::Deny,
+                _ => Authorization::Allow,
+            }));
+            Ok(())
+        })
+        .await?;
+
+    // Advance past the 1s + 2s + 4s bounded retry schedule.
+    for _ in 0..10 {
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+
+    // Clear both faults: the bot must have transitioned out of `cleaning` to `failed`
+    // so a subsequent manual retry can claim and finish cleanup.
+    store
+        .with_connection(|db| {
+            db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+            Ok(())
+        })
+        .await?;
+    let knowledge = rusqlite::Connection::open(&instance.knowledge_database)?;
+    knowledge.execute_batch("DROP TRIGGER block_cleanup")?;
+
     assert_eq!(
         serde_json::to_value(store.pending_deletions().await?)?,
-        json!([{"bot": bot, "state": "cleaning"}])
+        json!([{"bot": bot, "state": "failed"}])
     );
-    fs::remove_file(&profile)?;
-    fs::create_dir(&profile)?;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !store.pending_deletions().await.unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+    store.retry_deletion(bot).await?;
+    for _ in 0..20 {
+        if store.pending_deletions().await?.is_empty() {
+            break;
         }
-    })
-    .await?;
-    assert!(!profile.exists());
-    fs::create_dir(&profile)?;
-    profiles.retry(bot).await?;
-    assert!(profile.exists());
-    assert!(assets.exists());
+        tokio::task::yield_now().await;
+        tokio::time::advance(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(store.pending_deletions().await?.is_empty());
     Ok(())
 }
 

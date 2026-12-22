@@ -73,13 +73,11 @@ When I delete a **Bot**, the app says it is gone permanently, but its messages s
 
 - Turn on SQLite `secure_delete` for the daemon's database connection, before any other work.
 - Update the deletion text in all four languages. English: “The daemon will permanently delete this Bot and its Conversation. Facts and preferences shared by your Bots are kept.”
-- The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain. Files in the Workspace remain too, including the **Bot**'s browser downloads, because they belong to the user.
-- Deleting a **Bot** also closes its **Bot Screen** and deletes its browser profile on the daemon host, with the cookies and sign-ins in it. This works whether or not the screen is running. Once the **Bot** is deleted, a problem here doesn't undo that. It is logged, and the next start finishes the job.
-- A start must only remove profiles that a deletion marked. It must not remove a profile just because the database doesn't know its **Bot**, since a fresh database knows none of them.
+- The guarantee covers the **Bot**'s own records and the data derived from them. Facts in **UserMemory**, and text another **Bot** has repeated in its own **Conversation**, remain. Files in the Workspace remain too because they belong to the user.
 
 ### Schema baseline and existing data
 
-- Replace all existing migration steps with one script that creates the current schema, including the message time. Remove the code and tests that only serve the old steps, including the legacy Vault conversion and the check for private Bot Computer schemas. Keep the Vault encryption itself.
+- Replace all existing migration steps with one script that creates the current schema, including the message time. Remove the code and tests that only serve the old steps, including the legacy Vault conversion. Keep the Vault encryption itself.
 - Keep the migration runner. Schema changes after this baseline are added as steps again.
 - Give the baseline a new database marker and version 1. A development database from before it carries the old marker, so startup refuses it with the existing unsupported database error and leaves it unchanged. With the old marker, its version numbers would later be mistaken for new ones.
 - There is no conversion or compatibility code, as decided by the owner on 2026-12-15. The owner of an old database sets it and its `backups` directory aside and starts fresh. The daemon and the implementing agents never delete them. Say this in the PR description.
@@ -106,7 +104,6 @@ Test what a user or the model provider can observe. Use the existing daemon inte
 - **Duties suite.** Change one duty among several and compare the rest byte for byte. Cover removing the last duty before and after a restart, a missing, repeated or overlapping passage, and a full duties text. In the existing autonomous task tests, remove a duty while its planning is pending and while it is running, then chat again. No **Scheduled Task** appears.
 - **Observational Memory suite.** The observer transcript carries times, before and after a restart. Test the times in **Recall** results where they don't need the embedding model, because the end-to-end **Recall** tests need a local model and are skipped by default. Report whether those were run.
 - **Store tests.** After deleting a **Bot**, text that only its own records contain is absent from the database file. A fact it saved to **UserMemory** remains.
-- **Browser profile tests.** The profile goes with a running screen, without one, and on the next start after an interrupted deletion. Other **Bots**' profiles, profiles without a known **Bot** and Workspace downloads stay.
 - **Schema tests.** A failure in a later step restores the original version, schema and rows. The backup is gone after a failed upgrade and after a successful start, stays when startup fails after the upgrade, and isn't overwritten by a retry. Other files in `backups` stay. A database with the old marker is refused unchanged.
 
 ### Product evaluation cases
@@ -136,4 +133,4 @@ Memory first: UserMemory, Bot Duties and message time, which don't depend on one
 | Bot Duties | Duty changes, duty revisions and their effect on planning |
 | Message time | The schema baseline and marker, every test fixture that inserts messages directly, and times in **Recall** and the observer transcript |
 | Upgrades | The migration transaction and the temporary backup |
-| Deletion | `secure_delete`, the confirmation text and removal of the browser profile |
+| Deletion | `secure_delete` and the confirmation text |

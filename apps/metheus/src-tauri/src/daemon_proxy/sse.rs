@@ -29,20 +29,6 @@ pub(crate) struct StreamRequest {
 
 impl StreamRequest {
     fn validate(&self) -> Result<usize, ShellError> {
-        if let Some(bot) = self
-            .path
-            .strip_prefix("/bots/")
-            .and_then(|path| path.strip_suffix("/computer/control"))
-        {
-            if !valid_segment(bot) {
-                return Err(request_denied("path"));
-            }
-            if self.last_event_id.is_some() {
-                return Err(request_denied("lastEventId"));
-            }
-            // Control status and the current grant only.
-            return Ok(4096);
-        }
         if self.path != "/conversations/events" {
             let bot = self
                 .path

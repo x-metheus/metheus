@@ -4,5 +4,4 @@
 !Cargo.lock
 !crates/**
 !apps/agent-daemon/**
-!apps/bot-screen-executor/**
 !apps/metheus/src-tauri/Cargo.toml

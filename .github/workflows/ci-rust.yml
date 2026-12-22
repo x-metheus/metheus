@@ -3,7 +3,6 @@ on:
   pull_request:
     paths:
       - 'apps/agent-daemon/**'
-      - 'apps/bot-screen-executor/**'
       - 'apps/metheus/src/lib/generated/daemonApi.ts'
       - 'apps/metheus/tests/helpers/conversation-snapshot-wire.ts'
       - 'crates/**'

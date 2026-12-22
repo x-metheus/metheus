@@ -13,7 +13,7 @@ mise run verify-status -- --report path/to/summary.json --ci-json path/to/checks
 
 Preflight returns 0 on a capable host, 1 for prerequisites that prevent starting, and 2 for partial coverage. It probes the ordered JSON aggregate used in migrations, SQLite WAL and lock handoff in the temporary directory, and the isolated system runtime on Linux. A successful smoke test cannot rule out later filesystem contention. If storage fails, choose a writable local `TMPDIR`. Full replay needs Linux with private namespaces. Keep isolation enabled.
 
-The PR plan runs executor unit tests and both snapshot generators in `test-workspace`. The separate Linux graphical stage requires TigerVNC, Openbox, X11 utilities and Chromium with the repository's managed policy. Missing prerequisites leave `generated-diff` runnable and the report `incomplete`. The `bot-screen-executor` CI job covers that stage. Use `mise run verify-preflight -- --eval-only` for evaluation prerequisites alone.
+The PR plan runs workspace tests and both snapshot generators in `test-workspace`. Use `mise run verify-preflight -- --eval-only` for evaluation prerequisites alone.
 
 The PR plan builds the Daemon once and supplies Cargo's resolved executable to both evaluations. A failed build blocks both consumers. On hosts without offline isolation the tool tests still run against that build. On fully provisioned Linux, `eval_check.py` runs the same discovery and rejects every skip except the explicit study acceptance and pinned Inspect opt-ins. The standalone `mise run eval-check` remains usable without a build.
 

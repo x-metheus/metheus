@@ -275,7 +275,6 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
         if (path.endsWith("/scheduled-tasks")) return reply({ plans: [], failures: [] });
         if (path.endsWith("/library")) return reply({ bot_id: path.split("/")[2], library_revision: 0,
           local_now: "2026-04-01T09:00:00Z", items: [], next_cursor: null });
-        if (path.endsWith("/capabilities")) return reply({ botComputer: "unsupported" });
         const bot = bots.find(({ id }) => path === `/bots/${id}`);
         if (bot && method === "DELETE") {
           if (scenario === "bot-delete-notification") await writeResponse.promise;

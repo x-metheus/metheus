@@ -110,7 +110,7 @@ The current implementation persists `document_cells` in `knowledge.db` at schema
 - **Per-Bot private asset directory.** Store private uploaded binaries, web snapshots, and generated thumbnails in an owner-only per-**Bot** subdirectory under **Daemon Home** (never storing multi-megabyte PDFs/Office binaries as SQLite BLOBs).
 - **Cross-database Permanent Deletion protocol (owned solely by Ticket 2A-1a).**
   - Add a `pending_library_deletions` table to the main daemon database schema.
-  - Deleting a **Bot** records `pending_library_deletions(bot_id)` inside the **exact same transaction** that deletes the **Bot** and its messages (mirroring `pending_profile_deletions`).
+  - Deleting a **Bot** records `pending_library_deletions(bot_id)` inside the **exact same transaction** that deletes the **Bot** and its messages.
   - While a `bot_id` is in `pending_library_deletions`, all **Library** reads, uploads, searches, and background indexing/OCR/VLM commits for that **Bot** are rejected, and in-flight jobs for that **Bot** are cancelled.
   - The deletion worker then executes a single `knowledge.db` transaction deleting all `documents` (cascading chunks, embeddings, message links, and tombstones) and FTS5 entries for that **Bot** followed by FTS5 `rebuild` on both metadata and chunk FTS tables, deletes the **Bot**'s private Library asset directory on disk, and only after both succeed removes the `pending_library_deletions` marker.
   - On daemon startup, any surviving rows in `pending_library_deletions` are replayed idempotently to completion. Startup **never** deletes Library rows or asset directories solely because a **Bot** is absent from a fresh main database.
@@ -124,7 +124,7 @@ The main commit removes the **Bot** from all desktops and prevents access immedi
 |---|---|
 | Cleaning up | The Daemon is processing marked work or has scheduled a bounded retry. Show that access has ended and local data may remain. |
 | Cleanup failed | Retries were exhausted or manual intervention is needed. Show a safe explanation and a retry action on paired desktops, including after reconnect. |
-| Complete | The Library and browser profile markers have both cleared. Only now report permanent deletion complete. |
+| Complete | The Library deletion marker has cleared. Only now report permanent deletion complete. |
 
 Use the existing deletion markers as the durable authority. Retry only marked work with backoff, serialize attempts per Bot and keep startup recovery. Manual retry is idempotent. Never recreate a deleted Bot, retain its name or paths in a cleanup log, or infer permission to delete an unknown directory. Preserve the original DELETE caller contract. Surface outstanding work through the paired Daemon and native proxy even after the Bot leaves the drawer. Localize all states and actions in all four languages. Cover each marker independently, pre-commit failure, concurrent retries, lost responses, restart and a second paired desktop in `store/deletion_tests.rs`, `conversation/deletion.rs` and desktop tests around `AgentDesktop.tsx`.
 

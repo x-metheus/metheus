@@ -182,8 +182,6 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             daemon_proxy::attachments::upload::write_daemon_upload_chunk::<tauri::Wry>,
             daemon_proxy::attachments::download_daemon_attachment::<tauri::Wry>,
             daemon_proxy::sse::stream_daemon_events::<tauri::Wry>,
-            daemon_proxy::screen::watch_bot_screen::<tauri::Wry>,
-            daemon_proxy::screen::write_bot_screen::<tauri::Wry>,
             daemon_proxy::sse::acknowledge_daemon_stream::<tauri::Wry>,
             daemon_proxy::probe_daemon_protocol::<tauri::Wry>,
             daemon_proxy::register_daemon_request::<tauri::Wry>,

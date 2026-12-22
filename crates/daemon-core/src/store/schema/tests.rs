@@ -397,7 +397,7 @@ fn collaboration_upgrade_preserves_wal_work_order_and_evidence() -> anyhow::Resu
     "#,
     )?;
     let upgraded = open(&path)?;
-    assert_eq!(pragma::<i32>(&upgraded, "user_version"), 4);
+    assert_eq!(pragma::<usize>(&upgraded, "user_version"), MIGRATIONS.len());
     let backup = Connection::open(home.path().join("backups/metheus.sqlite3.pre-upgrade.bak"))?;
     assert_eq!(pragma::<i32>(&backup, "user_version"), 3);
     for db in [&backup, &upgraded] {

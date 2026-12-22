@@ -49,8 +49,8 @@ class ProofTest(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 proof.seal(self.directory, studies=False)
 
-    def test_full_archive_requires_graphical_stage_and_rechecks_its_counts(self):
-        graphical = 'test-bot-screen-graphical'
+    def test_full_archive_requires_workspace_stage_and_rechecks_its_counts(self):
+        workspace = 'test-workspace'
         stages = {}
         for name in proof.verify.required_stages('pr'):
             log = self.directory / f'{name}.log'
@@ -66,15 +66,15 @@ class ProofTest(unittest.TestCase):
         report = dict(plan='pr', status='passed', revision='abc', end_revision='abc', dirty=False,
                       end_dirty=False, checks=stages)
         summary = self.directory / 'summary.json'
-        result = stages.pop(graphical)
+        result = stages.pop(workspace)
         summary.write_text(json.dumps(report))
-        with self.assertRaisesRegex(ValueError, 'Missing verification stages.*' + graphical):
+        with self.assertRaisesRegex(ValueError, 'Missing verification stages.*' + workspace):
             proof.verify_stages(self.directory, 'abc', loopback=False)
-        stages[graphical] = result
+        stages[workspace] = result
         summary.write_text(json.dumps(report))
         proof.verify_stages(self.directory, 'abc', loopback=False)
         (self.directory / result['log']).write_text('test result: ok. 0 passed; 0 failed; 0 ignored;\n')
-        with self.assertRaisesRegex(ValueError, 'Invalid test counts.*' + graphical):
+        with self.assertRaisesRegex(ValueError, 'Invalid test counts.*' + workspace):
             proof.verify_stages(self.directory, 'abc', loopback=False)
 
     def test_refuse_linked_evidence(self):

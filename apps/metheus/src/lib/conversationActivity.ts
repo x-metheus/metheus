@@ -45,11 +45,6 @@ export class ConversationActivity {
     }
     if (frame.event !== "item" || frame.id === undefined) return;
     const item = frame.data as ConversationItem;
-    // Help cancellation also publishes settled and completed. Neither carries the help ID.
-    if (item.kind === "computer_help" && (item.help.status === "cancelled" || item.help.status === "stale")) {
-      this.cue = undefined;
-      this.eligible = false;
-    }
     if (item.kind !== "message") return;
     if (item.work && item.work.messageId !== item.message.id) {
       this.eligible = false;
@@ -105,7 +100,7 @@ export class ConversationActivity {
       const kind = this.feed.activityStatus?.kind;
       switch (kind) {
         case "thinking": case "searching": case "reading": case "writing": return kind;
-        case "running_command": case "using_computer": return "executing";
+        case "running_command": return "executing";
         default: return "working";
       }
     }

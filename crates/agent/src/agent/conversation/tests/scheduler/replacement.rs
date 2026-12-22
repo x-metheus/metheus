@@ -196,7 +196,6 @@ async fn losing_eligibility_while_the_timer_runs_keeps_the_original_request() {
                     request: None,
                     reporting_mode: Default::default(),
                     precheck_failure: false,
-                    after_handback: false,
                 }));
             }
             "not_root" => {

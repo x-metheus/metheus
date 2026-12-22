@@ -12,10 +12,10 @@ fn health_and_protocol_version_contracts_stay_frozen() {
         assert!(PROTOCOL_VERSION >= MIN_DAEMON_PROTOCOL_VERSION);
     }
     assert!(!accepts_daemon(11), "v11 still exposes queued operations");
-    assert!(!accepts_daemon(12), "v12 only supports JPEG watch streams");
     assert!(!accepts_daemon(19), "v19 predates the Bot Library contract");
     assert!(!accepts_daemon(20), "v20 predates Bot Collaboration");
-    const { assert!(MIN_CLIENT_PROTOCOL_VERSION >= 21) };
+    assert!(!accepts_daemon(21), "v21 predates the protocol 22 contract");
+    const { assert!(MIN_CLIENT_PROTOCOL_VERSION >= 22) };
     assert!(accepts_daemon(PROTOCOL_VERSION));
     assert!(!accepts_daemon(MIN_DAEMON_PROTOCOL_VERSION - 1));
     assert_eq!(SERVICE, "metheus-agent-daemon");

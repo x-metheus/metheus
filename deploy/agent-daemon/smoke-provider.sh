@@ -17,7 +17,6 @@ if ! printf '%s' "$body" | grep -Eq '"stream"[[:space:]]*:[[:space:]]*true'; the
 fi
 finish=stop
 case "$body" in
-    *'after executor exit'*) message='{"role":"assistant","content":"still chatting"}' ;;
     *'project-python-ok'*) message='{"role":"assistant","content":"tools finished"}' ;;
     *'call_shell'*) message='{"role":"assistant","content":"shell failed"}' ;;
     *'load_shell'*) message=$SHELL_CALL; finish=tool_calls ;;

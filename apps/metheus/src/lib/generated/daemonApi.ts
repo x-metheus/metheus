@@ -27,7 +27,7 @@ export type ActiveProvider = {
 };
 
 /**  Localizable description of an interactive root's current step. */
-export type ActivityKind = "thinking" | "searching" | "reading" | "writing" | "running_command" | "using_computer" | "using_app" | "contacting_service" | "delegating";
+export type ActivityKind = "thinking" | "searching" | "reading" | "writing" | "running_command" | "using_app" | "contacting_service" | "delegating";
 
 /**  The custom phrase currently displayed for an interactive turn. */
 export type ActivityStatus = {
@@ -59,7 +59,7 @@ export type AgentSettings = {
 };
 
 /**  Only arguments already disclosed by the approval may appear here. */
-export type ApprovalDisplay = { kind: "host_shell"; timeoutSecs: number } | { kind: "read"; path: string } | { kind: "attach"; path: string } | { kind: "write"; path: string; bytes: number } | { kind: "edit"; path: string } | { kind: "shell"; cwd: string; command: string } | { kind: "install"; cwd: string; command: string } | { kind: "serve"; cwd: string; port: number; command: string } | { kind: "wsgi"; cwd: string; port: number; command: string } | { kind: "unserve"; port: number; command: string } | { kind: "workspace_attach"; paths: string[] } | { kind: "workspace_snapshot"; path: string } | { kind: "workspace_link"; path: string } | { kind: "web_snapshot"; url: string } | { kind: "library_transcription"; plan: TranscriptionPlan } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
+export type ApprovalDisplay = { kind: "host_shell"; timeoutSecs: number } | { kind: "workspace_attach"; paths: string[] } | { kind: "workspace_snapshot"; path: string } | { kind: "workspace_link"; path: string } | { kind: "web_snapshot"; url: string } | { kind: "library_transcription"; plan: TranscriptionPlan } | { kind: "transfer"; sources: TransferLocation[]; destination: TransferLocation };
 
 export type ApprovalExecutionTarget = { kind: "daemon_host"; id: string } | { kind: "device"; name: string };
 
@@ -121,11 +121,6 @@ export type BotAvatar = {
 	personality: AvatarPersonality,
 };
 
-export type BotCapabilities = {
-	botComputer: BotComputerStatus,
-	screen?: ScreenState,
-};
-
 /**  A catalog component with its catalog-specific properties at the same level. */
 export type BotCardComponent = {
 	id: ComponentId,
@@ -138,19 +133,12 @@ export type BotCardComponent = {
  */
 export type BotCardMessages = SurfaceMessage[];
 
-export type BotComputerStatus = "unsupported" | "temporarily_unavailable" | "queue_full" | "paused" | "available";
-
 export type BotPermissionMode = "automatic_review" | "run_all";
 
 export type BotPermissionSettings = {
 	mode: BotPermissionMode,
 	alwaysAsk: string[],
 	allowWithoutAsking: string[],
-};
-
-export type BotScreenPreview = {
-	botComputer: BotComputerStatus,
-	jpeg?: string,
 };
 
 export type CardLink = {
@@ -278,13 +266,7 @@ export type CollaborationSource = {
 /**  Identifier scoped to one Bot Card, also used to select a response button. */
 export type ComponentId = string;
 
-export type ComputerHelp = {
-	id: string,
-	reason: HelpReason,
-	status: HelpStatus,
-};
-
-export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "computer_help"; help: ComputerHelp } | { kind: "collaboration"; collaboration: Collaboration };
+export type Content = { kind: "message"; message: Message; work?: Work; cardStates?: CardState[] } | { kind: "approval"; approval: BotApproval } | { kind: "credential_request"; credentialRequest: CredentialRequest } | { kind: "collaboration"; collaboration: Collaboration };
 
 export type ConversationPreview = {
 	bot: string,
@@ -431,10 +413,6 @@ export type Health = {
 	/**  Zero identifies a health response from before protocol negotiation. */
 	protocolVersion: number,
 };
-
-export type HelpReason = { kind: "request"; text: string } | { kind: "verification" } | { kind: "identity_changed" };
-
-export type HelpStatus = "pending" | "waiting_for_handback" | "handed_back" | "cancelled" | "stale";
 
 export type Input = {
 	/**  A slash-separated path to a regular Agent Workspace file. */
@@ -804,7 +782,7 @@ export type ResponseRule = {
 
 export type Role = "user" | "assistant";
 
-export type RootBlockerKind = "approval" | "credential_request" | "computer_help";
+export type RootBlockerKind = "approval" | "credential_request";
 
 /**  A direct foreground tool request that requires human action. */
 export type RootBlockingRequest = {
@@ -855,23 +833,6 @@ export type ScheduledTasksList = {
 	plans: ScheduledTask[],
 	failures: ScheduledRunFailure[],
 };
-
-export type ScreenCommand = { action: "takeover" } | { action: "assist"; request: string } | { action: "reopen" } | { action: "handback" };
-
-export type ScreenControl = {
-	connection: string,
-	revision: string,
-	controller: boolean,
-	status: ScreenControlStatus,
-	reason?: ScreenControlFailure,
-};
-
-export type ScreenControlFailure = "storage" | "executor_unavailable" | "screen_lost" | "queue_full" | "transition_in_progress" | "stop_unconfirmed" | "handback_unconfirmed";
-
-export type ScreenControlStatus = "running" | "stopping" | "controlled" | "paused" | "failed_to_stop" | "handing_back";
-
-/**  Lifecycle of one Bot Screen reported by the graphical executor. */
-export type ScreenState = "idle" | "active" | "lost";
 
 export type Script = {
 	/**  One to four workspace files of up to 64 KiB each. */
@@ -959,7 +920,7 @@ export type TranscriptionStatus = {
 	completed_pages: number[],
 };
 
-export type TransferLocation = { kind: "computer" } | { kind: "workspace" } | { kind: "device"; name: string };
+export type TransferLocation = { kind: "workspace" } | { kind: "device"; name: string };
 
 export type UpdateComponents = {
 	surfaceId: string,

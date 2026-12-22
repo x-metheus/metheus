@@ -121,42 +121,6 @@ pub enum ApprovalDisplay {
         #[serde(rename = "timeoutSecs")]
         timeout_secs: u32,
     },
-    // Display-only readers for persisted approvals. These tools are retired.
-    Read {
-        path: String,
-    },
-    Attach {
-        path: String,
-    },
-    Write {
-        path: String,
-        bytes: u32,
-    },
-    Edit {
-        path: String,
-    },
-    Shell {
-        cwd: String,
-        command: String,
-    },
-    Install {
-        cwd: String,
-        command: String,
-    },
-    Serve {
-        cwd: String,
-        port: u16,
-        command: String,
-    },
-    Wsgi {
-        cwd: String,
-        port: u16,
-        command: String,
-    },
-    Unserve {
-        port: u16,
-        command: String,
-    },
     WorkspaceAttach {
         paths: Vec<String>,
     },
@@ -182,7 +146,6 @@ pub enum ApprovalDisplay {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TransferLocation {
-    Computer,
     Workspace,
     Device { name: String },
 }
@@ -368,7 +331,6 @@ pub enum ReviewArguments {
     WebSnapshot {
         url: String,
     },
-    BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
     WorkspaceLink,
     WorkspaceSnapshot {
@@ -511,14 +473,6 @@ impl Review<'_> {
                 "Confirm the Workspace files to send to this Conversation.",
             ));
         }
-        if let ReviewArguments::BotComputer(review) = &proposal.arguments
-            && let Some(reason) = review.confirmation()
-        {
-            return ReviewDecision::Manual(activity_problems::problem(
-                Problem::ApprovalRequestUnverified,
-                reason,
-            ));
-        }
         if self
             .matches
             .as_ref()
@@ -567,11 +521,7 @@ impl Review<'_> {
 }
 
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
-    let verified_read = match &proposal.arguments {
-        ReviewArguments::PublicWeb(_) => true,
-        ReviewArguments::BotComputer(review) => review.verified_read(),
-        _ => false,
-    };
+    let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_));
     match matches {
         Matches {
             always_ask: RuleMatch::Match,
@@ -841,24 +791,13 @@ mod tests {
     fn stored_approvals_for_retired_tools_keep_the_original_operation() {
         let event: Event = serde_json::from_value(json!({
             "id": Uuid::new_v4(), "bot": Uuid::new_v4(), "botName": "Editor",
-            "target": "bot_computer", "tool": "bot_computer_write", "status": "allowed",
+            "target": "Agent Daemon host", "tool": "future_tool", "status": "allowed",
             "operation": "Write report.txt", "reason": "Approved",
-            "display": {"kind": "write", "path": "report.txt", "bytes": 42}
+            "display": {"kind": "future"}
         }))
         .unwrap();
         assert_eq!(event.operation, "Write report.txt");
-        assert_eq!(
-            serde_json::to_value(&event).unwrap()["display"],
-            json!({"kind":"write", "path":"report.txt", "bytes":42})
-        );
-        let mut future = serde_json::to_value(event).unwrap();
-        future["display"] = json!({"kind":"future"});
-        assert!(
-            serde_json::from_value::<Event>(future)
-                .unwrap()
-                .display
-                .is_none()
-        );
+        assert!(event.display.is_none());
     }
 
     #[tokio::test]

@@ -17,7 +17,6 @@ import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
 import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
 import { BotNameField, useBotUpdate, type BotEdits } from "./BotEditor.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
-import { BotScreen } from "./BotScreen.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
 import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
@@ -72,10 +71,10 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
     setDraft({ name: bot.name, original: bot.name });
   }
 
-  const title = translate(locale, "botScreen.drawer");
+  const title = translate(locale, "botDetails.drawer");
   const content = <aside id="scheduled-tasks" aria-label={title} className="relative flex h-full flex-col bg-background outline-none">
     <TitlebarDragRegion />
-    <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botScreen.close")}
+    <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botDetails.close")}
       onClick={() => changeOpen(false)}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">
       <header className="flex flex-col items-center gap-3">
@@ -119,14 +118,12 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
       <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => {
         if (value === "overview" || value === "library" || value === "settings") openDetails(value);
       }}>
-        <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
+        <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botDetails.drawer")}>
           <TabsTrigger className="px-3" {...tabProps("overview")}>{translate(locale, "conversation.nav.overview")}</TabsTrigger>
           <TabsTrigger className="px-3" {...tabProps("library")}>{translate(locale, "library.title")}</TabsTrigger>
           <TabsTrigger className="px-3" {...tabProps("settings")}>{translate(locale, "settings.title")}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="flex flex-col gap-4">
-          <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
-          <BotScreen key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, bot.id])} scope={scope} botId={bot.id} />
           <ScheduledTasks scope={scope} botId={bot.id} />
         </TabsContent>
         <TabsContent value="library">

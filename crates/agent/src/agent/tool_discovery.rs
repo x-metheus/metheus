@@ -84,7 +84,6 @@ struct Loaded {
 #[derive(Component, Default)]
 pub(super) struct Visibility {
     eligible: Vec<Definition>,
-    computer: Option<super::bot_computer::Access>,
     loaded: BTreeMap<ToolId, Loaded>,
     summaries: Vec<(CallId, SummaryScope)>,
     remaining: u64,
@@ -146,7 +145,6 @@ impl Availability<'_, '_> {
 
 fn prepare(
     mut requests: Query<(Entity, &ForAgent, &CallOf, &mut ModelRequest), NewRequest>,
-    agents: Query<&Connection>,
     access: Query<&ToolAccess>,
     scopes: super::execution_permissions::ExecutionScopes,
     mut turns: Query<&mut Visibility>,
@@ -154,11 +152,6 @@ fn prepare(
     availability: Availability,
 ) {
     for (call, &ForAgent(agent), &CallOf(turn), mut model) in &mut requests {
-        let images = model
-            .connection
-            .as_ref()
-            .or_else(|| agents.get(agent).ok())
-            .is_some_and(|connection| connection.spec.input.image);
         let scope = scopes.for_call(call, agent);
         let available = availability.for_call(call, scope, access.get(agent).ok());
         let Ok(mut state) = turns.get_mut(turn) else {
@@ -169,9 +162,7 @@ fn prepare(
             let Some(native) = tools.find(tool.name.as_str()) else {
                 return false;
             };
-            if (native.name == super::collaboration::NAME && !available(native.name))
-                || !super::bot_computer::Access::for_model(native.name, images)
-            {
+            if native.name == super::collaboration::NAME && !available(native.name) {
                 return false;
             }
             state.eligible.push(Definition {
@@ -213,22 +204,6 @@ enum Load {
 const BUDGET_HINT: &str = "Try a smaller tool or start a new turn.";
 
 impl Visibility {
-    pub(super) fn computer_access(&self, name: &str) -> Option<super::bot_computer::Access> {
-        self.computer.filter(|access| {
-            access.allows(name) && self.loaded.contains_key(&(Source::Builtin, name.into()))
-        })
-    }
-
-    pub(super) fn update_computer(&mut self, access: Option<super::bot_computer::Access>) {
-        use super::bot_computer::is_computer_tool;
-        if self.computer != access {
-            self.reconcile(|tool| !is_computer_tool(tool));
-            self.computer = access;
-        }
-        self.eligible
-            .retain(|d| super::bot_computer::Access::eligible(access, d.native.name));
-    }
-
     fn reconcile(&mut self, available: impl Fn(&str) -> bool) {
         let eligible =
             |name: &str| available(name) && self.eligible.iter().any(|d| d.native.name == name);

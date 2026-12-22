@@ -1,4 +1,0 @@
-{
-  "ExtensionInstallBlocklist": ["*"],
-  "URLBlocklist": ["chrome://*", "devtools://*", "chrome-devtools://*"]
-}

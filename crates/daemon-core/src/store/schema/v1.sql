@@ -15,11 +15,6 @@ CREATE TABLE bots (
     space BLOB REFERENCES spaces(id)
 );
 
--- The deletion intent must survive the Bot and a crash before Chromium exits.
-CREATE TABLE pending_profile_deletions (
-    bot_id BLOB PRIMARY KEY NOT NULL CHECK (length(bot_id) = 16)
-);
-
 CREATE TABLE messages (
     id INTEGER PRIMARY KEY,
     bot_id BLOB NOT NULL REFERENCES bots(id),
@@ -150,7 +145,7 @@ CREATE INDEX conversation_delegations_by_work
 CREATE TABLE conversation_timeline (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'computer_help')),
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request')),
     message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
     item_id TEXT,
     data TEXT,
@@ -163,11 +158,6 @@ CREATE TABLE conversation_timeline (
 CREATE INDEX conversation_timeline_by_bot ON conversation_timeline(bot_id, position);
 
 CREATE INDEX conversation_timeline_unsettled ON conversation_timeline(bot_id, position) WHERE settled = 0;
-
-CREATE TABLE bot_computer_pauses (
-    bot_id BLOB PRIMARY KEY NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    handed_back INTEGER NOT NULL DEFAULT 0 CHECK (handed_back IN (0, 1))
-) STRICT;
 
 -- Cards
 CREATE TABLE card_responses (

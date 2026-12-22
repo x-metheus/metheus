@@ -85,14 +85,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
     def test_workspace_runs_bindings_once_and_checks_the_generated_diff(self):
         plan = dict(verify.checks("pr"))
         self.assertNotIn("gen-types", plan)
-        executor = "metheus-bot-screen-executor"
-        self.assertEqual(plan["test-workspace"], (
-            ["cargo", "test", "--workspace", "--locked", "--exclude", executor],
-            ["cargo", "test", "--locked", "-p", executor, "--bins"],
-        ))
-        self.assertEqual(plan["test-bot-screen-graphical"], [
-            "cargo", "test", "--locked", "-p", executor, "--test", "graphical", "--", "--test-threads=1",
-        ])
+        self.assertEqual(plan["test-workspace"], ["cargo", "test", "--workspace", "--locked"])
         self.assertLess(list(plan).index("test-workspace"), list(plan).index("generated-diff"))
         self.assertIn("--exit-code", plan["generated-diff"])
         self.assertIn("apps/metheus/src/lib/generated", plan["generated-diff"])
@@ -421,13 +414,6 @@ test result: ok. 3 passed; 0 failed; 0 ignored;"""
                 code, report, _ = self.run_checks(("test-workspace", steps))
                 self.assertEqual(code, 1)
                 self.assertEqual(report["checks"]["test-workspace"]["exit_code"], 101)
-
-    def test_graphical_stage_requires_passing_tests(self):
-        for passed, expected in ((0, 1), (1, 0)):
-            output = f"test result: ok. {passed} passed; 0 failed; 0 ignored;"
-            code, report, _ = self.run_checks(("test-bot-screen-graphical", command(output)))
-            self.assertEqual(code, expected)
-            self.assertEqual(report["checks"]["test-bot-screen-graphical"]["passed"], passed)
 
     @unittest.skipUnless(os.name == "posix", "Unix-only integration tests")
     def test_ignored_test_guard_requires_one_pass_and_a_successful_cargo_exit(self):
