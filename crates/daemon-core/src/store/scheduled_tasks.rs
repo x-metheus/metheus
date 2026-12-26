@@ -18,7 +18,7 @@ use chrono_tz::Tz;
 use events::{Event, EventData, EventTrigger, Registration};
 use metheus_protocol::{NotificationDestination, Problem, ProblemBody};
 use recurrence::Recurrence;
-use run_inputs::{Attempt, TriggerInput};
+use run_inputs::{Attempt, EventSource, TriggerInput};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -322,20 +322,6 @@ fn find(db: &Connection, bot: Uuid, id: Uuid) -> Result<Option<Plan>> {
 impl Plan {
     fn is_ongoing(&self) -> bool {
         self.recurrence.is_some() || self.event.is_some()
-    }
-
-    fn trigger_authorized(&self, db: &Connection) -> Result<bool> {
-        match self.event.as_ref().map(|event| &event.trigger) {
-            Some(EventTrigger::McpResource {
-                connection,
-                scope_revision,
-                uri,
-            }) => match scope_revision {
-                Some(scope) => super::mcp::resource_can_resume(db, *connection, *scope, uri),
-                None => Ok(false),
-            },
-            _ => Ok(true),
-        }
     }
 
     pub(crate) fn registration(&self) -> Option<Registration> {
@@ -1130,7 +1116,7 @@ fn admit_pending(
         return Ok(None);
     }
     let inputs = pending::take(tx, plan.id)?;
-    if inputs.is_empty() || !plan.trigger_authorized(tx)? {
+    if inputs.is_empty() {
         return Ok(None);
     }
     admit_run(tx, plan, History::Restore, model, RunInput::Pending(inputs))
@@ -1166,7 +1152,10 @@ fn admit_run(
             if matches!(event.data, EventData::Webhook { .. }) {
                 TriggerInput::Webhook(data)
             } else {
-                TriggerInput::Event(data)
+                TriggerInput::Event {
+                    data,
+                    source: EventSource::from_trigger(Some(&event.registration.trigger))?,
+                }
             }
         }
         RunInput::Pending(inputs)
@@ -1178,7 +1167,16 @@ fn admit_run(
             TriggerInput::WebhookBatch(inputs)
         }
         RunInput::Pending(mut inputs) => {
-            TriggerInput::Event(inputs.pop().context("missing pending Trigger input")?)
+            // Trigger edits clear pending inputs in the same transaction as the edit.
+            let source =
+                EventSource::from_trigger(plan.event.as_ref().map(|event| &event.trigger))?;
+            if !source.authorized(tx)? {
+                return Ok(None);
+            }
+            TriggerInput::Event {
+                data: inputs.pop().context("missing pending Trigger input")?,
+                source,
+            }
         }
     };
     let attempt = Attempt {
@@ -1240,9 +1238,14 @@ fn rerun(
     model: Option<ModelAdmissionSnapshot>,
 ) -> Result<Option<Run>> {
     let mut attempt = run_inputs::load(tx, interrupted)?;
-    if attempt.rerun || !plan.trigger_authorized(tx)? {
+    if attempt.rerun {
         return Ok(None);
-    };
+    }
+    if let TriggerInput::Event { source, .. } = &attempt.trigger
+        && !source.authorized(tx)?
+    {
+        return Ok(None);
+    }
     attempt.rerun = true;
     let precheck = prechecks::load(tx, interrupted)?;
     let mut task = plan.task();

@@ -359,11 +359,15 @@ async fn marker_read_errors_release_cleaning_claim_after_retries_exhaust() -> Re
         })
         .await?;
 
-    // Advance past the 1s + 2s + 4s bounded retry schedule.
-    for _ in 0..10 {
-        tokio::time::advance(std::time::Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
+    // Let paused time advance between retries. Advancing the clock alone cannot
+    // establish that the blocking SQLite worker has released its claim.
+    let wait_for_release = async || -> Result<()> {
+        while store.run(move |db| Ok(db.cleaning.contains(&bot))).await? {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait_for_release()).await??;
 
     // Clear both faults: the bot must have transitioned out of `cleaning` to `failed`
     // so a subsequent manual retry can claim and finish cleanup.
@@ -382,13 +386,7 @@ async fn marker_read_errors_release_cleaning_claim_after_retries_exhaust() -> Re
     );
 
     store.retry_deletion(bot).await?;
-    for _ in 0..20 {
-        if store.pending_deletions().await?.is_empty() {
-            break;
-        }
-        tokio::task::yield_now().await;
-        tokio::time::advance(std::time::Duration::from_millis(50)).await;
-    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), wait_for_release()).await??;
     assert!(store.pending_deletions().await?.is_empty());
     Ok(())
 }

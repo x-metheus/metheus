@@ -226,6 +226,65 @@ async fn overlapping_updates_start_one_follow_up_in_the_original_conversation() 
 }
 
 #[tokio::test]
+async fn interrupted_resource_runs_recheck_the_original_grant_after_trigger_edits() {
+    use Permission::{AutomaticReview, Blocked};
+    for (edit, permission, endpoint) in [
+        (false, Blocked, ENDPOINT),
+        (true, Blocked, ENDPOINT),
+        (true, AutomaticReview, "https://other.example.test/mcp"),
+        (true, AutomaticReview, ENDPOINT),
+    ] {
+        let task = Task::new(None).await;
+        let occurrence = || task.event(&task.authorization, &task.registration);
+        let run = task.admit(occurrence()).await.unwrap();
+        assert!(task.admit(occurrence()).await.is_none());
+        if edit {
+            let args = serde_json::from_value(json!({
+                "action": "edit", "id": task.registration.task,
+                "trigger": {"kind": "file_change", "path": "release.txt"}
+            }))
+            .unwrap();
+            let (result, _) = task
+                .store
+                .manage_scheduled(run.bot, args, None)
+                .await
+                .unwrap();
+            assert_eq!(result["plan"]["trigger"]["kind"], "file_change", "{result}");
+        }
+        let connection = task.authorization.connection();
+        let (entry, _) = task.store.mcp_snapshot(connection).await.unwrap().unwrap();
+        let mut config = entry.configuration;
+        config.permission = permission;
+        config.endpoint = endpoint.into();
+        task.store
+            .save_mcp(
+                Some(connection),
+                config,
+                Some(SecretValue::from("rotated-token".to_owned())),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let Task {
+            _file: file, store, ..
+        } = task;
+        drop(store);
+        let store = Store::open(file.path()).unwrap();
+        let reruns = store.recover_scheduled().await.unwrap();
+        if permission == Blocked || endpoint != ENDPOINT {
+            assert!(
+                reruns.is_empty(),
+                "revoked MCP update resumed after trigger edit={edit}"
+            );
+        } else {
+            assert_eq!(reruns.len(), 1);
+            assert!(reruns[0].task.instructions.contains(URI));
+            assert!(!reruns[0].task.instructions.contains("rotated-token"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn blocked_reads_reject_current_resource_authorization_and_updates() {
     let task = Task::new(None).await;
     let connection = task.authorization.connection();
