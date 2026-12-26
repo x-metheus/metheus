@@ -6,7 +6,6 @@ from copy import deepcopy
 from datetime import date
 from pathlib import Path
 import re
-import sys
 
 import catalog
 import evidence
@@ -84,14 +83,11 @@ def _from_plan(report, arm, metadata):
     manifest = report["manifest"]
     profile = manifest["profile"]
     selected, = (row for row in profile["arms"] if row["id"] == arm)
+    settings = {k: v for k, v in selected.items() if k not in ("id", "product_revision")}
     defaults = dict(product_revision=selected["product_revision"], capabilities=profile["capabilities"],
                     budgets={k: v for k, v in profile["limits"].items() if k != "currency"},
-                    settings=evidence.digest([selected["roles"], profile["controls"], profile["runner_revision"],
+                    settings=evidence.digest([settings, profile["controls"], profile["runner_revision"],
                                               profile["mode"], profile["limits"]["currency"]]))
-    # Preserve historical settings digests for arms without a product treatment.
-    treatment = {k: v for k, v in selected.items() if k not in ("id", "roles", "product_revision")}
-    if treatment:
-        defaults["settings"] = evidence.digest([defaults["settings"], treatment])
     if metadata.get("product_revision", defaults["product_revision"]) != defaults["product_revision"]:
         raise ValueError("product revision conflicts with saved arm")
     cells = {_key(spec): spec for spec in metadata.get("cells", [])}
@@ -383,8 +379,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
-        print(f"Invalid private profile input or output ({type(error).__name__})", file=sys.stderr)
-        sys.exit(2)
+    evidence.run_cli(main, "private profile")

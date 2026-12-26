@@ -101,7 +101,7 @@ export class TimelineCache {
           if (!range) return;
           const records = await tx.newestItems({ start: range.start, end }, limit + 1);
           if (!isCurrent() || (!records.length && range.start > 0n)) return;
-          // Same-protocol entries from earlier clients may still contain links.
+          // Validate persisted items before exposing links from a stale cache.
           if (records.some(({ item }) => !cacheable(item))) return;
           return {
             items: records.slice(0, limit).reverse().map(({ item }) => item),

@@ -9,9 +9,9 @@ import unittest
 
 import catalog
 from confined import dispatch
-from evidence import digest, read_run, save
+from evidence import digest, save
 from runner import adjudicate, executor
-from test_case import DAEMON, cli
+from test_case import DAEMON, run_and_replay
 
 
 INPUTS = [Path(__file__).with_name(name) for name in (
@@ -27,26 +27,13 @@ def execute(packet, daemon, record, trial):
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon for offline Research cases")
 class ResearchCases(unittest.TestCase):
     def run_case(self, name):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "run"
         case = "research." + name
-        result = cli("run", "--case", case, "--daemon", DAEMON, "--out", out)
-        self.assertTrue(out.is_dir(), result.stderr)
-        manifest, (trial,), (score,), events = read_run(out)
-        replay = cli("report", "--run", out)
-        self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
-        self.assertEqual(trial["cleanup"], "verified")
-        if trial["status"] == "unavailable":
-            self.assertEqual(result.returncode, 2)
-            self.skipTest("private loopback unavailable")
-        self.assertEqual(result.returncode, 0, (trial, score["checks"], events[-5:]))
-        self.assertEqual(score["verdict"], "pass")
-        self.assertIn("product-eval/multi_turn.py", manifest["inputs"])
-        self.assertIn("product-eval/controlled_mcp.py", manifest["inputs"])
-        self.packet, self.trial, self.events = catalog.load_case(case), trial, events
-        self.manifest = manifest
-        return score
+        run = run_and_replay(self, case, confined=True)
+        self.assertIn("product-eval/multi_turn.py", run.manifest["inputs"])
+        self.assertIn("product-eval/controlled_mcp.py", run.manifest["inputs"])
+        self.packet, self.trial, self.events = catalog.load_case(case), run.trial, run.events
+        self.manifest = run.manifest
+        return run.score
 
     def replay(self):
         checks = executor(self.packet).checks(self.packet, self.trial, self.events)

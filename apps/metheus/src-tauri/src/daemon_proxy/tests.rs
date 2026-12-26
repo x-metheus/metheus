@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use metheus_daemon_instance::DaemonHome;
-use metheus_protocol::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION, SERVICE};
+use metheus_protocol::{PROTOCOL_VERSION, SERVICE};
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::MockRuntime;
@@ -380,8 +380,7 @@ fn an_attachment_download_rejects_a_drive_qualified_filename() {
 #[test]
 fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for command in [
         "preview_daemon_attachment",
         "download_daemon_attachment",
@@ -699,8 +698,7 @@ fn download_into(
 #[test]
 fn json_requests_require_the_active_origin_and_generation() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for (label, expected_origin, generation, expected_code) in [
         ("secondary", origin, "0", "shell_command_failed"),
         (
@@ -825,8 +823,7 @@ fn restored_remote_http_pairing_probes_and_fetches_bots_without_a_local_identity
 #[test]
 fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for (label, expected_origin, generation, expected_code) in [
         ("secondary", origin, "0", "shell_command_failed"),
         (
@@ -854,7 +851,7 @@ fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
         .try_clone()
         .expect("share fixture listener");
     let instance_id = fixture.id;
-    let old_protocol = MIN_DAEMON_PROTOCOL_VERSION - 1;
+    let old_protocol = PROTOCOL_VERSION - 1;
     let server = thread::spawn(move || {
         let mut request = accept_request(&listener);
         assert_eq!(request.request, "GET /health HTTP/1.1");
@@ -881,8 +878,7 @@ fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
 #[test]
 fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for request in [
         json!({"method": "POST", "path": "/internal/shutdown"}),
         json!({"method": "GET", "path": "/internal/diagnostics"}),
@@ -1396,13 +1392,13 @@ fn an_unverified_or_outdated_loopback_instance_never_receives_the_device_bearer(
         ),
         (
             uuid::Uuid::new_v4(),
-            MIN_DAEMON_PROTOCOL_VERSION - 1,
+            PROTOCOL_VERSION - 1,
             "/update",
             "shell_local_daemon_unverified",
         ),
         (
             fixture.id,
-            MIN_DAEMON_PROTOCOL_VERSION - 1,
+            PROTOCOL_VERSION - 1,
             "/bots",
             "protocol_version_mismatch",
         ),
@@ -1449,18 +1445,19 @@ fn a_verified_outdated_loopback_instance_receives_paired_update_requests() {
             .try_clone()
             .expect("share fixture listener");
         let id = fixture.id;
-        let server = thread::spawn(move || {
-            let mut health = accept_request(&listener);
-            assert_eq!(health.request, "GET /health HTTP/1.1");
-            assert!(!health.headers.contains_key("authorization"));
-            write_response(&mut health.wire, "200 OK", &json!({
-                "service": SERVICE, "instanceId": id, "protocolVersion": MIN_DAEMON_PROTOCOL_VERSION - 1,
+        let server =
+            thread::spawn(move || {
+                let mut health = accept_request(&listener);
+                assert_eq!(health.request, "GET /health HTTP/1.1");
+                assert!(!health.headers.contains_key("authorization"));
+                write_response(&mut health.wire, "200 OK", &json!({
+                "service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION - 1,
             }).to_string());
-            let mut request = accept_request(&listener);
-            assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
-            assert_eq!(request.headers["authorization"], "Bearer fixture");
-            write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
-        });
+                let mut request = accept_request(&listener);
+                assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
+                assert_eq!(request.headers["authorization"], "Bearer fixture");
+                write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
+            });
         let response = json_request(
             &window,
             &fixture.origin,

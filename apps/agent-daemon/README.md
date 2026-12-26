@@ -14,6 +14,8 @@ mise run daemon
 
 On startup it acquires `~/.metheus/daemon.lock`, auto-initializes missing state in `~/.metheus` (`config.toml` optional, `metheus.sqlite3`, `settings-token`, `instance-id`, `workspace/`, `logs/`, `cache/`), and prints its `LISTENING` loopback readiness line on stdout.
 
+This build requires [main schema 5 and Library schema 6](../../crates/daemon-core/src/store/schema.rs). It initializes empty files and rejects older versions with `database_rebuild_required`. To start fresh, stop the desktop and daemon, preserve the entire Daemon Home and any separate Vault key securely, and start with an empty Daemon Home. A fresh home has a new identity. Pair devices again and reconfigure providers. Keep the previous home together with its matching daemon for access to historical data. Never edit SQLite version numbers or mix databases across homes.
+
 Command-line options override environment variables for one launch. Unspecified settings retain their Daemon Home values. Startup leaves `config.toml` unchanged.
 
 | Option | Environment variable | Effect |
@@ -39,6 +41,8 @@ Tests that spawn a standalone process isolate the Daemon Home with an absolute `
 ## Pairing and API contracts
 
 - Pair a desktop client via the local pairing flow or the remote HTTP or HTTPS listener. Keep the loopback HTTP listener private for administration.
+- Ordinary paired requests require exactly protocol 23. The desktop and daemon must be updated together. Authenticated update routes remain available during a version mismatch.
+- MCP servers must implement `2026-07-28` discovery, including `server/discover`. Resource watches use `subscriptions/listen` over POST.
 - Wire types and error codes are defined in [crates/protocol/src/lib.rs](../../crates/protocol/src/lib.rs) and exported to TypeScript via `mise run gen-types`.
 - HTTP routes and SSE streams are defined in [src/api.rs](src/api.rs).
 

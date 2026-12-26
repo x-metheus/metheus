@@ -354,10 +354,7 @@ async fn parallel_discovery_and_load_do_not_retry_a_failed_connection() {
     let mut provider = Provider::start().await;
     let peer = Mcp::with_pages(
         "lookup",
-        ToolPages::Script {
-            modern: true,
-            pages: vec![Value::Null, page("lookup")],
-        },
+        ToolPages::Script(vec![Value::Null, page("lookup")]),
     )
     .await;
     let (daemon, _) = start(dir.path(), &provider, &peer).await;
@@ -466,7 +463,7 @@ async fn a_refresh_revokes_only_changed_definitions_on_the_same_connection() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let catalog = |description: &str| {
-        json!({"tools":[
+        json!({"resultType":"complete", "ttlMs":0, "cacheScope":"private", "tools":[
             {"name":"lookup","inputSchema":{"type":"object","description":description}},
             {"name":"keep","inputSchema":{"type":"object","description":"still-eligible"}},
             {"name":"huge","inputSchema":{"type":"object","description":"q".repeat(9000)}}
@@ -475,10 +472,12 @@ async fn a_refresh_revokes_only_changed_definitions_on_the_same_connection() {
     let old = catalog("obsolete-schema");
     let peer = Mcp::with_pages(
         "lookup",
-        ToolPages::Script {
-            modern: false,
-            pages: vec![old.clone(), old.clone(), old, catalog("updated-schema")],
-        },
+        ToolPages::Script(vec![
+            old.clone(),
+            old.clone(),
+            old,
+            catalog("updated-schema"),
+        ]),
     )
     .await;
     let (daemon, _) = host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
@@ -510,10 +509,7 @@ async fn private_summaries_and_schema_stay_expired_after_revocation_or_rotation(
         let mut provider = Provider::start().await;
         let peer = Mcp::with_pages(
             "private_sku_lookup",
-            ToolPages::Script {
-                modern: true,
-                pages: vec![page("private_sku_lookup")],
-            },
+            ToolPages::Script(vec![page("private_sku_lookup")]),
         )
         .await;
         let (daemon, _) = start(dir.path(), &provider, &peer).await;

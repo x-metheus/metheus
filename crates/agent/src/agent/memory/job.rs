@@ -124,20 +124,21 @@ impl Job {
             // sender before waking so request preparation sees the final state.
             let _notify = notify;
             let done = done;
-            let state = match work.run(&store, bot, &model).await {
+            let result = work.run(&store, bot, &model).await;
+            let state = match &result {
                 Ok(WorkOutcome::Prepared) => JobState::Prepared,
                 Ok(WorkOutcome::Unchanged) => JobState::Unchanged,
-                Ok(WorkOutcome::Discarded) => JobState::Failed,
-                Err(error) => {
-                    metheus_daemon_core::logging::failure(
-                        "memory_work_failed",
-                        "Observational Memory could not update its history",
-                        &error,
-                    );
-                    JobState::Failed
-                }
+                Ok(WorkOutcome::Discarded) | Err(_) => JobState::Failed,
             };
+            // A turn started after the failure diagnostic must see a completed job.
             let _ = done.send(state);
+            if let Err(error) = result {
+                metheus_daemon_core::logging::failure(
+                    "memory_work_failed",
+                    "Observational Memory could not update its history",
+                    &error,
+                );
+            }
         });
         self.pending = Some((task, finished));
     }

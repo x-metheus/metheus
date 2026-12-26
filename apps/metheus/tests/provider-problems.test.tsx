@@ -191,10 +191,10 @@ const recoveryCodes = {
   ],
   "Try again": [
     "provider_discovery_failed", "turn_provider_rate_limited", "turn_provider_unavailable",
-    "turn_stream_truncated", "turn_daemon_interrupted",
+    "turn_daemon_interrupted",
     "shell_command_failed", "shell_pairing_code_unavailable", "shell_local_daemon_unverified",
     "shell_local_daemon_config_invalid", "shell_local_daemon_port_required", "shell_local_daemon_missing",
-    "shell_local_daemon_start_failed", "shell_local_autostart_failed", "shell_local_login_autostart_failed", "shell_daemon_unreachable",
+    "shell_local_daemon_start_failed", "shell_database_rebuild_required", "shell_local_autostart_failed", "shell_local_login_autostart_failed", "shell_daemon_unreachable",
     "shell_daemon_response_invalid", "shell_daemon_certificate_untrusted", "shell_browser_open_failed",
     "shell_download_save_failed", "shell_image_download_failed",
     "shell_update_check_failed", "shell_update_install_failed", "shell_mcp_callback_failed",
@@ -249,7 +249,6 @@ test("infrastructure failures keep retry eligibility and their primary action", 
     turn_provider_authentication_failed: "openProviders",
     turn_provider_rate_limited: "retry",
     turn_provider_unavailable: "retry",
-    turn_stream_truncated: "retry",
     turn_daemon_interrupted: "retry",
   } as const;
   for (const [code, action] of Object.entries(policies)) {

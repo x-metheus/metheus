@@ -23,8 +23,8 @@ export const zhHansProblems = problemMessages({
 
   // native shell (#181)
   shell_command_failed: "Metheus 无法完成操作。请重试或重启 Metheus。",
-  shell_keychain_unavailable: "无法访问系统钥匙串。请解锁后重新打开 Metheus。",
-  shell_saved_connection_invalid: "已保存的连接无效。请从系统钥匙串中移除 Metheus 的 Agent Daemon 连接，然后重新打开 Metheus 并配对。",
+  shell_keychain_unavailable: "无法访问系统钥匙串。请解锁后重试。",
+  shell_saved_connection_invalid: "已保存的 Agent Daemon 连接无效。请移除此连接后重新配对。",
   shell_pairing_save_failed: "配对码已使用，但 Metheus 无法保存连接。请检查系统钥匙串并获取新的配对码。",
   shell_daemon_address_invalid: "请输入 Agent Daemon 的 HTTPS 地址。私有 IP 地址或主机名也可以使用 HTTP。请勿包含路径或凭据。",
   shell_pairing_link_required: "要切换连接，请打开新 Agent Daemon 提供的配对链接。",
@@ -35,6 +35,7 @@ export const zhHansProblems = problemMessages({
   shell_local_daemon_config_invalid: "无法加载本地 Agent Daemon 配置。请确认配置有效且可读取。",
   shell_local_daemon_port_required: "请为本地 Agent Daemon 配置固定的监听端口，然后重试。",
   shell_local_daemon_missing: "请安装 Agent Daemon，或输入正在运行的 Agent Daemon 的地址。",
+  shell_database_rebuild_required: "此版本需要新数据库。请退出 Metheus 并停止 Agent Daemon，备份整个 ~/.metheus 目录及单独存放的凭据库密钥。移走原目录后重新打开 Metheus 并重新配对。",
   shell_local_daemon_start_failed: "无法启动本地 Agent Daemon。请检查配置后重试。",
   shell_local_daemon_shutdown_failed: "无法停止本地 Agent Daemon。",
   shell_local_autostart_failed: "无法保存或读取本地 Agent Daemon 的启动设置。请确认 Metheus 有权访问其设置。",
@@ -69,18 +70,15 @@ export const zhHansProblems = problemMessages({
   // Turn failures (#177)
   turn_context_retryable: "对话太长，超出了这个模型的处理上限。请在较早的消息生成摘要后重试，或选择能处理更多文本的模型。",
   turn_context_after_tools: "运行工具后，对话超出了这个模型的处理上限。重试可能会重复执行工具操作。请查看工具结果，然后用较短的消息或能处理更多文本的模型继续。",
-  turn_reply_incomplete: "Bot 未能完成回复。请检查模型服务商和模型设置，然后重新发送消息。",
   turn_provider_authentication_failed: "服务商拒绝了凭据。请检查模型服务商设置后再继续。",
   turn_provider_rate_limited: "模型服务商收到的请求过多。请稍等片刻再试。",
   turn_provider_unavailable: "模型服务商暂时不可用。请稍后重试。",
-  turn_stream_truncated: "回复尚未完成，与模型服务商的连接已中断。",
   turn_daemon_interrupted: "工作尚未完成，Agent Daemon 已重启。",
   turn_empty_model_reply: "模型未返回可用的回复。",
   turn_bot_failed: "Bot 未能完成这项工作。",
   turn_retry_unavailable: "这项工作在当前状态下无法重试。请在对话中查看工作状态。",
   turn_result_unsaved: "Agent Daemon 无法保存结果。请先查看对话，再决定是否重新发送消息。",
   turn_retry_not_found: "这项工作已不可用。请重新打开对话，查看最新活动。",
-  turn_retry_not_interrupted: "这项工作已不再处于中断状态。请在对话中查看当前状态。",
 
   // credentials and identity (#175)
   vault_host_invalid: "请输入主机名或类似 *.example.com 的通配符。HTTP 绑定仅允许私有网络或环回主机。",
@@ -203,7 +201,6 @@ export const zhHansProblems = problemMessages({
   precheck_input_too_large: "预检查的一个输入超过 {limit_kib} KiB。请使用较小的文件。",
   precheck_observation_failed: "预检查未能生成结果。请检查输入和表达式。",
   precheck_timed_out: "预检查读取输入时超时。",
-  precheck_interrupted_by_restart: "预检查尚未完成，Agent Daemon 已重启。",
   // MCP (#174)
   mcp_app_not_found: "此连接器已不可用。请重新加载连接器列表。",
   mcp_connection_not_found: "此 MCP 连接已不可用。请重新加载连接器详情。",
@@ -268,7 +265,6 @@ export const zhHansProblems = problemMessages({
   // remaining legacy codes (#205)
   message_text_required: "请输入消息后再发送。",
   attachment_count_exceeded: "一条消息最多可包含 {max_count} 个附件。请先移除一个附件，再添加新的附件。",
-  attachment_metadata_invalid: "有一个附件的名称或文件类型无效。请移除该附件，再重新添加文件。",
   attachment_not_found: "此附件在当前对话中不可用。",
   library_document_not_found: "此项目在当前 Bot 的资料库中不可用。",
   attachment_unavailable: "此附件的内容已不可用。如果你还有原文件，请重新添加。",

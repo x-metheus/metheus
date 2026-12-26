@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde_json::{Value, json};
@@ -230,10 +231,7 @@ async fn a_one_time_format_and_a_clicked_label_leave_shared_preferences_and_duti
 #[tokio::test]
 async fn bot_question_creation_reports_invalid_questions_and_accepts_the_limits() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -336,10 +334,7 @@ async fn bot_question_creation_reports_invalid_questions_and_accepts_the_limits(
 #[tokio::test]
 async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let first_device = pair(&daemon, &client, "First desktop").await;
@@ -590,10 +585,7 @@ async fn a_bot_question_commits_once_and_answers_follow_admission_order() {
 #[tokio::test]
 async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -656,8 +648,7 @@ async fn free_text_and_an_optional_answer_race_in_commit_order_after_restart() {
 #[tokio::test]
 async fn field_checks_apply_only_to_the_selected_decision_even_without_button_checks() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("checks/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("checks").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -706,8 +697,7 @@ async fn field_checks_apply_only_to_the_selected_decision_even_without_button_ch
 #[tokio::test]
 async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_paired_client() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("forms/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("forms").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let laptop = pair(&daemon, &client, "Laptop").await;
@@ -790,8 +780,7 @@ async fn independent_forms_deliver_only_the_submitted_decision_to_the_bot_and_pa
 #[tokio::test]
 async fn an_interim_reply_precedes_the_whole_final_reply_with_question_and_card() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -815,7 +804,13 @@ async fn an_interim_reply_precedes_the_whole_final_reply_with_question_and_card(
     assert!(interim.get("cards").is_none());
     assert_eq!(live.until("committed").await, interim);
     let final_call = provider.next().await;
-    assert_eq!(daemon.snapshot(&client, id).await["provisional"], json!([]));
+    assert!(
+        daemon
+            .snapshot(&client, id)
+            .await
+            .get("provisional")
+            .is_none()
+    );
     final_call.text("Ready for your decisions.").await;
     let committed = reply.expect("committed").await;
     assert_eq!(committed["turnId"], interim["turnId"]);
@@ -832,8 +827,7 @@ async fn an_interim_reply_precedes_the_whole_final_reply_with_question_and_card(
 async fn mixed_decisions_settle_in_either_order_across_devices() {
     use super::bot_cards::{action_message, decisions};
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("groups/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("groups").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let desktop = pair(&daemon, &client, "Desktop").await;
@@ -961,8 +955,7 @@ async fn mixed_decisions_settle_in_either_order_across_devices() {
 async fn free_text_skips_blocking_decisions_and_preserves_optional_actions_after_restart() {
     use super::bot_cards::{action_message, decisions};
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("skip/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("skip").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let desktop = pair(&daemon, &client, "Desktop").await;
@@ -1067,8 +1060,7 @@ async fn a_historical_card_click_leaves_chat_tools_running_and_only_chat_can_ove
     use super::bot_cards::{decisions, expect_tool_result};
 
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("cards/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("cards").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -1127,8 +1119,7 @@ async fn a_historical_card_click_leaves_chat_tools_running_and_only_chat_can_ove
 async fn settled_records_cannot_be_rekeyed_by_a_current_table_or_list_patch() {
     for kind in ["Table", "List"] {
         let mut provider = Provider::start().await;
-        let directory = tempfile::tempdir().unwrap();
-        let db = directory.path().join("keys/.metheus/metheus.sqlite3");
+        let (_directory, db) = crate::test_database("keys").unwrap();
         let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
         let client = http_client();
         let desktop = pair(&daemon, &client, "Desktop").await;
@@ -1206,8 +1197,7 @@ async fn settled_records_cannot_be_rekeyed_by_a_current_table_or_list_patch() {
 #[tokio::test]
 async fn stale_array_write_requires_the_same_record_even_when_the_value_matches() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("write/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("write").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -1279,10 +1269,7 @@ async fn stale_array_write_requires_the_same_record_even_when_the_value_matches(
 #[tokio::test]
 async fn reordered_build_accepts_one_old_click_and_replays_its_receipt_after_restart() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let desktop = pair(&daemon, &client, "Desktop").await;
@@ -1397,8 +1384,7 @@ async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_r
         ("single_use", "single_use_per_item"),
     ] {
         let mut provider = Provider::start().await;
-        let directory = tempfile::tempdir().unwrap();
-        let db = directory.path().join("scope/.metheus/metheus.sqlite3");
+        let (_directory, db) = crate::test_database("scope").unwrap();
         let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
         let client = http_client();
         let desktop = pair(&daemon, &client, "Desktop").await;
@@ -1509,8 +1495,7 @@ async fn changed_build_scope_settles_only_the_new_decision_and_replays_the_old_r
 #[tokio::test]
 async fn a_repeatable_build_becomes_settled_when_refreshed_as_single_use_per_item() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("rules/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("rules").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let desktop = pair(&daemon, &client, "Desktop").await;
@@ -1588,10 +1573,7 @@ async fn a_repeatable_build_becomes_settled_when_refreshed_as_single_use_per_ite
 #[tokio::test]
 async fn stale_build_cannot_target_a_replacement_row_or_changed_operation() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -1664,10 +1646,7 @@ async fn stale_build_cannot_target_a_replacement_row_or_changed_operation() {
 #[tokio::test]
 async fn old_form_rechecks_defaults_choice_labels_and_the_action_before_using_edits() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -1762,10 +1741,7 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
     use super::host_tools::{APPEND_FIXTURE, latest_result, start_for_model, tool};
     for removed in [false, true] {
         let mut provider = Provider::start().await;
-        let directory = tempfile::tempdir().unwrap();
-        let db = directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3");
+        let (directory, db) = crate::test_database("conversation").unwrap();
         let (daemon, workspace) =
             start_for_model(directory.path(), &provider, super::FULL_CONTEXT_MODEL).await;
         let report = workspace.join("report.txt");
@@ -1870,11 +1846,8 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
                 .post(format!("{}/bots/{id}/approvals/{approval}", daemon.url))
                 .bearer_auth(SETTINGS_TOKEN)
                 .json(&json!({"decision":"deny"}))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
+                .send_checked()
+                .await;
             let done = provider.next().await;
             done.text("Already retried.").await;
         }
@@ -1886,10 +1859,7 @@ async fn interrupted_build_rechecks_the_record_and_guards_completed_work() {
 #[tokio::test]
 async fn keyed_build_decisions_settle_independently_across_devices() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let desktop = pair(&daemon, &client, "Desktop").await;
@@ -2011,10 +1981,7 @@ async fn keyed_build_decisions_settle_independently_across_devices() {
 #[tokio::test]
 async fn independent_groups_settle_in_either_order_while_work_is_running() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let desktop = pair(&daemon, &client, "Desktop").await;
@@ -2273,10 +2240,7 @@ async fn submit_form(
 #[tokio::test]
 async fn a_card_response_survives_queued_recovery_and_retry_with_its_provenance() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let (daemon, _) = super::host_tools::start(directory.path(), &provider).await;
     set_permissions(
         &daemon,

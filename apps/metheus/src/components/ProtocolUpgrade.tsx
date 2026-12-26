@@ -147,7 +147,7 @@ export function ProtocolUpgrade({ mismatch, local, paired, checking, localError,
       signal.throwIfAborted();
       setHealth({ mismatch, protocol });
       const incompatibleUpdate = isAppUpdateIncompatible(update, protocol);
-      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.minDaemonProtocol !== update.minDaemonProtocol)) {
+      if (incompatibleUpdate && (!warning || ready?.version !== update.version || ready.protocolVersion !== update.protocolVersion)) {
         setReady(update);
         setStatus(undefined);
         return;

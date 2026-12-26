@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::path::Path;
 
 use base64::Engine;
@@ -138,7 +139,7 @@ async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_downl
         ),
         (
             token.as_str(),
-            metheus_protocol::MIN_CLIENT_PROTOCOL_VERSION - 1,
+            metheus_protocol::PROTOCOL_VERSION - 1,
             StatusCode::CONFLICT,
         ),
     ] {
@@ -221,8 +222,7 @@ async fn binary_upload_publishes_one_searchable_pdf_and_only_its_owner_can_downl
 #[tokio::test]
 async fn paired_removal_releases_quota_but_only_a_fresh_upload_can_readd_the_item()
 -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = dir.path().join(".metheus/metheus.sqlite3");
+    let (_dir, db) = crate::test_database("")?;
     let provider = Provider::start().await;
     let png = STANDARD.decode(PNG)?;
     let mut command = Daemon::command(&db, &provider);
@@ -349,10 +349,8 @@ async fn paired_removal_releases_quota_but_only_a_fresh_upload_can_readd_the_ite
 }
 
 #[tokio::test]
-async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> anyhow::Result<()> {
-    use metheus_daemon_core::store::knowledge::{IndexResult, JobProgress, KnowledgeIndex, Stage};
-    let directory = tempfile::tempdir()?;
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+async fn pdf_thumbnail_and_mixed_text_survive_restart() -> anyhow::Result<()> {
+    let (_directory, db) = crate::test_database("")?;
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
@@ -447,28 +445,11 @@ async fn pdf_thumbnail_and_mixed_text_survive_a_one_time_phase_2a_upgrade() -> a
             index.search_chunks("采购合同", 1).await?[0].page_number,
             Some(1)
         );
-        // Recreate the Phase 2A state with the original verified bytes in place.
-        index.reindex(id, "pdf-pending".into(), None).await?;
-        assert!(matches!(
-            index
-                .run_next(Stage::Parse, "pdf-pending", |_| async {
-                    Ok(IndexResult::UnsupportedPending)
-                })
-                .await?,
-            JobProgress::Published(_)
-        ));
-        assert!(index.search_chunks("采购合同", 1).await?.is_empty());
-    }
-    let daemon = Daemon::start(&db, &provider).await;
-    let recovered = parsed(&daemon).await?;
-    daemon.stop().await;
-    {
-        let index = open_library(&db, owner)?;
         let hits = index.search_chunks("請求書", 1).await?;
         assert_eq!((hits[0].document_id, hits[0].page_number), (id, Some(4)));
     }
     let daemon = Daemon::start(&db, &provider).await;
-    assert_eq!(parsed(&daemon).await?, recovered);
+    assert_eq!(parsed(&daemon).await?, metadata);
     daemon.stop().await;
     Ok(())
 }
@@ -717,8 +698,7 @@ async fn private_document_round_trip(
     section: &str,
 ) -> anyhow::Result<()> {
     use metheus_daemon_core::store::knowledge::KnowledgeIndex;
-    let directory = tempfile::tempdir()?;
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("")?;
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
@@ -803,14 +783,8 @@ pub(super) async fn stage(
     let url = format!("{}/bots/{bot}", daemon.url);
     let receipt: Value = upload(client, &url, token, "chat", Uuid::new_v4(), name)
         .body(bytes)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     json!({"type":"reference", "id":receipt["asset_id"]})
 }
 
@@ -830,10 +804,7 @@ pub(super) fn inline_references(part: &Value, filenames: &[&str]) -> Value {
 #[tokio::test]
 async fn same_name_files_have_inline_document_ids_and_searchable_send_metadata()
 -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation")?;
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -916,10 +887,7 @@ async fn same_name_files_have_inline_document_ids_and_searchable_send_metadata()
 
 #[tokio::test]
 async fn forwards_text_and_image_through_chat_completions() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -1002,8 +970,7 @@ async fn forwards_text_and_image_through_chat_completions() {
 #[tokio::test]
 async fn large_text_and_binary_have_bounded_source_references_and_intact_originals()
 -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("")?;
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -1084,10 +1051,7 @@ async fn large_text_and_binary_have_bounded_source_references_and_intact_origina
 #[tokio::test]
 async fn reply_snapshots_recover_after_interrupted_publication_and_stay_bounded_on_reuse()
 -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation")?;
     let mut provider = Provider::start().await;
     let client = http_client();
     let (daemon, workspace) =
@@ -1215,10 +1179,7 @@ async fn reply_snapshots_recover_after_interrupted_publication_and_stay_bounded_
 #[tokio::test]
 async fn restart_sweeps_only_uncommitted_stages_and_same_keys_recover_without_duplicate_sends()
 -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation")?;
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -1274,10 +1235,7 @@ async fn restart_sweeps_only_uncommitted_stages_and_same_keys_recover_without_du
 
 #[tokio::test]
 async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -1320,14 +1278,8 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
     let page = client
         .get(&library)
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+        .checked_json::<Value>()
+        .await;
     let image = page["items"]
         .as_array()
         .unwrap()
@@ -1504,10 +1456,7 @@ async fn restores_attachment_ownership_and_reuses_only_authorized_references() {
 
 #[tokio::test]
 async fn deleting_a_bot_removes_its_private_copy_and_preserves_another_bots_identical_bytes() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, VISION_MODEL).await;
@@ -1594,10 +1543,7 @@ async fn deleting_a_bot_removes_its_private_copy_and_preserves_another_bots_iden
 
 #[tokio::test]
 async fn warns_about_unsupported_images_and_keeps_the_message() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider, "gpt-3.5-turbo").await;
@@ -1660,10 +1606,7 @@ async fn warns_about_unsupported_images_and_keeps_the_message() {
 
 #[tokio::test]
 async fn forwards_text_and_image_through_an_unlisted_messages_alias() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     super::provision_settings(&db);

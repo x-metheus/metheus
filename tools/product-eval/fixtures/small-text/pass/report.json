@@ -28,7 +28,7 @@
       "trial_id": "small-text-pass-1",
       "evidence_sha256": "e686c01b2d5997f95dfb3aacd6c787cd26485f373ea88eb7bbd2a659350625d3",
       "rubric": "small-text-v1",
-      "scorer": "offline-mechanical-v1",
+      "scorer": "offline-mechanical-v2",
       "checks": [
         {
           "rule": "turn_ids",

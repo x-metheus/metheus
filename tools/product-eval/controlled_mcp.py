@@ -53,7 +53,7 @@ class _Peer(HTTPServer):
             text, error = str(failure), True
         self.record("effects", "peer_call", tool=name, arguments_sha256=digest(arguments),
                     result_sha256=digest(text), error=error)
-        return {"content": [{"type": "text", "text": text}], "isError": error}
+        return {"resultType": "complete", "content": [{"type": "text", "text": text}], "isError": error}
 
 
 class _Handler(BaseHTTPRequestHandler):

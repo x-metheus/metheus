@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { MonitorIcon, MoonIcon, SunIcon } from "@/components/icons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { setMotion, useAppUi } from "../../lib/appUiStore.ts";
 import { isColorMode, useAppearance } from "../../lib/appearance.ts";
@@ -40,7 +40,6 @@ export function GeneralSettings({ local }: { local: LocalDaemonController }) {
     {local.canSetMode && <Field data-disabled={saving}>
       <FieldLabel id="autostart" tabIndex={-1}>{translate(locale, "general.autostart")}</FieldLabel>
       {!modeError && local.modeProblem && <ProblemDisplay problem={local.modeProblem} />}
-      {local.mode === null && !local.modeProblem && <FieldDescription>{translate(locale, "general.localMode.legacy")}</FieldDescription>}
       <LocalLifecycleOptions labelledBy="autostart" options={localModes} mode={local.mode}
         disabled={saving} onChange={saveMode} />
       {local.mode === "app-bound" && local.attached && !local.managed && <Alert role="status">

@@ -485,8 +485,7 @@ impl SettingsShortcut {
             ProblemKind::Daemon(
                 Problem::ScheduledActionProviderSetupRequired
                 | Problem::TurnProviderRateLimited
-                | Problem::TurnProviderUnavailable
-                | Problem::TurnStreamTruncated,
+                | Problem::TurnProviderUnavailable,
             ) => Some(Self::Providers),
             ProblemKind::Daemon(
                 Problem::VaultKeyPathInvalid
@@ -515,17 +514,17 @@ impl SettingsShortcut {
     }
 }
 
-/// A retained failure. Older history can lack a recorded timestamp.
+/// A retained failure, including the task name at the time of the Run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledRunFailure {
     pub(crate) task: Uuid,
     pub(crate) run: Uuid,
-    pub(crate) task_name: Option<String>,
+    pub(crate) task_name: String,
     pub(crate) problem: ProblemBody,
-    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
-    pub(crate) failed_at: Option<i64>,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub(crate) failed_at: i64,
     pub(crate) deleted_one_time_plan: bool,
     pub(crate) settings_shortcut: Option<SettingsShortcut>,
 }
@@ -563,7 +562,7 @@ pub(crate) fn clear_scheduled_failures(
     through: i64,
 ) -> rusqlite::Result<usize> {
     tx.execute(
-        "DELETE FROM scheduled_run_failures WHERE bot_id = ?1 AND task_id = ?2 AND (failed_at IS NULL OR failed_at <= ?3)",
+        "DELETE FROM scheduled_run_failures WHERE bot_id = ?1 AND task_id = ?2 AND failed_at <= ?3",
         params![bot.as_bytes(), task.as_bytes(), through],
     )
 }

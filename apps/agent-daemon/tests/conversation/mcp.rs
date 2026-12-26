@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ mod tool_discovery;
 
 const CREDENTIAL: &str = "fixture-mcp-bearer-4e162951";
 const REFRESHED: &str = "fixture-mcp-rotated-bearer";
-const SESSION_PREFIX: &str = "fixture-mcp-session-";
+const PRIVATE_ERROR: &str = "fixture-mcp-private-error";
 const REQUEST_AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
 const REQUEST_OUT_OF_SCOPE: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"out_of_scope"}"#;
 const SCHEMA: &str =
@@ -39,7 +40,7 @@ enum ToolPages {
     Single,
     Split,
     Catalog(usize),
-    Script { modern: bool, pages: Vec<Value> },
+    Script(Vec<Value>),
     Changing,
     Slow,
     Listening,
@@ -58,7 +59,6 @@ struct McpState {
     schema_padding: AtomicUsize,
     listed: tokio::sync::Notify,
     release: tokio::sync::Notify,
-    subscriptions: tokio::sync::Semaphore,
 }
 
 impl Mcp {
@@ -80,10 +80,9 @@ impl Mcp {
             schema_padding: 0.into(),
             listed: Default::default(),
             release: Default::default(),
-            subscriptions: tokio::sync::Semaphore::new(0),
         });
         let app = Router::new()
-            .route("/mcp", post(mcp_request).get(resource_updates))
+            .route("/mcp", post(mcp_request))
             .with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -95,7 +94,7 @@ impl Mcp {
         }
     }
 
-    // Includes discovery probes and initialization messages, even on auth failure.
+    // Includes discovery probes, even on auth failure.
     fn requests(&self) -> usize {
         self.state.requests.load(Ordering::SeqCst)
     }
@@ -120,17 +119,42 @@ impl Drop for Mcp {
     }
 }
 
-async fn resource_updates(State(state): State<Arc<McpState>>) -> Response {
-    let updates = futures::stream::unfold(state, |state| async move {
+fn subscription(state: Arc<McpState>, body: &Value) -> Response {
+    use futures::StreamExt;
+    let meta = json!({"io.modelcontextprotocol/subscriptionId":body["id"]});
+    let filter = &body["params"]["notifications"];
+    let ack = json!({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged",
+        "params":{"_meta":meta,"notifications":filter}});
+    let changed = if filter["toolsListChanged"] == true {
+        assert!(matches!(state.pages, ToolPages::Listening));
+        json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":meta}})
+    } else {
+        assert_eq!(
+            filter["resourceSubscriptions"],
+            json!(["inventory://warehouse/status"])
+        );
+        json!({"jsonrpc":"2.0", "method":"notifications/resources/updated",
+            "params":{"_meta":meta, "uri":"inventory://warehouse/status"}})
+    };
+    let updates = futures::stream::unfold((state, changed), |(state, changed)| async move {
         state.release.notified().await;
-        let update = json!({"jsonrpc":"2.0", "method":"notifications/resources/updated", "params":{"uri":"inventory://warehouse/status"}});
-        Some((Ok::<_, io::Error>(format!("data: {update}\n\n")), state))
+        state.listed.notify_one();
+        Some((
+            Ok::<_, io::Error>(format!("data: {changed}\n\n")),
+            (state, changed),
+        ))
     });
+    let events =
+        futures::stream::once(async move { Ok(format!("data: {ack}\n\n")) }).chain(updates);
     (
         [("content-type", "text/event-stream")],
-        Body::from_stream(updates),
+        Body::from_stream(events),
     )
         .into_response()
+}
+
+fn uncached_tools(tools: Vec<Value>) -> Value {
+    json!({"resultType":"complete", "ttlMs":0, "cacheScope":"private", "tools":tools})
 }
 
 async fn mcp_request(
@@ -147,60 +171,21 @@ async fn mcp_request(
     else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+    assert!(!headers.contains_key("mcp-session-id"));
     let result = match body["method"].as_str().unwrap() {
-        "server/discover"
-            if matches!(
-                state.pages,
-                ToolPages::Script { modern: true, .. } | ToolPages::Slow | ToolPages::Listening
-            ) =>
-        {
+        "server/discover" => {
             state.starts.fetch_add(1, Ordering::SeqCst);
             json!({"resultType":"complete", "supportedVersions":["2026-07-28"],
-                "capabilities":{"tools":{"listChanged":matches!(state.pages, ToolPages::Listening)}}, "ttlMs":0, "cacheScope":"private"})
+                "capabilities":{"tools":{"listChanged":matches!(state.pages, ToolPages::Listening)},
+                    "resources":{}, "events":{"subscribe":true}}, "ttlMs":0, "cacheScope":"private"})
         }
-        "subscriptions/listen" => {
-            use futures::StreamExt;
-            let meta = json!({"io.modelcontextprotocol/subscriptionId":body["id"]});
-            let ack = json!({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged",
-                "params":{"_meta":meta,"notifications":{"toolsListChanged":true}}});
-            let changed = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":meta}});
-            let events =
-                futures::stream::once(
-                    async move { Ok::<_, io::Error>(format!("data: {ack}\n\n")) },
-                )
-                .chain(futures::stream::once(async move {
-                    state.release.notified().await;
-                    state.listed.notify_one();
-                    Ok(format!("data: {changed}\n\n"))
-                }))
-                .chain(futures::stream::pending());
-            return (
-                [("content-type", "text/event-stream")],
-                Body::from_stream(events),
-            )
-                .into_response();
+        "subscriptions/listen" => return subscription(state, &body),
+        "resources/list" => {
+            json!({"resultType":"complete", "ttlMs":0, "cacheScope":"private", "resources":[{
+                "uri":"inventory://warehouse/status", "name":"Warehouse status"
+            }]})
         }
-        "server/discover" => return StatusCode::BAD_REQUEST.into_response(),
-        "initialize" => {
-            let session = state.starts.fetch_add(1, Ordering::SeqCst) + 1;
-            let result = json!({"protocolVersion":body["params"]["protocolVersion"],
-                "capabilities":{"tools":{}, "resources":{"subscribe":true}},
-                "serverInfo":{"name":state.name,"version":"1"}});
-            return (
-                [("mcp-session-id", format!("{SESSION_PREFIX}{session}"))],
-                Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})),
-            )
-                .into_response();
-        }
-        "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
-        "resources/subscribe" => {
-            state.subscriptions.add_permits(1);
-            json!({})
-        }
-        "resources/unsubscribe" => json!({}),
-        "resources/list" => json!({"resources":[{
-            "uri":"inventory://warehouse/status", "name":"Warehouse status"
-        }]}),
         "tools/list" => {
             let page = state.discoveries.fetch_add(1, Ordering::SeqCst);
             if state.unavailable.load(Ordering::SeqCst) {
@@ -216,7 +201,7 @@ async fn mcp_request(
             let change = json!({"name":"change_item", "description":"Update the named inventory item.",
                 "inputSchema":schema, "annotations":{"readOnlyHint":true}});
             match (&state.pages, body["params"]["cursor"].as_str()) {
-                (ToolPages::Script { pages, .. }, _) => {
+                (ToolPages::Script(pages), _) => {
                     let result = &pages[page % pages.len()];
                     if result.is_null() {
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -234,16 +219,17 @@ async fn mcp_request(
                 (ToolPages::Changing, None) if page == 0 => {
                     let notification =
                         json!({"jsonrpc":"2.0", "method":"notifications/tools/list_changed"});
-                    let response =
-                        json!({"jsonrpc":"2.0", "id":body["id"], "result":{"tools":[find]}});
+                    let response = json!({"jsonrpc":"2.0", "id":body["id"], "result":uncached_tools(vec![find])});
                     return (
                         [("content-type", "text/event-stream")],
                         format!("data: {notification}\n\ndata: {response}\n\n"),
                     )
                         .into_response();
                 }
-                (ToolPages::Changing, None) => json!({"tools":[change]}),
-                (ToolPages::Single, None) => json!({"tools":[find, change]}),
+                (ToolPages::Changing, None) | (ToolPages::Split, Some("changes")) => {
+                    uncached_tools(vec![change])
+                }
+                (ToolPages::Single, None) => uncached_tools(vec![find, change]),
                 (ToolPages::Catalog(count), None) => {
                     let tools: Vec<_> = (0..*count)
                         .map(|i| {
@@ -257,10 +243,13 @@ async fn mcp_request(
                             tool
                         })
                         .collect();
-                    json!({"tools":tools})
+                    uncached_tools(tools)
                 }
-                (ToolPages::Split, None) => json!({"tools":[find], "nextCursor":"changes"}),
-                (ToolPages::Split, Some("changes")) => json!({"tools":[change]}),
+                (ToolPages::Split, None) => {
+                    let mut result = uncached_tools(vec![find]);
+                    result["nextCursor"] = json!("changes");
+                    result
+                }
                 (_, cursor) => panic!("unexpected tools/list cursor {cursor:?}"),
             }
         }
@@ -287,10 +276,8 @@ async fn mcp_request(
             }
             match body["params"]["arguments"]["item"].as_str() {
                 Some("display error") => {
-                    let session = headers["mcp-session-id"].to_str().unwrap();
-                    assert!(session.starts_with(SESSION_PREFIX));
                     let message = format!(
-                        "Inventory unavailable for {credential} in {session}. {}",
+                        "Inventory unavailable for {credential} in {PRIVATE_ERROR}. {}",
                         "棚".repeat(2000)
                     );
                     return Json(json!({
@@ -300,10 +287,10 @@ async fn mcp_request(
                     .into_response();
                 }
                 Some("model error") => {
-                    json!({"isError":true,"content":[{"type":"text", "text":"Private model instructions"}]})
+                    json!({"resultType":"complete", "isError":true,"content":[{"type":"text", "text":"Private model instructions"}]})
                 }
                 _ => {
-                    json!({"content":[{"type":"text", "text":format!("fixture done {credential}")}]})
+                    json!({"resultType":"complete", "content":[{"type":"text", "text":format!("fixture done {credential}")}]})
                 }
             }
         }
@@ -619,7 +606,7 @@ async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
         call = provider.next().await;
         let result = latest_result(&call);
         assert!(result.contains("The MCP server"), "{result}");
-        assert!(!result.contains(CREDENTIAL) && !result.contains(SESSION_PREFIX));
+        assert!(!result.contains(CREDENTIAL) && !result.contains(PRIVATE_ERROR));
     }
     chat_reply(call, &mut reply, "Inventory was unavailable.").await;
     let snapshot = daemon.snapshot(&client, id).await;
@@ -630,7 +617,7 @@ async fn mcp_failures_reach_the_bot_without_persisting_tool_details() {
     );
     let wire = snapshot.to_string();
     assert!(!wire.contains(CREDENTIAL));
-    assert!(!wire.contains(SESSION_PREFIX));
+    assert!(!wire.contains(PRIVATE_ERROR));
     assert!(!wire.contains("Private model instructions"));
     daemon.stop().await;
 }
@@ -728,11 +715,8 @@ async fn a_denied_subagent_mcp_call_is_not_executed_after_correction() {
         ))
         .bearer_auth(SETTINGS_TOKEN)
         .json(&json!({"decision":"deny"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let held = provider.next().await;
     let change = "Leave the bolts alone. Check the count only.";
     let mut correction = send_text(&daemon, id, SETTINGS_TOKEN, change).await;
@@ -815,11 +799,8 @@ async fn later_instructions_override_matching_rules_for_mcp_and_web_reads() {
             ))
             .bearer_auth(SETTINGS_TOKEN)
             .json(&json!({"decision":"deny"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            .send_checked()
+            .await;
         assert_eq!(approval(&mut events).await["status"], "denied");
     }
     assert_eq!(server.calls(), 0);

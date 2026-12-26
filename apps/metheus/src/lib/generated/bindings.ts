@@ -41,7 +41,7 @@ export const commands = {
 	pairRemoteConnection: (baseUrl: string, code: string, connectionGeneration: ConnectionGeneration, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("pair_remote_connection", { baseUrl, code, connectionGeneration }, options)),
 	clearConnection: (reason: ClearConnectionReason, scope: ConnectionScope, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("clear_connection", { reason, scope }, options)),
 	openBrowser: (value: string, options?: InvokeOptions) => typedError<null, ShellError>(__TAURI_INVOKE("open_browser", { value }, options)),
-	retryConnectionLoad: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_connection_load", undefined, options)),
+	retryConnectionLoad: (action: ConnectionLoadAction, options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_connection_load", { action }, options)),
 	retryDisableLocalLoginStartup: (options?: InvokeOptions) => typedError<BootstrapState, ShellError>(__TAURI_INVOKE("retry_disable_local_login_startup", undefined, options)),
 	pendingPairingRequest: (options?: InvokeOptions) => typedError<PendingPairingInfo | null, ShellError>(__TAURI_INVOKE("pending_pairing_request", undefined, options)),
 	resolvePairingRequest: (id: string, decision: PairingDecision, options?: InvokeOptions) => typedError<BootstrapState | null, ShellError>(__TAURI_INVOKE("resolve_pairing_request", { id, decision }, options)),
@@ -178,6 +178,8 @@ export type ConnectionChanged = BootstrapState;
 /**  Monotonic within one App process. A decimal string on the wire preserves all 64 bits in JavaScript. */
 export type ConnectionGeneration = string;
 
+export type ConnectionLoadAction = "reload" | "reset_invalid";
+
 /**  Pins a request to one pairing at a canonical Agent Daemon origin. */
 export type ConnectionScope = {
 	expectedOrigin: string,
@@ -210,10 +212,9 @@ export type DaemonHealthObservation = {
 	instanceId: string,
 };
 
-/**  The desktop protocol version and the oldest Agent Daemon it supports. */
+/**  Protocol shared by this desktop and its Agent Daemon. */
 export type DaemonProtocol = {
 	version: number,
-	minDaemonVersion: number,
 };
 
 /**  Diagnostics for the desktop process, independent of its Agent Daemon connection. */
@@ -293,7 +294,7 @@ export type JsonResponse = {
 /**  Local Agent Daemon address, desktop lifecycle preference and attachment ownership. */
 export type LocalDaemonInfo = {
 	baseUrl: string,
-	/**  No mode and no problem indicate legacy launch-on-open behavior. */
+	/**  Unavailable only when reading the mode failed. */
 	mode: LocalLifecycleMode | null,
 	problem?: ShellError | null,
 	paired: boolean,
@@ -391,16 +392,12 @@ export type Problem =
 { code: "turn_context_retryable" } |
 /**  The Turn exceeded the model context after tool execution and should not be rerun. */
 { code: "turn_context_after_tools" } |
-/**  Legacy problem retained for persisted Conversation events. */
-{ code: "turn_reply_incomplete" } |
 /**  The provider rejected the Turn's credentials. */
 { code: "turn_provider_authentication_failed" } |
 /**  The provider is limiting the rate of model requests. */
 { code: "turn_provider_rate_limited" } |
 /**  The provider's connection or service failed. */
 { code: "turn_provider_unavailable" } |
-/**  The provider stopped streaming before the reply finished. */
-{ code: "turn_stream_truncated" } |
 /**  The Agent Daemon restarted before the Turn finished. */
 { code: "turn_daemon_interrupted" } |
 /**  The model returned no usable reply or refused the request. */
@@ -411,8 +408,6 @@ export type Problem =
 { code: "turn_result_unsaved" } |
 /**  The work to retry could not be found. */
 { code: "turn_retry_not_found" } |
-/**  Legacy problems retained for persisted Conversation events. */
-{ code: "turn_retry_not_interrupted" } |
 /**  The work's current state does not admit message retry. */
 { code: "turn_retry_unavailable" } |
 /**  The supplied host binding is invalid. */
@@ -675,8 +670,6 @@ export type Problem =
 { code: "precheck_observation_failed" } |
 /**  The Precheck timed out while reading its input. */
 { code: "precheck_timed_out" } |
-/**  The Agent Daemon restarted before the Precheck finished. */
-{ code: "precheck_interrupted_by_restart" } |
 /**  The requested MCP App Store entry does not exist. */
 { code: "mcp_app_not_found" } |
 /**  The requested account connection does not exist. */
@@ -781,8 +774,6 @@ export type Problem =
 	/**  Maximum number of attachments per message. */
 	max_count: number,
 } } |
-/**  An attachment name or media type is invalid. */
-{ code: "attachment_metadata_invalid" } |
 /**  The attachment is not linked to this Conversation. */
 { code: "attachment_not_found" } |
 /**  The linked attachment has no downloadable content. */
@@ -838,15 +829,15 @@ export type ReadyUpdate = {
 	version: string,
 	/**  Unsigned release metadata for compatibility messages. */
 	protocolVersion: number | null,
-	/**  Unsigned minimum Agent Daemon protocol accepted by this release. */
-	minDaemonProtocol: number | null,
 };
 
 /**  A command failure or the frozen protocol-mismatch response. */
 export type ShellError = ProblemBody | { code: ProtocolMismatchCode; protocolVersion: number; baseUrl: string };
 
 /**  Stable problem codes returned by the desktop shell. */
-export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_log_folder_open_failed" } |
+export type ShellProblem = { code: "shell_command_failed" } | { code: "shell_keychain_unavailable" } | { code: "shell_saved_connection_invalid" } | { code: "shell_pairing_save_failed" } | { code: "shell_daemon_address_invalid" } | { code: "shell_pairing_link_required" } | { code: "shell_pairing_code_invalid" } | { code: "shell_pairing_code_unavailable" } | { code: "shell_local_daemon_changed" } | { code: "shell_local_daemon_unverified" } | { code: "shell_local_daemon_config_invalid" } | { code: "shell_local_daemon_port_required" } | { code: "shell_local_daemon_missing" } | { code: "shell_local_daemon_start_failed" } |
+/**  The local daemon needs a fresh Daemon Home to initialize its databases. */
+{ code: "shell_database_rebuild_required" } | { code: "shell_local_daemon_shutdown_failed" } | { code: "shell_local_autostart_failed" } | { code: "shell_local_login_autostart_failed" } | { code: "shell_daemon_unreachable" } | { code: "shell_daemon_response_invalid" } | { code: "shell_daemon_certificate_untrusted" } | { code: "shell_connection_changed" } | { code: "shell_daemon_request_denied" } | { code: "shell_daemon_request_cancelled" } | { code: "shell_browser_url_invalid" } | { code: "shell_browser_link_authenticated" } | { code: "shell_browser_open_failed" } | { code: "shell_log_folder_open_failed" } |
 /**  An Agent Daemon attachment exceeded the native transfer limit. */
 { code: "shell_attachment_too_large"; params: {
 	max_kib: number,

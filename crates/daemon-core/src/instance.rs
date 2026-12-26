@@ -100,17 +100,6 @@ pub(crate) fn database_path(home: &Path) -> PathBuf {
     home.join("metheus.sqlite3")
 }
 
-/// The main snapshot retained until the upgraded daemon serves its local API.
-/// Startup deletes this file, so its name must not resemble a copy a user would make.
-pub fn database_backup_path(home: &Path) -> PathBuf {
-    home.join(BACKUPS).join("metheus.sqlite3.pre-upgrade.bak")
-}
-
-/// The Bot Library snapshot retained until both databases are serving.
-pub fn knowledge_backup_path(home: &Path) -> PathBuf {
-    home.join(BACKUPS).join("knowledge.db.pre-upgrade.bak")
-}
-
 /// Direct children are canonical Bot UUIDs. Deletion opens only the named child.
 pub const LIBRARY_ASSETS: &str = "library-assets";
 
@@ -145,18 +134,6 @@ fn prepare_database(database: PathBuf) -> io::Result<PathBuf> {
         }
     }
     Ok(database)
-}
-
-/// Prepares the private backup directory beside a database, creating it on demand.
-///
-/// # Errors
-/// Returns an I/O error if the directory cannot be created or made private.
-pub(crate) fn prepare_database_backups(database_parent: &Path) -> io::Result<PathBuf> {
-    let directory = database_parent.join(BACKUPS);
-    create_private_dir(&directory)?;
-    #[cfg(unix)]
-    tighten_backup_files(&directory)?;
-    Ok(directory)
 }
 
 /// Tightens an existing backup directory and its regular files on Unix.

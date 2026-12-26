@@ -37,7 +37,7 @@ import {
   type ConversationTransport,
 } from "../src/lib/conversationSession.ts";
 import type { CredentialRequest } from "../src/lib/credentialRequests.ts";
-import { clearProtocolMismatch, daemonHealthProtocol, probeDaemonProtocol, protocolMismatch, recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
+import { clearProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { enProblemControls, enProblems } from "../src/lib/i18n/problems/en.ts";
 import { problemCatalogs, problemControls } from "../src/lib/problems.ts";
@@ -56,7 +56,7 @@ import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
 const daemonScope = { expectedOrigin: "https://daemon.example", connectionGeneration: "0" };
 
-const protocol = { version: 10, minDaemonVersion: 10 };
+const protocol = { version: 23 };
 const service = "metheus-agent-daemon";
 const daemonHealth = { service, protocolVersion: protocol.version, instanceId: fixtureDaemonInstanceId };
 const bot: AgentBot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
@@ -83,18 +83,29 @@ const confirmation = {
 };
 const plain: AgentMessage = { id: 12, role: "user", text: "Actually, just check the spelling." };
 
+const interruption = { code: "turn_daemon_interrupted", message: "Operator diagnostic" } as const;
+
 function answeredItem(status = "completed", message = question, receipt: { id: number; cardResponse: CardResponse } = confirmation) {
   return {
     kind: "message", message, position: "1", settled: status === "completed",
-    cardStates: [{ cardId: receipt.cardResponse.card.cardId, outcome: receipt.cardResponse, work: { messageId: receipt.id, status } }],
+    cardStates: [{ cardId: receipt.cardResponse.card.cardId, outcome: receipt.cardResponse, work: {
+      messageId: receipt.id, status, ...(status === "interrupted" && { problem: interruption }),
+    } }],
   } satisfies ConversationItem;
 }
 
 function messageSnapshot(messages: AgentMessage[], cursor = "21"): ConversationSnapshot {
   return {
-    bot, cursor, hasEarlier: false, unsettled: [], work: [], provisional: [],
+    bot, cursor, hasEarlier: false, unsettled: [], work: [],
     activityStatus: null, nativeDesktopConsentPending: false,
     items: messages.map((message, index) => ({ kind: "message", message, position: String(index + 1), settled: true })),
+  };
+}
+
+function credentialRequest(id = "capture", botId = bot.id, status: CredentialRequest["status"] = "pending"): CredentialRequest {
+  return {
+    id, bot: botId, status, kind: "custom", persistence: "vault",
+    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
   };
 }
 
@@ -264,7 +275,7 @@ test("Activity Status restores a kind, prefers purpose and handles turn-addresse
   const turnId = "current";
   reconcileConversationSnapshot(feed, {
     ...messageSnapshot([user]), work: [{ messageId: user.id, status: "running" }],
-    activityStep: { turnId, kind: "using_app", app: "Calendar" },
+    activityStatus: { turnId, kind: "using_app", app: "Calendar", text: null },
   });
   expect(conversationMarkup(feed)).toContain("Using Calendar…");
   applyConversationFrame(feed, { event: "activity_status", data: { turnId, kind: "searching", text: "Finding a train" } });
@@ -281,7 +292,7 @@ test("Activity Status restores a kind, prefers purpose and handles turn-addresse
   expect(conversationMarkup(feed)).toContain("Working…");
 });
 
-test("a legacy Conversation Snapshot shows only committed messages", () => {
+test("a Conversation Snapshot shows only committed messages", () => {
   const feed = createConversationFeed();
   reconcileConversationSnapshot(feed, conversationSnapshot);
   const markup = conversationMarkup(feed);
@@ -289,10 +300,10 @@ test("a legacy Conversation Snapshot shows only committed messages", () => {
   expect(markup).not.toContain("Draft reply");
 });
 
-test("an empty Conversation moves from loading to the start prompt even with a legacy draft", () => {
+test("an empty Conversation moves from loading to the start prompt", () => {
   const feed = createConversationFeed();
   expect(conversationMarkup(feed)).toContain("Loading Conversation…");
-  reconcileConversationSnapshot(feed, { ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
+  reconcileConversationSnapshot(feed, messageSnapshot([]));
   const markup = conversationMarkup(feed);
   expect(markup).toContain("Start a Conversation with Proofreader");
   expect(markup).not.toContain("Loading Conversation…");
@@ -304,7 +315,6 @@ test("Activity Status hides during each kind of user input and restores the wait
   const activityStatus = { turnId: "root-turn", text: "Checking the report totals" };
   reconcileConversationSnapshot(feed, {
     ...messageSnapshot([user]), activityStatus, nativeDesktopConsentPending: true,
-    provisional: [{ turnId: activityStatus.turnId, segment: 0, text: "A provisional reply" }],
     work: [{ messageId: user.id, status: "waiting" }],
   });
   const phrase = activityStatus.text;
@@ -314,13 +324,12 @@ test("Activity Status hides during each kind of user input and restores the wait
   applyConversationFrame(feed, { event: "native_desktop_consent", data: false });
   const visible = conversationMarkup(feed);
   expect(visible.match(/Checking the report totals/g)).toHaveLength(1);
-  expect(visible).not.toContain("A provisional reply");
   expect(visible).toContain('data-slot="marker-icon"');
   expect(visible).toContain("data-part=");
 
   const approval = {
     id: "approve-write", bot: bot.id, botName: bot.name, tool: "write", target: "Workspace",
-    operation: "Save report", status: "pending", reason: "Requires approval.",
+    operation: "Save report", status: "pending", reason: { code: "approval_always_ask", message: "Requires approval." },
   } as const;
   applyConversationFrame(feed, itemFrame("22", { kind: "approval", position: "2", settled: false, approval }));
   expect(conversationMarkup(feed)).not.toContain(phrase);
@@ -329,10 +338,7 @@ test("Activity Status hides during each kind of user input and restores the wait
   }));
   expect(conversationMarkup(feed)).toContain(phrase);
 
-  const request: CredentialRequest = {
-    id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
-    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
-  };
+  const request = credentialRequest();
   applyConversationFrame(feed, itemFrame("24", {
     kind: "credential_request", position: "3", settled: false, credentialRequest: request,
   }));
@@ -351,9 +357,9 @@ test("Activity Status hides during each kind of user input and restores the wait
 });
 
 test.each([
-  ["interrupted", { code: "turn_daemon_interrupted", message: "Operator diagnostic" }],
+  ["interrupted", interruption],
   ["failed", { code: "turn_provider_rate_limited", message: "Operator diagnostic" }],
-  ["failed", { code: "turn_stream_truncated", message: "Operator diagnostic" }],
+  ["failed", { code: "turn_provider_unavailable", message: "Operator diagnostic" }],
 ] as const)("a Turn with %s work renders the same retry notice live, after reopening, and on an older page", async (status, problem) => {
   const feed = createConversationFeed();
   const explanation = enProblems[problem.code];
@@ -419,9 +425,7 @@ test("a future Turn error stays readable when live and persisted Work reports it
 test("a live Turn write failure remains visible after reconnecting", async () => {
   const feed = createConversationFeed();
   const snapshot = messageSnapshot([user]);
-  reconcileConversationSnapshot(feed, {
-    ...snapshot, provisional: [{ turnId: "unsaved", segment: 0, text: "Partial reply" }],
-  });
+  reconcileConversationSnapshot(feed, snapshot);
   const restoreNative = installNativeFixture({
     protocol, baseUrl: "https://daemon.example",
   });
@@ -471,7 +475,7 @@ test.each([
   const feed = createConversationFeed();
   const problem = code && { code, message: "Operator diagnostic" };
   applyConversationFrame(feed, messageFrame("20", "1", user, { messageId: user.id, status, ...(problem && { problem }) }));
-  applyConversationFrame(feed, { id: "21", event: "error", data: { code: code ?? "turn_failed", message: "Operator diagnostic", turnId: "old" } });
+  if (problem) applyConversationFrame(feed, { id: "21", event: "error", data: { ...problem, turnId: "current" } });
   const markup = conversationMarkup(feed);
   expect(markup).toContain(user.text);
   expect(markup).not.toContain('role="alert"');
@@ -941,6 +945,19 @@ type OpenConversation = (snapshot: WireConversationSnapshot, options?: SessionOp
   scrollEarlier: () => Promise<void>;
 }>;
 
+function untilAborted(signal: AbortSignal) {
+  return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
+const caughtUp = { event: "caught_up", data: null } as const;
+function streamWith(...initial: ConversationFrame[]): ConversationTransport["follow"] {
+  return async (_, _cursor, signal, connected, receive) => {
+    connected();
+    for (const frame of initial) receive(frame);
+    await untilAborted(signal);
+  };
+}
+
 async function withConversationSession(run: (open: OpenConversation) => Promise<void>, render?: (session: Session) => ReactNode) {
   const browser = new Window();
   const container = browser.document.createElement("div") as unknown as HTMLElement;
@@ -972,7 +989,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
 
   try {
     await run(async (snapshot, { feed = createConversationFeed(), scope = daemonScope, cache, target, onBotChanged, waitForSnapshot,
-      timelinePage = unexpected, send = unexpected, retry = unexpected, follow, providerMissing = false } = {}) => {
+      timelinePage = unexpected, send = unexpected, retry = unexpected, follow = streamWith(caughtUp), providerMissing = false } = {}) => {
       let deliver!: (frame: ConversationFrame) => void;
       const transport: ConversationTransport = {
         conversation: async () => {
@@ -985,10 +1002,7 @@ async function withConversationSession(run: (open: OpenConversation) => Promise<
         follow: async (_botId, cursor, signal, connected, received) => {
           expect(cursor).toBe(snapshot.cursor);
           deliver = received;
-          if (follow) return follow(_botId, cursor, signal, connected, received);
-          connected();
-          received({ event: "caught_up", data: null });
-          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+          return follow(_botId, cursor, signal, connected, received);
         },
       };
       await act(async () => root.render(createElement(Conversation, {
@@ -1170,21 +1184,13 @@ test("scrolled-away arrivals stay still when returning to the end", async () => 
 
 test("a live Credential Request delivered immediately after catch-up enters only once", async () => {
   await withConversationRows(async (open, effects) => {
-    const credentialRequest: CredentialRequest = {
-      id: "capture", bot: bot.id, status: "pending", kind: "custom", persistence: "vault",
-      label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
-    };
-    const item = { kind: "credential_request", position: "1", settled: false, credentialRequest } as const;
+    const request = credentialRequest();
+    const item = { kind: "credential_request", position: "1", settled: false, credentialRequest: request } as const;
     const { receive } = await open(messageSnapshot([]), {
-      follow: async (_, _cursor, signal, connected, deliver) => {
-        connected();
-        deliver({ event: "caught_up", data: null });
-        deliver(itemFrame("22", item));
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-      },
+      follow: streamWith(caughtUp, itemFrame("22", item)),
     });
     expect(effects).toHaveLength(1);
-    await receive(itemFrame("23", { ...item, settled: true, credentialRequest: { ...credentialRequest, status: "declined" } }));
+    await receive(itemFrame("23", { ...item, settled: true, credentialRequest: { ...request, status: "declined" } }));
     expect(effects).toHaveLength(1);
   });
 });
@@ -1225,12 +1231,7 @@ test("following the end survives a live reply, status removal and late measureme
 
 test("only first live Timeline deliveries enter, including batched work and settlement", async () => {
   await withConversationSession(async open => {
-    const { session, receive } = await open(messageSnapshot([user]), {
-      follow: async (_, _cursor, signal, connected) => {
-        connected();
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-      },
-    });
+    const { session, receive } = await open(messageSnapshot([user]), { follow: streamWith() });
     const arrivals = () => session().timeline.flatMap(part => part.liveArrival && part.kind === "message" ? [part.message.id] : []);
     expect(arrivals()).toEqual([]);
     await receive(messageFrame("22", "2", reply));
@@ -1276,9 +1277,9 @@ test("pending promotion, earlier history and Bot Card revisions never enter", as
   });
 });
 
-test("the Bot Avatar follows work through an Interim Reply and ignores legacy snapshot text", async () => {
+test("the Bot Avatar follows work through an Interim Reply", async () => {
   await withConversationSession(async open => {
-    const { receive, session, gestures } = await open({ ...messageSnapshot([]), provisional: conversationSnapshot.provisional });
+    const { receive, session, gestures } = await open(messageSnapshot([]));
     const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
     expect(session().avatar).toEqual({ pose: "idle" });
     await receive(work("22", "queued"));
@@ -1304,7 +1305,7 @@ test("the Bot Avatar follows work through an Interim Reply and ignores legacy sn
     const approval = (id: string, position: string, status: "pending" | "allowed") => itemFrame(id, {
       kind: "approval", position, settled: status === "allowed", approval: {
         id: position, bot: bot.id, botName: bot.name, tool: "write", target: "Workspace",
-        operation: "Save report", status, reason: "Requires approval.",
+        operation: "Save report", status, reason: { code: "approval_always_ask", message: "Requires approval." },
       },
     });
     await receive(approval("26", "2", "pending"));
@@ -1332,12 +1333,7 @@ test("the Bot Avatar follows work through an Interim Reply and ignores legacy sn
 
 test("replayed work and legacy streams cannot trigger done before Conversation catch-up", async () => {
   await withConversationSession(async open => {
-    const { receive, gestures, session } = await open(messageSnapshot([]), {
-      follow: async (_, _cursor, signal, connected) => {
-        connected();
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-      },
-    });
+    const { receive, gestures, session } = await open(messageSnapshot([]), { follow: streamWith() });
     const work = (id: string, status: string) => messageFrame(id, "1", user, { messageId: user.id, status });
     await receive(work("22", "queued"), work("23", "completed"));
     expect(gestures).toEqual([]);
@@ -1427,7 +1423,7 @@ test("the Avatar separates unrecognized work, provider setup, failed writes and 
     expect(session().avatar.pose).toBe("idle");
     const next = { ...user, id: 15 };
     const update = (id: string, status: string, reason?: string) => messageFrame(id, "3", next, {
-      messageId: next.id, status, ...(reason && { reason }),
+      messageId: next.id, status, ...(reason && { reason }), ...(status === "interrupted" && { problem: interruption }),
     });
     await receive(update("22", "future_status"));
     expect(session().avatar.pose).toBe("unknown");
@@ -1480,7 +1476,7 @@ test("a retry can clear a failure while a sibling is still working without celeb
     const { receive, gestures, session } = await open(messageSnapshot([]));
     await receive(messageFrame("22", "1", user, { messageId: user.id, status: "running" }));
     await receive(messageFrame("23", "2", plain, { messageId: plain.id, status: "waiting" }));
-    await receive(messageFrame("24", "1", user, { messageId: user.id, status: "interrupted" }));
+    await receive(messageFrame("24", "1", user, { messageId: user.id, status: "interrupted", problem: interruption }));
     await receive(messageFrame("25", "1", user, { messageId: user.id, status: "queued" }));
     await receive(messageFrame("26", "2", plain, { messageId: plain.id, status: "completed" }));
     await receive(messageFrame("27", "1", user, { messageId: user.id, status: "completed" }));
@@ -1575,7 +1571,7 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
           return;
         }
         reconnected.resolve();
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        await untilAborted(signal);
       },
     });
     await receive(messageFrame("22", "2", reply));
@@ -1599,8 +1595,8 @@ test("an unreadable event stream keeps its problem visible until the Conversatio
 
 test("legacy fragments are ignored during replay and live delivery, and the committed reply appears once", async () => {
   const feed = createConversationFeed();
-  reconcileConversationSnapshot(feed, { ...messageSnapshot([user]), provisional: conversationSnapshot.provisional });
-  const { turnId, segment } = conversationSnapshot.provisional[0]!;
+  reconcileConversationSnapshot(feed, messageSnapshot([user]));
+  const turnId = "ignored-fragments", segment = 0;
   const legacy = { turnId, segment };
   const sse = (event: string, data: unknown, id?: string) =>
     `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -1638,12 +1634,9 @@ const chatWait = {
 };
 
 const waitScope = { ...daemonScope, connectionGeneration: "603" };
-const chatWaitProtocol = { version: 19, minDaemonVersion: 15 };
 
 test("lagged stream closure, resubscription and Bot or generation changes invalidate ChatWait callbacks", async () => {
-  recordDaemonHealthProtocol(waitScope, 19);
   const newScope = { ...waitScope, connectionGeneration: "604" };
-  recordDaemonHealthProtocol(newScope, 19);
   await withConversationSession(async open => {
     const lagged = Promise.withResolvers<void>();
     const streams: ((frame: ConversationFrame) => void)[] = [];
@@ -1656,7 +1649,7 @@ test("lagged stream closure, resubscription and Bot or generation changes invali
         connected();
         receive({ event: "caught_up", data: null });
         if (streams.length === 1) return lagged.promise;
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        await untilAborted(signal);
       },
     });
     await first.receive(wait);
@@ -1687,7 +1680,6 @@ test("lagged stream closure, resubscription and Bot or generation changes invali
 });
 
 test("ChatWait updates under Reduced Motion leave reading position and focus alone", async () => {
-  recordDaemonHealthProtocol(waitScope, 19);
   await withConversationRows(async (open, effects, viewport) => {
     await act(async () => setMotion("reduced"));
     const { receive } = await open(messageSnapshot([user, plain]), { scope: waitScope });
@@ -1711,7 +1703,6 @@ test("ChatWait updates under Reduced Motion leave reading position and focus alo
 });
 
 test("ChatWait follows A/B/C across pending and paged rows without changing the bubbles or controls", async () => {
-  recordDaemonHealthProtocol(waitScope, 19);
   await withConversationRows(async (open, effects, viewport) => {
     const third = { ...user, id: 14, text: "Also check the title." };
     const { receive } = await open({ ...messageSnapshot([]), hasEarlier: true,
@@ -1745,61 +1736,30 @@ test("ChatWait follows A/B/C across pending and paged rows without changing the 
   });
 });
 
-test("only configured protocol 19 sessions show ChatWait, and a downgrade discards it", async () => {
+test("ChatWait follows provider availability without a cached health probe", async () => {
   const snapshot = { ...messageSnapshot([user]), chatWait, nativeDesktopConsentPending: true,
     work: [{ messageId: user.id, status: "queued" as const }] };
   await withConversationSession(async open => {
-    for (const version of [15, 16, 17, 18]) {
-      const scope = { ...waitScope, connectionGeneration: String(version) };
-      const restoreNative = installNativeFixture({ protocol: chatWaitProtocol, baseUrl: scope.expectedOrigin,
-        bootstrap: { connectionGeneration: scope.connectionGeneration } });
-      const health = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ...daemonHealth, protocolVersion: version }));
-      try {
-        await probeDaemonProtocol(scope.expectedOrigin, { pairedScope: scope });
-        expect(daemonHealthProtocol(scope)).toBe(version);
-      } finally {
-        health.mockRestore();
-        restoreNative();
-      }
-      const { session, receive } = await open(snapshot, { scope });
-      expect(session().waitingForUser).toBe(true);
-      expect(session().chatWait).toBeNull();
-      await receive({ event: "chat_wait", data: chatWait });
-      expect(session().chatWait).toBeNull();
-    }
-    recordDaemonHealthProtocol(waitScope, 19);
     const blocked = await open({ ...snapshot, work: [{ messageId: user.id, status: "queued", reason: "provider_unconfigured" }] }, { scope: waitScope });
     expect(blocked.session().chatWait).toBeNull();
     const missing = await open(snapshot, { scope: waitScope, providerMissing: true });
     expect(missing.session().chatWait).toBeNull();
     const { session } = await open(snapshot, { scope: waitScope });
+    expect(session().waitingForUser).toBe(true);
     expect(session().chatWait).toEqual(chatWait);
-    await act(async () => recordDaemonHealthProtocol(waitScope, 18));
-    expect(session().chatWait).toBeNull();
-    await act(async () => recordDaemonHealthProtocol(waitScope, 19));
-    expect(session().chatWait).toBeNull();
   });
 });
 
 test("ChatWait and message entrances share the stream's unnumbered catch-up boundary", async () => {
-  recordDaemonHealthProtocol(waitScope, 19);
   await withConversationSession(async open => {
     const cleared = await open({ ...messageSnapshot([user]), chatWait }, {
       scope: waitScope,
-      follow: async (_bot, _cursor, signal, connected, receive) => {
-        connected();
-        receive({ event: "chat_wait", data: null });
-        receive({ event: "caught_up", data: null });
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-      },
+      follow: streamWith({ event: "chat_wait", data: null }, caughtUp),
     });
     expect(cleared.session().chatWait).toBeNull();
     const { receive, session } = await open({ ...messageSnapshot([user]), chatWait }, {
       scope: waitScope,
-      follow: async (_bot, _cursor, signal, connected) => {
-        connected();
-        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-      },
+      follow: streamWith(),
     });
     expect(session().chatWait).toBeNull();
     const replayed = { ...chatWait, messageCount: 2, latestMessageId: plain.id };
@@ -1815,7 +1775,7 @@ test("ChatWait and message entrances share the stream's unnumbered catch-up boun
 });
 
 test("the Conversation stream delivers unnumbered ChatWait and explicit clears around catch-up", async () => {
-  const restoreNative = installNativeFixture({ protocol: chatWaitProtocol, baseUrl: daemonScope.expectedOrigin });
+  const restoreNative = installNativeFixture({ protocol, baseUrl: daemonScope.expectedOrigin });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(
     `event: chat_wait\ndata: ${JSON.stringify(chatWait)}\n\nevent: caught_up\ndata: null\n\nevent: chat_wait\ndata: null\n\n`,
     { headers: { "content-type": "text/event-stream" } },
@@ -2078,24 +2038,52 @@ test("a search result loads older pages only until its message is visible", asyn
   });
 });
 
-test("a Credential Request target pages past the gap into cached history and stops at the request", async () => {
+test.each(["snapshot", "stream"])("a visible Credential Request remains reachable after %s failure", async failure => {
+  const request = credentialRequest("offline", bot.id);
+  const item = { position: "30", kind: "credential_request", credentialRequest: request, settled: false } as const;
+  const target = { messageId: `credential-request-${request.id}` };
+  const snapshot = deferredResponse();
+  const feed = createConversationFeed();
+  const history = timelineSnapshot([item], false);
+  if (failure === "snapshot") reconcileConversationSnapshot(feed, history);
+  await withConversationSession(async open => {
+    const { session } = await open(history, {
+      feed, target,
+      waitForSnapshot: async () => {
+        await snapshot.request();
+        if (failure === "snapshot") throw new Error("Snapshot unavailable");
+      },
+      follow: async () => { throw new Error("Stream unavailable"); },
+    });
+    expect(session().targetAnchor).toBeUndefined();
+    await act(async () => snapshot.resolve());
+    expect(session().connection).toBe("offline");
+    expect(session().targetAnchor).toBe(target.messageId);
+  });
+});
+
+test.each([false, true])("a Credential Request target waits for fresh history and stops at the cached request (revisit %s)", async revisit => {
   const cache = new TimelineCache(memoryTimelineCacheStore(), () => protocol.version).forBot(cacheKey);
-  const request: CredentialRequest = {
-    id: "capture", bot: bot.id, status: "declined", kind: "custom", persistence: "vault",
-    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
-  };
+  const request = credentialRequest("capture", bot.id, "declined");
   const targetItem = { position: "30", kind: "credential_request", credentialRequest: request, settled: true } as const;
   await cache.savePage("61", { items: [targetItem], hasEarlier: true });
   const requested: string[] = [];
+  const feed = createConversationFeed();
+  if (revisit) reconcileConversationSnapshot(feed, timelineSnapshot([targetItem], true));
+  const snapshot = deferredResponse();
   await withConversationSession(async open => {
     const { session } = await open(timelineSnapshot([timelineMessage(91)], true), {
-      cache,
+      cache, feed, waitForSnapshot: snapshot.request,
       target: { messageId: `credential-request-${request.id}` },
       timelinePage: async (_botId, before) => {
         requested.push(before);
         return { items: [timelineMessage(61)], hasEarlier: true };
       },
     });
+    await snapshot.started;
+    expect(session().targetAnchor).toBeUndefined();
+    expect(requested).toEqual([]);
+    await act(async () => snapshot.resolve());
     expect(requested).toEqual(["91"]);
     expect(session().targetAnchor).toBe(`credential-request-${request.id}`);
   });
@@ -2151,7 +2139,13 @@ test("live Timeline items extend cache coverage, expired items refetch, and a lo
   });
 });
 
-const sendDraft: ConversationTransport["send"] = (id, text, selected, attempt) => agentDaemon.send(id, text, selected, daemonScope, attempt);
+async function openDraft(open: OpenConversation, text: string, attachments: Session["attachments"] = [], feed = createConversationFeed()) {
+  const { session } = await open(messageSnapshot([]), {
+    feed, send: (id, text, selected, attempt) => agentDaemon.send(id, text, selected, daemonScope, attempt),
+  });
+  await act(async () => { session().setDraft(text); session().attach(attachments); });
+  return session;
+}
 
 function chatReceipt(file: File) {
   return { asset_id: crypto.randomUUID(), filename: file.name, document_id: null, byte_size: file.size, media_type: "text/markdown" };
@@ -2168,8 +2162,7 @@ test("a failed second upload releases the partial stage and retries with the ori
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft });
-      await act(async () => { session().setDraft("Compare"); session().attach(files); });
+      const session = await openDraft(open, "Compare", files);
       await act(async () => session().send());
       expect(session().draft).toBe("Compare");
       expect(session().attachments).toEqual(files);
@@ -2199,9 +2192,8 @@ test.each([422, 504])("a composer retry after HTTP %d keeps the request and stag
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (_input: string | URL | Request) => new Response(null, { status })) as typeof fetch);
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft });
       const text = "What changed in this version?";
-      await act(async () => { session().setDraft(text); session().attach([file]); });
+      const session = await openDraft(open, text, [file]);
       await act(async () => session().send());
       expect(session().draft).toBe(text);
       expect(session().attachments).toEqual([file]);
@@ -2242,8 +2234,7 @@ test.each([
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: initial }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft });
-      await act(async () => { session().setDraft("Recover"); session().attach([file]); });
+      const session = await openDraft(open, "Recover", [file]);
       await act(async () => session().send());
       expect(session().draft).toBe("Recover");
       expect(upload).toHaveBeenCalledTimes(1);
@@ -2274,8 +2265,7 @@ test.each([422, 500])("removing a file after HTTP %d cancels only a definitely r
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft });
-      await act(async () => { session().setDraft("Compare"); session().attach([file]); });
+      const session = await openDraft(open, "Compare", [file]);
       await act(async () => session().send());
       await act(async () => session().removeAttachment(0));
       await act(async () => session().send());
@@ -2304,8 +2294,7 @@ test.each(["cancel", "bot", "connection"])("%s during upload releases both known
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft, feed });
-      await act(async () => { session().setDraft("Private notes"); session().attach(files); });
+      const session = await openDraft(open, "Private notes", files, feed);
       let sending!: Promise<void>;
       await act(async () => { sending = session().send(); });
       const signal = upload.mock.calls[1]![4];
@@ -2346,9 +2335,8 @@ test.each(["uploaded", "historical"])("cancelling a pending %s reference POST re
   const fetcher = spyOn(globalThis, "fetch").mockReturnValueOnce(late.promise).mockResolvedValueOnce(new Response(null, { status: 204 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft });
       const item = kind === "uploaded" ? file : { id: crypto.randomUUID(), name: file.name, mediaType: "text/markdown", available: true };
-      await act(async () => { session().setDraft("Review"); session().attach([item]); });
+      const session = await openDraft(open, "Review", [item]);
       let sending!: Promise<void>;
       await act(async () => { sending = session().send(); });
       await act(async () => session().cancelSend());
@@ -2382,9 +2370,8 @@ test("a message send retries the same requestId and restores the draft after rej
     .mockResolvedValueOnce(Response.json({ message: "The message was rejected." }, { status: 422 }));
   try {
     await withConversationSession(async open => {
-      const { session } = await open(messageSnapshot([]), { send: sendDraft });
       const draft = "Check the draft before publishing.";
-      await act(async () => { session().setDraft(draft); });
+      const session = await openDraft(open, draft);
       await act(async () => session().send());
       expect(session().draft).toBe(draft);
       expect(session().error).toMatchObject({ code: "shell_daemon_response_invalid" });
@@ -2699,6 +2686,11 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       }
       return;
     }
+    function editInput(input: HTMLInputElement, value: string) {
+      input.value = value;
+      input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+    }
+
     async function checkAccessibleForm() {
       const named = (selector: string, label: string) => {
         const target = before!.querySelector<HTMLElement>(selector)!;
@@ -2721,10 +2713,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(description(confirm)).toContain("Confirm all");
       expect(description(confirm)).toContain("kept in the Conversation");
       note.focus();
-      const writeNote = async (text: string) => act(async () => {
-        note.value = text;
-        note.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      const writeNote = (text: string) => act(async () => editInput(note, text));
       await writeNote("");
       expect(container.ownerDocument.activeElement).toBe(note);
       expect(description(note)).toContain("Enter a note.");
@@ -2758,8 +2747,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const note = container.querySelector("input")!;
       await act(async () => {
         note.focus();
-        note.value = "Draft for later";
-        note.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        editInput(note, "Draft for later");
       });
       await render(daemonScope, bot.id, "ja");
       expect(container.textContent).not.toContain("March");
@@ -2819,8 +2807,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       await refresh("Atlas", "Note");
       expect(container.textContent).toContain("Washers for Atlas");
       await act(async () => {
-        note().value = "Local edit";
-        note().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        editInput(note(), "Local edit");
         washers().click();
       });
       expect(container.querySelector("dd")?.textContent).toBe("Local edit");
@@ -2845,10 +2832,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     async function checkRepeatRestart() {
       const description = () => container.querySelectorAll("input")[1]!;
       const submit = () => container.querySelectorAll("button")[1]!.click();
-      const edit = async (text: string) => act(async () => {
-        description().value = text;
-        description().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      const edit = (text: string) => act(async () => editInput(description(), text));
       const restart = async (requestId?: string, scope = daemonScope) => {
         await act(async () => root.render(null));
         feed = createConversationFeed({ scope, botId: bot.id });
@@ -2928,10 +2912,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         await act(async () => root.render(null));
         await render();
       };
-      await act(async () => {
-        input().value = "A description to submit";
-        input().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      await act(async () => editInput(input(), "A description to submit"));
       await act(async () => container.querySelectorAll("button")[1]!.click());
       await act(async () => root.render(null));
       await act(async () => receipt.reject(new DaemonError(400, {
@@ -2951,10 +2932,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(input().value).toBe("");
       expect(submitted).toHaveLength(2);
       receipt = Promise.withResolvers<AgentMessage>();
-      await act(async () => {
-        input().value = "A second description";
-        input().dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      await act(async () => editInput(input(), "A second description"));
       await act(async () => container.querySelectorAll("button")[1]!.click());
       await act(async () => receipt.reject(new Error("lost acknowledgment")));
       await render();
@@ -2970,11 +2948,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     }
     async function checkDraftInvalidation() {
       const fields = () => [...container.querySelectorAll("input")];
-      const edit = (index: number, value: string) => act(async () => {
-        const input = fields()[index]!;
-        input.value = value;
-        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      const edit = (index: number, value: string) => act(async () => editInput(fields()[index]!, value));
       await edit(0, "Private project");
       await edit(1, "Private description");
       const remote: AgentMessage = { ...answer, cardResponse: {
@@ -3030,10 +3004,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     async function checkLocalRecovery() {
       const fields = () => [...container.querySelectorAll("input")].map(input => input.value);
       const name = before!.querySelector("input")!;
-      await act(async () => {
-        name.value = "Private name";
-        name.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      await act(async () => editInput(name, "Private name"));
       await render(daemonScope, "another-bot");
       expect(fields()).toEqual(["Atlas", ""]);
       await render({ ...daemonScope, expectedOrigin: "https://other.example" });
@@ -3064,10 +3035,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(fields()).toEqual(["Remote name", "Updated description"]);
       expect(container.querySelector('[role="status"]')).toBeNull();
       const description = container.querySelectorAll("input")[1]!;
-      await act(async () => {
-        description.value = "Text to recover";
-        description.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      await act(async () => editInput(description, "Text to recover"));
       const components = revised.messages[1]!.updateComponents!;
       const previous = structuredClone(revised);
       components.components = components.components.filter(component => component.id !== "description");
@@ -3096,11 +3064,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
     async function checkIndependentForms() {
       const [name, description] = [...before!.querySelectorAll("input")] as [HTMLInputElement, HTMLInputElement];
       const [saveName, saveDescription] = [...before!.querySelectorAll("button")] as [HTMLButtonElement, HTMLButtonElement];
-      const edit = (input: HTMLInputElement, value: string) => {
-        input.value = value;
-        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      };
-      await act(async () => { edit(name, "Orion"); edit(description, "private draft"); });
+      await act(async () => { editInput(name, "Orion"); editInput(description, "private draft"); });
       await act(async () => saveName.click());
       expect(submitted[0]?.action).toEqual({
         version: "1.0", action: { ...renameProject.action, timestamp: expect.any(String) },
@@ -3143,7 +3107,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const remaining = before!.querySelectorAll("input")[1]!;
       expect(remaining.value).toBe("private draft");
       receipt = Promise.withResolvers<AgentMessage>();
-      await act(async () => edit(remaining, "Finished project description"));
+      await act(async () => editInput(remaining, "Finished project description"));
       await act(async () => before!.querySelectorAll("button")[1]!.click());
       expect(submitted.at(-1)?.action?.action.metadata.extensions.metheus.values).toEqual({ description: "Finished project description" });
       await act(async () => receipt.resolve({ ...answer, id: 12, cardResponse: {
@@ -3421,8 +3385,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(selectConversationTimeline(feed, "pending")).toEqual([]);
       await act(async () => {
         for (const [index, note] of ["Invoice draft", "Release draft"].entries()) {
-          field(index).value = note;
-          field(index).dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+          editInput(field(index), note);
         }
       });
       const reordered = structuredClone(displayCard);
@@ -3465,10 +3428,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect([...before!.querySelectorAll("li")].map(row => row.textContent)).toEqual(["Choice 1 Tea", "Choice 2 Coffee", "0", "1"]);
       expect(before!.textContent).toContain("Preview Hot");
       const input = before!.querySelector("input")!;
-      const edit = async (value: string) => act(async () => {
-        input.value = value;
-        input.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      const edit = (value: string) => act(async () => editInput(input, value));
       await edit("Hi");
       expect(before!.textContent).toContain("Preview Hi");
       expect(before!.textContent).toContain("Enter three letters.");
@@ -3493,8 +3453,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(buttons[1]?.textContent).toBe(label);
       await act(async () => {
         for (const [index, note] of ["Other row", action.values.note].entries()) {
-          fields[index]!.value = note;
-          fields[index]!.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+          editInput(fields[index]!, note);
         }
       });
       expect(container.ownerDocument.activeElement).toBe(fields[1]!);
@@ -3640,10 +3599,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(confirm.getAttribute("aria-describedby")?.split(" ")).toContain(noticeId);
       expect(before!.textContent?.match(/Answers are sent to the Bot/g)).toHaveLength(1);
       expect(container.ownerDocument.getElementById(noticeId)?.textContent).toContain("kept in the Conversation");
-      await act(async () => {
-        field.value = "";
-        field.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-      });
+      await act(async () => editInput(field, ""));
       expect(field.getAttribute("aria-invalid")).toBe("true");
       expect(before!.textContent).toContain("Enter a note.");
       expect(cancel.disabled).toBe(false);
@@ -3757,9 +3713,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       expect(isInteractiveCard(displayCard)).toBe(true);
       const button = (label: string) => [...before!.querySelectorAll("button")].find(item => item.textContent === label)!;
       const search = (value: string) => act(async () => {
-        const filter = before!.querySelector<HTMLInputElement>('input[type="search"]')!;
-        filter.value = value;
-        filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        editInput(before!.querySelector<HTMLInputElement>('input[type="search"]')!, value);
       });
       await act(async () => button("Build").click());
       await act(async () => button("Build").click());
@@ -3846,10 +3800,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
         reconcileConversationSnapshot(feed, synced);
         await render();
         const filter = container.querySelector<HTMLInputElement>('input[type="search"]')!;
-        await act(async () => {
-          filter.value = "Beta";
-          filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
-        });
+        await act(async () => editInput(filter, "Beta"));
         const retry = [...container.querySelectorAll("button")].find(item => item.textContent === "Retry")!;
         expect(retry.disabled).toBe(false);
         await act(async () => retry.click());
@@ -3894,8 +3845,7 @@ test.each([...botCardVectors, ...functionVectors, { ...botCardVectors[0]!, name:
       const filter = before!.querySelector<HTMLInputElement>('input[type="search"][aria-label="Filter rows"]')!;
       const search = (value: string) => act(async () => {
         filter.focus();
-        filter.value = value;
-        filter.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        editInput(filter, value);
       });
       await search("fAiLed");
       expect(names()).toEqual(["Beta", "Gamma"]);
@@ -4112,17 +4062,17 @@ test("startup and reconnect request a live stream without a cursor", async () =>
 });
 
 test.each([
-  { name: "protocol-14 daemon just below the supported minimum", local: false, reconnect: false, health: { protocolVersion: 14 }, version: 14, guidance: "On the computer running the Agent Daemon" },
+  { name: "previous protocol daemon", local: false, reconnect: false, health: { protocolVersion: 22 }, version: 22, guidance: "On the computer running the Agent Daemon" },
   { name: "protocol-6 remote on first stream connection", local: false, reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
   { name: "remote pairing at the local address", local: false, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: { protocolVersion: 6 }, version: 6, guidance: "On the computer running the Agent Daemon" },
-  { name: "version-0 local on first stream connection", local: true, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: {}, version: 0, guidance: "Stop the running Agent Daemon" },
+  { name: "version-0 local on first stream connection", local: true, baseUrl: "http://127.0.0.1:8765", reconnect: false, health: { protocolVersion: 0 }, version: 0, guidance: "Stop the running Agent Daemon" },
   { name: "protocol-7 daemon on reconnect", local: false, reconnect: true, health: { protocolVersion: 7 }, version: 7, guidance: "On the computer running the Agent Daemon" },
 ])("$name blocks the desktop", async ({ local, baseUrl = "https://daemon.example", reconnect, health, version, guidance }) => {
-  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: null, managed: false } satisfies LocalDaemonInfo;
-  const restoreNative = installNativeFixture({ protocol: chatWaitProtocol, baseUrl });
+  const daemon = { baseUrl: "http://127.0.0.1:8765", paired: local, mode: "background", managed: false } satisfies LocalDaemonInfo;
+  const restoreNative = installNativeFixture({ protocol, baseUrl });
   const fetcher = spyOn(globalThis, "fetch");
   if (reconnect) {
-    fetcher.mockResolvedValueOnce(Response.json({ ...daemonHealth, protocolVersion: chatWaitProtocol.version }))
+    fetcher.mockResolvedValueOnce(Response.json(daemonHealth))
       .mockResolvedValueOnce(new Response("", { headers: { "content-type": "text/event-stream" } }));
   }
   fetcher.mockImplementation((async (url: string | URL | Request) => {
@@ -4139,7 +4089,7 @@ test.each([
       createElement(AgentDesktop, { daemon, paired: true, baseUrl }))));
     expect(html).toContain(guidance);
     expect(html).toContain(`>Protocol ${version}<`);
-    expect(html).toContain(`>Protocol ${chatWaitProtocol.version}<`);
+    expect(html).toContain(`>Protocol ${protocol.version}<`);
     expect(html).not.toContain("New Bot");
     expect(html).not.toContain("Connect to an Agent Daemon");
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(reconnect
@@ -4429,14 +4379,8 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
     protocol,
     baseUrl,
   });
-  const request = (id: string, bot: string): CredentialRequest => ({
-    id, bot, status: "pending", kind: "custom", persistence: "vault",
-    label: "Reports token", reason: "For reports", allowedHosts: [], fields: [],
-  });
-  const pending = request("missed", "other-bot");
-  const terminals = (["fulfilled", "declined", "stale"] as const).map(status => ({
-    ...request(status, `bot-${status}`), status,
-  }));
+  const pending = credentialRequest("missed", "other-bot");
+  const terminals = (["fulfilled", "declined", "stale"] as const).map(status => credentialRequest(status, `bot-${status}`, status));
   const address = { sequence: "50", kind: "credential_request_required", destination: "conversation", botName: "Other Bot", bot: pending.bot, requestId: pending.id } as const;
   const marker = "event: caught_up\ndata: null\n\n";
   const encode = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -4445,7 +4389,7 @@ test("paired desktop catches up on other Bots and keeps terminal requests closed
   let connections = 0;
   const snapshot = Promise.withResolvers<void>();
   const feeds = new Map<string, ConversationFeed>();
-  const replayed = { ...request("already-settled", "replayed-bot"), status: "fulfilled" } as const;
+  const replayed = credentialRequest("already-settled", "replayed-bot", "fulfilled");
   const credentialFrame = (id: string, request: CredentialRequest) => itemFrame(id, {
     kind: "credential_request", position: "7", settled: request.status !== "pending", credentialRequest: request,
   });

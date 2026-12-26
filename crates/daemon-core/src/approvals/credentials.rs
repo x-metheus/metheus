@@ -236,7 +236,7 @@ impl CredentialApproval {
             credential_detail: Some(detail),
             operation,
             status: Status::Pending,
-            reason: self.reason.into(),
+            reason: self.reason,
             resolution: None,
             outcome_unknown: self.outcome_unknown.then_some(OutcomeUnknown),
         };

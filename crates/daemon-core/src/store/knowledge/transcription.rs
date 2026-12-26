@@ -148,8 +148,7 @@ impl Proposal {
             reason: activity_problems::problem(
                 Problem::ApprovalRequestUnverified,
                 "Visual transcription requires separate approval.",
-            )
-            .into(),
+            ),
             resolution: None,
             credential_detail: None,
             outcome_unknown: None,

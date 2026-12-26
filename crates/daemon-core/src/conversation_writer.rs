@@ -34,8 +34,8 @@ use crate::store::work::{
     QueuedWork, Report, ReportCoverage, Retry, Settlement, TurnFailure, UserMessageSource,
 };
 use crate::store::{
-    ActiveExecution, Admission, CardRejection, History, MessageInput, Receipt, Reply, ReplySegment,
-    Store, TurnEvent,
+    ActiveExecution, Admission, CardRejection, History, MessageInput, Receipt, Reply, Store,
+    TurnEvent,
 };
 use crate::stream_event::StreamEvent;
 pub use collaboration_recovery::CollaborationClaim;
@@ -703,7 +703,7 @@ impl ConversationWriter {
     pub fn commit_interim_reply(
         &self,
         bot: Uuid,
-        position: ReplySegment,
+        turn_id: Uuid,
         entry: ReplyEntryId,
         message: Reply,
         streams: &[ReplySink],
@@ -713,7 +713,7 @@ impl ConversationWriter {
                 Box::pin(async move {
                     let result = ctx
                         .store
-                        .commit_interim_reply(bot, position, entry, message)
+                        .commit_interim_reply(bot, turn_id, entry, message)
                         .await
                         .map_err(log_storage_error);
                     if result.is_ok() {

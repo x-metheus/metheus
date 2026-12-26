@@ -8,7 +8,7 @@ import secrets
 import sys
 
 import cases_conversation
-from evidence import check_output, digest, save
+from evidence import check_output, digest, run_cli, save
 from review_examples import EXAMPLES
 from review_rubric import PREFERENCES, RUBRIC
 from runner import original_assessment
@@ -222,8 +222,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
-        print(f"Invalid review input or output ({type(error).__name__})", file=sys.stderr)
-        sys.exit(2)
+    run_cli(main, "review")

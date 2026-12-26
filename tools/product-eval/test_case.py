@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import catalog
@@ -23,11 +24,50 @@ def cli(*args):
                           capture_output=True, text=True, timeout=90)
 
 
+def assess(case_id, trial, events):
+    packet = catalog.load_case(case_id)
+    return adjudicate(packet, trial, executor(packet).checks(packet, trial, events))
+
+
+def run_and_replay(test, case_id, *options, confined=False, verdict="pass"):
+    """Compare CLI output with replay and keep the evidence available through test cleanup."""
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    out = Path(directory.name) / "run"
+    result = cli("run", "--case", case_id, *options, "--daemon", DAEMON, "--out", out)
+    test.assertTrue((out / "report.json").is_file(), result.stderr)
+    manifest, (trial,), (score,), events = read_run(out)
+    replay = cli("report", "--run", out)
+    test.assertEqual(replay.returncode, result.returncode, replay.stderr)
+    summary = json.loads(result.stdout)
+    test.assertEqual(json.loads(replay.stdout), summary)
+    test.assertEqual(trial["cleanup"], "verified", events)
+    if confined and trial["status"] == "unavailable":
+        test.assertEqual(result.returncode, 2)
+        test.assertFalse(summary["complete"])
+        test.assertFalse(trial["reply"] or trial["effects"])
+        test.skipTest("containment unavailable")
+    test.assertEqual(result.returncode, int(verdict != "pass"), (trial, score, events[-6:]))
+    test.assertTrue(summary["complete"])
+    test.assertEqual(summary["verdicts"], [verdict])
+    test.assertEqual(score["verdict"], verdict)
+    return SimpleNamespace(out=out, summary=summary, manifest=manifest, trial=trial, score=score, events=events)
+
+
 class CaseCLI(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name) / "run"
+
+    def test_report_rejects_malformed_case_id_without_a_traceback(self):
+        self.out.mkdir()
+        save(self.out / "manifest.json", {"version": 1, "pins": {"id": 42, "revision": 1},
+                                          "planned": [{"trial_id": "t"}]})
+        replay = cli("report", "--run", self.out)
+        self.assertEqual(replay.returncode, 2, replay.stderr)
+        self.assertIn("Invalid case input or output", replay.stderr)
+        self.assertNotIn("Traceback", replay.stderr)
 
     def test_report_keeps_a_known_violation_after_interruption_and_detects_changed_plans(self):
         # Confined Tool Discovery probes import cli without mounting the suite.

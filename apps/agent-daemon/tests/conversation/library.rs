@@ -15,8 +15,7 @@ use super::{
 #[tokio::test]
 async fn restart_requeues_interrupted_library_work_once_and_preserves_pending_items() -> Result<()>
 {
-    let directory = tempfile::tempdir()?;
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("")?;
     super::provision_settings(&db);
     std::fs::write(
         daemon_home(&db).join("config.toml"),

@@ -515,9 +515,7 @@ function ApprovalDetails({ approval }: { approval: BotApproval }) {
       </>}
     </ItemDescription>
     {approval.resolution && <ProblemDisplay problem={approval.resolution} variant="inline" />}
-    {typeof approval.reason === "string"
-      ? <p className="wrap-break-word whitespace-pre-wrap">{approval.reason}</p>
-      : <ProblemDisplay problem={approval.reason} variant="inline" />}
+    <ProblemDisplay problem={approval.reason} variant="inline" />
   </>;
 }
 

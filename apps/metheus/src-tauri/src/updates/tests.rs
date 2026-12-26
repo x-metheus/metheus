@@ -358,8 +358,7 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
     let directory = profile.path().join("updates");
     let cache = AppUpdates::new(Ok(directory.clone()));
     let feed = Feed::bind().await;
-    let mut manifest = feed.manifest("2.0.0", SIGNATURE_V2);
-    manifest["minDaemonProtocol"] = json!(6);
+    let manifest = feed.manifest("2.0.0", SIGNATURE_V2);
     let mut states = Vec::new();
     let (result, ()) = tokio::join!(
         cache.check(Ok(feed.updater(false)), |state| states.push(state)),
@@ -374,7 +373,7 @@ async fn a_manual_check_downloads_and_restores_the_signed_release_offline() {
     assert!(states.iter().any(|state| matches!(
         &state.activity, UpdateActivity::Downloading { version } if version == "2.0.0"
     )));
-    let expected_ready = json!({"version": "2.0.0", "protocolVersion": 7, "minDaemonProtocol": 6});
+    let expected_ready = json!({"version": "2.0.0", "protocolVersion": 7});
     assert_eq!(
         serde_json::to_value(cache.state().ready).unwrap(),
         expected_ready
@@ -413,7 +412,7 @@ async fn installs_the_requested_verified_package_without_contacting_the_feed() {
             |state| {
                 assert_eq!(
                     serde_json::to_value(state.ready).unwrap(),
-                    json!({"version": "2.0.0", "protocolVersion": 7, "minDaemonProtocol": null})
+                    json!({"version": "2.0.0", "protocolVersion": 7})
                 );
             },
             async |verified| {
@@ -449,13 +448,8 @@ fn update_record() -> InstallRecord {
 fn a_failed_handoff_reports_the_version_to_retry_and_retains_the_record() {
     let profile = tempfile::tempdir().unwrap();
     let directory = profile.path();
-    // A record written before recovery existed has no revision in the launch lock.
-    fs::write(
-        directory.join("update-install.json"),
-        br#"{"fromVersion":"1.0.0","targetVersion":"2.0.0","daemonStopped":false}"#,
-    )
-    .unwrap();
     let mut lock = install_record::try_lock(directory).unwrap().unwrap();
+    lock.write(&update_record()).unwrap();
 
     let recovery = scan_install_recovery(
         &mut lock,
@@ -567,11 +561,7 @@ fn an_applied_background_update_restarts_before_clearing_the_record() {
         let recovery = scan_install_recovery(
             &mut lock,
             "2.0.0",
-            || {
-                Ok(EffectiveLifecycleMode::Configured(
-                    LocalLifecycleMode::Background,
-                ))
-            },
+            || Ok(LocalLifecycleMode::Background),
             || {
                 assert_eq!(read_install_record(directory)["daemonStopped"], true);
                 restarted.set(true);
@@ -616,7 +606,7 @@ fn an_applied_update_without_a_pending_notice_clears_the_record() {
         assert!(scan_install_recovery(
             &mut lock,
             "2.0.0",
-            || Ok(EffectiveLifecycleMode::Configured(mode)),
+            || Ok(mode),
             || panic!("only a stopped background daemon is automatically restored"),
         )
         .unwrap()
@@ -716,11 +706,7 @@ fn scan_stopped_manual_record(lock: &mut InstallLock, running_version: &str) -> 
     scan_install_recovery(
         lock,
         running_version,
-        || {
-            Ok(EffectiveLifecycleMode::Configured(
-                LocalLifecycleMode::Manual,
-            ))
-        },
+        || Ok(LocalLifecycleMode::Manual),
         || panic!("the user must start a manual daemon"),
     )
     .unwrap()
@@ -736,10 +722,8 @@ impl DaemonForInstall for MockInstallDaemon<'_> {
 
     async fn prepare(
         &self,
-    ) -> Result<Option<(EffectiveLifecycleMode, LocalLifecycleMode)>, ShellError> {
-        Ok(self
-            .mode
-            .map(|mode| (EffectiveLifecycleMode::Configured(mode), mode)))
+    ) -> Result<Option<(LocalLifecycleMode, LocalLifecycleMode)>, ShellError> {
+        Ok(self.mode.map(|mode| (mode, mode)))
     }
 
     async fn stop(&self, target: LocalLifecycleMode) -> Result<ManagedStopOutcome, ShellError> {
@@ -782,7 +766,7 @@ async fn check_install_lifecycle(mode: LocalLifecycleMode) {
         restarted: std::cell::Cell::new(false),
     };
     let confirm = async |actual| {
-        assert_eq!(actual, EffectiveLifecycleMode::Configured(mode));
+        assert_eq!(actual, mode);
         assert!(!directory.join("update-install.json").exists());
         true
     };
@@ -1004,11 +988,7 @@ async fn an_installer_that_never_returns_leaves_the_windows_handoff_record() {
     let recovery = scan_install_recovery(
         &mut lock,
         "1.0.0",
-        || {
-            Ok(EffectiveLifecycleMode::Configured(
-                LocalLifecycleMode::Manual,
-            ))
-        },
+        || Ok(LocalLifecycleMode::Manual),
         || panic!("the user must start a manual daemon"),
     )
     .unwrap()

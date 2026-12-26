@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(serde_json::to_value(snapshot).unwrap()["items"], json!([]));
         let failures = store.scheduled_run_failures(bot).await.unwrap();
         assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0].task_name.as_deref(), Some("Releases"));
+        assert_eq!(failures[0].task_name, "Releases");
         assert_eq!(
             failures[0].problem.problem,
             metheus_protocol::ProblemKind::Daemon(

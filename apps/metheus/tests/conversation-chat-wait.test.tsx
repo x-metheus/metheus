@@ -11,7 +11,7 @@ const bot: AgentBot = { id: "bot", name: "Ada", duties: null, allowAutonomousTas
 const message: Row = { kind: "message", message: { id: 7, role: "user", text: "Check this too" } };
 const approval: Row = { kind: "approval", approval: {
   id: "edit", bot: bot.id, botName: bot.name, tool: "edit", target: "host", operation: "draft.txt",
-  status: "pending", reason: "Always ask",
+  status: "pending", reason: { code: "approval_always_ask", message: "Always ask" },
 } };
 const credential: Row = { kind: "credential_request", request: {
   id: "login", bot: bot.id, status: "pending", kind: "login", persistence: "vault", label: "Log in",

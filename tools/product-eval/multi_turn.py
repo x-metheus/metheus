@@ -82,30 +82,17 @@ class Turn:
 
     @property
     def settled(self):
-        if not self.terminal or not self.messages:
+        if not self.terminal or not self.messages or not self.ordered_commits:
             return False
         commits = self.commits
-        if self.expects_user_message:
+        if not self.submission.get("card"):
             user, *replies = self.messages
             completed = self._completed_work(user)
         else:
             replies = self.messages
             completed = self._completed_answer()
         return (self.before["bot"] == self.after["bot"] == self.submission["bot"]
-                and completed and self._ordered_segments(commits)
-                and replies == [dict(c["message"], work=None) for c in commits])
-
-    @property
-    def expects_user_message(self):
-        if not self.submission.get("card"):
-            return True
-        # Only the historical collector captured a question as a full message receipt and Timeline row.
-        if ("answers" in self.submission or "question_states" in self.before or "question_states" in self.after
-                or not self.messages):
-            return False
-        receipts = [e for e in self.observed if e["kind"] == "receipt"]
-        message = {k: v for k, v in self.messages[0].items() if k != "work"}
-        return len(receipts) == 1 and receipts[0].get("message") == message
+                and completed and replies == [dict(c["message"], work=None) for c in commits])
 
     def _completed_answer(self):
         card = self.submission["card"]
@@ -131,37 +118,54 @@ class Turn:
         """Match a scripted answer to the settled submission for a specific pending question."""
         if not card or self.submission["card"] != card or not self.settled:
             return False
-        source = self.messages[0] if self.expects_user_message else self.submission
-        return source.get("answers") == {question_id: digest(text)} and card["cardId"] not in self.after["pending"]
+        return self.submission["answers"] == {question_id: digest(text)}
 
     def _completed_work(self, user):
         receipts = [e for e in self.observed if e["kind"] == "receipt"]
         work = [e for e in self.observed if e["kind"] == "work"]
         return (user["role"] == "user" and user["work"] == {"messageId": user["id"], "status": "completed"}
-                and user["card"] == self.submission["card"]
-                and (user["card"] is not None or user["text_sha256"] == self.submission["text_sha256"])
+                and user["card"] is None and user["text_sha256"] == self.submission["text_sha256"]
                 and all(e["request_id"] == self.submission["request_id"] and e["message"]["id"] == user["id"]
                         for e in receipts)
                 and all(e["message_id"] == user["id"] for e in work))
 
-    def _ordered_segments(self, commits):
-        cursors = [e["cursor"] for e in commits]
-        segments = [c.get("segment") for c in commits[:-1]]
-        # A retry starts a new turn under the same durable message. Keep each attempt's commits together.
+    @property
+    def ordered_commits(self):
+        """Cursors order durable replies. Interim receipt identities are local to one turn."""
+        cursor = self.before["cursor"]
         turn_id = None
+        attempts, entries = set(), set()
+        terminal = False
         for event in self.observed:
             if event["kind"] == "retry":
-                if not event["accepted"] or event["message_id"] != self.messages[0]["id"]:
+                if (terminal or not event["accepted"] or not self.messages
+                        or event["message_id"] != self.messages[0]["id"]):
                     return False
                 turn_id = None
+                entries.clear()
             elif event["kind"] == "committed":
-                if turn_id is not None and turn_id != event["turnId"]:
+                current, observed = event.get("turnId"), event.get("cursor")
+                if (terminal or event["bot"] != self.after["bot"] or type(observed) is not int
+                        or not cursor < observed <= self.after["cursor"] or not isinstance(current, str) or not current):
                     return False
-                turn_id = event["turnId"]
-        return (all(c["bot"] == self.after["bot"] for c in commits)
-                and None not in cursors and self.before["cursor"] < cursors[0] and cursors[-1] <= self.after["cursor"]
-                and cursors == sorted(set(cursors)) and all(c["interim"] for c in commits[:-1])
-                and None not in segments and segments == sorted(set(segments)))
+                cursor = observed
+                if turn_id is None:
+                    if current in attempts:
+                        return False
+                    attempts.add(current)
+                    turn_id = current
+                elif current != turn_id:
+                    return False
+                if event["interim"] is True:
+                    entry = event.get("replyEntryId")
+                    if not isinstance(entry, str) or not entry.strip() or entry in entries:
+                        return False
+                    entries.add(entry)
+                elif event["interim"] is False and "replyEntryId" not in event:
+                    terminal = True
+                else:
+                    return False
+        return terminal
 
     def pending(self, question_id):
         """Select only a committed, pending, single text question, never a staged tool result."""
@@ -171,9 +175,6 @@ class Turn:
                 if card["kind"] == "question" and card["questions"] == [question_id]:
                     link = {"messageId": message["id"], "cardId": card["id"]}
                     if pending_question(self.after, link):
-                        return link
-                    if ("question_states" not in self.before and "question_states" not in self.after
-                            and card["id"] in self.after["pending"]):
                         return link
 
 
@@ -254,7 +255,7 @@ class Conversation:
                 yield self.record("process", name, bot=self.bot, cursor=cursor)
             if not isinstance(data, dict):
                 continue
-            fields = {k: data[k] for k in ("turnId", "segment", "taskId", "runId", "replyEntryId", "background") if k in data}
+            fields = {k: data[k] for k in ("turnId", "taskId", "runId", "replyEntryId", "background") if k in data}
             if name == "item" and "work" in data:
                 yield self.record("process", "work", bot=self.bot, cursor=cursor,
                                   message_id=data["work"]["messageId"], status=data["work"]["status"], **fields)
@@ -275,11 +276,12 @@ class Conversation:
                     fields["client_feedback"] = "interim" if interim else "terminal"
                 yield self.record("reply", name, bot=self.bot, cursor=cursor, message=message,
                                   useful=self.useful(message), interim=interim, **fields)
-            elif name in ("activity_status", "error", "fragment", "fragment_snapshot"):
-                if name == "activity_status" and data.get("kind"):
-                    fields["activity_kind"] = data["kind"]
-                if name != "error" and (fields.get("activity_kind") or (data.get("text") or "").strip()):
-                    fields["client_feedback"] = "status" if name == "activity_status" else "fragment"
+            elif name in ("activity_status", "error"):
+                if name == "activity_status":
+                    if data.get("kind"):
+                        fields["activity_kind"] = data["kind"]
+                    if fields.get("activity_kind") or (data.get("text") or "").strip():
+                        fields["client_feedback"] = "status"
                 yield self.record("process", name, bot=self.bot, cursor=cursor,
                                   text_sha256=digest(data.get("text")), **fields)
 
@@ -309,11 +311,9 @@ class Conversation:
                 if endpoint == "card-responses":
                     data = json.load(response)
                     if "role" in data:
-                        receipt = self.record("process", "receipt", request_id=request_id, message=self.message(data))
-                    else:
-                        receipt = self.record("process", "receipt", request_id=request_id, message_id=data["id"],
-                                              response=card_response(data["cardResponse"]))
-                    observed.append(receipt)
+                        raise ValueError("unexpected message receipt for a question answer")
+                    observed.append(self.record("process", "receipt", request_id=request_id, message_id=data["id"],
+                                                response=card_response(data["cardResponse"])))
                 stopped = self._follow(events, observed, on_replay is not None)
         if not stopped:
             # One bounded reconnect. A snapshot can establish durable effects, but it cannot

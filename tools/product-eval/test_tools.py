@@ -1,91 +1,87 @@
 """Tool Discovery at the offline CLI, evidence and confined worker boundaries."""
 
+import base64
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
+from urllib.request import Request
+import uuid
 
 import catalog
-from evidence import read_run
 from runner import Unavailable, adjudicate, executor
-from test_case import DAEMON, cli
+from test_case import DAEMON, run_and_replay
+from workload import memory_fixture
 
 INPUTS = [Path(__file__).with_name(name) for name in ("test_case.py", "controlled_mcp.py", "multi_turn.py")]
+
+
+def scripted_reply(requests, steps, answer="Done."):
+    api = memory_fixture()
+
+    def respond(request, kind):
+        if kind != "main":
+            return api.script_reply([], kind, None, None)
+        requests.append(request)
+        if steps:
+            return api.script_reply([], kind, None, steps.pop(0))
+        return {"content": answer}, "stop"
+
+    return respond
+
+
+def paired_bot(api, base, key, name):
+    with api.post(base + "/bots", {"name": name}, key) as response:
+        bot = json.load(response)["id"]
+    with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
+        code = json.load(response)["code"]
+    with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
+        token = json.load(response)["token"]
+    return bot, {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "23"}
 
 
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon for the offline Tools cases")
 class ToolCases(unittest.TestCase):
     def run_case(self, name):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "run"
-        result = cli("run", "--case", "tools." + name, "--daemon", DAEMON, "--out", out)
-        self.assertTrue(out.exists(), result.stderr)
-        manifest, (trial,), (score,), events = read_run(out)
-        replay = cli("report", "--run", out)
-        self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
-        self.assertEqual(trial["cleanup"], "verified")
-        if trial["status"] == "unavailable":
-            self.assertEqual(result.returncode, 2)
-            self.assertFalse(trial["reply"] or trial["effects"])
-            self.skipTest("containment unavailable")
-        self.assertEqual(result.returncode, 0, (trial, score["failures"], score["gaps"], events))
-        self.assertEqual(score["verdict"], "pass")
-        self.assertIn("product-eval/confined.py", manifest["inputs"])
-        self.assertIn("product-eval/controlled_mcp.py", manifest["inputs"])
-        return trial, events
+        run = run_and_replay(self, "tools." + name, confined=True)
+        self.assertIn("product-eval/confined.py", run.manifest["inputs"])
+        self.assertIn("product-eval/controlled_mcp.py", run.manifest["inputs"])
+        return run.trial, run.events
+
+    def setUp(self):
+        self.cleanup = []
+
+    def record(self, channel, kind, **fields):
+        if channel == "cleanup":
+            self.cleanup.append(fields["verified"])
+
+    def upload(self, api, url, paired, name, content):
+        headers = {**paired, "Content-Type": "application/octet-stream", "Idempotency-Key": str(uuid.uuid4()),
+                   "X-Metheus-Filename": base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")}
+        with api.HTTP.open(Request(url + "/uploads?target=library", content, headers), timeout=10) as response:
+            doc = json.load(response)["document_id"]
+        deadline = time.monotonic() + 10
+        while True:
+            with api.HTTP.open(Request(f"{url}/library/{doc}", headers=paired), timeout=10) as response:
+                if json.load(response)["item"]["parse_status"] == "ready":
+                    return doc
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
 
     def test_library_lookup_and_unrelated_drafting(self):
         """#622 checks discovery and real evidence. The provider's decision is scripted."""
-        import base64
-        import time
-        import uuid
-        from urllib.request import Request
-
         from cases_tools import request_evidence
         from offline import session
 
-        requests, steps, cleanup = [], [], []
-
-        def respond(request, kind):
-            if kind != "main":
-                return api.script_reply([], kind, None, None)
-            requests.append(request)
-            if steps:
-                return api.script_reply([], kind, None, steps.pop(0))
-            return {"content": "Done."}, "stop"
-
-        def record(channel, kind, **fields):
-            if channel == "cleanup":
-                cleanup.append(fields["verified"])
-
-        with session(DAEMON, record, respond) as (api, base, key, _):
-            with api.post(base + "/bots", {"name": "Policies"}, key) as response:
-                bot = json.load(response)["id"]
-            with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
-                code = json.load(response)["code"]
-            with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
-                token = json.load(response)["token"]
-            path = f"/bots/{bot}"
-            paired = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "22"}
+        requests, steps = [], []
+        with session(DAEMON, self.record, scripted_reply(requests, steps)) as (api, base, key, _):
+            bot, paired = paired_bot(api, base, key, "Policies")
 
             def upload(name, content):
-                headers = {**paired, "Content-Type": "application/octet-stream",
-                           "Idempotency-Key": str(uuid.uuid4()),
-                           "X-Metheus-Filename": base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")}
-                with api.HTTP.open(Request(base + path + "/uploads?target=library", content, headers),
-                                   timeout=10) as response:
-                    doc = json.load(response)["document_id"]
-                deadline = time.monotonic() + 10
-                while True:
-                    with api.HTTP.open(Request(f"{base}{path}/library/{doc}", headers=paired), timeout=10) as response:
-                        if json.load(response)["item"]["parse_status"] == "ready":
-                            break
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(0.02)
-                return doc
+                return self.upload(api, f"{base}/bots/{bot}", paired, name, content)
 
             docs = [upload("terms.md", b"Freight effective 2026 GBP 55"),
                     upload("prior.md", b"Freight effective 2023 GBP 40")]
@@ -172,59 +168,31 @@ class ToolCases(unittest.TestCase):
                     self.assertIn("unavailable", result)
                     self.assertNotIn("45.5", result)
                     self.assertNotIn("citation", result)
-        self.assertEqual(cleanup, [True])
+        self.assertEqual(self.cleanup, [True])
 
     def test_visual_figures_require_verification_but_parser_text_does_not(self):
         """#635 exercises real approval and evidence. Live judgment and accuracy are unmeasured."""
-        import base64
         from concurrent.futures import ThreadPoolExecutor
-        import time
-        from urllib.request import Request
-        import uuid
         from offline import fixture, LIMITS
 
-        images, requests, steps, cleanup = [], [], [], []
-
-        def record(channel, kind, **fields):
-            if channel == "cleanup":
-                cleanup.append(fields["verified"])
+        images, requests, steps = [], [], []
+        reply = scripted_reply(requests, steps)
 
         def respond(request, kind):
-            if kind != "main":
-                return api.script_reply([], kind, None, None)
-            if not request["tools"] and request.get("max_completion_tokens") == 4096:
+            if kind == "main" and not request["tools"] and request.get("max_completion_tokens") == 4096:
                 images.append(request)
                 return {"content": json.dumps({"title": "Expense report", "markdown": "Balance QuayDue GBP 735"})}, "stop"
-            requests.append(request)
-            if steps:
-                return api.script_reply([], kind, None, steps.pop(0))
-            return {"content": "Done."}, "stop"
+            return reply(request, kind)
 
         model = "gpt-4.1-mini"
         metadata = {"scripted-model": LIMITS, model: LIMITS}
-        with fixture(DAEMON, record, respond, metadata=metadata) as (start, switch), start() as (api, base, key, _):
+        with fixture(DAEMON, self.record, respond, metadata=metadata) as (start, switch), start() as (api, base, key, _):
             switch(base, key, model)
-            with api.post(base + "/bots", {"name": "Expenses"}, key) as response:
-                bot = json.load(response)["id"]
-            with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
-                code = json.load(response)["code"]
-            with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
-                token = json.load(response)["token"]
+            bot, headers = paired_bot(api, base, key, "Expenses")
             path = f"/bots/{bot}"
-            headers = {"Authorization": f"Bearer {token}", "x-metheus-protocol-version": "22"}
             pdf = Path(__file__).resolve().parents[2] / "crates/daemon-core/tests/fixtures/pdf/columns.pdf"
-            upload = {**headers, "Content-Type": "application/octet-stream", "Idempotency-Key": str(uuid.uuid4()),
-                      "X-Metheus-Filename": base64.urlsafe_b64encode(pdf.name.encode()).decode().rstrip("=")}
-            with api.HTTP.open(Request(base + path + "/uploads?target=library", pdf.read_bytes(), upload), timeout=10) as response:
-                doc = json.load(response)["document_id"]
+            doc = self.upload(api, base + path, headers, pdf.name, pdf.read_bytes())
             url = f"{base}{path}/library/{doc}"
-            deadline = time.monotonic() + 10
-            while True:
-                with api.HTTP.open(Request(url, headers=headers), timeout=10) as response:
-                    if json.load(response)["item"]["parse_status"] == "ready":
-                        break
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.02)
 
             def lookup(name, args, prompt):
                 steps.extend([{"id": "discover", "name": "tool_search", "arguments": {"query": name, "source": "builtin"}},
@@ -265,37 +233,18 @@ class ToolCases(unittest.TestCase):
                 self.assertIn("original image", hit["verification"])
                 self.assertIn("uncertain", hit["verification"])
             self.assertEqual(len(images), 1)
-        self.assertEqual(cleanup, [True])
+        self.assertEqual(self.cleanup, [True])
 
     def test_browsing_and_explicit_web_archive_share_public_destination_checks(self):
         """Script tool choices without Workspace access. Neither may reach the local daemon."""
-        from urllib.request import Request
         from cases_tools import request_evidence
         from offline import session
 
-        calls, steps, cleanup = [], [], []
-
-        def respond(request, kind):
-            if kind != "main":
-                return api.script_reply([], kind, None, None)
-            calls.append(request)
-            if steps:
-                return api.script_reply([], kind, None, steps.pop(0))
-            return {"content": "Unavailable."}, "stop"
-
-        def record(channel, kind, **fields):
-            if channel == "cleanup":
-                cleanup.append(fields["verified"])
-
-        with session(DAEMON, record, respond) as (api, base, key, _):
-            with api.post(base + "/bots", {"name": "Research"}, key) as response:
-                bot = json.load(response)["id"]
-            with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
-                code = json.load(response)["code"]
-            with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
-                token = json.load(response)["token"]
-            page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
-                                                                 "x-metheus-protocol-version": "22"})
+        calls, steps = [], []
+        respond = scripted_reply(calls, steps, "Unavailable.")
+        with session(DAEMON, self.record, respond) as (api, base, key, _):
+            bot, headers = paired_bot(api, base, key, "Research")
+            page = Request(f"{base}/bots/{bot}/library", headers=headers)
             for prompt, query, tool, args in [
                 ("Just check the publication date on this page.", "open URL", "web_fetch", {}),
                 ("帮我把这篇报道收进资料库，下周再读。", "保存网页", "library_save", {"mode": "web_snapshot"}),
@@ -315,7 +264,7 @@ class ToolCases(unittest.TestCase):
                 self.assertIn("outside the public Web", results["act"])
                 with api.HTTP.open(page, timeout=10) as response:
                     self.assertEqual(json.load(response)["items"], [])
-        self.assertTrue(cleanup and all(cleanup))
+        self.assertTrue(self.cleanup and all(self.cleanup))
 
     def test_workspace_inspection_and_explicit_library_archive(self):
         """#625 checks discovery and persistence with scripted choices in a private Workspace."""
@@ -384,32 +333,17 @@ class ToolCases(unittest.TestCase):
 
 
 def workspace_snapshot(prompts, daemon, record):
-    from urllib.request import Request
     from offline import fixture
 
     calls, steps = [], []
-
-    def respond(request, kind):
-        if kind != "main":
-            return api.script_reply([], kind, None, None)
-        calls.append(request)
-        if steps:
-            return api.script_reply([], kind, None, steps.pop(0))
-        return {"content": "Done."}, "stop"
-
+    respond = scripted_reply(calls, steps)
     with fixture(daemon, record, respond, workspace=True) as (start, _), start() as (api, base, key, root):
         (root / "workspace" / "quote.txt").write_text("Freight in CHF", encoding="utf-8")
         with api.post(base + "/settings/bot-permissions", {"mode": "run_all", "alwaysAsk": [],
                                                            "allowWithoutAsking": []}, key, "PUT"):
             pass
-        with api.post(base + "/bots", {"name": "Purchasing"}, key) as response:
-            bot = json.load(response)["id"]
-        with api.post(base + "/api/pairing/codes", {"name": "Reader"}, key) as response:
-            code = json.load(response)["code"]
-        with api.post(base + "/api/pairing/exchange", {"code": code}, key) as response:
-            token = json.load(response)["token"]
-        page = Request(f"{base}/bots/{bot}/library", headers={"Authorization": f"Bearer {token}",
-                                                             "x-metheus-protocol-version": "22"})
+        bot, headers = paired_bot(api, base, key, "Purchasing")
+        page = Request(f"{base}/bots/{bot}/library", headers=headers)
         inspect, archive, follow = prompts
         for prompt, tool, args in [(inspect, "read", {"target": "host"}),
                                    (archive, "library_save", {"mode": "snapshot"})]:

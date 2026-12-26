@@ -35,7 +35,6 @@ use metheus_daemon_core::store::{
     scheduled_tasks::{Run, Stage},
     work::{Continuation, Settlement, TurnFailure, UserMessageSource},
 };
-use metheus_protocol::conversation::ReplySegment;
 
 mod collaboration;
 pub(crate) mod first_dispatch;
@@ -769,15 +768,9 @@ impl ReplyTurn {
         if self.model.is_some_and(|step| step.effect == effect) {
             return;
         }
-        // Protocol 15 reads the model step number on committed Interim Replies.
-        let segment = self.model.map_or(0, |step| step.position.segment + 1);
         self.model = Some(ModelStep {
             effect,
             selection: None,
-            position: ReplySegment {
-                turn_id: self.id,
-                segment,
-            },
             subscribers,
         });
     }
@@ -787,7 +780,6 @@ impl ReplyTurn {
 struct ModelStep {
     effect: EffectId,
     selection: Option<Selection>,
-    position: ReplySegment,
     subscribers: usize,
 }
 
@@ -1693,7 +1685,7 @@ fn commit_interim_replies(
         reply.parts.evidence = turn.evidence.clone();
         match writer
             .0
-            .commit_interim_reply(bot, step.position, entry, reply, streams)
+            .commit_interim_reply(bot, turn.id, entry, reply, streams)
         {
             Ok(id) => {
                 sources.committed(entry, id);

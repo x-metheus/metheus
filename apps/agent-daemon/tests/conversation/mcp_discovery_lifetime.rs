@@ -1,6 +1,7 @@
 //! Hold a real peer response until after a scope or authorization transition.
 
 use super::*;
+use crate::test_http::TestRequest;
 
 async fn hold(call: ProviderCall, peer: &Mcp, saved: &Value) {
     call.tools(&[(
@@ -216,11 +217,8 @@ async fn disposing_an_agent_and_restarting_cannot_adopt_a_late_listing() {
     hold(provider.next().await, &peer, &saved).await;
     client
         .delete(format!("{}/bots/{}", daemon.url, bot_id(&bot)))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     assert!(stream.next().await.is_none());
     peer.state.release.notify_one();
     let other = daemon.create(&client).await;

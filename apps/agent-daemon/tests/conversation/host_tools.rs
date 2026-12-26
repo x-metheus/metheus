@@ -1,3 +1,5 @@
+pub(super) use super::desktop_tools::pair;
+use crate::test_http::TestRequest;
 #[path = "host_tools/credentials.rs"]
 mod credentials;
 
@@ -120,8 +122,7 @@ async fn host_tools_use_the_flag_then_environment_then_config() {
         (false, Some("false"), Some("--host-tools=true"), "loaded"),
         (false, Some("false"), Some("--host-tools"), "loaded"),
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        let db = directory.path().join(".metheus/metheus.sqlite3");
+        let (_directory, db) = crate::test_database("").unwrap();
         let mut command = Daemon::command(&db, &provider);
         fs::write(
             daemon_home(&db).join("config.toml"),
@@ -189,33 +190,6 @@ pub(super) async fn approval(events: &mut ReplyStream) -> Value {
     })
     .await
     .expect("Conversation publishes the approval")
-}
-
-pub(super) async fn pair(daemon: &Daemon, client: &Client, name: &str) -> String {
-    let code: Value = client
-        .post(format!("{}/api/pairing/codes", daemon.url))
-        .bearer_auth(SETTINGS_TOKEN)
-        .json(&json!({"name": name}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let device: Value = client
-        .post(format!("{}/api/pairing/exchange", daemon.url))
-        .json(&json!({"code": code["code"]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    device["token"].as_str().unwrap().to_owned()
 }
 
 const AUTHORIZED: &str = r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized"}"#;
@@ -701,14 +675,8 @@ async fn automatic_review_enforces_rules_and_expires_approvals_on_permission_cha
     let saved: Value = client
         .get(format!("{}/settings/bot-permissions", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(saved["mode"], "run_all");
     assert_eq!(saved["alwaysAsk"], rules["alwaysAsk"]);
     assert_eq!(saved["allowWithoutAsking"], rules["allowWithoutAsking"]);
@@ -852,14 +820,17 @@ async fn paired_desktops_share_approval_work_cursors_and_chat_wait() {
     let bot = create_bot(&daemon, &client).await;
     let id = bot_id(&bot);
     let url = format!("{}/bots/{id}", daemon.url);
-    let get = |path: &str, version: u32| {
+    let get = |path: &str, token: &str, version: u32| {
         client
             .get(format!("{url}{path}"))
-            .bearer_auth(&token)
+            .bearer_auth(token)
             .header(PROTOCOL_VERSION_HEADER, version)
     };
     for path in ["", "/events"] {
-        let response = get(path, PROTOCOL_VERSION - 1).send().await.unwrap();
+        let response = get(path, &token, PROTOCOL_VERSION - 1)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let problem = response.json::<Value>().await.unwrap();
         assert_eq!(problem["code"], "protocol_version_mismatch");
@@ -889,22 +860,17 @@ async fn paired_desktops_share_approval_work_cursors_and_chat_wait() {
 
     let snapshot = daemon.snapshot(&client, id).await;
     assert_eq!(snapshot["chatWait"], wait);
-    assert_eq!(snapshot["provisional"], json!([]));
+    assert!(snapshot.get("provisional").is_none());
     let cursor = snapshot["cursor"].as_str().unwrap();
     let mut streams = Vec::new();
-    for version in [PROTOCOL_VERSION, PROTOCOL_VERSION + 1] {
-        let paired = get("", version)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap();
+    let second = pair(&daemon, &client, "Other desktop").await;
+    for device in [&token, &second] {
+        let paired = get("", device, PROTOCOL_VERSION)
+            .checked_json::<Value>()
+            .await;
         assert_eq!(paired, snapshot);
         let mut stream = ReplyStream::new(
-            get("/events", version)
+            get("/events", device, PROTOCOL_VERSION)
                 .header(metheus_protocol::conversation::CATCH_UP_HEADER, "1")
                 .header("Last-Event-ID", cursor)
                 .send()
@@ -1207,14 +1173,8 @@ async fn timeline_pages_without_gaps_and_surfaces_an_older_pending_approval() {
             "{}/bots/{id}/timeline?before={before}&limit={PAGE_SIZE}",
             daemon.url
         ))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(page["hasEarlier"], false);
     let earlier = timeline_items(&page);
     assert_eq!(&earlier[..older.len()], older);
@@ -1639,14 +1599,8 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
     let conversation: Value = client
         .get(bot_url)
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(conversation["bot"]["name"], "Fixture");
     assert_eq!(conversation["items"], json!([]));
     assert!(provider.calls.try_recv().is_err());
@@ -1655,10 +1609,7 @@ async fn host_tools_require_bearer_on_all_conversation_routes() {
 
 #[tokio::test]
 async fn host_tools_refuse_startup_with_a_corrupt_operator_token() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     let root = daemon_home(&db);
@@ -1733,10 +1684,7 @@ async fn message_retry_continues_after_interim_reply_and_requires_confirmation_f
         (false, "edit", &edit, &explicit_edit),
         (true, "edit", &explicit_edit, &edit),
     ] {
-        let directory = tempfile::tempdir().unwrap();
-        let db = directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3");
+        let (directory, db) = crate::test_database("conversation").unwrap();
         let mut provider = Provider::start().await;
         let (mut daemon, work) = start_for_model(directory.path(), &provider, "gpt-4.1-mini").await;
         let client = http_client();
@@ -2226,11 +2174,8 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
         );
         let response = client
             .get(format!("{}/bots/{id}/attachments/{attachment}", daemon.url))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            .send_checked()
+            .await;
         assert_eq!(response.headers()["content-type"], mime);
         assert_eq!(
             response.bytes().await.unwrap().as_ref(),
@@ -2243,11 +2188,8 @@ async fn workspace_files_require_explicit_approval_and_replay_with_the_reply() {
     }
     client
         .delete(format!("{}/bots/{id}", daemon.url))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     assert_eq!(snapshots(), 0);
     assert_eq!(
         knowledge

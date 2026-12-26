@@ -29,26 +29,11 @@ export type ActiveProvider = {
 /**  Localizable description of an interactive root's current step. */
 export type ActivityKind = "thinking" | "searching" | "reading" | "writing" | "running_command" | "using_app" | "contacting_service" | "delegating";
 
-/**  The custom phrase currently displayed for an interactive turn. */
-export type ActivityStatus = {
-	turnId: string,
-	text: string,
-	kind?: ActivityKind,
-	app?: string,
-};
-
 /**  A live step, or a turn-addressed clear when both kind and text are absent. */
 export type ActivityStatusUpdate = {
 	turnId: string,
 	text: string | null,
 	kind?: ActivityKind,
-	app?: string,
-};
-
-/**  A snapshot step without a custom phrase. Protocol 15 requires text on ActivityStatus. */
-export type ActivityStep = {
-	turnId: string,
-	kind: ActivityKind,
 	app?: string,
 };
 
@@ -97,13 +82,10 @@ export type BotApproval = {
 	target: ApprovalTarget,
 	tool: string,
 	operation: string,
-	/**
-	 *  Localizable details for current clients. Older clients still consume
-	 *  the original operation and target strings.
-	 */
+	/**  Localizable details for operations with structured arguments. */
 	display?: ApprovalDisplay,
 	status: ApprovalStatus,
-	reason: Reason,
+	reason: ProblemBody,
 	resolution?: ProblemBody,
 	credentialDetail?: CredentialDetail,
 	outcomeUnknown?: true,
@@ -280,9 +262,7 @@ export type ConversationSnapshot = {
 	bot: Bot,
 	unsettled: Item[],
 	work: Work[],
-	provisional: ReplyFragment[],
-	activityStatus: ActivityStatus | null,
-	activityStep?: ActivityStep,
+	activityStatus: ActivityStatusUpdate | null,
 	chatWait?: ChatWait | null,
 	nativeDesktopConsentPending: boolean,
 	cursor: string,
@@ -410,7 +390,6 @@ export type Health = {
 	service: string,
 	/**  Persisted identity of the Daemon Home. */
 	instanceId: string,
-	/**  Zero identifies a health response from before protocol negotiation. */
 	protocolVersion: number,
 };
 
@@ -515,8 +494,8 @@ export type LibraryPage = {
 
 /**  Response from the authenticated local `/internal/managed-session` endpoint. */
 export type ManagedProcess = {
-	/**  OS process ID. Older responses may omit the PID or send null. */
-	pid: number | null,
+	/**  OS process ID of this boot. */
+	pid: number,
 } & ManagedSessionIdentity;
 
 /**  Identifies the Daemon Home and the specific Managed Agent Daemon boot holding its lock. */
@@ -719,8 +698,6 @@ export type QuestionSelection = {
 	optionIds: string[],
 };
 
-export type Reason = ProblemBody | string;
-
 export type RecallAvailability = { status: "loading" } | { status: "ready" } | { status: "unavailable"; reason: RecallUnavailable };
 
 export type RecallUnavailable = "not_configured" | "model_missing" | "model_unreadable" | "verification_failed" | "initialization_failed" | "download_failed";
@@ -735,19 +712,6 @@ days: number[]; time: string } | { kind: "monthly";
 day: number; time: string } | { kind: "interval";
 /**  Positive elapsed seconds from the task's creation. */
 seconds: number };
-
-/**  Provisional text for a reply segment, sent as a delta or a reconnect snapshot. */
-export type ReplyFragment = {
-	turnId: string,
-	segment: number,
-	text: string,
-};
-
-/**  A discard closes provisional text through this segment of the turn. */
-export type ReplySegment = {
-	turnId: string,
-	segment: number,
-};
 
 /**  Controls when a successful Action publishes a report in the Conversation. */
 export type ReportingMode =
@@ -790,13 +754,13 @@ export type RootBlockingRequest = {
 	requestId: string,
 };
 
-/**  A retained failure. Older history can lack a recorded timestamp. */
+/**  A retained failure, including the task name at the time of the Run. */
 export type ScheduledRunFailure = {
 	task: string,
 	run: string,
-	taskName: string | null,
+	taskName: string,
 	problem: ProblemBody,
-	failedAt: number | null,
+	failedAt: number,
 	deletedOneTimePlan: boolean,
 	settingsShortcut: ScheduledTaskSettingsShortcut | null,
 };

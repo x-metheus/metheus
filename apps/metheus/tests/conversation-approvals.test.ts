@@ -5,15 +5,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalPrompt, ConversationApproval } from "../src/components/AgentConversation.tsx";
 import type { BotApproval, ConversationItem } from "../src/lib/agentDaemon.ts";
 import { applyConversationFrame, createConversationFeed, loadEarlierTimelinePage, reconcileConversationSnapshot, selectConversationTimeline } from "../src/lib/conversationSession.ts";
-import { approvalOperation } from "../src/lib/approvalDisplay.ts";
+import { approvalOperation, approvalTargetLabel } from "../src/lib/approvalDisplay.ts";
 import outcomeUnknown from "../src/lib/i18n/outcomeUnknown.json";
 import { DisplayLanguageProvider } from "../src/lib/i18n/displayLanguage.tsx";
 import { TimelineCache } from "../src/lib/timelineCache.ts";
 import { memoryTimelineCacheStore } from "./helpers/memoryTimelineCache.ts";
 
+const alwaysAsk = { code: "approval_always_ask", message: "Operator reason diagnostic" } as const;
+
 test("Library save consent distinguishes one-time copies from ongoing reads in every language", () => {
   const approval = { id: "save", bot: "bot", botName: "Editor", target: "host", tool: "library_save",
-    operation: "fallback", status: "pending", reason: "Ask" } as const;
+    operation: "fallback", status: "pending", reason: alwaysAsk } as const;
   const labels = new Set<string>();
   for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
     for (const display of [{ kind: "workspace_snapshot", path: "plan.md" }, { kind: "workspace_link", path: "plan.md" },
@@ -37,7 +39,7 @@ test.each([
   const url = "https://example.org/report";
   for (const status of ["pending", "allowed", "denied"] as const) {
     const approval = { id: "save", bot: "bot", botName: "Editor", target: "public_web", tool: "library_save",
-      operation: "fallback", status, reason: "Ask" };
+      operation: "fallback", status, reason: alwaysAsk };
     const save = render({ ...approval, display: { kind: "web_snapshot", url } });
     expect(save).toContain(label);
     expect(save).toContain(url);
@@ -52,17 +54,16 @@ test.each([
   }
 });
 
-test("host shell approvals localize only the structured timeout and preserve historical operations", () => {
+test("host shell approvals localize the structured timeout and preserve the command", () => {
   const approval = {
     id: "run", bot: "bot", botName: "Editor", target: "host", tool: "shell",
-    operation: '"/work"\necho "(timeout 60s)"', status: "pending", reason: "Confirm",
+    operation: '"/work"\necho "(timeout 60s)"', status: "pending", reason: alwaysAsk,
   } as const;
   for (const [locale, label] of [["en", "Timeout"], ["zh-Hans", "超时"], ["zh-Hant", "逾時"], ["ja", "タイムアウト"]] as const) {
     const text = approvalOperation(locale, { ...approval, display: { kind: "host_shell", timeoutSecs: 7200 } });
     expect(text).toContain(label);
     expect(text).toContain((7200).toLocaleString(locale));
     expect(text).toContain(approval.operation);
-    expect(approvalOperation(locale, approval)).toBe(approval.operation);
   }
 });
 
@@ -77,7 +78,7 @@ test("visual transcription approval identifies the host disclosure and budget in
   for (const locale of ["en", "zh-Hans", "zh-Hant", "ja"] as const) {
     const label = approvalOperation(locale, {
       id: "scan", bot: "proofreader", botName: "Reader", target: "Vision endpoint", tool: "library_transcribe",
-      operation: "", status: "pending", reason: "Ask", display: { kind: "library_transcription", plan },
+      operation: "", status: "pending", reason: alwaysAsk, display: { kind: "library_transcription", plan },
     });
     for (const detail of ["proofreader", "invoice-id", "19", "statement.pdf", "Vision endpoint", "Model Z", "2, 3, 4", "(3, 4)", "12,000", "(3)"]) {
       expect(label.normalize("NFKC")).toContain(detail);
@@ -92,7 +93,7 @@ test("an older pending approval stays visible without being cached and reflects 
   const pending = {
     id: "approval-fixture", bot: "bot-fixture", botName: "Proofreader",
     tool: "edit", target: "Agent Daemon host", operation: "/workspace/draft.txt",
-    status: "pending" as const, reason: "An Always ask rule matches.",
+    status: "pending" as const, reason: alwaysAsk,
   };
   const item = { kind: "approval", position: "8", settled: false, approval: pending } as const;
   const bot = { id: pending.bot, name: pending.botName, duties: null, allowAutonomousTaskCreation: true };
@@ -104,7 +105,7 @@ test("an older pending approval stays visible without being cached and reflects 
   const cache = new TimelineCache(memoryTimelineCacheStore(), () => 6).forBot(key);
   const cachedItems = async () => (await cache.readBefore("42", 30))?.items;
   reconcileConversationSnapshot(feed, {
-    bot, cursor: "10", items: [latest], unsettled: [item], hasEarlier: true, work: [], provisional: [],
+    bot, cursor: "10", items: [latest], unsettled: [item], hasEarlier: true, work: [],
     activityStatus: null, nativeDesktopConsentPending: false,
   }, cache);
   const message = { kind: "message", message: latest.message } as const;
@@ -121,7 +122,10 @@ test("an older pending approval stays visible without being cached and reflects 
   expect(await cachedItems()).toEqual([latest]);
   expect(await cache.readBefore("41", 30)).toBeUndefined();
 
-  const resolved = { ...pending, status: "allowed" as const, reason: "Approved in Chat. An Always ask rule matches." };
+  const resolved = {
+    ...pending, status: "allowed" as const,
+    resolution: { code: "approval_approved_in_chat" as const, message: "Approved in Chat." },
+  };
   applyConversationFrame(feed, { id: "15", event: "item", data: { ...item, settled: true, approval: resolved } });
   expect(selectConversationTimeline(feed)).toEqual([{ kind: "approval", approval: resolved }, message]);
   expect(feed.cursor).toBe("15");
@@ -132,7 +136,7 @@ test("credential approval renders metadata as text and retains it when the decis
   const pending: BotApproval = {
     id: "vault-use", bot: "bot-fixture", botName: "Proofreader",
     tool: "http_request", target: "https://api.example.com:8443", operation: "POST",
-    status: "pending", reason: "A Vault Credential requires approval for this request.",
+    status: "pending", reason: { code: "approval_credential_required", message: "English operator diagnostic" },
     credentialDetail: {
       credentialLabels: ["<Demo token>", "Demo login"],
       fieldNames: ["password", "token"],
@@ -155,10 +159,9 @@ test("credential approval renders metadata as text and retains it when the decis
   expect(markup).not.toContain("<Demo token>");
   expect(markup).not.toContain("will read plaintext");
 
-  const coded = { ...pending, reason: { code: "approval_credential_required" as const, message: "English operator diagnostic" } };
   const localized = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
     preferredLanguages: ["ja"], children: createElement(ApprovalPrompt, {
-      approval: coded, disabled: false, respond: async () => true,
+      approval: pending, disabled: false, respond: async () => true,
     }),
   }));
   expect(localized).toContain("このリクエストで保存済み認証情報を使うには承認が必要です。");
@@ -174,15 +177,14 @@ test.each([
   ["zh-Hans", "Agent Daemon 主机（", "）"],
   ["zh-Hant", "Agent Daemon 主機（", "）"],
   ["ja", "Agent Daemon ホスト（", "）"],
-])("localizes pending and settled host targets in %s", (locale, prefix, suffix) => {
+] as const)("localizes pending and settled host targets in %s", (locale, prefix, suffix) => {
   const id = "680d0198-678d-40c2-8bca-3d327fd4b25e";
-  const legacy = `Agent Daemon host (${id})`;
   const label = `${prefix}${id}${suffix}`;
-  const structured = { kind: "daemon_host", id } as const;
-  for (const [target, status] of [[structured, "pending"], [structured, "allowed"], [legacy, "allowed"]] as const) {
+  const target = { kind: "daemon_host", id } as const;
+  for (const status of ["pending", "allowed"] as const) {
     const approval: BotApproval = {
       id: "host-edit", bot: "bot-fixture", botName: "Proofreader", tool: "edit",
-      operation: "/workspace/draft.txt", target, status, reason: "Check the draft.",
+      operation: "/workspace/draft.txt", target, status, reason: alwaysAsk,
     };
     const markup = renderToStaticMarkup(createElement(DisplayLanguageProvider, {
       preferredLanguages: [locale], children: createElement(ConversationApproval, {
@@ -190,7 +192,8 @@ test.each([
       }),
     }));
     expect(markup).toContain(label);
-    if (locale !== "en") expect(markup).not.toContain(legacy);
+    const customLabel = `Agent Daemon host (${id})`;
+    expect(approvalTargetLabel(locale, { ...approval, tool: "custom_tool", target: customLabel })).toBe(customLabel);
   }
 });
 
@@ -208,24 +211,21 @@ test.each([
   for (const status of ["pending", "allowed"] as const) {
     const approval: BotApproval = {
       id: "file", bot: "bot", botName: "Proofreader", tool: "attach_images", status,
-      target: { kind: "daemon_host", id: "host" }, operation: "legacy English description", reason: "User rule",
+      target: { kind: "daemon_host", id: "host" }, operation: "Attach files", reason: alwaysAsk,
       display: { kind: "workspace_attach", paths: ["projects/Target Device/note.txt", "chart.png"] },
     };
     for (const tool of ["read", "edit", "write", "shell"]) {
       const onDevice = render({ id: "device", bot: "bot", botName: "Proofreader", tool, status,
-        target: { kind: "device", name: "Laptop → Agent Workspace" }, operation: "draft.txt", reason: "User rule" });
+        target: { kind: "device", name: "Laptop → Agent Workspace" }, operation: "draft.txt", reason: alwaysAsk });
       for (const text of [device, "Laptop → Agent Workspace", tool]) expect(onDevice).toContain(text);
     }
     const file = render(approval);
     for (const text of [workspace, "projects/Target Device/note.txt", "chart.png", approval.tool]) expect(file).toContain(text);
     expect(file).not.toContain(approval.operation);
-    const route = render({ ...approval, target: "legacy route", tool: "transfer", operation: "write sample.txt",
+    const route = render({ ...approval, target: "raw route", tool: "transfer", operation: "write sample.txt",
       display: { kind: "transfer", sources: [{ kind: "workspace" }], destination: { kind: "device", name: "Laptop → Agent Workspace" } } });
     for (const text of [workspace, device, "Laptop → Agent Workspace", "write sample.txt"]) expect(route).toContain(text);
-    expect(route).not.toContain("legacy route");
-    const legacy = { ...approval };
-    delete legacy.display;
-    expect(render(legacy)).toContain(approval.operation);
+    expect(route).not.toContain("raw route");
   }
 });
 
@@ -233,7 +233,7 @@ test.each(["en", "zh-Hans", "zh-Hant", "ja"] as const)("warns before approving a
   const approval = {
     id: "repeat-write", bot: "bot-fixture", botName: "Proofreader", target: "Agent Daemon host",
     tool: "write", operation: "/workspace/draft.txt", status: "pending" as const,
-    reason: "Confirm this operation.",
+    reason: { code: "approval_outcome_unknown" as const, message: "Confirm this operation." },
   };
   const render = (warn: boolean) => {
     const event = warn ? { ...approval, outcomeUnknown: true as const } : approval;
@@ -252,19 +252,19 @@ test.each([
   { status: "denied", label: "Denied", code: "approval_denied_in_chat", resolutionText: "Denied in Conversation." },
   { status: "stale", label: "Approval expired", code: "approval_stale", resolutionText: "This approval is no longer pending." },
 ] as const)("$status approvals collapse and disclose audit details with and without credential metadata", async ({ status, label, code, resolutionText }) => {
-  const legacyReason = "Archived approval reason <legacy>.";
-  const legacy: BotApproval = {
-    id: "legacy", bot: "bot-fixture", botName: "Proofreader", status,
-    tool: "edit", operation: "/workspace/draft.txt", target: "Agent Daemon host", reason: legacyReason,
+  const ruleText = "A Bot Approval Rule requires approval for this operation.";
+  const edit: BotApproval = {
+    id: "edit", bot: "bot-fixture", botName: "Proofreader", status,
+    tool: "edit", operation: "/workspace/draft.txt", target: { kind: "daemon_host", id: "buildbox" }, reason: alwaysAsk,
+    resolution: { code, message: "Operator resolution diagnostic" },
   };
   const plaintext = status === "denied";
   const current: BotApproval = {
-    ...legacy, id: "current",
+    ...edit, id: "credential",
     tool: plaintext ? "shell" : "http_request",
     operation: plaintext ? "/workspace/publish.sh" : "POST",
-    target: plaintext ? "Agent Daemon host (buildbox)" : "https://api.example.com:8443",
+    target: plaintext ? edit.target : "https://api.example.com:8443",
     reason: { code: plaintext ? "approval_plaintext_credential_access" : "approval_credential_required", message: "Operator reason diagnostic" },
-    resolution: { code, message: "Operator resolution diagnostic" },
     credentialDetail: {
       credentialLabels: ["<Demo token>", "Demo login"], fieldNames: ["token", "password"],
       plaintextCommandAccess: plaintext,
@@ -273,7 +273,7 @@ test.each([
   };
   const decisions: string[] = [];
   const view = createElement(DisplayLanguageProvider, {
-    preferredLanguages: ["en"], children: [legacy, current].map(approval => createElement(ConversationApproval, {
+    preferredLanguages: ["en"], children: [edit, current].map(approval => createElement(ConversationApproval, {
       key: approval.id, approval, disabled: true, respond: async id => { decisions.push(id); return true; },
     })),
   });
@@ -292,7 +292,7 @@ test.each([
     await act(async () => root.render(view));
     const triggers = rendered.querySelectorAll<HTMLButtonElement>("button[aria-expanded]");
     expect(triggers).toHaveLength(2);
-    const legacyTrigger = triggers[0]!;
+    const editTrigger = triggers[0]!;
     const currentTrigger = triggers[1]!;
     for (const trigger of triggers) {
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -300,12 +300,13 @@ test.each([
       expect(trigger.textContent).toContain("Approval details");
       expect(trigger.disabled).toBe(false);
     }
-    expect(legacyTrigger.textContent).toContain("edit · Agent Daemon host · /workspace/draft.txt");
-    expect(currentTrigger.textContent).toContain(`${current.tool} · ${current.target} · ${current.operation}`);
-    expect(legacyTrigger.textContent).not.toContain("Plaintext credential access");
+    expect(editTrigger.textContent).toContain("edit · Agent Daemon host (buildbox) · /workspace/draft.txt");
+    const target = plaintext ? "Agent Daemon host (buildbox)" : "https://api.example.com:8443";
+    expect(currentTrigger.textContent).toContain(`${current.tool} · ${target} · ${current.operation}`);
+    expect(editTrigger.textContent).not.toContain("Plaintext credential access");
     expect(currentTrigger.textContent?.includes("Plaintext credential access")).toBe(plaintext);
     expect(rendered.textContent).not.toContain("<Demo token>");
-    expect(rendered.textContent).not.toContain(legacyReason);
+    expect(rendered.textContent).not.toContain(ruleText);
     expect(rendered.textContent).not.toContain(resolutionText);
     expect(rendered.textContent).not.toContain("will read plaintext credentials");
     expect(rendered.textContent).not.toContain("Approve once");
@@ -314,7 +315,7 @@ test.each([
     await act(async () => currentTrigger.click());
     const currentPanel = document.getElementById(currentTrigger.getAttribute("aria-controls")!);
     expect(currentTrigger.getAttribute("aria-expanded")).toBe("true");
-    expect(currentPanel?.textContent).toContain(`Target: ${current.target}`);
+    expect(currentPanel?.textContent).toContain(`Target: ${target}`);
     expect(currentPanel?.textContent).toContain(resolutionText);
     expect(currentPanel?.innerHTML).toContain("&lt;Demo token&gt;");
     expect(currentPanel?.textContent).not.toContain("Operator");
@@ -331,15 +332,15 @@ test.each([
       expect(currentPanel?.textContent).not.toContain("METHEUS_CREDENTIAL_FILE_");
     }
 
-    await act(async () => legacyTrigger.click());
-    const legacyPanel = document.getElementById(legacyTrigger.getAttribute("aria-controls")!);
-    expect(legacyPanel?.textContent).toContain(legacy.operation);
-    expect(legacyPanel?.textContent).toContain(legacyReason);
-    expect(legacyPanel?.innerHTML).toContain("&lt;legacy&gt;");
-    expect(legacyPanel?.textContent).not.toContain("Credentials:");
+    await act(async () => editTrigger.click());
+    const editPanel = document.getElementById(editTrigger.getAttribute("aria-controls")!);
+    expect(editPanel?.textContent).toContain(edit.operation);
+    expect(editPanel?.textContent).toContain(ruleText);
+    expect(editPanel?.textContent).not.toContain("Operator");
+    expect(editPanel?.textContent).not.toContain("Credentials:");
     await act(async () => currentTrigger.click());
     expect(currentTrigger.getAttribute("aria-expanded")).toBe("false");
-    expect(legacyTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(editTrigger.getAttribute("aria-expanded")).toBe("true");
     expect(decisions).toEqual([]);
   } finally {
     await act(async () => root.unmount());

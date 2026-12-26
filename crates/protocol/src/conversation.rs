@@ -41,40 +41,6 @@ pub enum RootBlockerKind {
     CredentialRequest,
 }
 
-/// Provisional text for a reply segment, sent as a delta or a reconnect snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplyFragment {
-    pub turn_id: Uuid,
-    pub segment: u32,
-    pub text: String,
-}
-
-impl ReplyFragment {
-    pub const NAME: &str = "fragment";
-    pub const SNAPSHOT_NAME: &str = "fragment_snapshot";
-
-    #[must_use]
-    pub const fn position(&self) -> ReplySegment {
-        ReplySegment {
-            turn_id: self.turn_id,
-            segment: self.segment,
-        }
-    }
-}
-
-/// A discard closes provisional text through this segment of the turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplySegment {
-    pub turn_id: Uuid,
-    pub segment: u32,
-}
-
-impl ReplySegment {
-    pub const DISCARDED_NAME: &str = "fragment_discarded";
-}
-
 /// Localizable description of an interactive root's current step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -87,28 +53,6 @@ pub enum ActivityKind {
     UsingApp,
     ContactingService,
     Delegating,
-}
-
-/// A snapshot step without a custom phrase. Protocol 15 requires text on ActivityStatus.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityStep {
-    pub turn_id: Uuid,
-    pub kind: ActivityKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub app: Option<String>,
-}
-
-/// The custom phrase currently displayed for an interactive turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ActivityStatus {
-    pub turn_id: Uuid,
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<ActivityKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub app: Option<String>,
 }
 
 /// A live step, or a turn-addressed clear when both kind and text are absent.
@@ -128,7 +72,7 @@ impl ActivityStatusUpdate {
 }
 
 #[test]
-fn kind_only_status_keeps_protocol_15_null_text_and_clear_address() {
+fn kind_only_status_and_clear_remain_distinct() {
     let turn_id = Uuid::nil();
     let mut update = ActivityStatusUpdate {
         turn_id,

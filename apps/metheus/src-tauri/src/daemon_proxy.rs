@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
 use metheus_protocol::{
-    accepts_daemon, diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
+    diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
+    PROTOCOL_VERSION,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
@@ -144,11 +145,11 @@ impl Proxy {
             .protocol_mismatch
             .lock()
             .expect("proxy protocol lock poisoned");
-        // The daemon's advertised version does not tell us its minimum client version.
-        if !matches!(*mismatch, Some(PeerProtocolMismatch::AppTooOld(_))) {
-            *mismatch =
-                (!accepts_daemon(version)).then_some(PeerProtocolMismatch::DaemonTooOld(version));
-        }
+        *mismatch = match version.cmp(&PROTOCOL_VERSION) {
+            std::cmp::Ordering::Less => Some(PeerProtocolMismatch::DaemonTooOld(version)),
+            std::cmp::Ordering::Greater => Some(PeerProtocolMismatch::AppTooOld(version)),
+            std::cmp::Ordering::Equal => None,
+        };
     }
 
     fn requests(&self) -> MutexGuard<'_, HashMap<CancellationHandle, CancellableRequest>> {
@@ -811,7 +812,7 @@ async fn paired_request<R: Runtime>(
                 ));
             }
             Some(PeerProtocolMismatch::AppTooOld(version)) => {
-                return Ok(ControlFlow::Break(version))
+                return Ok(ControlFlow::Break(version));
             }
             None => {}
         }

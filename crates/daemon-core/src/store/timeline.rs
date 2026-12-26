@@ -11,8 +11,8 @@ use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use super::{
-    Bot, Message, ReplyFragment, Store,
-    events::{ActivityStatus, ActivityStep, LiveReplies},
+    Bot, Message, Store,
+    events::{ActivityStatusUpdate, LiveReplies},
     restore_conversation,
 };
 use crate::cards::{CardPart, CardResponse};
@@ -37,10 +37,7 @@ pub struct ConversationSnapshot {
     pub page: ConversationTimelinePage,
     pub unsettled: Vec<Item>,
     pub work: Vec<Work>,
-    pub provisional: Vec<ReplyFragment>,
-    pub activity_status: Option<ActivityStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub activity_step: Option<ActivityStep>,
+    pub activity_status: Option<ActivityStatusUpdate>,
     // Omit an absent hint on the wire. Readers also accept explicit null.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "specta", specta(type = Option<Option<ChatWait>>))]
@@ -472,37 +469,12 @@ fn load(
         .prepare_cached("SELECT coalesce(max(id), 0) FROM conversation_events WHERE bot_id = ?1")?
         .query_row([id.as_bytes()], |row| row.get(0))?;
     let snapshot = live.snapshot(id);
-    let (activity_status, activity_step) = match snapshot.current_activity {
-        Some(status) => match status.text {
-            Some(text) => (
-                Some(ActivityStatus {
-                    turn_id: status.turn_id,
-                    text,
-                    kind: status.kind,
-                    app: status.app,
-                }),
-                None,
-            ),
-            None => (
-                None,
-                status.kind.map(|kind| ActivityStep {
-                    turn_id: status.turn_id,
-                    kind,
-                    app: status.app,
-                }),
-            ),
-        },
-        None => (None, None),
-    };
     Ok(Some(ConversationSnapshot {
         bot: restored.bot,
         page,
         unsettled,
         work,
-        // Protocol 15 requires this field even when no reply is pending.
-        provisional: Vec::new(),
-        activity_status,
-        activity_step,
+        activity_status: snapshot.current_activity,
         chat_wait: if configured {
             live.pending_chat(db, id)?.filter(|wait| {
                 super::events::remaining_wait(
@@ -630,7 +602,6 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
 #[cfg(test)]
 mod tests {
     use super::super::{Reply, ReplyOrigin, ReplyParts, Role, Store, settle_reply};
-    use crate::approvals::Reason as ApprovalReason;
     use crate::approvals::{Event as Approval, Status};
     use crate::store::work::TurnFailure;
     use rusqlite::params;
@@ -671,7 +642,7 @@ mod tests {
         let initial = snapshot().await;
         assert!(initial["chatWait"].is_null());
         let cursor = initial["cursor"].as_str().unwrap().parse()?;
-        let mut replay = store.conversation_replay(bot, true).unwrap();
+        let mut replay = store.conversation_replay(bot).unwrap();
         assert!(matches!(
             replay.read(cursor).await?,
             Some(ReplayBatch::Current(None))
@@ -853,7 +824,10 @@ mod tests {
                         tool: "write".into(),
                         operation: "draft.txt".into(),
                         status: Status::Pending,
-                        reason: ApprovalReason::Legacy("Ask before writing".to_owned()),
+                        reason: crate::activity_problems::problem(
+                            metheus_protocol::Problem::ApprovalAlwaysAsk,
+                            "Ask before writing",
+                        ),
                         resolution: None,
                         display: None,
                         credential_detail: None,

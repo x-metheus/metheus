@@ -1,9 +1,7 @@
-import { useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { agentDaemon } from "../lib/agentDaemon.ts";
-import { daemonSupportsProtocol, subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import type { PendingDeletion } from "../lib/generated/daemonApi.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -16,7 +14,7 @@ const queryKey = ["bot-deletions"] as const;
 type Status = { pending: PendingDeletion[]; complete: boolean };
 
 export function refreshDeletions(client: QueryClient, scope: ConnectionScope, committed?: string) {
-  if (!isCurrentConnection(scope) || !daemonSupportsProtocol(scope, 20)) return;
+  if (!isCurrentConnection(scope)) return;
   // A request started before the commit could still report an empty list.
   void client.cancelQueries({ queryKey }, { silent: true });
   if (committed) client.setQueryData<Status>(queryKey, previous => ({
@@ -30,9 +28,8 @@ export function refreshDeletions(client: QueryClient, scope: ConnectionScope, co
 export function BotDeletionStatus({ scope }: { scope: ConnectionScope }) {
   const { locale } = useDisplayLanguage();
   const client = useQueryClient();
-  const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => daemonSupportsProtocol(scope, 20));
   const status = useQuery({
-    queryKey, enabled: supported, retry: false,
+    queryKey, retry: false,
     queryFn: async ({ signal }): Promise<Status> => {
       const pending = await agentDaemon.pendingDeletions(signal, scope);
       const previous = client.getQueryData<Status>(queryKey);
@@ -48,7 +45,7 @@ export function BotDeletionStatus({ scope }: { scope: ConnectionScope }) {
     // A lost response does not mean the daemon rejected the request.
     onSettled: () => refreshDeletions(client, scope),
   });
-  if (!supported || !status.isError && !status.data?.pending.length && !status.data?.complete) return null;
+  if (!status.isError && !status.data?.pending.length && !status.data?.complete) return null;
   const error = status.isError || failed.length > 0;
   const message = status.isError ? "conversation.nav.cleanupUnknown" : failed.length ? "conversation.nav.cleanupFailed"
     : status.data?.complete ? "conversation.nav.cleanupComplete" : "conversation.nav.cleaning";

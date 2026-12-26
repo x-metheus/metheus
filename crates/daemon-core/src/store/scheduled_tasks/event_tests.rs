@@ -142,6 +142,12 @@ async fn file_events_match_the_saved_scope_and_reach_action_with_event_data() {
 
 #[tokio::test]
 async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
+    for shutdown in [false, true] {
+        settle_with_pending_change(shutdown).await;
+    }
+}
+
+async fn settle_with_pending_change(shutdown: bool) {
     let fixture = Fixture::new().await;
     let registered = fixture.create("release.txt", None).await;
     let run = fixture
@@ -180,14 +186,25 @@ async fn the_latest_file_change_survives_restart_as_the_only_pending_trigger() {
             .instructions
             .ends_with(r#"{"kind":"file_change","path":"release.txt","change":"modified"}"#)
     );
-    let next = store
+    if shutdown {
+        store.shutdown().request();
+    }
+    let release = store
         .finish_scheduled(rerun.id, Report::Completed("Modified".into()), None)
         .await
         .unwrap()
         .unwrap()
-        .release
-        .run
-        .unwrap();
+        .release;
+    let (store, next) = if shutdown {
+        assert!(release.run.is_none());
+        drop(store);
+        let store = Store::open(file.path()).unwrap();
+        let mut recovered = store.recover_scheduled().await.unwrap();
+        assert_eq!(recovered.len(), 1);
+        (store, recovered.pop().unwrap())
+    } else {
+        (store, release.run.unwrap())
+    };
     assert_ne!(next.id, run.id);
     assert!(
         next.task
@@ -390,7 +407,7 @@ async fn restart_preserves_file_registrations_and_reruns_an_interrupted_precheck
     assert!(
         plans
             .iter()
-            .all(|plan| plan.running == (plan.id == active.task))
+            .all(|plan| plan.active_run.is_some() == (plan.id == active.task))
     );
     assert_eq!(
         plans
@@ -557,9 +574,9 @@ async fn blocked_mcp_connection_prevents_resuming_or_admitting_persisted_resourc
         .with_connection(move |db| {
             db.execute(
                 "INSERT INTO scheduled_tasks (
-                    id, bot_id, name, instructions, time_zone, deadline, running,
+                    id, bot_id, name, instructions, time_zone, deadline,
                     enabled, active_run, active_run_input, read_only, event_trigger, event_revision
-                 ) VALUES (?1, ?2, 'Watch resource', 'Inspect update.', 'Etc/UTC', 0, 1, 1, ?3, ?4, 0, ?5, ?6)",
+                 ) VALUES (?1, ?2, 'Watch resource', 'Inspect update.', 'Etc/UTC', 0, 1, ?3, ?4, 0, ?5, ?6)",
                 rusqlite::params![
                     task.as_bytes(),
                     bot.as_bytes(),

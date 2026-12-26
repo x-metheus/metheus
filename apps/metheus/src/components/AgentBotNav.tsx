@@ -1,15 +1,14 @@
 import type { AvatarFrame } from "@metheus/avatar";
-import { ArrowUpCircleIcon, CirclePlusIcon } from "lucide-react";
+import { CirclePlusIcon } from "lucide-react";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { BotIcon, PlusIcon, SettingsIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import type { AgentBot } from "../lib/agentDaemon.ts";
-import { openSettings, setAboutOpen, type ReturnFocus } from "../lib/appUiStore.ts";
+import { openSettings, type ReturnFocus } from "../lib/appUiStore.ts";
 import type { BotPreview } from "../lib/conversationPreviews.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
-import type { ConversationFeed } from "../lib/conversationSession.ts";
 import type { CredentialRequest } from "../lib/credentialRequests.ts";
 import type { BotLists } from "./useBotLists.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -58,7 +57,7 @@ function BotList({ collapsed, children }: { collapsed: boolean; children: ReactN
 
 export function AgentBotNav({
   scope, hints, lists, switchSpace, rename, selected, select, selectAcrossSpaces, avatarFrame,
-  create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread, feeds,
+  create, createDisabled, settingsButton, settingsOpen, showSettings, credentialRequests, previews, setUnread,
 }: {
   scope: ConnectionScope;
   selectAcrossSpaces: (bot: AgentBot, messageId?: string) => void;
@@ -68,7 +67,6 @@ export function AgentBotNav({
   rename: ReturnType<typeof useSidebarRename>;
   setUnread: (row: BotPreview, unread: boolean) => void;
   previews: ReadonlyMap<string, BotPreview> | undefined;
-  feeds: ReadonlyMap<string, ConversationFeed>;
   selected: string | undefined; select: (id: string, messageId?: string) => void; create: () => void; createDisabled: boolean;
   avatarFrame: AvatarFrame | undefined;
   credentialRequests: ReadonlyMap<string, CredentialRequest>;
@@ -83,7 +81,7 @@ export function AgentBotNav({
   const addButton = useRef<HTMLButtonElement>(null);
   const collapsed = !isMobile && state === "collapsed";
   const openBot = useOpenBot(select, credentialRequests);
-  const { spaces, currentSpace, supported: placementSupported, placement, pins, rows, visible: bots, createSpace, reload } = lists;
+  const { spaces, currentSpace, placement, pins, rows, visible: bots, createSpace, reload } = lists;
   const spaceList = useSpaceTransition(spaces, currentSpace);
   const swipeArea = useSpaceSwipe({ spaces, currentSpace, switchSpace });
   const menu = useSidebarMenu(bots, settingsButton);
@@ -101,7 +99,7 @@ export function AgentBotNav({
     return <BotNavItem key={bot.id} bot={bot} menu={menu(index)} selected={bot.id === selected} collapsed={collapsed}
       hint={hints && index < 9 ? index + 1 : undefined}
       lists={lists} newSpace={addSpace}
-      frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread} feed={feeds.get(bot.id)}
+      frame={bot.id === selected ? avatarFrame : undefined} preview={previews?.get(bot.id)} setUnread={setUnread}
       credentialRequested={credentialRequests.has(bot.id)} onClick={() => openBot(bot.id)} />;
   }
   const add = translate(locale, "conversation.nav.add");
@@ -117,13 +115,9 @@ export function AgentBotNav({
     <DropdownMenuContent side={collapsed ? "right" : "bottom"} align="end">
       <DropdownMenuGroup>
         <DropdownMenuItem disabled={createDisabled} onClick={() => navigate(create)}><BotIcon />{newBot}</DropdownMenuItem>
-        <DropdownMenuItem disabled={!placementSupported}
-          onClick={() => addSpace(() => addButton.current)}>
+        <DropdownMenuItem onClick={() => addSpace(() => addButton.current)}>
           <CirclePlusIcon />{newSpace}
         </DropdownMenuItem>
-        {!placementSupported && <DropdownMenuItem onClick={() => setAboutOpen(true)}>
-          <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
-        </DropdownMenuItem>}
       </DropdownMenuGroup>
     </DropdownMenuContent>
   </DropdownMenu>;

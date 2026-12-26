@@ -11,7 +11,7 @@ use metheus_daemon_core::mcp::{
 use rig_harness::prelude::*;
 use serde_json::{Value, json};
 
-use super::{Candidate, Discovery, SEARCH, Search, Source};
+use super::{Candidate, Discovery, Search, Source};
 use crate::agent::{
     AbortOnDrop,
     conversation::{BotAgent, UserMessageOrigin, owning_bot},
@@ -144,7 +144,7 @@ pub(super) fn search(
         .filter(|_| called.args.source != Some(Source::Builtin))
         .map(|r| r.0.clone())
     else {
-        discovery.resolve(called.call, agent, SEARCH, |state, access, history| {
+        discovery.resolve(called.call, agent, |state, access, history| {
             let result = state.search(&called.args, access, history, None);
             ToolResult::success(result.to_string().into()).into()
         });
@@ -160,7 +160,7 @@ pub(super) fn search(
         (query.target.clone(), query.account.clone(), source)
     });
     if target.is_some() && !discovery.can_discover(called.call, agent) {
-        discovery.resolve(called.call, agent, SEARCH, |_, _, _| {
+        discovery.resolve(called.call, agent, |_, _, _| {
             Outcome::refused("MCP discovery unavailable.")
         });
         return;
@@ -236,7 +236,6 @@ pub(super) fn searched(
     discovery.resolve(
         ready.entity,
         lookup.agent,
-        SEARCH,
         |state, access, history| {
             if lookup.scope != scopes.for_call(ready.entity, lookup.agent) {
                 return Outcome::refused("Tool discovery scope changed.");

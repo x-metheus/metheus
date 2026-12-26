@@ -2,6 +2,7 @@ use super::{
     CHAT_PATH, Daemon, Provider, ProviderCall, REPLACEMENT_KEY, ReplyStream, bot_id, chat_reply,
     http_client, provision_settings, put_settings, settings_command, transcript,
 };
+use crate::test_http::TestRequest;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -118,8 +119,7 @@ async fn paired_senders_can_interrupt_an_open_call_and_reconnect_after_restart()
 #[tokio::test]
 async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_work() {
     let mut provider = Provider::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let (_dir, db) = crate::test_database("conversation").unwrap();
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
@@ -158,11 +158,8 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
     let queued = client
         .post(format!("{}/bots/{id}/messages", daemon.url))
         .json(&json!({"text":"Check the second swatch.", "attachments":[note]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     client
         .delete(format!(
             "{}/bots/{id}/uploads/{}",
@@ -170,11 +167,8 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
             note["id"].as_str().unwrap()
         ))
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let before = daemon.read(&client, id).await;
     let active_id = before["messages"][2]["id"].as_i64().unwrap();
     let queued_id = before["messages"][3]["id"].as_i64().unwrap();
@@ -321,8 +315,7 @@ async fn restart_resumes_queued_work_and_requires_explicit_retry_of_unanswered_w
 #[tokio::test]
 async fn restart_preserves_detached_replies_and_interrupts_unfinished_delegation() {
     let mut provider = Provider::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let (_dir, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;

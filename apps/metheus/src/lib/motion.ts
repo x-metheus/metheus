@@ -5,8 +5,7 @@ export function isMotionLevel(value: unknown): value is MotionLevel {
   return motionLevels.some(level => level === value);
 }
 
-export function savedMotion(value: string | null, legacyAnimateAvatars: string | null): MotionLevel {
-  if (value === null && legacyAnimateAvatars === "false") return "reduced";
+export function savedMotion(value: string | null): MotionLevel {
   return isMotionLevel(value) ? value : "full";
 }
 

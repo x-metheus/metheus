@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::path::PathBuf;
 
 use reqwest::{Client, StatusCode};
@@ -61,14 +62,8 @@ impl ReleaseCheck {
                 daemon.url
             ))
             .bearer_auth(SETTINGS_TOKEN)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+            .checked_json()
+            .await;
         Self {
             bot,
             source,
@@ -154,10 +149,7 @@ async fn failed_precheck_reaches_the_model_and_commits_only_its_reply() {
 
 #[tokio::test]
 async fn restart_delivers_the_original_precheck_failure_after_the_input_recovers() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = host_tools::start(directory.path(), &provider).await;
@@ -290,10 +282,7 @@ async fn the_next_webhook_rechecks_a_recovered_source() {
 
 #[tokio::test]
 async fn no_model_settles_the_failed_precheck_report_as_a_failed_action() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = host_tools::start(directory.path(), &provider).await;

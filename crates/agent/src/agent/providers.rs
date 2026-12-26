@@ -547,12 +547,13 @@ async fn sleep_until(deadline: TokioInstant) {
     }
 }
 
-fn content_progress(frame: &Relayed) -> bool {
-    matches!(frame, Relayed::Item(Item::Event(
+fn content_progress(event: &StreamEvent) -> bool {
+    match event {
         StreamEvent::Text { text, .. }
         | StreamEvent::Reasoning { text, .. }
-        | StreamEvent::Arguments { json: text, .. },
-    )) if !text.is_empty())
+        | StreamEvent::Arguments { json: text, .. } => !text.is_empty(),
+        StreamEvent::Start { .. } | StreamEvent::End { .. } => false,
+    }
 }
 
 fn transport_timeout() -> Reply {
@@ -597,9 +598,6 @@ impl<H: Serve> Serve for WholeCompletions<H> {
                 _ = sleep_until(deadline) => return transport_timeout(),
                 frame = events.next() => frame,
             };
-            if let Some(Ok(Relayed::Item(Item::Event(event)))) = &frame {
-                asks.observe(event);
-            }
             match frame {
                 None => return Reply::Outcome(Err(stream_truncated())),
                 Some(Err(error)) => return Reply::Outcome(Err(error)),
@@ -607,10 +605,13 @@ impl<H: Serve> Serve for WholeCompletions<H> {
                     asks.validate(&mut response);
                     return Reply::Outcome(Ok(Answered::Completion(response)));
                 }
-                Some(Ok(frame)) if content_progress(&frame) => {
-                    deadline = hard_stop.min(TokioInstant::now() + self.idle);
-                    #[cfg(test)]
-                    let _ = tests::CONTENT_PROGRESS.try_with(|progress| progress.send(()));
+                Some(Ok(Relayed::Item(Item::Event(event)))) => {
+                    asks.observe(&event);
+                    if content_progress(&event) {
+                        deadline = hard_stop.min(TokioInstant::now() + self.idle);
+                        #[cfg(test)]
+                        let _ = tests::CONTENT_PROGRESS.try_with(|progress| progress.send(()));
+                    }
                 }
                 _ => {}
             }

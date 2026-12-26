@@ -9,7 +9,6 @@ import { SidebarProvider } from "../src/components/ui/sidebar.tsx";
 import { ScheduledTasks } from "../src/components/ScheduledTasks.tsx";
 import type { ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScheduleRecurrence } from "../src/lib/agentDaemon.ts";
 import { daemonQueries } from "../src/lib/daemonQueries.ts";
-import { recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
 import { closeSettings, useAppUi } from "../src/lib/appUiStore.ts";
 import { DisplayLanguageProvider, useDisplayLanguage } from "../src/lib/i18n/displayLanguage.tsx";
 import { installNativeFixture } from "./helpers/native-daemon.ts";
@@ -27,8 +26,7 @@ const scope = { expectedOrigin: baseUrl, connectionGeneration: "0" };
 
 type SwitchPanel = (id: string, connection: typeof scope) => Promise<void>;
 
-async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined, run: (browser: Window, switchPanel: SwitchPanel) => Promise<void>, content?: ReactNode, language = "en", protocol = 9) {
-  recordDaemonHealthProtocol(scope, protocol);
+async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined, run: (browser: Window, switchPanel: SwitchPanel) => Promise<void>, content?: ReactNode, language = "en") {
   const browser = new Window({ url: "http://127.0.0.1:7322" });
   const element = browser.document.createElement("div");
   browser.document.body.append(element);
@@ -62,7 +60,6 @@ async function withPanel(tasks: ScheduledTask[] | ScheduledTasksList | undefined
     ));
     await render(botId, scope);
     await run(browser, async (id, connection) => {
-      recordDaemonHealthProtocol(connection, protocol);
       query.setQueryData(daemonQueries.scheduledTasks(connection, id).queryKey, { plans: [], failures: [] });
       await render(id, connection);
     });
@@ -105,7 +102,7 @@ const task: ScheduledTask = {
 
 test("a missing webhook renders a localized problem with an action to reload Scheduled Tasks", async () => {
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version: 9 },
     baseUrl: baseUrl,
   });
   const diagnostic = "Scheduled Task webhook not found";
@@ -156,27 +153,10 @@ test.each([
   }, undefined, language);
 });
 
-test.each([
-  ["en", "Scheduled Task", "Dismiss the failure for Scheduled Task"],
-  ["zh-Hans", "定时任务", "清除「定时任务」的失败记录"],
-  ["zh-Hant", "排程任務", "清除「排程任務」的失敗記錄"],
-  ["ja", "スケジュールタスク", "「スケジュールタスク」の失敗記録を消す"],
-])("unnamed legacy tasks follow the %s Display Language", async (language, name, dismiss) => {
-  await withPanel({ plans: [], failures: [{ ...terminalFailure, taskName: null }] }, async browser => {
-    const panel = browser.document.querySelector("aside")!;
-    expect(panel.querySelector("h4")?.textContent).toBe(name);
-    expect(panel.querySelector(`button[aria-label="${dismiss}"]`)).not.toBeNull();
-  }, undefined, language);
-});
-
-test("only failures with a recorded timestamp render a date, including the Unix epoch", async () => {
-  const failures = [
-    { ...terminalFailure, run: "unknown-time", failedAt: null },
-    { ...terminalFailure, run: "epoch-time", failedAt: 0 },
-  ];
+test("a retained failure at the Unix epoch renders its date", async () => {
+  const failures = [{ ...terminalFailure, failedAt: 0 }];
   await withPanel({ plans: [], failures }, async browser => {
-    const [unknown, epoch] = browser.document.querySelectorAll("aside li");
-    expect(unknown?.querySelector("time")).toBeNull();
+    const epoch = browser.document.querySelector("aside li");
     expect(epoch?.querySelector("time")?.getAttribute("datetime")).toBe("1970-01-01T00:00:00.000Z");
   });
 });

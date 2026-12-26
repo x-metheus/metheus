@@ -15,21 +15,21 @@ class Timing(unittest.TestCase):
         events = [
             event(1, 50, "submit"),
             event(2, 54, "dispatch"),
-            event(3, 60, "activity_status"),
-            event(4, 62, "receipt"),
-            event(5, 1, "activity_status", observer="phone", client_feedback="status"),
+            event(3, 60, "activity_status", activity_kind="thinking"),
+            event(4, 62, "receipt", client_feedback="terminal", useful=True),
+            event(5, 1, "activity_status", observer="phone", activity_kind="thinking", client_feedback="status"),
         ]
         sample = timing.measure(events)
         self.assertEqual(sample["elapsed_ns"], {"dispatch": 4_000_000, "daemon_status": 10_000_000})
         events += [
-            event(6, 75, "activity_status", client_feedback="status"),
-            event(7, 79, "fragment", client_feedback="fragment"),
-            event(8, 80, "committed", interim=False, client_feedback="terminal", useful=True),
+            event(6, 75, "activity_status", activity_kind="reading", client_feedback="status", useful=True),
+            event(7, 79, "committed", interim=True, turnId="turn", replyEntryId="m4", client_feedback="interim"),
+            event(8, 80, "committed", interim=False, turnId="turn", client_feedback="terminal", useful=True),
             event(9, 85, "outcome_verified"),
         ]
         sample = timing.measure(events)
         self.assertEqual(sample["elapsed_ns"]["first_feedback"], 25_000_000)
-        self.assertEqual(sample["elapsed_ns"]["feedback_fragment"], 29_000_000)
+        self.assertEqual(sample["elapsed_ns"]["feedback_interim"], 29_000_000)
         self.assertEqual(sample["elapsed_ns"]["useful_content"], 30_000_000)
         self.assertEqual(sample["elapsed_ns"]["completion"], 35_000_000)
         self.assertEqual(sample["evidence"]["first_feedback"], 6)
@@ -38,7 +38,7 @@ class Timing(unittest.TestCase):
     def test_kind_only_status_is_distinct_from_clear_and_client_receipt(self):
         sample = timing.measure([
             event(1, 0, "submit"),
-            event(2, 3, "activity_status", text_sha256=digest(None)),
+            event(2, 3, "activity_status", text_sha256=digest(None), client_feedback="status"),
             event(3, 6, "activity_status", text_sha256=digest(None), activity_kind="thinking"),
             event(4, 8, "activity_status", text_sha256=digest(None), activity_kind="reading", client_feedback="status"),
         ])
@@ -46,7 +46,8 @@ class Timing(unittest.TestCase):
                                                 "feedback_status": 8_000_000})
 
     def test_lost_stream_and_a_timeout_leave_observed_feedback_intact(self):
-        received = [event(1, 100, "submit"), event(2, 121, "activity_status", client_feedback="status")]
+        received = [event(1, 100, "submit"),
+                    event(2, 121, "activity_status", activity_kind="thinking", client_feedback="status")]
         for kind, counter in [("wait_interrupted", "censored"), ("wait_timeout", "timeouts")]:
             sample = timing.measure(received + [event(3, 150, kind)])
             summary = timing.summarize([{"trial_id": 1, "status": "completed", "timing": sample}])
@@ -65,7 +66,7 @@ class Timing(unittest.TestCase):
         self.assertEqual(sample["elapsed_ns"]["completion"], 48_000_000)
         self.assertTrue(sample["quiet"])
         self.assertNotIn("first_feedback", sample["elapsed_ns"])
-        events.insert(2, event(4, 60, "committed", interim=True, client_feedback="interim"))
+        events.insert(2, event(4, 60, "committed", interim=True, turnId="t", replyEntryId="m2", client_feedback="interim"))
         self.assertEqual(timing.measure(events)["elapsed_ns"]["first_feedback"], 18_000_000)
         with self.assertRaises(ValueError):
             timing.measure([event(1, 50, "submit"), event(2, 38, "dispatch")])
@@ -74,19 +75,19 @@ class Timing(unittest.TestCase):
         events = [
             event(1, 0, "snapshot", phase="trigger", bot="bot"),
             event(2, 5, "trigger", tick=1, task="task", status=202),
-            event(3, 6, "fragment", bot="other", client_feedback="fragment"),
-            event(4, 7, "fragment", bot="bot", taskId="unrelated", client_feedback="fragment"),
-            event(5, 8, "committed", bot="bot", background=False, interim=False, client_feedback="terminal"),
-            event(6, 9, "committed", bot="bot", background=True, interim=True, client_feedback="interim"),
+            event(3, 6, "activity_status", bot="other", activity_kind="thinking", client_feedback="status"),
+            event(4, 7, "activity_status", bot="bot", taskId="unrelated", activity_kind="reading", client_feedback="status"),
+            event(5, 8, "committed", bot="bot", turnId="chat", interim=False, client_feedback="terminal"),
+            event(6, 9, "committed", bot="bot", background=True, interim=False, turnId="t1", client_feedback="terminal"),
             event(7, 10, "snapshot", phase="trigger", bot="bot"),
             event(8, 11, "trigger", tick=2, task="task", status=202),
-            event(9, 12, "committed", bot="bot", background=True, interim=False, client_feedback="terminal"),
+            event(9, 12, "committed", bot="bot", background=True, interim=False, turnId="t2", client_feedback="terminal"),
             event(10, 15, "settlement", tick=2, task="task", idle=["task"], commits=1,
                   notifications=1, errors=0, failures=0),
         ]
         first, second = timing.measure(events, scheduled_runs=2)["runs"]
         self.assertTrue(first["censored"])
-        self.assertEqual(first["evidence"], dict(trigger_accepted=2, first_feedback=6, feedback_interim=6, interim_commit=6))
+        self.assertEqual(first["evidence"], dict(trigger_accepted=2, first_feedback=6, feedback_terminal=6, terminal_commit=6))
         self.assertFalse(second["censored"])
         self.assertEqual(second["elapsed_ns"]["terminal_commit"], 1_000_000)
         self.assertEqual(second["evidence"]["first_feedback"], 9)
@@ -100,7 +101,7 @@ class Timing(unittest.TestCase):
         rows += [
             trial(21, [event(2, 100, "quiet_settled")]),
             trial(22, [event(2, 4, "wait_timeout")], "error"),
-            trial(23, [event(2, 8, "fragment", client_feedback="fragment")], "canceled"),
+            trial(23, [event(2, 8, "activity_status", activity_kind="thinking", client_feedback="status")], "canceled"),
             {"trial_id": 24, "status": "unavailable"},
         ]
         scores = [{"trial_id": 3, "verdict": "violation"}]

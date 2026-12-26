@@ -61,8 +61,7 @@ pub async fn confirm(
                 name: configuration.name.clone(),
             },
             "Confirm this exact name and endpoint. Enter any required credentials in Connect Apps.",
-        )
-        .into(),
+        ),
         resolution: None,
         display: None,
         credential_detail: None,

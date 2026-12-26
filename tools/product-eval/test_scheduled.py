@@ -20,6 +20,26 @@ from test_case import DAEMON, cli
 
 
 class ScheduledReplay(unittest.TestCase):
+    def test_setup_requires_local_discovery_before_creation(self):
+        for loaded in (False, True):
+            with self.subTest(loaded=loaded):
+                schedule = cases_scheduled.Schedule(catalog.load_case(cases_scheduled.CREATE), MagicMock(), {})
+                schedule.api = MagicMock()
+                schedule.api.active_user.return_value = 0
+                schedule.api.text.return_value = schedule.prompt
+                request = {"messages": [{"content": schedule.prompt}], "tools": [{"function": {"name": "tool_search"}}]}
+                reply, _ = schedule.respond(request, "main")
+                search = reply["tool_calls"][0]["function"]
+                self.assertEqual(search["name"], "tool_search")
+                self.assertEqual(json.loads(search["arguments"]), {"query": "scheduled_tasks", "source": "builtin"})
+                if loaded:
+                    request["tools"].append({"function": {"name": "scheduled_tasks"}})
+                    reply, _ = schedule.respond(request, "main")
+                    self.assertEqual(reply["tool_calls"][0]["function"]["name"], "scheduled_tasks")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "scheduled_tasks"):
+                        schedule.respond(request, "main")
+
     def test_scheduled_timeouts_are_scoped_to_the_accepted_run(self):
         for phase in ("admission", "release", "handshake", "reconnect", "restoration", "resumed release", "readback"):
             with self.subTest(phase=phase):
@@ -89,28 +109,33 @@ class ScheduledReplay(unittest.TestCase):
             schedule.action("{}")
         self.assertEqual(events[-1], ("wait_timeout", dict(scope="recovery_stop", bot="bot", task=schedule.task, tick=1)))
 
-    def test_legacy_timing_is_verified_before_enriching_the_summary_only(self):
+    def test_replay_requires_versioned_timing_with_observed_feedback(self):
         plan = {"trial_id": "one", "case_id": "ongoing.change"}
         manifest = dict(version=1, run_id="run", planned=[plan], pins={"id": plan["case_id"], "revision": 1},
-                        unmeasured=[], timed=True, scheduled_runs=1)
+                        unmeasured=[], timed=True, scheduled_runs=1, scheduled_timing_version=2)
         events = [dict(seq=1, kind="snapshot", phase="trigger", bot="bot", offset_ns=0),
                   dict(seq=2, kind="trigger", task="t", tick=1, status=202, offset_ns=10),
                   dict(seq=3, kind="committed", background=True, interim=False, client_feedback="terminal",
                        bot="bot", offset_ns=20),
                   dict(seq=4, kind="settlement", task="t", tick=1, idle=["t"], offset_ns=30,
                        commits=1, notifications=1, errors=0, failures=0)]
-        saved = dict(task="t", tick=1, origin="trigger_accepted", origin_ns=10, observer="collector",
-                     elapsed_ns={"completion": 20}, evidence={"trigger_accepted": 2, "completion": 4},
-                     quiet=False, spans=[], censored=False)
-        trial = dict(plan, run_id="run", status="completed", cleanup="verified", timing={"runs": [saved]})
+        trial = dict(plan, run_id="run", status="completed", cleanup="verified",
+                     timing=timing.measure(events, scheduled_runs=1))
         score = dict(plan, run_id="run", verdict="pass", evidence_sha256=digest(trial))
         report = summarize(manifest, [trial], [score], replay_events=events)
         self.assertTrue(report["complete"])
         self.assertEqual(report["timing"]["metrics"]["first_feedback"]["count"], 1)
         self.assertEqual(digest(trial), score["evidence_sha256"])
-        with self.assertRaisesRegex(ValueError, "timing"):
-            summarize(dict(manifest, scheduled_timing_version=2), [trial], [score], replay_events=events)
-        saved["elapsed_ns"]["completion"] += 1
+        for version in (None, 1, 2.0, 3):
+            other = dict(manifest, scheduled_timing_version=version)
+            if version is None:
+                del other["scheduled_timing_version"]
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "timing"):
+                summarize(other, [trial], [score], replay_events=events)
+            with self.assertRaisesRegex(ValueError, "timing"):
+                summarize(other, [], [], replay_events=events)
+        trial["timing"] = timing.measure([events[1], events[3]], scheduled_runs=1)
+        score["evidence_sha256"] = digest(trial)
         with self.assertRaisesRegex(ValueError, "timing"):
             summarize(manifest, [trial], [score], replay_events=events)
 

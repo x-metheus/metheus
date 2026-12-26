@@ -6,7 +6,6 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Store, vault::CredentialKind};
-use crate::approvals::Reason as ApprovalReason;
 use crate::credential_requests::{Persistence, RequestDraft, RequestedField};
 use crate::{approvals, credential_requests};
 
@@ -202,7 +201,10 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
                     tool: "write_file".to_owned(),
                     operation: "Write release notes".to_owned(),
                     status: approvals::Status::Pending,
-                    reason: ApprovalReason::Legacy("Approval required.".to_owned()),
+                    reason: crate::activity_problems::problem(
+                        metheus_protocol::Problem::ApprovalAlwaysAsk,
+                        "Approval required.",
+                    ),
                     resolution: None,
                     display: None,
                     credential_detail: None,
@@ -288,7 +290,7 @@ async fn startup_recovery_rolls_back_on_publication_failure_and_retries() {
         assert_eq!(item["settled"], true);
     }
     assert_eq!(payloads[1]["approval"], payloads[0]);
-    assert_eq!(payloads[0]["reason"], "Approval required.");
+    assert_eq!(payloads[0]["reason"]["code"], "approval_always_ask");
     assert_eq!(
         payloads[0]["resolution"]["code"],
         "approval_interrupted_by_restart"

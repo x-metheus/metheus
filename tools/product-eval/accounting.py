@@ -196,7 +196,7 @@ def _checked(receipts, run, currency):
 
 
 def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, currency=None,
-              links=None, seed=0, k=2, allocations=None, trial_manifests=None, legacy_gaps=None, progress=None):
+              links=None, seed=0, k=2, allocations=None, trial_manifests=None, progress=None):
     """Add task, full and matched arm costs to comparison.compare, retaining its quality results.
 
     Supply one usage.py receipt per attempt, keeping an empty usage/bill row for
@@ -207,7 +207,7 @@ def summarize(manifest, trials, assessments, receipts=(), *, ledger=None, curren
     to its predeclared positive integer weight. Omit unresolved weights entirely.
     """
     report = comparison.compare(manifest, trials, assessments, links=links, seed=seed, k=k,
-                                trial_manifests=trial_manifests, legacy_gaps=legacy_gaps, progress=progress)
+                                trial_manifests=trial_manifests, progress=progress)
     planned = manifest.get("profile", {}).get("limits", {}).get("currency")
     currency = currency or planned or "USD"
     if planned and currency != planned:

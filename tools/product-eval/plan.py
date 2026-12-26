@@ -377,7 +377,12 @@ def frozen_digest(manifest, *, expected_sha256=None):
     if expected_sha256 is not None and actual != expected_sha256:
         raise ValueError("saved study digest mismatch")
     profile, cases = manifest["profile"], manifest["cases"]
-    if (manifest["version"] != 1 or manifest["run_id"] != profile["run_id"]
+    sources = manifest.get("runner_inputs")
+    if (not isinstance(sources, dict) or not sources
+            or any(not name or not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{64}", pin)
+                   for name, pin in sources.items())):
+        raise ValueError("missing or invalid runner source pins")
+    if (type(manifest["version"]) is not int or manifest["version"] != 1 or manifest["run_id"] != profile["run_id"]
             or set(profile["cases"]) != cases.keys() or len(cases) != len(profile["cases"])):
         raise ValueError("invalid frozen study identity")
     # JSON object order is immaterial. The frozen row sequence owns case order.
@@ -398,13 +403,11 @@ def frozen_digest(manifest, *, expected_sha256=None):
 def drift(manifest):
     """Report current differences without using them to readmit a saved study."""
     reasons = []
-    if "runner_inputs" not in manifest:
-        reasons.append("Historical study predates runner source pins.")
     try:
         current = prepare(manifest["profile"])
     except (OSError, ValueError, KeyError, TypeError):
         return reasons + ["Historical study cannot be reproduced with current catalog or runner inputs."]
-    if manifest.get("runner_inputs", current["runner_inputs"]) != current["runner_inputs"]:
+    if manifest["runner_inputs"] != current["runner_inputs"]:
         reasons.append("Historical runner inputs differ from current sources.")
     if manifest["cases"] != current["cases"]:
         reasons.append("Historical case pins differ from the current catalog.")

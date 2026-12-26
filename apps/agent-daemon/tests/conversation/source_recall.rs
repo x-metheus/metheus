@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use axum::http::StatusCode;
 use reqwest::Client;
 use serde_json::Value;
@@ -64,14 +65,8 @@ async fn source_bot_recall_returns_matching_originals_in_the_current_conversatio
         .post(format!("{}/bots/{source_id}/library/search", daemon.url))
         .bearer_auth(&token)
         .json(&json!({"query":"pickup"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let document = &page["items"][0]["document_id"];
     assert!(document.is_string());
     assert_ne!(document, &file["id"]);

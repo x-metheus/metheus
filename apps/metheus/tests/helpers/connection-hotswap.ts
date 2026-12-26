@@ -32,7 +32,7 @@ self.onmessage = async ({ data: mode }) => {
     paired: true, baseUrl, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
     preferredLanguages: [mode === "switch" ? "ja" : "en"], macos: false,
-    protocol: { version: 9, minDaemonVersion: 9 }, problem: null,
+    protocol: { version: 9 }, problem: null,
   };
   const opened: string[] = [];
   const cancelled: string[] = [];
@@ -48,6 +48,12 @@ self.onmessage = async ({ data: mode }) => {
   const liveExchange = mode === "onboarding-live-exchange";
   let pending: PendingPairingInfo | undefined;
   if (liveLink || liveExchange || mode === "onboarding-link" || mode === "onboarding-local") current = { ...current, paired: false, baseUrl: null };
+  const recovering = mode === "invalid-connection" || mode === "locked-connection";
+  const invalid = { code: "shell_saved_connection_invalid", message: "Invalid connection" } as const;
+  if (recovering) {
+    current = { ...current, paired: false, baseUrl: null, problem: mode === "locked-connection"
+      ? { code: "shell_keychain_unavailable", message: "Locked" } : invalid };
+  }
   if (mode === "onboarding-link") {
     pending = { id: "startup-link", serviceUrl: candidate, connectionGeneration: "0", requiresConfirmation: false };
   }
@@ -56,6 +62,22 @@ self.onmessage = async ({ data: mode }) => {
     const args = payload as Record<string, unknown>;
     switch (command) {
       case "bootstrap": return current;
+      case "retry_connection_load": {
+        decisions.push(args.action);
+        if (args.action === "reload" && mode === "locked-connection") {
+          current = { ...current, problem: invalid };
+          throw invalid;
+        }
+        if (args.action !== "reset_invalid" || current.problem !== invalid) throw current.problem;
+        current = { ...current, problem: null, connectionGeneration: "1" };
+        return current;
+      }
+      case "pair_remote_connection": {
+        decisions.push(args.connectionGeneration);
+        if (!recovering || args.connectionGeneration !== "1") throw new Error("Stale pairing");
+        current = { ...current, paired: true, baseUrl, connectionGeneration: "2" };
+        return current;
+      }
       case "pending_pairing_request": return pending ?? null;
       case "resolve_pairing_request": {
         decisions.push(args);
@@ -97,7 +119,11 @@ self.onmessage = async ({ data: mode }) => {
       case "probe_daemon_protocol": return mode === "notification" ? protocolReady.promise : health(current.connectionGeneration);
       case "daemon_json_request": {
         const { connectionGeneration } = args.scope as CancellationHandle;
-        if ((args.request as { path: string }).path === "/settings") return {
+        const { path } = args.request as { path: string };
+        if (path === "/spaces" || path === "/bot-deletions") return {
+          connectionGeneration, status: 200, outcome: { kind: "json", body: [] },
+        };
+        if (path === "/settings") return {
           connectionGeneration, status: 200, outcome: { kind: "json", body: {
             active: { provider: "openai", model: "fixture-model", source: "environment" },
             writable: false, storedCredentials: { openai: false, anthropic: false },
@@ -135,6 +161,32 @@ self.onmessage = async ({ data: mode }) => {
     return root.querySelector("nav")?.textContent;
   }
   const start = () => [...root.querySelectorAll("button")].find(button => button.textContent?.trim() === "Start and pair local Agent Daemon");
+  if (recovering) {
+    const { connectionState, pairRemoteService } = await import("../../src/lib/pairing.ts");
+    const remove = "Remove saved connection";
+    const click = async (label: string, scope = "") => {
+      const parent = scope ? browser.document.querySelector(scope) : root;
+      const button = [...parent?.querySelectorAll("button") ?? []].find(button => button.textContent?.trim() === label);
+      if (!button) throw new Error(`Missing ${label}`);
+      await act(async () => button.click());
+    };
+    const controlsBlocked = !start();
+    if (mode === "locked-connection") {
+      if (root.textContent.includes(remove)) throw new Error("Reset offered for a locked keychain");
+      await click("Try again");
+    }
+    await click(remove);
+    await click("Cancel", '[role="alertdialog"]');
+    const afterCancel = decisions.slice();
+    await click(remove);
+    await click(remove, '[role="alertdialog"]');
+    const controlsReady = Boolean(start());
+    const request = { serviceUrl: baseUrl, code: "fixture" };
+    await act(async () => pairRemoteService(request, "0"));
+    await act(async () => pairRemoteService(request, connectionState().connectionGeneration));
+    postMessage({ controlsBlocked, afterCancel, controlsReady, decisions, paired: connectionState().paired });
+    return;
+  }
   if (liveExchange) {
     await act(async () => start()?.click());
     const exchangeStarted = localCalls.some(call => call.command === "pair_local_connection");

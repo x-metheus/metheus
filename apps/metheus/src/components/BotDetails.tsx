@@ -14,7 +14,7 @@ import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
-import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
+import { BotAvatarPicker } from "./BotAvatarPicker.tsx";
 import { BotNameField, useBotUpdate, type BotEdits } from "./BotEditor.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { nameDraft } from "./NameDialog.tsx";
@@ -40,7 +40,6 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
   // Below lg, keeping both sidebars inline leaves too little space for chat.
   const isMobile = useIsMobile(1024);
   const avatarButton = useRef<HTMLButtonElement>(null);
-  const avatarSupported = useBotAvatarSupport(scope);
   const [localDraft, setDraft] = useState<Draft>();
   const editor = useBotUpdate(edits, renamingInSidebar ? undefined : bot.id, save, reload, () => {
     setDraft(undefined);
@@ -85,7 +84,7 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
             reset();
             setDraft({ avatar: botAppearance(bot.id, bot.avatar).identity });
           }}>
-          <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} frame={avatarFrame} interactive />
+          <BotAvatar botId={bot.id} avatar={avatar ?? bot.avatar} size={80} frame={avatarFrame} interactive />
           <span className="absolute -right-1 -bottom-1 rounded-full border bg-background p-1 opacity-0 shadow-sm transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100">
             <PencilIcon />
           </span>
@@ -104,14 +103,14 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
           className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center" />}
       </header>
       {avatar && <FieldGroup id="avatar-editor" className="shrink-0 gap-3 border-b border-sidebar-border pb-5">
-        {avatarSupported ? <BotAvatarPicker idPrefix="drawer-avatar" draft={avatar} disabled={busy}
-          onChange={avatar => { reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
+        <BotAvatarPicker idPrefix="drawer-avatar" draft={avatar} disabled={busy}
+          onChange={avatar => { reset(); setDraft({ avatar }); }} />
         {notice}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" size="sm" disabled={busy} onClick={closeEditor}>{translate(locale, "conversation.cancel")}</Button>
-          {avatarSupported && <Button size="sm" disabled={busy} onClick={() => commit({ avatar })}>
+          <Button size="sm" disabled={busy} onClick={() => commit({ avatar })}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.saveChanges")}
-          </Button>}
+          </Button>
         </div>
       </FieldGroup>}
       {!draft && notice}

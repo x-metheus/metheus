@@ -386,7 +386,7 @@ impl Visibility {
 type DiscoverableTurn = (Without<TurnOutcome>, Without<ToolFreeSummary>);
 
 #[derive(SystemParam)]
-pub(super) struct Discovery<'w, 's> {
+struct Discovery<'w, 's> {
     availability: Availability<'w, 's>,
     calls: Query<'w, 's, (Option<&'static CallOf>, &'static mut Decision)>,
     agents: Query<
@@ -402,26 +402,6 @@ pub(super) struct Discovery<'w, 's> {
 }
 
 impl Discovery<'_, '_> {
-    pub(super) fn load_native(
-        &mut self,
-        call: Entity,
-        agent: Entity,
-        entry: &'static str,
-        name: &str,
-    ) {
-        self.resolve(call, agent, entry, |state, access, history| {
-            match state.load_native(name, access, history) {
-                Load::Loaded | Load::AlreadyLoaded => {
-                    ToolResult::success(format!("{name} is available for this Turn.").into()).into()
-                }
-                Load::Unavailable => Outcome::refused("Tool unavailable for this Turn."),
-                Load::BudgetExhausted => {
-                    Outcome::refused(format!("budget_exhausted: {BUDGET_HINT}"))
-                }
-            }
-        });
-    }
-
     fn can_discover(&self, call: Entity, agent: Entity) -> bool {
         use metheus_daemon_core::mcp::CALL;
         let Ok((Some(&CallOf(turn)), decision)) = self.calls.get(call) else {
@@ -445,7 +425,6 @@ impl Discovery<'_, '_> {
         &mut self,
         call: Entity,
         agent: Entity,
-        entry: &'static str,
         complete: impl FnOnce(&mut Visibility, &ToolAccess, &mut History) -> Outcome,
     ) {
         let Ok((origin, mut decision)) = self.calls.get_mut(call) else {
@@ -457,7 +436,7 @@ impl Discovery<'_, '_> {
         let outcome = if let Some(&CallOf(turn)) = origin
             && let Ok((active, access, mut history)) = self.agents.get_mut(agent)
             && active.turn() == turn
-            && access.allows(entry)
+            && access.allows(SEARCH)
             && let Ok((&TurnOf(owner), mut state)) = self.turns.get_mut(turn)
             && owner == agent
         {
@@ -470,7 +449,7 @@ impl Discovery<'_, '_> {
         } else {
             Outcome::refused("Tool discovery requires an active turn.")
         };
-        decision.decide(Decider::plugin(entry), outcome);
+        decision.decide(Decider::plugin(SEARCH), outcome);
     }
 }
 

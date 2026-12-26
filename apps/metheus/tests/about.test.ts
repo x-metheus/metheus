@@ -103,7 +103,7 @@ test("the combined install verifies the restart when the daemon POST never respo
   await exerciseAbout("combined-update-no-response");
 });
 
-test("the combined install requires confirmation if the restarted daemon is below the App minimum", async () => {
+test("the combined install requires confirmation if the restarted daemon uses a different protocol", async () => {
   await exerciseAbout("combined-update-incompatible");
 });
 
@@ -127,7 +127,7 @@ test("the update banner opens release notes, installs the ready version, and sav
   await exerciseAbout("banner");
 });
 
-test("a higher daemon minimum prioritizes upgrade instructions and warns again before installing", async () => {
+test("a different update protocol prioritizes upgrade instructions and warns again before installing", async () => {
   await exerciseAbout("banner-remote-mismatch");
 });
 
@@ -137,8 +137,8 @@ test("About shows remote upgrade instructions and requires confirmation before i
 
 test.each(["banner-remote-compatible", "banner-remote-missing", "banner-local"])("the banner keeps its usual actions (%s)", exerciseAbout);
 
-test.each(["protocol-update-mismatch", "protocol-update-compatible", "protocol-update-missing", "protocol-update-check"])(
-  "the protocol block compares the cached daemon minimum against the daemon health protocol (%s)", exerciseAbout,
+test.each(["protocol-update-mismatch", "protocol-update-older", "protocol-update-compatible", "protocol-update-missing", "protocol-update-check"])(
+  "the protocol block compares the update protocol against daemon health (%s)", exerciseAbout,
 );
 
 test.each(["mid-session-update-matching", "mid-session-update-mismatch"])(

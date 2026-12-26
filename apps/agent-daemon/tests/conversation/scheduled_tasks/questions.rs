@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use tempfile::TempDir;
 
 use super::super::host_tools::{latest_result, pair};
@@ -89,14 +90,8 @@ impl FindingsTask {
         self.client
             .get(format!("{}/bots/{}", self.daemon.url, self.bot))
             .bearer_auth(token)
-            .send()
+            .checked_json()
             .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap()
     }
 
     async fn ask(&mut self, questions: Value) -> ProviderCall {

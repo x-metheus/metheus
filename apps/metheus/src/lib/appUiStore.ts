@@ -139,7 +139,7 @@ export function restoreAppearancePreference() {
 }
 
 export function restoreMotionPreference() {
-  const motion = savedMotion(readPreference(motionKey), readPreference("metheus.animateBotAvatars"));
+  const motion = savedMotion(readPreference(motionKey));
   appUiStore.setState(state => state.motion === motion ? state : { ...state, motion });
 }
 

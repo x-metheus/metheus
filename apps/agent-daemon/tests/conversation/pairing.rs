@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use metheus_protocol::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::{Method, StatusCode, header};
@@ -138,14 +139,8 @@ async fn webhook_and_cancellation(
     let setup: Value = client
         .get(format!("{bot_url}/scheduled-tasks/{}/webhook", task.task))
         .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let payload = json!({"build": 425});
     let delivery = |bearer: &str| {
         client
@@ -183,10 +178,7 @@ async fn webhook_and_cancellation(
 }
 
 async fn paired_client_contract(mut transport: Transport<'_>) {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let tls = match transport {
         Transport::Https(tls) => Some(tls),
@@ -209,25 +201,15 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
     let anonymous = versioned_client(builder());
     let health: Value = anonymous
         .get(format!("{origin}/health"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let instance_id: uuid::Uuid = serde_json::from_value(health["instanceId"].clone()).unwrap();
     assert_eq!(
         health,
         json!({"service": "metheus-agent-daemon", "instanceId": instance_id, "protocolVersion": PROTOCOL_VERSION})
     );
-    let pre_negotiation: Health = serde_json::from_value(json!({
-        "service": "metheus-agent-daemon",
-        "instanceId": instance_id,
-    }))
-    .unwrap();
-    assert_eq!(pre_negotiation.protocol_version, 0);
+    let identity: Health = serde_json::from_value(health).unwrap();
+    assert_eq!(identity.protocol_version, PROTOCOL_VERSION);
     let client = versioned_client(builder());
     let bots = format!("{origin}/bots");
     let native = anonymous.get(&bots).send().await.unwrap();
@@ -303,14 +285,8 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
         .post(&pairing_codes)
         .bearer_auth(SETTINGS_TOKEN)
         .json(&json!({"name":"Fixture desktop"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let exchange = || {
         anonymous
             .post(format!("{origin}/api/pairing/exchange"))
@@ -340,14 +316,8 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
         .bearer_auth(token)
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&json!({"name":"Fixture Bot", "avatar": avatar}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(created["avatar"], avatar);
     for (field, invalid_value, code) in [
         ("mode", json!("unknown"), "permission_mode_invalid"),
@@ -417,8 +387,10 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
     let events = format!("{url}/events");
     let desktop = format!("{origin}/api/desktop-tools");
     let unversioned = builder().build().unwrap();
+    let future = (PROTOCOL_VERSION + 1).to_string();
     for (endpoint, version) in [
         (&bots, None),
+        (&bots, Some(future.as_str())),
         (&settings, Some("invalid")),
         (&events, Some("0")),
         (&events, Some("7")),
@@ -454,25 +426,13 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
         .unwrap();
     let problem = settings_json(duplicate, StatusCode::UNAUTHORIZED).await;
     assert_eq!(problem["code"], "device_pairing_required");
-    for version in [
-        metheus_protocol::MIN_CLIENT_PROTOCOL_VERSION,
-        PROTOCOL_VERSION,
-        PROTOCOL_VERSION + 1,
-    ] {
-        let list: Value = unversioned
-            .get(&bots)
-            .header(header::AUTHORIZATION, format!("bearer {token}"))
-            .header(PROTOCOL_VERSION_HEADER, version)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(list, json!([created]));
-    }
+    let list: Value = unversioned
+        .get(&bots)
+        .header(header::AUTHORIZATION, format!("bearer {token}"))
+        .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
+        .checked_json()
+        .await;
+    assert_eq!(list, json!([created]));
     let missing_bot = client
         .get(format!("{bots}/{}", uuid::Uuid::nil()))
         .bearer_auth(token)
@@ -517,14 +477,8 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
     )
     .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
     .body(STANDARD.decode(super::attachments::PNG).unwrap())
-    .send()
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
+    .checked_json()
+    .await;
     let mut reply = ReplyStream::new(
         client
             .post(format!("{url}/messages"))
@@ -541,17 +495,7 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
     );
     let call = provider.next().await;
     while conversation.until("item").await["work"]["status"] != "running" {}
-    let snapshot: Value = client
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let snapshot: Value = client.get(&url).bearer_auth(token).checked_json().await;
     let cursor = snapshot["cursor"].as_str().unwrap();
     let history = Daemon::conversation_from_snapshot(&snapshot);
     let attachment = history["messages"][0]["attachments"][0]["id"]
@@ -560,11 +504,8 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
     let download = client
         .get(format!("{url}/attachments/{attachment}"))
         .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     assert_eq!(download.headers()[header::CONTENT_TYPE], "image/png");
     assert_eq!(
         download.bytes().await.unwrap(),
@@ -580,7 +521,7 @@ async fn paired_client_contract(mut transport: Transport<'_>) {
             .await
             .unwrap(),
     );
-    assert_eq!(snapshot["provisional"], json!([]));
+    assert!(snapshot.get("provisional").is_none());
 
     let revoke = format!("{}/api/devices/paired/{id}/revoke", daemon.url);
     assert_eq!(

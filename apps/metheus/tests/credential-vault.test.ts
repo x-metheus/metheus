@@ -63,7 +63,7 @@ test("the vault editor preserves omitted secrets, rotates only entered values, a
   const scope = { expectedOrigin: daemon, connectionGeneration: "0" };
   let selectedDaemon = daemon;
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version: 9 },
     baseUrl: () => selectedDaemon,
   });
   const fetcher = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ ...saved, revision: 2 }));

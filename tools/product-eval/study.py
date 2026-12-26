@@ -158,7 +158,7 @@ def _result(out, row, activation, study):
     if (manifest["study_sha256"] != activation["study_sha256"] or manifest["planned"] != [row]
             or manifest["run_id"] != study["run_id"] or manifest["pins"] != study["cases"][row["case_id"]]["pins"]
             or manifest["inputs"]["daemon"] != activation["daemon_sha256"]
-            or not study.get("runner_inputs", {}).items() <= manifest["inputs"].items()):
+            or not study["runner_inputs"].items() <= manifest["inputs"].items()):
         raise ValueError("wrong study bundle")
     if not trials and not scores:
         return None, None, manifest, events

@@ -97,7 +97,7 @@ mod tests {
         };
         let local_info = LocalDaemonInfo {
             base_url: "http://127.0.0.1:8765".into(),
-            mode: None,
+            mode: Some(crate::agent_daemon::LocalLifecycleMode::Background),
             problem: None,
             paired: false,
             managed: false,

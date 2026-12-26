@@ -444,10 +444,7 @@ fn work_status<'a>(snapshot: &'a Value, prompt: &str) -> &'a str {
 
 #[tokio::test]
 async fn scheduling_race_restart_recovers_only_queued_chat_with_both_committed_reports() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, _) = start(directory.path(), &provider).await;
@@ -520,10 +517,7 @@ async fn scheduling_race_restart_recovers_only_queued_chat_with_both_committed_r
 
 #[tokio::test]
 async fn shutdown_preserves_undelivered_history_and_deletion_discards_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let (mut daemon, _) = start(directory.path(), &provider).await;

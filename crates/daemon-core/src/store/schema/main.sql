@@ -110,19 +110,68 @@ CREATE INDEX conversation_events_by_bot ON conversation_events(bot_id, id);
 CREATE INDEX conversation_live_events ON conversation_events(id)
 WHERE name IN ('device_notification', 'credential_request', 'bot');
 
-CREATE TABLE conversation_work (
+-- Conversation evidence survives Library changes. Opening a citation requires
+-- current authorization for the exact document revision.
+CREATE TABLE message_citations (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    citations TEXT NOT NULL CHECK (json_valid(citations))
+) STRICT;
+
+-- Keep the cap and cancellation even if a recipient is later deleted.
+CREATE TABLE collaboration_groups (
+    action INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    targets INTEGER NOT NULL CHECK (targets BETWEEN 1 AND 3),
+    closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1))
+) STRICT;
+
+-- One target per originating user action. The immutable scope and lifecycle
+-- stay private to the Conversation store, outside messages and Recall.
+CREATE TABLE collaboration_requests (
+    id BLOB PRIMARY KEY CHECK (length(id) = 16),
+    sender BLOB NOT NULL,
+    action INTEGER NOT NULL,
+    recipient BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL CHECK (json_valid(scope)),
+    progress TEXT NOT NULL CHECK (json_valid(progress)),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    UNIQUE (action, recipient),
+    FOREIGN KEY (sender, action) REFERENCES messages(bot_id, id) ON DELETE CASCADE,
+    CHECK (sender <> recipient)
+) STRICT;
+CREATE INDEX collaboration_by_state ON collaboration_requests(json_extract(progress, '$.state.kind'));
+CREATE INDEX collaboration_by_recipient ON collaboration_requests(recipient);
+CREATE INDEX collaboration_by_sender ON collaboration_requests(sender, action);
+
+-- A lost paired reply can be retried against the original displayed version.
+CREATE TABLE collaboration_actions (
+    request BLOB NOT NULL REFERENCES collaboration_requests(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    bot BLOB NOT NULL,
+    decision TEXT NOT NULL,
+    PRIMARY KEY (request, version)
+) STRICT;
+
+CREATE TABLE conversation_work (
+    work_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'answer', 'report')),
+    request_id BLOB REFERENCES collaboration_requests(id) ON DELETE CASCADE,
     status TEXT NOT NULL CHECK (status IN (
         'queued', 'running', 'waiting', 'completed', 'failed', 'interrupted'
     )),
     problem TEXT,
     turn_id BLOB,
-    retry_leader INTEGER
+    retry_leader INTEGER,
+    awaiting_first_dispatch INTEGER NOT NULL DEFAULT 0 CHECK (awaiting_first_dispatch IN (0, 1)),
+    UNIQUE (request_id, kind),
+    CHECK ((kind = 'message' AND message_id IS NOT NULL AND request_id IS NULL)
+        OR (kind <> 'message' AND message_id IS NULL AND request_id IS NOT NULL
+            AND turn_id IS NULL AND retry_leader IS NULL AND awaiting_first_dispatch = 0))
 );
-
 CREATE INDEX conversation_work_by_turn ON conversation_work(turn_id);
-
 CREATE INDEX conversation_work_by_retry_leader ON conversation_work(retry_leader) WHERE retry_leader IS NOT NULL;
+CREATE INDEX conversation_work_pending_dispatch ON conversation_work(message_id) WHERE awaiting_first_dispatch = 1;
+CREATE INDEX conversation_work_active ON conversation_work(work_id) WHERE status IN ('queued', 'running');
 
 CREATE TABLE desktop_work (
     message_id INTEGER PRIMARY KEY REFERENCES conversation_work(message_id) ON DELETE CASCADE,
@@ -145,7 +194,7 @@ CREATE INDEX conversation_delegations_by_work
 CREATE TABLE conversation_timeline (
     position INTEGER PRIMARY KEY AUTOINCREMENT,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request')),
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'approval', 'credential_request', 'collaboration')),
     message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
     item_id TEXT,
     data TEXT,
@@ -424,7 +473,6 @@ CREATE TABLE scheduled_tasks (
     instructions TEXT NOT NULL,
     time_zone TEXT NOT NULL,
     deadline INTEGER NOT NULL,
-    running INTEGER NOT NULL DEFAULT 0 CHECK (running IN (0, 1)),
     recurrence TEXT,
     anchor INTEGER,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
@@ -435,7 +483,9 @@ CREATE TABLE scheduled_tasks (
     duty_revision_id INTEGER REFERENCES bot_duty_revisions(id) ON DELETE CASCADE
         CHECK (duty_revision_id IS NULL OR request_message_id IS NULL),
     event_trigger TEXT,
-    event_revision BLOB
+    event_revision BLOB,
+    CHECK ((active_run IS NULL) = (active_run_input IS NULL)),
+    CHECK (active_run IS NULL OR (enabled = 1 AND length(active_run) = 16 AND json_valid(active_run_input)))
 );
 
 CREATE INDEX scheduled_tasks_by_bot ON scheduled_tasks(bot_id, deadline, id);
@@ -484,7 +534,7 @@ CREATE TABLE scheduled_prechecks (
 CREATE TABLE scheduled_precheck_runs (
     id BLOB PRIMARY KEY NOT NULL,
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-    task_id BLOB NOT NULL UNIQUE,
+    task_id BLOB NOT NULL UNIQUE REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     input TEXT NOT NULL,
     stage TEXT NOT NULL CHECK (stage IN ('precheck', 'action'))
 );
@@ -493,9 +543,9 @@ CREATE TABLE scheduled_run_failures (
     bot_id BLOB NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     task_id BLOB NOT NULL,
     run_id BLOB NOT NULL,
-    task_name TEXT,
+    task_name TEXT NOT NULL,
     problem TEXT NOT NULL,
-    failed_at INTEGER,
+    failed_at INTEGER NOT NULL,
     deleted_one_time_plan INTEGER NOT NULL CHECK (deleted_one_time_plan IN (0, 1)),
     settings_shortcut TEXT CHECK (settings_shortcut IN ('providers', 'credentials', 'mcp')),
     PRIMARY KEY (bot_id, task_id, run_id),

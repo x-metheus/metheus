@@ -77,7 +77,7 @@ class Schedule:
         if self.step == 1:
             text = self.api.text(messages[self.api.active_user(messages)]["content"])
             self.record("process", "request", user_sha256=digest(text))
-            name, args = "discover_scheduled_tasks", {}
+            name, args = "tool_search", {"query": "scheduled_tasks", "source": "builtin"}
         elif self.step == 2:
             plan = REMINDER if self.case == CREATE else MONITOR
             name, args = "scheduled_tasks", dict(plan, action="create", evidence=self.prompt)
@@ -88,6 +88,8 @@ class Schedule:
             self.record("process", "saved", call_id=messages[-1].get("tool_call_id"),
                         task=result.get("plan", {}).get("id"))
             return {"content": self.replies[0]}, "stop"
+        if not any(tool["function"]["name"] == name for tool in request.get("tools", [])):
+            raise RuntimeError(f"Scheduled Task setup requires the provider to offer {name}")
         self.record("process", "tool_call", name=name, arguments_sha256=digest(args))
         return {"tool_calls": [{"index": 0, "id": name, "type": "function",
                                 "function": {"name": name, "arguments": json.dumps(args)}}]}, "tool_calls"

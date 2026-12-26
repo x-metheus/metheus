@@ -60,7 +60,7 @@ export class ConversationActivity {
   private observeWork(work: AgentWork) {
     if (active(work)) {
       this.cue = undefined;
-      // A legacy stream without a replay boundary can still show poses and controls.
+      // A batch that starts during replay must never trigger a completion cue.
       if (!this.pending.size) this.eligible = this.caughtUp;
       // A retry can supersede the notice while another message keeps the failed batch open.
       if (!this.pending.has(work.messageId)) {

@@ -1,6 +1,7 @@
+use crate::test_http::TestRequest;
 use std::convert::Infallible;
 
-use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
+use super::scheduled_tasks::{TOOL, tool_definition};
 use super::{
     BOOTSTRAP_KEY, Daemon, INFERENCE_ERROR_BODY, MODEL, OPENAI_KEY, ObserverReplies, Provider,
     ProviderCall, REJECTED_API_KEY, REPLACEMENT_KEY, ReplyStream, SETTINGS_TOKEN, completion,
@@ -198,8 +199,8 @@ pub(super) async fn send_responses_reply(call: ProviderCall, text: &str) {
     call.responses(json!([reasoning, item])).await;
 }
 
-async fn responses_tool(call: ProviderCall, name: &str) {
-    send_responses_tool(call, TOOL_ITEM_ID, TOOL_CALL_ID, name, json!({})).await;
+async fn responses_tool(call: ProviderCall, name: &str, args: Value) {
+    send_responses_tool(call, TOOL_ITEM_ID, TOOL_CALL_ID, name, args).await;
 }
 
 pub(super) async fn send_responses_tool(
@@ -233,25 +234,13 @@ async fn paired_device(client: &Client, daemon: &Daemon) -> Value {
         .post(format!("{}/api/pairing/codes", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
         .json(&json!({"name": "Fixture desktop"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     client
         .post(format!("{}/api/pairing/exchange", daemon.url))
         .json(&json!({"code": issued["code"]}))
-        .send()
+        .checked_json()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
 }
 
 pub(super) async fn start_responses(db: &std::path::Path) -> (Daemon, Upstream) {
@@ -273,8 +262,7 @@ pub(super) async fn start_responses(db: &std::path::Path) -> (Daemon, Upstream) 
 
 #[tokio::test]
 async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("settings").unwrap();
     let client = http_client();
     let (daemon, mut upstream) = start_responses(&db).await;
     let bot = daemon.create(&client).await;
@@ -285,9 +273,13 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
     );
     let call = upstream.turn("schedule", None, MODEL).await;
     assert!(tool_definition(&call, "tool_search").is_some());
-    assert!(tool_definition(&call, DISCOVER_TOOL).is_none());
     assert!(tool_definition(&call, TOOL).is_none());
-    responses_tool(call, DISCOVER_TOOL).await;
+    responses_tool(
+        call,
+        "tool_search",
+        json!({"query":TOOL,"source":"builtin"}),
+    )
+    .await;
     let continued = upstream.turn("schedule", None, MODEL).await;
     let definition = tool_definition(&continued, TOOL).unwrap();
     assert!(
@@ -303,8 +295,7 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_custom_responses() {
 #[tokio::test]
 async fn saves_and_switches_custom_providers_across_restart_and_turns() {
     let mut upstream = Upstream::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("settings").unwrap();
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
@@ -465,7 +456,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
         "Anonymous reply.",
     )
     .await;
-    responses_tool(held_call, "inspect_user_memory").await;
+    responses_tool(held_call, "inspect_user_memory", json!({})).await;
     let continuation = upstream.turn("first", Some(OPENAI_KEY), MODEL).await;
     let input = continuation.body["input"].as_array().unwrap();
     assert!(
@@ -595,8 +586,7 @@ async fn saves_and_switches_custom_providers_across_restart_and_turns() {
 #[tokio::test]
 async fn saved_custom_model_limits_select_observational_memory_defaults() {
     let mut upstream = Upstream::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("settings").unwrap();
     let client = http_client();
     let flags = [
         "METHEUS_AGENT_OBSERVATION_MESSAGE_TOKENS",
@@ -739,8 +729,7 @@ async fn saved_custom_model_limits_select_observational_memory_defaults() {
 #[tokio::test]
 async fn validates_edits_against_the_exact_connection_and_preserves_committed_settings() {
     let mut upstream = Upstream::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("settings").unwrap();
     provision_settings(&db);
     let client = http_client();
     let log_directory = daemon_home(&db).join("logs");
@@ -1042,8 +1031,7 @@ async fn validates_edits_against_the_exact_connection_and_preserves_committed_se
 
 async fn start_retry_fixture(service: &str) -> (tempfile::TempDir, Upstream, Daemon, Client) {
     let mut upstream = Upstream::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("settings").unwrap();
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &upstream.provider)).await;
     let save = request(&client, &daemon, Method::POST, "")
@@ -1155,8 +1143,7 @@ async fn model_call_retries_publish_only_the_accepted_response() {
 #[tokio::test]
 async fn custom_inference_failures_log_only_safe_diagnostics() {
     let mut upstream = Upstream::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("settings").unwrap();
     provision_settings(&db);
     let client = http_client();
     let log_directory = daemon_home(&db).join("logs");

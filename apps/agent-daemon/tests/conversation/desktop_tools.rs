@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 #[path = "desktop_tools/credentials.rs"]
 mod credentials;
 
@@ -28,14 +29,8 @@ async fn pair_exchange(
         .post(format!("{}/api/pairing/codes", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
         .json(&json!({"name": name}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let mut input = json!({"code": code["code"]});
     if let Some(digest) = native_digest {
         input["nativeCredentialDigest"] = json!(digest);
@@ -43,14 +38,8 @@ async fn pair_exchange(
     client
         .post(format!("{}/api/pairing/exchange", daemon.url))
         .json(&input)
-        .send()
+        .checked_json()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
 }
 
 #[tokio::test]
@@ -186,11 +175,8 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
     client
         .delete(format!("{url}/{}", ready["session"].as_str().unwrap()))
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     tool(
         call,
         1,
@@ -221,11 +207,8 @@ async fn loaded_definition_stays_fixed_while_presence_and_dispatch_follow_reconn
         ))
         .bearer_auth(&token)
         .json(&Execution::Denied {})
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let last = provider.next().await;
     assert_eq!(tool_definition(&last, "read"), Some(&loaded));
     assert!(last.body["messages"][0].to_string().contains("windows"));
@@ -313,11 +296,8 @@ async fn invalid_target_edits_never_ask_for_approval_or_block_a_valid_edit() {
         .bearer_auth(&token)
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
         .json(&Execution::Denied {})
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     chat_reply(provider.next().await, &mut reply, "Edit declined.").await;
     daemon.stop().await;
 }
@@ -897,20 +877,14 @@ async fn steering_preserves_a_remote_device_explicitly_named_by_another_sender()
     client
         .post(format!("{path}/authorize"))
         .bearer_auth(&laptop)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     client
         .post(path)
         .bearer_auth(&laptop)
         .json(&json!({"status":"completed","output":[{"type":"text","text":"blue"}]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let call = provider.next().await;
     assert!(latest_result(&call).contains("Executed on Laptop"));
     tool(
@@ -986,11 +960,8 @@ async fn revoke_remote_author(during_review: bool) {
                 daemon.url, ready.device
             ))
             .bearer_auth(SETTINGS_TOKEN)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            .send_checked()
+            .await;
     };
     let allow = reviewer.text(r#"{"always_ask":"no_match","allow_without_asking":"no_match","request_authorization":"authorized","later_instruction":"no_conflict"}"#);
     let call = if during_review {
@@ -1122,11 +1093,8 @@ async fn steering_keeps_each_computer_bound_to_its_own_pairing() {
     client
         .post(revoke)
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let call = provider.next().await;
     let new_token = pair(&daemon, &client, "Laptop").await;
     let mut replacement =
@@ -1393,11 +1361,8 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
     client
         .post(format!("{result}/authorize"))
         .bearer_auth(&sender)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     client
         .post(&result)
         .bearer_auth(&sender)
@@ -1407,11 +1372,8 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
             }
             .into(),
         })
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let mut call = provider.next().await;
     assert!(latest_result(&call).contains("private"));
     for (index, name, args) in [
@@ -1454,11 +1416,8 @@ async fn independent_workspace_steps(text: &str, path: &str, label: &str) {
             ))
             .bearer_auth(SETTINGS_TOKEN)
             .json(&json!({"decision":"approve"}))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            .send_checked()
+            .await;
         call = provider.next().await;
         assert_eq!(
             std::fs::read_to_string(work.join("status.txt")).unwrap(),

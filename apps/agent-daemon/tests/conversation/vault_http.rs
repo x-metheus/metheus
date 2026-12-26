@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -342,8 +343,7 @@ async fn stopped_vault_snapshot_dispatches_with_the_original_key_on_a_separate_p
 #[tokio::test]
 async fn only_confirmed_key_loss_clears_secret_values_and_expires_affected_approvals() {
     let upstream = Server::start(0).await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("").unwrap();
     let key = directory.path().join("metheus-vault-test.key");
     let mut provider = Provider::start().await;
     let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
@@ -529,8 +529,7 @@ async fn dispatches_bound_http_and_scrubs_model_events_history_and_logs() {
     let upstream = Server::start(rejected.port).await;
     let proxy = Server::start(0).await;
     let origin = format!("http://localhost:{}", upstream.port);
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start_with_observers(ObserverReplies::Scripted).await;
     let mut command = settings_command(&db, &provider);
     let proxy_url = proxy.url("");
@@ -979,11 +978,10 @@ async fn refuses_ineligible_templates_atomically_and_bounds_metadata() {
 }
 
 #[tokio::test]
-async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped_by_vault_list() {
+async fn oversized_metadata_requires_repair_and_is_skipped_by_vault_list() {
     let upstream = Server::start(0).await;
-    let rotated_token = "fixture-rotated-legacy-token";
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let rotated_token = "fixture-rotated-oversized-token";
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let mut command = settings_command(&db, &provider);
     command
@@ -1005,10 +1003,10 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
         "vault_metadata_too_large"
     );
 
-    let legacy = save(&client, &daemon, api_token("Legacy", &upstream.url(""))).await;
-    let legacy_handle = legacy["handle"].as_str().unwrap();
-    let legacy_url = format!("{settings}/{legacy_handle}");
-    let patch_legacy = |input: Value| client.patch(&legacy_url).json(&input).send();
+    let oversized = save(&client, &daemon, api_token("Oversized", &upstream.url(""))).await;
+    let oversized_handle = oversized["handle"].as_str().unwrap();
+    let oversized_url = format!("{settings}/{oversized_handle}");
+    let patch_oversized = |input: Value| client.patch(&oversized_url).json(&input).send();
     let current = save(&client, &daemon, json!({"kind":"custom", "name":"Current"})).await;
     let current_url = format!("{settings}/{}", current["handle"].as_str().unwrap());
     let response = client
@@ -1024,27 +1022,18 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
     let response = client.get(current_url).send().await.unwrap();
     assert_eq!(settings_json(response, StatusCode::OK).await, current);
 
-    // Simulate data saved before the entry limit, ordered before the ordinary entry.
+    // Force an invalid row before a valid one to exercise read limits and atomic repair.
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute(
             "UPDATE vault_credentials SET metadata = json_set(metadata, '$.description', ?1),
              created_at = '1970-01-01T00:00:00Z' WHERE handle = ?2",
-            rusqlite::params![description, legacy_handle],
+            rusqlite::params![description, oversized_handle],
         )
         .unwrap();
 
-    let response = patch_legacy(json!({
+    let response = patch_oversized(json!({
         "revision": 1, "fields": [{"name":"token", "value":rotated_token}]
-    }))
-    .await
-    .unwrap();
-    let rotated = settings_json(response, StatusCode::OK).await;
-    assert_eq!(rotated["revision"], 2);
-    assert_eq!(rotated["fields"], legacy["fields"]);
-
-    let response = patch_legacy(json!({
-        "description": format!("{description}x"), "requireApprovalOnUse": true
     }))
     .await
     .unwrap();
@@ -1052,26 +1041,8 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
         settings_json(response, StatusCode::BAD_REQUEST).await["code"],
         "vault_metadata_too_large"
     );
-    let response = client.get(&legacy_url).send().await.unwrap();
-    assert_eq!(settings_json(response, StatusCode::OK).await, rotated);
-
-    let response = patch_legacy(json!({
-        "revision": 2, "name": "Edited", "requireApprovalOnUse": true
-    }))
-    .await
-    .unwrap();
-    let edited = settings_json(response, StatusCode::OK).await;
-    assert_eq!(edited["name"], "Edited");
-    assert_eq!(edited["requireApprovalOnUse"], true);
-    assert_eq!(edited["revision"], 3);
-
-    let response = patch_legacy(json!({"revision":3, "requireApprovalOnUse":false}))
-        .await
-        .unwrap();
-    let edited = settings_json(response, StatusCode::OK).await;
-    assert_eq!(edited["requireApprovalOnUse"], false);
-    assert_eq!(edited["revision"], 4);
-    assert_eq!(edited["description"], description);
+    let response = client.get(&oversized_url).send().await.unwrap();
+    assert_eq!(settings_json(response, StatusCode::OK).await["revision"], 1);
 
     let bot = daemon.create(&client).await;
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), "List my vault.").await);
@@ -1081,12 +1052,20 @@ async fn oversized_legacy_metadata_stays_editable_without_growing_and_is_skipped
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["handle"], current["handle"]);
     assert_eq!(output["truncated"], true);
+
+    let response = patch_oversized(json!({
+        "revision": 1, "description": "Repaired", "fields": [{"name":"token", "value":rotated_token}]
+    })).await.unwrap();
+    let repaired = settings_json(response, StatusCode::OK).await;
+    assert_eq!(repaired["revision"], 2);
+    assert_eq!(repaired["fields"], oversized["fields"]);
+    assert_eq!(repaired["description"], "Repaired");
     let (call, output) = call_tool(
         &mut provider,
         call,
         2,
         HTTP,
-        auth(upstream.url("/legacy"), "GET", legacy_handle),
+        auth(upstream.url("/oversized"), "GET", oversized_handle),
     )
     .await;
     assert_eq!(output["status"], 200);
@@ -1283,8 +1262,7 @@ async fn check_card_approval(brief: Option<&str>) {
 #[tokio::test]
 async fn retry_after_restart_recognizes_http_defaults_before_credential_substitution() {
     let server = Server::start(0).await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start_with_model(&db, &provider, MODEL_ID).await;
     let client = http_client();
@@ -1645,8 +1623,7 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
 
     let server = Server::start(0).await;
     let origin = server.url("");
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let mut command = settings_command(&db, &provider);
     command
@@ -1675,14 +1652,8 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
                 "{}/bots/{bot}/scheduled-tasks/{plan}/webhook",
                 daemon.url
             ))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+            .checked_json()
+            .await;
         hooks.push(hook);
     }
     daemon.stop().await;
@@ -1838,8 +1809,7 @@ async fn unattended_runs_retain_credential_failures_until_a_run_uses_current_set
 
 #[tokio::test]
 async fn disabled_http_keeps_metadata_and_host_tools_available() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     provision_settings(&db);
     std::fs::write(
         daemon_home(&db).join("config.toml"),

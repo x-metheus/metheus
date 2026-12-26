@@ -47,17 +47,14 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
   const loginAutostartRetry = scenario === "login-autostart-retry";
   const local = scenario === "local-custom";
   const sidebar = scenario.startsWith("bot-sidebar-");
-  const oldSidebarPeer = scenario.startsWith("bot-sidebar-old-peer");
-  const protocolVersion = sidebar ? (oldSidebarPeer ? 16 : 20)
-    : scenario === "bot-old-peer" ? 13 : 14;
+  const protocolVersion = 23;
   const customize = scenario === "bot-avatar-parts";
   let current: BootstrapState = {
     appVersion: "0.1.0",
     paired, baseUrl: paired ? (local ? localUrl : remoteUrl) : null, connectionGeneration: "0", revokedOrigin: null,
     localDaemon: { baseUrl: localUrl, mode: "manual", managed: false, paired: local },
     preferredLanguages: [customize ? "zh-Hant" : "en"], macos: scenario.startsWith("bot-sidebar-macos"),
-    protocol: oldSidebarPeer ? { version: 19, minDaemonVersion: 15 }
-      : sidebar ? { version: 20, minDaemonVersion: 20 } : { version: 14, minDaemonVersion: 13 },
+    protocol: { version: protocolVersion },
     problem: loginAutostartRetry ? { code: "shell_local_login_autostart_failed", message: "Native login error" } : null,
   };
   const providerRemoval = scenario.startsWith("provider-removal-");
@@ -216,6 +213,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
           await nextPage.request();
           return reply({ items: [{ bot: "work-1", messageId: 42, snippet: "April budget" }], nextBefore: null });
         }
+        if (path === "/bot-deletions" && method === "GET") return reply([]);
         if (path === "/spaces") {
           spaceRequests++;
           if (method === "GET") {
@@ -310,7 +308,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
             { kind: "message", position: "8", settled: true, message: { id: 42, role: "user", text: "April budget" } },
           ] : (avatars || scenario.endsWith("-digits")) && bot.id === request.bot ? [
             { kind: "credential_request", position: "1", settled: false, credentialRequest: request },
-          ] : [], unsettled: [], work: [], provisional: [],
+          ] : [], unsettled: [], work: [],
           activityStatus: null, nativeDesktopConsentPending: false,
         } satisfies ConversationSnapshot);
         throw new Error(`Unexpected daemon request ${method} ${path}`);
@@ -1019,8 +1017,7 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       break;
     }
     case "bot-sidebar-macos-digits":
-    case "bot-sidebar-ctrl-digits":
-    case "bot-sidebar-old-peer-digits": {
+    case "bot-sidebar-ctrl-digits": {
       await element('h1[title="Other Bot"]');
       const send = await workspaceEvents();
       await send("caught_up", null);
@@ -1028,7 +1025,6 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       await element('nav [data-bot-status="credential"]');
       await checkDigits(browser, shortcut, current.macos);
       await until(() => document.activeElement?.id === "credential-request-capture", "focused credential request");
-      if (protocolVersion === 16) assert.equal(spaceRequests, 0);
       break;
     }
     case "bot-sidebar-no-provider": {
@@ -1092,12 +1088,12 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       assert.equal(bots.length, 0);
       break;
     }
-    case "bot-sidebar-old-peer-task-notification": {
+    case "bot-sidebar-task-notification": {
       await element('h1[title="Other Bot"]');
       holdList = initialList.promise;
       bots.push({ ...otherBot, id: "late", name: "Late Bot" });
       await notifyBot("late", "scheduled_tasks");
-      await until(() => !holdList, "notification refetch without Spaces");
+      await until(() => !holdList, "notification refetch for a new Bot");
       await act(async () => initialList.resolve());
       await element('nav [aria-label="Late Bot"][aria-current="page"]');
       await element('#scheduled-tasks h1[title="Late Bot"]');
@@ -1663,30 +1659,9 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       await until(() => document.activeElement === neighbor, "focus on the neighbor added during confirmation");
       break;
     }
-    case "bot-sidebar-old-peer": {
-      await click("Global search");
-      const upgrade = await element('[role="dialog"]');
-      assert.ok(upgrade.textContent.includes("Update the Agent Daemon"));
-      assert.equal(upgrade.querySelector("input"), null);
-      await click("Close", upgrade);
+    case "bot-sidebar-rename-retry": {
       failNextEdit = true;
       const drawer = await openDrawer();
-      const row = await element('nav button[aria-label="Notification Bot"]');
-      await pointer(row, "pointerdown", 100);
-      await pointer(row, "pointermove", 10);
-      assert.ok(!browser.document.body.hasPointerCapture(1));
-      await pointer(row, "pointerup", 10);
-      const menu = await botMenu(notifiedBot.name);
-      const pin = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
-      assert.equal(pin.textContent.trim(), "Pin");
-      assert.equal(pin.getAttribute("aria-disabled"), "true");
-      const move = menu.querySelectorAll('[role="menuitem"]')[1]!;
-      assert.equal(move.textContent.trim(), "Move to");
-      assert.equal(move.getAttribute("aria-disabled"), "true");
-      assert.ok(menu.textContent.includes("Update the Agent Daemon"));
-      await act(async () => pin.click());
-      assert.deepEqual(edits, []);
-      await dismissBotMenu(menu);
       await chooseBotAction(notifiedBot.name, "Rename Bot");
       const name = "nav input";
       const input = await element(name) as HTMLInputElement;
@@ -1732,14 +1707,13 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       const add = await addMenu();
       const space = add.querySelectorAll('[role="menuitem"]')[1]!;
       assert.equal(space.textContent.trim(), "New Space…");
-      assert.equal(space.getAttribute("aria-disabled"), "true");
-      assert.ok(add.textContent.includes("Update the Agent Daemon"));
+      assert.notEqual(space.getAttribute("aria-disabled"), "true");
       await chooseMenuItem(add, "New Bot");
       await fill("#bot-name", "First Bot");
       await click("Create Bot");
       await checkCreatedBot();
       assert.ok(!Object.hasOwn(creations[0]!, "space"));
-      assert.equal(spaceRequests, 0);
+      assert.ok(spaceRequests > 0);
       break;
     }
     case "bot-sidebar-collapsed-menu": {
@@ -1862,19 +1836,12 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
         bot: notifiedBot.id, text: "Daily **report**\n  is ready", position, status, role: incoming ? "assistant" : "user",
       }]);
       const indicator = () => other.querySelector("[data-bot-status]")?.getAttribute("data-bot-status");
-      // A compatible older daemon supplies cards through the active Conversation only.
       const active = await element('nav [aria-current="page"]');
-      const conversation = await until(() => streams.get("/bots/other/events"), "selected Conversation");
-      await act(async () => conversation.onmessage({ connectionGeneration: "0", sequence: 1, payload: {
-        kind: "event", id: "1", event: "item", data: JSON.stringify({
-          kind: "message", position: "1", settled: false, message: { id: 1, role: "assistant", text: "", cards: [{
-            id: "draft-card", kind: "question", blocking: true,
-            question: { id: "draft", prompt: "Which draft is ready?", kind: "text", required: true },
-          }] },
-        }),
-      } }));
-      assert.ok(active.textContent.includes("Which draft is ready?"));
       await send("caught_up", null);
+      await send("conversation_previews", [{
+        bot: otherBot.id, text: "Which draft is ready?", position: "1", status: "input", role: "assistant",
+      }]);
+      assert.ok(active.textContent.includes("Which draft is ready?"));
       await update("9007199254740992", null);
       assert.ok(other.textContent.includes("Daily report is ready"));
       assert.equal(other.querySelector("strong")?.textContent, "report");
@@ -2227,21 +2194,15 @@ async function run({ scenario, storage = [], searchOrder = [] }: {
       assert.deepEqual(avatarColors(await element('h1[title="First Bot"]'), 32), preview);
       break;
     }
-    case "bot-old-peer": {
+    case "bot-cancel-avatar": {
       await click("New Bot");
       await fill("#bot-name", "First Bot");
-      const dialog = await element('[role="dialog"]');
-      assert.ok(!dialog.querySelector("#avatar-style, [data-part]"));
-      assert.match(dialog.textContent, /Update the Agent Daemon/);
       await click("Create Bot");
       await checkCreatedBot();
-      assert.deepEqual(creations, [{ name: "First Bot" }]);
-      const drawer = await openDrawer();
+      assert.ok(creations[0]?.avatar);
+      await openDrawer();
       await click("Edit avatar");
-      assert.match(drawer.textContent, /Update the Agent Daemon/);
-      assert.ok(drawer.querySelector('#avatar-editor button[aria-haspopup="dialog"]'));
-      assert.ok(!drawer.querySelector("#drawer-avatar-style"));
-      assert.ok(!drawer.textContent.includes("Save changes"));
+      await choose("#drawer-avatar-style", "Metheus");
       await click("Cancel");
       assert.deepEqual(edits, []);
       const input = await renameBot() as HTMLInputElement;

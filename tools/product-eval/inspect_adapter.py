@@ -67,13 +67,11 @@ def _read_trial(study, row, out):
     return manifest, trial, assessment, saved, events
 
 
-def reconcile_log(study, log, trials, assessments, *, legacy=None):
+def reconcile_log(study, log, trials, assessments):
     """Keep findings from the trial bundles even when Inspect reports partial work."""
     summary = reconcile(study, trials, assessments)
     planned = [row["trial_id"] for row in study["planned"]]
     judged = {a["trial_id"]: a for a in assessments}
-    # Native scores identify the exact original assessment, even after compatible replay.
-    judged.update(legacy or {})
     gaps = {}
     status = log.get("status")
     if status not in ("success", "started", "cancelled", "error"):
@@ -128,36 +126,41 @@ def reconcile_log(study, log, trials, assessments, *, legacy=None):
 def read_inputs(out):
     """Retain original trial bundles alongside the native diagnostic replay status."""
     study = json.loads((out / "plan.json").read_bytes())
-    # Historical plans need no current checkout pins. Validate IDs before using them as paths.
+    plan.frozen_digest(study)
+    # Validate diagnostic IDs before using them as paths.
     if (study["run_id"] != "mock-small-text" or [r["trial_id"] for r in study["planned"]]
             != ["mock-small-text-1", "mock-small-text-2"]):
         raise ValueError("unknown diagnostic")
-    trials, assessments, mismatches = [], [], []
-    manifests, records, legacy, originals = {}, {}, {}, {}
+    trials, assessments, mismatches, invalid = [], [], [], []
+    manifests, records, originals = {}, {}, {}
     for row in study["planned"]:
+        key = row["trial_id"]
+        if not (out / key).exists():
+            continue
         try:
             manifest, trial, assessment, saved, events = _read_trial(study, row, out)
         except (OSError, KeyError, TypeError, ValueError):
-            continue  # Reconcile the absent or unreadable bundle as missing.
+            invalid.append(key)
+            continue
         trials.append(trial)
         assessments.append(assessment)
-        manifests[row["trial_id"]] = manifest
-        records[row["trial_id"]] = events
-        if len(saved) == 1 and saved != [assessment]:
-            originals[row["trial_id"]] = saved[0]
-        if not workload.compatible(saved, assessment):
-            mismatches.append(row["trial_id"])
-        elif saved != [assessment]:
-            legacy[row["trial_id"]] = saved[0]
+        manifests[key] = manifest
+        records[key] = events
+        if digest(saved) != digest([assessment]):
+            mismatches.append(key)
+            if len(saved) == 1:
+                originals[key] = saved[0]
     try:
         native, = (out / "logs").glob("*.json")
         log = json.loads(native.read_bytes())
-        summary = reconcile_log(study, log, trials, assessments, legacy=legacy)
+        summary = reconcile_log(study, log, trials, assessments)
     except (OSError, AttributeError, KeyError, TypeError, ValueError):
         summary = reconcile_log(study, {}, trials, assessments)
     if (out / "interrupted.json").exists():
         summary.update(complete=False, interrupted=True)
         summary["inspect_gaps"]["cancelled"] = []
+    if invalid:
+        summary.update(complete=False, invalid_bundles=invalid)
     if mismatches:
         summary.update(complete=False, assessment_mismatch=mismatches)
     return dict(manifest=study, trials=trials, assessments=assessments, trial_manifests=manifests,
@@ -183,7 +186,7 @@ def run(study, daemon, out):
 
     def assess(row):
         _, _, assessment, saved, _ = _read_trial(study, row, out)
-        if saved != [assessment]:
+        if digest(saved) != digest([assessment]):
             raise ValueError("assessment mismatch")
         return assessment
 

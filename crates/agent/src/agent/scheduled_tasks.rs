@@ -7,8 +7,6 @@ use metheus_protocol::Problem;
 use rig_basics::subagents::{Awaiting, Report, SpawnSubagent, SpawnedAgent};
 use rig_core::tool::ToolOutput;
 use rig_harness::prelude::*;
-use schemars::JsonSchema;
-use serde::Deserialize;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use uuid::Uuid;
@@ -23,7 +21,7 @@ use super::mcp::Connections;
 use super::recovery::{Delegations, Journal};
 use super::staged_reply::{self, StagedReply};
 use super::subagent_reports::{CommittedReport, FailureOrigin, Work};
-use super::tool_discovery::{Discovery, Loading, Native};
+use super::tool_discovery::{Loading, Native};
 use metheus_daemon_core::conversation_writer::WriterError;
 use metheus_daemon_core::execution_scope::ExecutionScope;
 use metheus_daemon_core::file_changes::{self, InitialSnapshot};
@@ -37,7 +35,6 @@ use metheus_daemon_core::store::{
     scheduled_tasks::{Action, Arguments, Report as ScheduledReport, Task, events::EventTrigger},
 };
 
-pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 pub(crate) const TOOL: &str = "scheduled_tasks";
 const AGENT_SUFFIX: &str = "-scheduled";
 const MAX_TRANSIENT_RETRIES: u8 = 2;
@@ -61,7 +58,6 @@ struct ScheduledSpawn(ScheduledRun);
 #[derive(Clone, Component)]
 pub(super) struct ActionAttempt {
     request: SpawnSubagent,
-    prechecked: bool,
     transient_retries: u8,
     retried_findings: bool,
 }
@@ -179,13 +175,6 @@ impl ScheduledRun {
 pub(super) fn install(app: &mut App) {
     Native::root_only(
         Loading::Deferred,
-        DISCOVER_TOOL,
-        "Load the plan management tool",
-    )
-    .aliases(&["load plan management", "加载计划管理"])
-    .register(app);
-    Native::root_only(
-        Loading::Deferred,
         TOOL,
         "List, create, edit or cancel scheduled tasks and reminders",
     )
@@ -193,20 +182,13 @@ pub(super) fn install(app: &mut App) {
         "scheduled tasks",
         "schedule a task",
         "reminders",
+        "load plan management",
         "定时任务",
         "计划任务",
+        "加载计划管理",
     ])
     .register(app);
     app.add_open_tool(
-        DISCOVER_TOOL,
-        "Load the tool to list, create, edit, enable, disable, cancel or delete this Bot's \
-             Scheduled Tasks, or select MCP resources for their Triggers.",
-        ToolOptions {
-            footprint: Some(Touches::Independent),
-        },
-        discover,
-    )
-    .add_open_tool(
         TOOL,
         "List or manage this Bot's Scheduled Tasks. Create only on explicit user requests for \
              future work. For relative dates, use list to get localNow in the intended zone. Ask \
@@ -224,14 +206,6 @@ pub(super) fn install(app: &mut App) {
     .add_observer(connect_spawned_run)
     .add_observer(on_spawn_settled)
     .add_observer(on_report);
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct DiscoverArgs {}
-
-fn discover(called: On<ToolCalled<DiscoverArgs>>, mut discovery: Discovery) {
-    discovery.load_native(called.call, called.agent, DISCOVER_TOOL, TOOL);
 }
 
 fn manage(
@@ -540,10 +514,8 @@ pub(super) fn spawn(
 ) {
     let run = ScheduledRun::new(id, &task);
     let scope = action_scope(&task, id, finding.as_ref());
-    let prechecked = finding.is_some();
     let attempt = ActionAttempt {
         request: SpawnSubagent::task(task.name, brief(task.instructions, finding)),
-        prechecked,
         transient_retries: 0,
         retried_findings: false,
     };
@@ -551,21 +523,17 @@ pub(super) fn spawn(
 }
 
 fn gate_action(
-    mut requests: Query<(&ScheduledSpawn, &ActionAttempt, &mut Decision), ReadyToStart>,
+    mut requests: Query<(&ScheduledSpawn, &mut Decision), ReadyToStart>,
     journal: Res<Journal>,
     mut commands: Commands,
 ) {
-    for (request, attempt, mut decision) in &mut requests {
+    for (request, mut decision) in &mut requests {
         if decision.is_decided() {
             continue;
         }
         let run = request.0.id;
         let active = agent_wait("scheduled_action_is_active", || {
-            if attempt.prechecked {
-                journal.store.precheck_action_is_active(run)
-            } else {
-                journal.store.scheduled_action_is_active(run)
-            }
+            journal.store.scheduled_action_is_active(run)
         });
         match active {
             Ok(true) => {}

@@ -13,9 +13,7 @@ use crate::store::timeline::{
     Item, Work,
 };
 use crate::store::{
-    Bot, Message, ReplyFragment, Role,
-    events::{ActivityStatus, ActivityStatusUpdate, ReplySegment},
-    notifications::Notification,
+    Bot, Message, Role, events::ActivityStatusUpdate, notifications::Notification,
     recovery::ScheduledRunFailure,
 };
 
@@ -90,8 +88,7 @@ fn daemon_api_matches_the_checked_in_typescript() {
         .register::<crate::updates::Status>()
         .register::<Notification>()
         .register::<metheus_protocol::conversation::AttachmentWarning>()
-        .register::<ActivityStatusUpdate>()
-        .register::<ReplySegment>();
+        .register::<ActivityStatusUpdate>();
     let exported = Typescript::default()
         .header(format!("// Regenerate with {UPDATE_COMMAND}"))
         .with_raw("import type { NotificationDestination, ProblemBody } from \"./bindings.ts\";")
@@ -107,17 +104,7 @@ fn daemon_api_matches_the_checked_in_typescript() {
 
 #[test]
 fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> {
-    use metheus_protocol::{
-        MIN_CLIENT_PROTOCOL_VERSION, MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    };
-    assert_eq!(
-        (
-            PROTOCOL_VERSION,
-            MIN_CLIENT_PROTOCOL_VERSION,
-            MIN_DAEMON_PROTOCOL_VERSION
-        ),
-        (22, 22, 22)
-    );
+    assert_eq!(metheus_protocol::PROTOCOL_VERSION, 23);
     let bot = Uuid::from_u128(1);
     let card = Uuid::from_u128(2);
     let work = Work {
@@ -203,18 +190,12 @@ fn daemon_api_snapshot_json_matches_the_generated_shape() -> anyhow::Result<()> 
         },
         unsettled: Vec::new(),
         work: vec![work],
-        provisional: vec![ReplyFragment {
+        activity_status: Some(ActivityStatusUpdate {
             turn_id: Uuid::from_u128(6),
-            segment: 2,
-            text: "Draft reply".into(),
-        }],
-        activity_status: Some(ActivityStatus {
-            turn_id: Uuid::from_u128(6),
-            text: "Reviewing the draft".into(),
+            text: Some("Reviewing the draft".into()),
             kind: Some(metheus_protocol::conversation::ActivityKind::Reading),
             app: None,
         }),
-        activity_step: None,
         chat_wait: Some(ChatWait {
             oldest_message_id: 4,
             latest_message_id: 4,

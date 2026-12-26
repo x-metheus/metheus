@@ -1,6 +1,7 @@
 use super::bot_cards::{expect_tool_result, message_item};
 use super::tool_discovery_search::load_native;
 use super::{Daemon, FULL_CONTEXT_MODEL, Provider, ReplyStream, bot_id, chat_reply, http_client};
+use crate::test_http::TestRequest;
 use serde_json::{Value, json};
 
 fn report() -> Value {
@@ -31,10 +32,7 @@ pub(super) fn result(call: &super::ProviderCall, id: &str) -> Value {
 
 #[tokio::test]
 async fn chat_refresh_commits_in_place_and_replays_both_revisions() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -104,8 +102,7 @@ async fn chat_refresh_commits_in_place_and_replays_both_revisions() {
 
 #[tokio::test]
 async fn concurrent_display_changes_merge_and_conflicts_require_current_recall() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("merge/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("merge").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -244,8 +241,7 @@ async fn concurrent_display_changes_merge_and_conflicts_require_current_recall()
 #[tokio::test]
 async fn in_card_refresh_replays_at_the_original_position_without_a_bot_message() {
     use super::bot_cards::{action_message, decisions};
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("action/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("action").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -270,7 +266,7 @@ async fn in_card_refresh_replays_at_the_original_position_without_a_bot_message(
         .bearer_auth(super::SETTINGS_TOKEN).json(&json!({
             "requestId":uuid::Uuid::new_v4(), "card":{"messageId":committed["id"],"cardId":controls},
             "action":action_message(controls,"refresh","poll",json!({}),json!({}))
-        })).send().await.unwrap().error_for_status().unwrap();
+        })).send_checked().await;
     let change = json!({"path":"/build/state","value":"Passed"});
     provider
         .next()
@@ -324,10 +320,7 @@ async fn in_card_refresh_replays_at_the_original_position_without_a_bot_message(
 
 #[tokio::test]
 async fn invalid_foreign_and_interrupted_refreshes_leave_the_committed_surface_intact() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("interruption/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("interruption").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -417,10 +410,7 @@ async fn invalid_foreign_and_interrupted_refreshes_leave_the_committed_surface_i
 
 #[tokio::test]
 async fn second_choice_is_in_compact_conversation_history() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -496,10 +486,7 @@ async fn second_choice_is_in_compact_conversation_history() {
 
 #[tokio::test]
 async fn recall_reads_only_committed_revisions_and_their_own_answers_after_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -549,14 +536,8 @@ async fn recall_reads_only_committed_revisions_and_their_own_answers_after_resta
             "card": {"messageId": committed["id"], "cardId": card_id},
             "action": action,
         }))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let mut events = daemon.events(&client, id, 0).await;
     // This turn's accepted response is live input and falls outside Recall's history boundary.
     provider

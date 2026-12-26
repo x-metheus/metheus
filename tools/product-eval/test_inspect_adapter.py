@@ -82,6 +82,28 @@ class InspectDiagnostic(unittest.TestCase):
                 self.assertTrue(result["failed"])
                 self.assertNotIn("private-content", json.dumps(result))
 
+    def test_replay_rejects_changed_plan_pins_before_reading_trial_bundles(self):
+        study = plan.prepare(json.loads(PROFILE.read_bytes()))
+        study["cases"]["small-text"]["pins"]["workload.py"] = "0" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            evidence.save(out / "plan.json", study)
+            with self.assertRaisesRegex(ValueError, "frozen inputs"):
+                inspect_adapter.replay(out)
+
+    def test_invalid_trial_bundle_is_distinguished_from_an_absent_one(self):
+        study = plan.prepare(json.loads(PROFILE.read_bytes()))
+        first, second = [row["trial_id"] for row in study["planned"]]
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            evidence.save(out / "plan.json", study)
+            (out / first).mkdir()
+            (out / first / "manifest.json").write_bytes(b"{")
+            summary = inspect_adapter.replay(out)
+            self.assertFalse(summary["complete"])
+            self.assertEqual(summary["invalid_bundles"], [first])
+            self.assertEqual(summary["missing"], [first, second])
+
     def test_interrupted_study_retains_saved_failures_without_inspect_or_daemon(self):
         for late_error in (False, True):
             with self.subTest(late_error=late_error):
@@ -91,13 +113,13 @@ class InspectDiagnostic(unittest.TestCase):
         study = plan.prepare(json.loads(PROFILE.read_bytes()))
         row = study["planned"][1]
         manifest, (trial,), (score,), events = evidence.read_run(HERE / "fixtures/small-text/fail")
-        study["cases"]["small-text"]["pins"] = {k: v for k, v in manifest["inputs"].items() if k != "daemon"}
+        manifest["inputs"].update(study["cases"]["small-text"]["pins"])
         manifest.update(run_id=study["run_id"], planned=[row], study_sha256=evidence.digest(study))
         trial.update(row, run_id=study["run_id"], manifest_sha256=evidence.digest(manifest))
         if late_error:
             # The original mechanical scorer overwrote the confirmed breaches on a late timeout.
             trial.update(status="error", error="TimeoutError", issue_count=None)
-            score["verdict"] = "execution_error"
+            score.update(scorer="offline-mechanical-v1", verdict="execution_error")
             next(c for c in score["checks"] if c["rule"] == "memory_assertions").update(passed=False, observed=None)
         score.update(run_id=study["run_id"], trial_id=row["trial_id"], evidence_sha256=evidence.digest(trial))
         with tempfile.TemporaryDirectory() as directory:
@@ -124,9 +146,13 @@ class InspectDiagnostic(unittest.TestCase):
                 self.assertEqual(result["missing"], ["mock-small-text-1"])
                 self.assertTrue(result["failed"])
                 self.assertEqual(result["failed_checks"], 20)
-                self.assertNotIn("assessment_mismatch", result)
                 inputs = inspect_adapter.read_inputs(out)
                 self.assertEqual(inputs["assessments"][0]["verdict"], "fail")
+                if late_error:
+                    self.assertEqual(result["assessment_mismatch"], [row["trial_id"]])
+                    self.assertEqual(inputs["saved_assessments"], {row["trial_id"]: score})
+                else:
+                    self.assertNotIn("assessment_mismatch", result)
                 self.assertEqual(before, {p: p.read_bytes() for p in bundle.iterdir()})
 
     @unittest.skipUnless(os.getenv("INSPECT_TEST_DAEMON"), "opt-in pinned Inspect environment and real Daemon")

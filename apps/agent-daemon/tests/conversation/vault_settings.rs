@@ -19,8 +19,7 @@ const PATH: &str = "/settings/credential-vault";
 
 #[tokio::test]
 async fn paired_settings_rotate_and_clear_vault_fields_across_daemon_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
     let client = unauthenticated_client();
@@ -270,8 +269,7 @@ async fn paired_settings_rotate_and_clear_vault_fields_across_daemon_restart() {
 
 #[tokio::test]
 async fn external_key_errors_preserve_saved_fields_and_leave_other_operations_available() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("").unwrap();
     let key = directory.path().join("external.key");
     let provider = Provider::start().await;
     let mut command = settings_command(&db, &provider);
@@ -433,8 +431,7 @@ async fn assert_failed_removal_preserves_last_secret(
     clear_value: Value,
     code: &str,
 ) {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("").unwrap();
     let key = directory.path().join("metheus-vault-test.key");
     let provider = Provider::start().await;
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;

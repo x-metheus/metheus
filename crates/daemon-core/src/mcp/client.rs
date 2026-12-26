@@ -38,11 +38,6 @@ pub(super) use resources::{Resource, ResourceSession, valid_resource_uri};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_TOOL_PAGES: usize = 16;
-const LEGACY_VERSIONS: [ProtocolVersion; 3] = [
-    ProtocolVersion::LATEST_WITH_INITIALIZE,
-    ProtocolVersion::V_2025_06_18,
-    ProtocolVersion::V_2025_03_26,
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Error {
@@ -277,7 +272,6 @@ async fn expire_idle(
 pub(super) struct Session {
     service: RunningService<RoleClient, changes::Client>,
     _listener: Option<changes::Listener>,
-    http: Http,
     has_tools: bool,
     request_timeout: Duration,
     last_activity: Mutex<Instant>,
@@ -300,7 +294,7 @@ impl Session {
     ) -> Result<Self, Error> {
         let url = endpoint(url).ok_or(Error::Unavailable)?;
         let http = Http::new(credential, request_timeout, changes.clone())?;
-        let service = connect_client(changes::Client(changes), &http, &url).await?;
+        let service = connect_client(changes::Client(changes), http, &url).await?;
         let listener = changes::listen(&service).await;
         let has_tools = service
             .peer_info()
@@ -308,7 +302,6 @@ impl Session {
         Ok(Self {
             service,
             _listener: listener,
-            http,
             has_tools,
             request_timeout,
             last_activity: Mutex::new(Instant::now()),
@@ -316,7 +309,7 @@ impl Session {
     }
 
     fn is_closed(&self) -> bool {
-        self.http.expired() || self.service.is_closed()
+        self.service.is_closed()
     }
 
     pub(super) async fn tools(&self) -> Result<Vec<Definition>, Error> {
@@ -433,15 +426,14 @@ fn client_info() -> ClientConfig {
 
 async fn connect_client<H: ClientHandler>(
     handler: H,
-    http: &Http,
+    http: Http,
     url: &Url,
 ) -> Result<RunningService<RoleClient, H>, Error> {
     handler
         .serve_with_lifecycle(
             http.transport(url.as_str()),
-            ClientLifecycleMode::Auto {
+            ClientLifecycleMode::Discover {
                 preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
             },
         )
         .await
@@ -494,9 +486,6 @@ fn initialization_error(error: &ClientInitializeError) -> Error {
         ClientInitializeError::TransportError { error, .. } => transport_error(error)
             .unwrap_or(Error::Unavailable)
             .during_discovery(),
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            initialization_error(fallback)
-        }
         _ => Error::Unavailable,
     }
 }

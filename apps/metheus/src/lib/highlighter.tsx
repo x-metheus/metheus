@@ -1,10 +1,5 @@
 import * as React from "react"
-import {
-  createHighlighterCore,
-  type GrammarState,
-  type HighlighterCore,
-} from "shiki/core"
-import { createJavaScriptRegexEngine } from "shiki/engine/javascript"
+import type { GrammarState, HighlighterCore } from "shiki/core"
 
 // Add the languages you need. Each one loads the first time it is used.
 const languages = {
@@ -37,17 +32,18 @@ const aliases: Record<string, keyof typeof languages> = {
 
 let highlighter: Promise<HighlighterCore> | undefined
 
-function getHighlighter() {
-  highlighter ??= createHighlighterCore({
-    themes: [
-      import("shiki/themes/github-light.mjs"),
-      import("shiki/themes/github-dark.mjs"),
-    ],
+async function createHighlighter() {
+  const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, light, dark] = await Promise.all([
+    import("shiki/core"),
+    import("shiki/engine/javascript"),
+    import("shiki/themes/github-light.mjs"),
+    import("shiki/themes/github-dark.mjs"),
+  ])
+  return createHighlighterCore({
+    themes: [light.default, dark.default],
     langs: [],
     engine: createJavaScriptRegexEngine({ forgiving: true }),
   })
-
-  return highlighter
 }
 
 function getLanguage(language: string) {
@@ -73,7 +69,11 @@ export async function loadHighlighter(language: string) {
     return null
   }
 
-  const shiki = await getHighlighter()
+  highlighter ??= createHighlighter().catch(error => {
+    highlighter = undefined
+    throw error
+  })
+  const shiki = await highlighter
 
   if (lang !== "ansi" && !shiki.getLoadedLanguages().includes(lang)) {
     await shiki.loadLanguage(languages[lang])

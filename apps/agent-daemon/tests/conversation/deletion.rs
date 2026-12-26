@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::fs;
 
 use base64::Engine;
@@ -14,8 +15,7 @@ use super::{
 
 #[tokio::test]
 async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let writer = unauthenticated_client();
@@ -190,14 +190,8 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("inventory.md"),
         )
         .body("# Inventory\n\nShip the persimmons to Shanghai.")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     // Upload, parser claim and completed indexing are separate commits.
     for revision in 1..=3 {
         for stream in [&mut plain, &mut previews] {
@@ -237,8 +231,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
 async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_either_cleanup() {
     use std::time::Duration;
 
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let writer = unauthenticated_client();
@@ -253,14 +246,8 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
         reader
             .get(&url)
             .bearer_auth(&second)
-            .send()
+            .checked_json::<serde_json::Value>()
             .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap()
     };
     let delete = async || {
         writer
@@ -321,10 +308,7 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
 
 #[tokio::test]
 async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
@@ -359,7 +343,7 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let snapshot = daemon.snapshot(&client, bot).await;
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut events = daemon.events(&client, bot, cursor).await;
-    assert_eq!(snapshot["provisional"], serde_json::json!([]));
+    assert!(snapshot.get("provisional").is_none());
 
     let mut other = ReplyStream::new(daemon.send(&client, survivor, "Record violet.").await);
     let other_call = provider.next().await;
@@ -484,10 +468,7 @@ async fn deleting_one_library_preserves_other_bots_and_lexical_recall() {
 }
 
 async fn check_cross_bot_deletion(model: Option<std::ffi::OsString>) {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let command = |provider: &Provider| {

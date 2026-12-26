@@ -36,9 +36,7 @@ mod startup_tests;
 pub use card_responses::{Rejection as CardRejection, Submission as CardSubmission};
 pub use devices::Device;
 pub(crate) use events::PendingDesktopConsent;
-pub use events::{
-    ActivityStart, ConversationEvent, LiveReply, ReplyFragment, ReplySegment, TurnEvent,
-};
+pub use events::{ActivityStart, ConversationEvent, LiveReply, TurnEvent};
 pub use notifications::LiveEvent;
 pub use previews::{ConversationPreview, PreviewStatus};
 pub use search::{MessageMatch, MessageSearchPage, SearchKind};
@@ -1108,7 +1106,7 @@ impl Store {
     pub(crate) async fn commit_interim_reply(
         &self,
         bot: Uuid,
-        position: ReplySegment,
+        turn_id: Uuid,
         entry: ReplyEntryId,
         mut reply: Reply,
     ) -> Result<(ConversationEvent, i64)> {
@@ -1123,11 +1121,7 @@ impl Store {
                      FROM conversation_events WHERE bot_id = ?1 AND name = 'committed'
                      AND json_extract(data, '$.turnId') = ?2
                      AND json_extract(data, '$.replyEntryId') = ?3",
-                        params![
-                            bot.as_bytes(),
-                            position.turn_id.to_string(),
-                            entry.to_string()
-                        ],
+                        params![bot.as_bytes(), turn_id.to_string(), entry.to_string()],
                         |row| {
                             Ok((
                                 ConversationEvent {
@@ -1152,7 +1146,7 @@ impl Store {
                     &mut db.library,
                     bot,
                     &reply,
-                    ReplyOrigin::Interim(position, entry),
+                    ReplyOrigin::Interim(turn_id, entry),
                 )?
                 .context("interim reply has no text")?;
                 tx.commit()?;
@@ -1504,7 +1498,7 @@ fn read_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
 
 enum ReplyOrigin {
     Chat(Uuid),
-    Interim(ReplySegment, ReplyEntryId),
+    Interim(Uuid, ReplyEntryId),
     DelegatedReport(Uuid),
     CollaborationReport(Uuid),
     ScheduledTask,
@@ -1581,16 +1575,15 @@ fn settle_reply(
     #[serde(rename_all = "camelCase")]
     struct PublishedInterim {
         interim: bool,
-        segment: u32,
+
         reply_entry_id: String,
     }
     let (turn_id, interim, background) = match origin {
         ReplyOrigin::Chat(id) => (id, None, None),
-        ReplyOrigin::Interim(position, entry) => (
-            position.turn_id,
+        ReplyOrigin::Interim(turn_id, entry) => (
+            turn_id,
             Some(PublishedInterim {
                 interim: true,
-                segment: position.segment,
                 reply_entry_id: entry.to_string(),
             }),
             None,

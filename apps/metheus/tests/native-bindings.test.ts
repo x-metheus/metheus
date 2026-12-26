@@ -95,7 +95,7 @@ async function withNativeDesktop(
   }
 }
 
-async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "notification" | "onboarding-link" | "onboarding-local" | "onboarding-live-link" | "onboarding-live-exchange"): Promise<unknown> {
+async function exerciseConnectionSwap(mode: "re-pair" | "switch" | "invalid-connection" | "locked-connection" | "notification" | "onboarding-link" | "onboarding-local" | "onboarding-live-link" | "onboarding-live-exchange"): Promise<unknown> {
   const worker = new Worker(new URL("./helpers/connection-hotswap.ts", import.meta.url));
   try {
     return await new Promise((resolve, reject) => {
@@ -291,6 +291,18 @@ test("generated commands route browser opening and propagate native URL validati
 test("IPC failures before a command runs expose a shell code", async () => {
   recordNative({}, { open_browser: "IPC argument was invalid" });
   await expect(resultOf(commands.openBrowser("https://example.com/docs"))).rejects.toMatchObject({ code: "shell_command_failed" });
+});
+
+test("removing an invalid startup connection requires confirmation and permits fresh pairing", async () => {
+  expect(await exerciseConnectionSwap("invalid-connection")).toEqual({
+    controlsBlocked: true, afterCancel: [], controlsReady: true, decisions: ["reset_invalid", "1"], paired: true,
+  });
+});
+
+test("a locked keychain only offers a retry until an invalid connection is identified", async () => {
+  expect(await exerciseConnectionSwap("locked-connection")).toEqual({
+    controlsBlocked: true, afterCancel: ["reload"], controlsReady: true, decisions: ["reload", "reset_invalid", "1"], paired: true,
+  });
 });
 
 test("the pairing screen renders a startup keychain problem in the Display Language", async () => {
@@ -564,19 +576,19 @@ test("background result notifications pass the Bot summary through verbatim", as
 });
 
 test.each(["HTTP request", "native attachment download"])("a paired 409 from the %s opens the App upgrade screen", async path => {
-  const baseUrl = "https://protocol-six.example";
+  const baseUrl = "https://protocol-ten.example";
   const respondWithMismatch = (_url: string | URL | Request, options?: RequestInit) => {
     expect(new Headers(options?.headers).get("x-metheus-protocol-version")).toBe("9");
     return Response.json({
       code: "protocol_version_mismatch",
       message: "the desktop and Agent Daemon protocol versions must match",
-      protocolVersion: 6,
+      protocolVersion: 10,
     }, { status: 409 });
   };
   recordNative({ baseUrl, bootstrap: { preferredLanguages: ["en"] } });
   const bootstrap = await bootstrapConnection();
   const download = spyOn(commands, "downloadDaemonAttachment").mockResolvedValue({ status: "ok", data: {
-    connectionGeneration: "0", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 6 },
+    connectionGeneration: "0", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 10 },
   } });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request, options?: RequestInit) => {
     // Keep the startup probe from supplying the mismatch under test.
@@ -606,7 +618,7 @@ test.each(["HTTP request", "native attachment download"])("a paired 409 from the
       const versions = Object.fromEntries([...browser.document.querySelectorAll("dt")].map(label => [
         label.textContent, label.nextElementSibling?.textContent,
       ]));
-      expect(versions).toEqual({ Metheus: "Protocol 9", "Agent Daemon": "Protocol 6" });
+      expect(versions).toEqual({ Metheus: "Protocol 9", "Agent Daemon": "Protocol 10" });
     });
   } finally {
     const mismatch = protocolMismatch(baseUrl);

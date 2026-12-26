@@ -4,12 +4,14 @@ import threading
 
 from evidence import digest
 
-FEEDBACK = ("status", "fragment", "interim", "terminal", "question", "card")
+COMMIT_FEEDBACK = ("interim", "terminal", "question", "card")
+FEEDBACK = ("status", *COMMIT_FEEDBACK)
 CLIENT = ("first_feedback", "useful_content", *(f"feedback_{kind}" for kind in FEEDBACK))
 METRICS = ("schedule_lateness", "dispatch", "provider_first_token", "daemon_status", *CLIENT,
            "interim_commit", "terminal_commit", "completion", "background_drain",
            "human_wait", "simulator_wait", "non_wait_wall", "work", "parallel_work")
 WAITS = ("human", "simulator")
+SCHEDULED_TIMING_VERSION = 2
 
 
 class ProviderTiming:
@@ -88,11 +90,11 @@ def _scheduled_feedback(events, trigger):
             break
         if kind == "committed" and event.get("background"):
             yield event
-        elif kind in ("activity_status", "fragment", "fragment_snapshot"):
+        elif kind == "activity_status":
             yield event
 
 
-def _scheduled(events, count, observer, *, feedback=True):
+def _scheduled(events, count, observer):
     """The collector observes webhook acceptance and settlement, including restart time."""
     runs = []
     for tick in range(1, count + 1):
@@ -102,9 +104,7 @@ def _scheduled(events, count, observer, *, feedback=True):
             continue
         trigger, = accepted
         task = trigger["task"]
-        window = [dict(trigger, kind="trigger_accepted")]
-        if feedback:
-            window.extend(_scheduled_feedback(events, trigger))
+        window = [dict(trigger, kind="trigger_accepted"), *_scheduled_feedback(events, trigger)]
         outcomes = [e for e in rows if e["kind"] == "settlement" and e["task"] == task
                     and e["seq"] > trigger["seq"] and e["idle"] == [task]]
         if len(outcomes) == 1:
@@ -148,6 +148,7 @@ def measure(events, *, observer="collector", scheduled_runs=None):
                 elapsed[metric] = at
                 evidence[metric] = source
 
+        feedback = None
         if kind == "waiting_for_answer":
             waiting = event
             spans[seq] = {"role": "simulator", "start_ns": offset, "start": seq}
@@ -165,8 +166,10 @@ def measure(events, *, observer="collector", scheduled_runs=None):
         elif kind == "dispatch" or (kind == "provider_first_token" and event["role"] == "main"):
             first(kind)
         elif kind == "activity_status" and (event.get("activity_kind")
-                                              or event.get("text_sha256") not in (digest(None), digest(""))):
+                                              or event.get("text_sha256") not in (None, digest(None), digest(""))):
             first("daemon_status")
+            if event.get("client_feedback") == "status":
+                feedback = "status"
         elif kind in ("outcome_verified", "quiet_settled"):
             first("completion")
             sample["quiet"] = kind == "quiet_settled"
@@ -179,33 +182,34 @@ def measure(events, *, observer="collector", scheduled_runs=None):
                 sample["timeout"] = True
         elif kind == "committed":
             first("interim_commit" if event["interim"] else "terminal_commit")
-        feedback = event.get("client_feedback")
-        if feedback in FEEDBACK:
+            if event.get("client_feedback") in COMMIT_FEEDBACK:
+                feedback = event["client_feedback"]
+                if event.get("useful") is True:
+                    first("useful_content")
+        if feedback:
             first("first_feedback")
             first("feedback_" + feedback)
-            if event.get("useful") is True:
-                first("useful_content")
     sample["spans"] = list(spans.values())
     sample["censored"] = sample.get("censored", False) or any("end_ns" not in s for s in spans.values())
     _durations(sample["spans"], elapsed)
     return sample
 
 
-def verified_trial(trial, events, manifest):
-    """Validate the original sample before deriving any additional milestones for reports."""
+def scheduled_runs(manifest):
+    """Validate the timing format even when no trial has finalized."""
+    if "scheduled_runs" not in manifest and "scheduled_timing_version" not in manifest:
+        return None
     runs = manifest.get("scheduled_runs")
-    measured = measure(events, scheduled_runs=runs)
-    version = manifest.get("scheduled_timing_version", 1)
-    if runs and (type(version) is not int or version not in (1, 2)):
-        raise ValueError("unsupported scheduled timing version")
-    if runs and version == 1:
-        # The original Run measure retained only acceptance and settlement.
-        expected = _scheduled(events, runs, "collector", feedback=False)
-    else:
-        expected = measured
-    if trial.get("timing") != expected:
+    version = manifest.get("scheduled_timing_version")
+    if (manifest.get("timed") is not True or type(runs) is not int or runs < 1
+            or type(version) is not int or version != SCHEDULED_TIMING_VERSION):
+        raise ValueError("invalid scheduled timing format")
+    return runs
+
+
+def verify(trial, events, *, scheduled_runs=None):
+    if digest(trial.get("timing")) != digest(measure(events, scheduled_runs=scheduled_runs)):
         raise ValueError("timing does not match the saved observations")
-    return dict(trial, timing=measured)
 
 
 def summarize(trials, assessments=(), *, planned=None, scheduled_runs=None, partial=()):

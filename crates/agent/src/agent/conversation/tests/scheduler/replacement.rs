@@ -147,7 +147,8 @@ async fn losing_eligibility_while_the_timer_runs_keeps_the_original_request() {
                     .unwrap();
                 let workspace = tempfile::tempdir().unwrap();
                 std::fs::write(workspace.path().join("a.txt"), b"draft").unwrap();
-                let dir = metheus_private_fs::open_absolute_dir(workspace.path()).unwrap();
+                let workspace_path = workspace.path().canonicalize().unwrap();
+                let dir = metheus_private_fs::open_absolute_dir(&workspace_path).unwrap();
                 let file = fixture
                     .store
                     .knowledge_index(fixture.bot)

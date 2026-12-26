@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use reqwest::{Response, header};
 
 use super::*;
@@ -42,14 +43,8 @@ impl Webhook {
                 "{}/bots/{bot}/scheduled-tasks/{task}/webhook",
                 daemon.url
             ))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+            .checked_json()
+            .await;
         Self {
             task: task.to_owned(),
             path: setup["path"].as_str().expect("webhook path").to_owned(),
@@ -81,8 +76,7 @@ impl Webhook {
 #[tokio::test]
 async fn a_run_retry_keeps_the_delegated_correction_for_this_occurrence_only() {
     const CORRECTION: &str = "Include the failing suite for this build only.";
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("webhooks/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("webhooks").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -159,8 +153,7 @@ async fn a_run_retry_keeps_the_delegated_correction_for_this_occurrence_only() {
 
 #[tokio::test]
 async fn overlapping_webhooks_run_once_with_both_payloads_in_arrival_order() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("webhooks/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("webhooks").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -219,10 +212,7 @@ async fn overlapping_webhooks_run_once_with_both_payloads_in_arrival_order() {
 
 #[tokio::test]
 async fn a_webhook_above_the_pending_byte_limit_gets_a_retryable_error() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("webhook-limit/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("webhook-limit").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -277,10 +267,7 @@ async fn a_webhook_above_the_pending_byte_limit_gets_a_retryable_error() {
 
 #[tokio::test]
 async fn stopping_a_webhook_run_preserves_pending_payloads() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("webhook-stop/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("webhook-stop").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -341,10 +328,7 @@ async fn stopping_a_webhook_run_preserves_pending_payloads() {
 
 #[tokio::test]
 async fn disabling_or_deleting_a_webhook_task_clears_pending_payloads() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("webhook-controls/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("webhook-controls").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -434,10 +418,7 @@ async fn disabling_or_deleting_a_webhook_task_clears_pending_payloads() {
 
 #[tokio::test]
 async fn a_second_webhook_interruption_reports_once_and_runs_pending_payloads() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("webhook-restart/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("webhook-restart").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;

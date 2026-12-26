@@ -231,12 +231,12 @@ async fn failed_one_time_runs_survive_plan_deletion_and_dismissal_is_bot_and_run
         .with_connection(move |db| {
             let tx = db.transaction()?;
             let mut failure = failure;
-            let failed_at = failure.failed_at.expect("new failures have a timestamp");
-            failure.failed_at = Some(failed_at + 1);
+            let failed_at = failure.failed_at;
+            failure.failed_at = failed_at + 1;
             record_scheduled_failure(&tx, other, &failure)?;
             for id in 1..=11_u64 {
                 failure.run = Uuid::from_u128(u128::from(id));
-                failure.failed_at = Some(failed_at + i64::try_from(id)? + 1);
+                failure.failed_at = failed_at + i64::try_from(id)? + 1;
                 record_scheduled_failure(&tx, bot, &failure)?;
             }
             tx.commit()?;

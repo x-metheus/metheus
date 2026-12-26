@@ -235,8 +235,6 @@ fn read_turn(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<
 
 fn retryable_work(status: &str, problem: Option<&str>) -> bool {
     match (status, problem) {
-        // Older daemons persisted restart interruption without a problem body.
-        ("interrupted", None) => true,
         ("interrupted" | "failed", Some(problem)) => {
             serde_json::from_str::<ProblemBody>(problem).is_ok_and(|body| {
                 matches!(body.problem, ProblemKind::Daemon(code) if code.is_retryable_infrastructure())
@@ -388,9 +386,8 @@ fn follows_interruption(db: &Connection, source: UserMessageSource) -> Result<bo
     let Some((true, problem)) = prior else {
         return Ok(false);
     };
-    // Legacy restart interruptions have no problem body. Context refusals
-    // also use `interrupted`, but do not indicate a daemon restart.
-    Ok(problem.is_none_or(|json| {
+    // Context refusals also use `interrupted`. Only a restart warrants a note.
+    Ok(problem.is_some_and(|json| {
         serde_json::from_str::<ProblemBody>(&json).is_ok_and(|body| {
             matches!(
                 body.problem,

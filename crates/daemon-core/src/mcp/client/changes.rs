@@ -2,7 +2,7 @@
 //! clears local summaries and advances the generation checked at publication.
 
 use rmcp::ClientHandler;
-use rmcp::model::{ClientConfig, ProtocolVersion, ServerNotification, SubscriptionFilter};
+use rmcp::model::{ClientConfig, ServerNotification, SubscriptionFilter};
 use rmcp::service::{NotificationContext, RoleClient, RunningService};
 
 use super::{SessionKey, client_info};
@@ -59,9 +59,7 @@ impl Drop for Listener {
 pub(super) async fn listen(service: &RunningService<RoleClient, Client>) -> Option<Listener> {
     let changes = service.service().0.clone()?;
     let info = service.peer_info()?;
-    if info.protocol_version < ProtocolVersion::NO_INITIALIZE
-        || info.capabilities.tools.as_ref()?.list_changed != Some(true)
-    {
+    if info.capabilities.tools.as_ref()?.list_changed != Some(true) {
         return None;
     }
     let filter = SubscriptionFilter::builder().tools_list_changed().build();

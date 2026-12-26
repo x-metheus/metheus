@@ -79,23 +79,6 @@ impl Fixture {
             .expect("the time Trigger should admit a Run")
     }
 
-    async fn start_legacy_detached_precheck(&self, plan: &Plan) -> Run {
-        let run = self.start(plan).await;
-        // A v3 one-time retry could have a Precheck Run with its plan already deleted.
-        let task = plan.id;
-        self.store
-            .with_connection(move |db| {
-                db.execute(
-                    "DELETE FROM scheduled_tasks WHERE id = ?1",
-                    [task.as_bytes()],
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        run
-    }
-
     async fn settle_precheck_report(&self, run: Uuid) {
         self.store
             .finish_scheduled(
@@ -228,6 +211,7 @@ async fn time_trigger_admits_a_precheck_without_a_provider() {
     let plan = fixture.plan(once(), file_check()).await;
     let run = fixture.start(&plan).await;
     assert!(matches!(run.stage, Stage::Precheck(_)));
+    assert!(!fixture.store.scheduled_action_is_active(run.id).unwrap());
     let duplicate = fixture
         .store
         .start_scheduled(
@@ -239,7 +223,7 @@ async fn time_trigger_admits_a_precheck_without_a_provider() {
         .await
         .unwrap();
     assert!(duplicate.run.is_none());
-    assert!(fixture.plans().await[0].running);
+    assert!(fixture.plans().await[0].active_run.is_some());
 
     let unchanged = fixture
         .store
@@ -288,8 +272,8 @@ async fn a_change_enters_action_in_the_same_run_and_the_next_identical_read_is_q
         .action
         .unwrap();
     assert_eq!(action.id, run.id);
-    assert!(fixture.store.precheck_action_is_active(run.id).unwrap());
-    assert!(fixture.plans().await[0].running);
+    assert!(fixture.store.scheduled_action_is_active(run.id).unwrap());
+    assert!(fixture.plans().await[0].active_run.is_some());
     assert_eq!(
         action.task.instructions,
         "Decide what to do about the release."
@@ -348,7 +332,7 @@ async fn an_interrupted_one_time_action_reuses_its_precheck_finding() {
     assert_eq!(runs.len(), 1);
     let rerun = runs.pop().unwrap();
     assert_ne!(rerun.id, run.id);
-    assert!(fixture.plans().await[0].running);
+    assert!(fixture.plans().await[0].active_run.is_some());
     assert!(fixture.messages().await.is_empty());
     assert!(
         rerun
@@ -357,7 +341,8 @@ async fn an_interrupted_one_time_action_reuses_its_precheck_finding() {
             .contains("rerun after an Agent Daemon restart")
     );
     assert!(rerun.task.instructions.contains("partly completed"));
-    assert!(fixture.store.precheck_action_is_active(rerun.id).unwrap());
+    assert!(fixture.store.scheduled_action_is_active(rerun.id).unwrap());
+    assert!(!fixture.store.scheduled_action_is_active(run.id).unwrap());
     assert_finding(rerun.stage);
     fixture
         .store
@@ -446,6 +431,15 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
             ),
             _ => unreachable!(),
         }
+        if control == "stop" && !plan.is_ongoing() {
+            assert!(
+                !fixture
+                    .plans()
+                    .await
+                    .iter()
+                    .any(|saved| saved.id == plan.id)
+            );
+        }
         assert!(
             fixture
                 .store
@@ -481,7 +475,13 @@ async fn stopping_disabling_or_deleting_precheck_discards_late_observations() {
         );
     }
     assert!(fixture.messages().await.is_empty());
-    assert!(fixture.plans().await.iter().all(|plan| !plan.running));
+    assert!(
+        fixture
+            .plans()
+            .await
+            .iter()
+            .all(|plan| plan.active_run.is_none())
+    );
     let snapshot = fixture
         .store
         .conversation_snapshot(fixture.bot)
@@ -506,7 +506,15 @@ async fn cancellation_revokes_action_eligibility_before_dispatch() {
         .unwrap()
         .unwrap();
     assert!(finding.action.is_some());
-    assert!(fixture.store.precheck_action_is_active(run.id).unwrap());
+    assert!(fixture.store.scheduled_action_is_active(run.id).unwrap());
+    assert!(
+        fixture
+            .store
+            .stop_scheduled_run(fixture.bot, run.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         fixture
             .store
@@ -515,7 +523,7 @@ async fn cancellation_revokes_action_eligibility_before_dispatch() {
             .unwrap()
             .is_some()
     );
-    assert!(!fixture.store.precheck_action_is_active(run.id).unwrap());
+    assert!(!fixture.store.scheduled_action_is_active(run.id).unwrap());
     assert!(
         fixture
             .store
@@ -570,14 +578,22 @@ async fn a_second_restart_retains_the_interrupted_run_without_timeline_activity(
 }
 
 #[tokio::test]
-async fn a_legacy_detached_precheck_is_retained_as_interrupted_on_restart() {
+async fn one_time_precheck_is_consumed_after_its_only_rerun_is_interrupted() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
-    let run = fixture.start_legacy_detached_precheck(&plan).await;
-    assert!(fixture.plans().await.is_empty());
+    let first = fixture.start(&plan).await;
+    fixture.restart();
+    let mut runs = fixture.store.recover_scheduled().await.unwrap();
+    assert_eq!(runs.len(), 1);
+    let run = runs.pop().unwrap();
+    assert_ne!(run.id, first.id);
+    assert!(fixture.store.precheck_is_active(run.id).unwrap());
+    assert!(!fixture.store.precheck_is_active(first.id).unwrap());
+    assert!(fixture.plans().await[0].active_run.is_some());
 
     fixture.restart();
     assert!(fixture.store.recover_scheduled().await.unwrap().is_empty());
+    assert!(fixture.plans().await.is_empty());
     assert!(!fixture.store.precheck_is_active(run.id).unwrap());
     let failures = fixture
         .store
@@ -591,10 +607,10 @@ async fn a_legacy_detached_precheck_is_retained_as_interrupted_on_restart() {
 }
 
 #[tokio::test]
-async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
+async fn one_time_precheck_failure_recovers_before_action_dispatch() {
     let mut fixture = Fixture::new().await;
     let plan = fixture.plan(once(), file_check()).await;
-    let run = fixture.start_legacy_detached_precheck(&plan).await;
+    let run = fixture.start(&plan).await;
     let mut failure = activity_problems::problem(
         Problem::PrecheckInputTooLarge { limit_kib: 1024 },
         "The Precheck file exceeds the 1 MiB limit.",
@@ -621,7 +637,9 @@ async fn a_detached_precheck_failure_recovers_before_action_dispatch() {
         panic!("expected a failure finding");
     };
     assert_eq!(problem, failure);
+    assert!(fixture.store.scheduled_action_is_active(rerun.id).unwrap());
     fixture.settle_precheck_report(rerun.id).await;
+    assert!(fixture.plans().await.is_empty());
     assert!(
         fixture
             .store

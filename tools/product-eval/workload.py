@@ -9,7 +9,7 @@ import sys
 from types import SimpleNamespace
 from uuid import uuid4
 
-from evidence import capture, check_output, digest, read_run, reconcile, save
+from evidence import capture, check_output, digest, read_run, reconcile, run_cli, save
 from recovery import offline_home
 
 HERE = Path(__file__).resolve().parent
@@ -90,20 +90,7 @@ def assess(manifest, trial, events):
     if interrupted and verdict != "fail":
         verdict = "execution_error" if trial["status"] == "error" else "canceled"
     return {"run_id": manifest["run_id"], "trial_id": trial["trial_id"], "evidence_sha256": digest(trial),
-            "rubric": "small-text-v1", "scorer": "offline-mechanical-v2" if interrupted else "offline-mechanical-v1",
-            "checks": checks,
-            "verdict": verdict}
-
-
-def compatible(saved, score):
-    """Recognize the exact older error record, which marked missing assertions false."""
-    if digest(saved) == digest([score]):
-        return True
-    if score["scorer"] != "offline-mechanical-v2":
-        return False
-    checks = [dict(c, passed=False) if c["passed"] is None else c for c in score["checks"]]
-    legacy = dict(score, scorer="offline-mechanical-v1", verdict="execution_error", checks=checks)
-    return digest(saved) == digest([legacy])
+            "rubric": "small-text-v1", "scorer": "offline-mechanical-v2", "checks": checks, "verdict": verdict}
 
 
 def memory_fixture():
@@ -135,7 +122,7 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
         if row["case_id"] != "small-text" or row["unavailable"] or wire_limit is not None:
             raise ValueError("expected a planned small-text wire check")
         wire_limit = row["wire_limit"]
-    # Keep the advertised model and legacy memory assertions identical across wire checks.
+    # Keep the advertised model and memory assertions identical across wire checks.
     if wire_limit is None:
         wire_limit = workload["input_budget"]
     if type(wire_limit) is not int or wire_limit < 1:
@@ -190,9 +177,8 @@ def run(daemon, out, wire_limit=None, *, study=None, trial_id=None):
 def replay(out):
     manifest, trials, saved, events = read_run(out)
     scores = [assess(manifest, trial, events) for trial in trials]
-    matched = compatible(saved, scores[0]) if len(scores) == 1 else digest(saved) == digest(scores)
-    summary = reconcile(manifest, trials, scores if matched else saved)
-    if not matched:
+    summary = reconcile(manifest, trials, saved)
+    if digest(saved) != digest(scores):
         summary["complete"] = False
         summary["assessment_mismatch"] = True
         summary["failed"] |= any(row["verdict"] == "fail" for row in scores)
@@ -214,8 +200,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except (ValueError, OSError, KeyError, TypeError) as exc:
-        print(f"Invalid workload input or output ({type(exc).__name__})", file=sys.stderr)
-        sys.exit(2)
+    run_cli(main, "workload")

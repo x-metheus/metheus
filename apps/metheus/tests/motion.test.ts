@@ -36,13 +36,11 @@ test("desktop CSS and Motion transitions share durations, curves and spring para
   }
 });
 
-test("only a missing Motion choice inherits disabled Bot avatars as Reduced", () => {
-  expect(savedMotion(null, "false")).toBe("reduced");
-  expect(savedMotion(null, "true")).toBe("full");
-  expect(savedMotion(null, null)).toBe("full");
-  expect(savedMotion("invalid", "false")).toBe("full");
+test("Motion defaults to Full for a missing or invalid choice", () => {
+  expect(savedMotion(null)).toBe("full");
+  expect(savedMotion("invalid")).toBe("full");
   for (const level of ["full", "reduced", "off"] as const) {
-    expect(savedMotion(level, "false")).toBe(level);
+    expect(savedMotion(level)).toBe(level);
   }
 });
 

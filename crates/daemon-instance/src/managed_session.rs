@@ -37,8 +37,8 @@ pub struct SessionFile {
     pub identity: ManagedSessionIdentity,
     /// Per-launch credential used for the internal control routes.
     pub token: String,
-    /// Loopback listener address, if recorded by the daemon.
-    pub address: Option<SocketAddr>,
+    /// Loopback listener address for this boot.
+    pub address: SocketAddr,
 }
 
 impl fmt::Debug for SessionFile {
@@ -63,8 +63,8 @@ pub struct ManagedProcess {
     /// Daemon Home and boot serving the request.
     #[serde(flatten)]
     pub identity: ManagedSessionIdentity,
-    /// OS process ID. Older responses may omit the PID or send null.
-    pub pid: Option<NonZeroU32>,
+    /// OS process ID of this boot.
+    pub pid: NonZeroU32,
 }
 
 const TOKEN_BYTES: usize = 32;

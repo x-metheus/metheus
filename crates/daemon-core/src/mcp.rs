@@ -41,8 +41,8 @@ pub struct DirectoryEntry {
 pub struct ToolSummary {
     pub name: String,
     pub description: Option<String>,
-    // Legacy summaries have no evidence until the next complete listing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // A complete listing records either the matching review fingerprint or explicit null.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub(crate) review: Option<String>,
 }
 

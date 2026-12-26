@@ -26,10 +26,7 @@ use tokio::{
 };
 
 use crate::{
-    agent_daemon::{
-        EffectiveLifecycleMode, LocalDaemon, LocalLifecycleMode, ManagedStopOutcome,
-        ManagedUpdateStop,
-    },
+    agent_daemon::{LocalDaemon, LocalLifecycleMode, ManagedStopOutcome, ManagedUpdateStop},
     daemon_proxy::require_main,
     install_record::{self, InstallLock, InstallRecord},
     shell_error::ShellError,
@@ -48,8 +45,6 @@ pub(super) struct ReadyUpdate {
     version: String,
     /// Unsigned release metadata for compatibility messages.
     protocol_version: Option<u32>,
-    /// Unsigned minimum Agent Daemon protocol accepted by this release.
-    min_daemon_protocol: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -77,7 +72,7 @@ struct InstallRecovery {
     #[serde(skip)]
     record: InstallRecord,
     #[serde(skip)]
-    revision: Option<uuid::Uuid>,
+    revision: uuid::Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -103,20 +98,19 @@ pub(super) enum InstallRecoveryAction {
 fn scan_install_recovery(
     lock: &mut InstallLock,
     running_version: &str,
-    mode: impl FnOnce() -> Result<EffectiveLifecycleMode, ShellError>,
+    mode: impl FnOnce() -> Result<LocalLifecycleMode, ShellError>,
     restart: impl FnOnce() -> Result<(), ShellError>,
 ) -> Result<Option<InstallRecovery>, ShellError> {
     let Some(record) = lock.read().map_err(install_failed)? else {
         return Ok(None);
     };
+    let revision = lock.revision().map_err(install_failed)?;
     let failed_version =
         (running_version == record.from_version).then(|| record.target_version.clone());
     let (manual_daemon_stopped, error) = if record.daemon_stopped {
         match mode() {
-            Ok(EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual)) => (true, None),
-            Ok(EffectiveLifecycleMode::Configured(LocalLifecycleMode::Background))
-                if failed_version.is_none() =>
-            {
+            Ok(LocalLifecycleMode::Manual) => (true, None),
+            Ok(LocalLifecycleMode::Background) if failed_version.is_none() => {
                 (false, restart().err())
             }
             Ok(_) => (false, None),
@@ -139,7 +133,7 @@ fn scan_install_recovery(
         notice,
         error,
         record,
-        revision: lock.revision().map_err(install_failed)?,
+        revision,
     }))
 }
 
@@ -183,15 +177,11 @@ pub(super) struct VerifiedUpdate {
 
 impl VerifiedUpdate {
     fn ready(&self) -> ReadyUpdate {
-        let read_protocol = |field: &str| {
-            self.update.raw_json[field]
-                .as_u64()
-                .and_then(|version| version.try_into().ok())
-        };
         ReadyUpdate {
             version: self.update.version.clone(),
-            protocol_version: read_protocol("protocolVersion"),
-            min_daemon_protocol: read_protocol("minDaemonProtocol"),
+            protocol_version: self.update.raw_json["protocolVersion"]
+                .as_u64()
+                .and_then(|version| version.try_into().ok()),
         }
     }
 
@@ -707,7 +697,7 @@ async fn initialize_recovery<R: Runtime>(app: &AppHandle<R>) -> Result<bool, She
         let recovery = scan_install_recovery(
             &mut lock,
             &worker.package_info().version.to_string(),
-            || daemon.effective_lifecycle_mode(),
+            || daemon.lifecycle_mode(),
             || daemon.restore_after_update(),
         )?;
         Ok::<_, ShellError>(Some((lock, recovery)))
@@ -850,8 +840,8 @@ pub(super) struct InstallConfirmationLabels {
 }
 
 impl InstallConfirmationLabels {
-    async fn confirm<R: Runtime>(self, app: &AppHandle<R>, mode: EffectiveLifecycleMode) -> bool {
-        let message = if mode == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual) {
+    async fn confirm<R: Runtime>(self, app: &AppHandle<R>, mode: LocalLifecycleMode) -> bool {
+        let message = if mode == LocalLifecycleMode::Manual {
             format!("{}\n\n{}", self.message, self.manual_message)
         } else {
             self.message
@@ -977,7 +967,7 @@ fn lock_for_update(directory: &Path) -> Result<InstallLock, ShellError> {
 trait DaemonForInstall {
     type Target;
 
-    async fn prepare(&self) -> Result<Option<(EffectiveLifecycleMode, Self::Target)>, ShellError>;
+    async fn prepare(&self) -> Result<Option<(LocalLifecycleMode, Self::Target)>, ShellError>;
     async fn stop(&self, target: Self::Target) -> Result<ManagedStopOutcome, ShellError>;
     fn restart(&self) -> Result<(), ShellError>;
 }
@@ -985,7 +975,7 @@ trait DaemonForInstall {
 impl DaemonForInstall for LocalDaemon {
     type Target = ManagedUpdateStop;
 
-    async fn prepare(&self) -> Result<Option<(EffectiveLifecycleMode, Self::Target)>, ShellError> {
+    async fn prepare(&self) -> Result<Option<(LocalLifecycleMode, Self::Target)>, ShellError> {
         Ok(self
             .prepare_update_stop()
             .await?
@@ -1017,7 +1007,7 @@ async fn install_with_daemon<'a>(
     progress: &'a InstallProgress,
     mut recovery: Option<InstallRecovery>,
     daemon: &impl DaemonForInstall,
-    confirm: impl AsyncFnOnce(EffectiveLifecycleMode) -> bool,
+    confirm: impl AsyncFnOnce(LocalLifecycleMode) -> bool,
     install: impl AsyncFnOnce() -> Result<(), ShellError>,
 ) -> InstallWithDaemonOutcome<'a> {
     let result = async {
@@ -1069,7 +1059,7 @@ async fn install_with_daemon<'a>(
             }
             let repaired = match &mut recovery {
                 Some(previous) => lock.write(&previous.record).map(|revision| {
-                    previous.revision = Some(revision);
+                    previous.revision = revision;
                 }),
                 None => lock.clear(),
             };

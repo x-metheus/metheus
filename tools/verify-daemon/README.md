@@ -11,7 +11,7 @@ mise run verify-status -- --plan daemon --json
 mise run verify-status -- --report path/to/summary.json --ci-json path/to/checks.json
 ```
 
-Preflight returns 0 on a capable host, 1 for prerequisites that prevent starting, and 2 for partial coverage. It probes the ordered JSON aggregate used in migrations, SQLite WAL and lock handoff in the temporary directory, and the isolated system runtime on Linux. A successful smoke test cannot rule out later filesystem contention. If storage fails, choose a writable local `TMPDIR`. Full replay needs Linux with private namespaces. Keep isolation enabled.
+Preflight returns 0 on a capable host, 1 for prerequisites that prevent starting, and 2 for partial coverage. It probes SQLite ordered JSON aggregation, SQLite WAL and lock handoff in the temporary directory, and the isolated system runtime on Linux. A successful smoke test cannot rule out later filesystem contention. If storage fails, choose a writable local `TMPDIR`. Full replay needs Linux with private namespaces. Keep isolation enabled.
 
 The PR plan runs workspace tests and both snapshot generators in `test-workspace`. Use `mise run verify-preflight -- --eval-only` for evaluation prerequisites alone.
 

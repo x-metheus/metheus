@@ -43,7 +43,6 @@ const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 pub(super) const PROFILE_DIRECTORY: &str = "agent-daemon";
 pub(super) const DAEMON_ONLY_ARG: &str = "--start-daemon-only";
-const NO_AUTOSTART: &str = "disable-autostart";
 const LIFECYCLE_MODE_FILE: &str = "lifecycle-mode.json";
 const MANAGED_SESSION_FILE: &str = "managed-session.json";
 const DAEMON_BINARY: &str = if cfg!(windows) {
@@ -58,18 +57,6 @@ pub(super) enum LocalLifecycleMode {
     Background,
     AppBound,
     Manual,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum EffectiveLifecycleMode {
-    Configured(LocalLifecycleMode),
-    Legacy,
-}
-
-impl EffectiveLifecycleMode {
-    fn starts_with_app(self) -> bool {
-        self != Self::Configured(LocalLifecycleMode::Manual)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,19 +84,19 @@ impl AutostartRegistrar for tauri_plugin_autostart::AutoLaunchManager {
     }
 }
 
-fn read_lifecycle_mode(directory: &Path) -> Result<EffectiveLifecycleMode, ShellError> {
+fn read_lifecycle_mode(directory: &Path) -> Result<Option<LocalLifecycleMode>, ShellError> {
     match fs::read(directory.join(LIFECYCLE_MODE_FILE)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(EffectiveLifecycleMode::Configured)
+            .map(Some)
             .map_err(lifecycle_failed),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(EffectiveLifecycleMode::Legacy),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(lifecycle_failed(error)),
     }
 }
 
 pub(super) fn login_mode_enabled(directory: &Path) -> Result<bool, ShellError> {
-    Ok(read_lifecycle_mode(directory)?
-        == EffectiveLifecycleMode::Configured(LocalLifecycleMode::Background))
+    // A stale login entry must never start the daemon without an explicit choice.
+    Ok(read_lifecycle_mode(directory)? == Some(LocalLifecycleMode::Background))
 }
 
 pub(super) fn lifecycle_failed(detail: impl std::fmt::Display) -> ShellError {
@@ -176,8 +163,6 @@ pub(super) enum ManagedStopOutcome {
     Stopped,
     Stale,
     NotManaged,
-    /// Compatibility path for app-bound exit with a daemon that does not report its PID.
-    LegacyShutdownAccepted,
 }
 
 fn config_failed(error: &DaemonHomeError) -> ShellError {
@@ -226,9 +211,9 @@ type ProcessExitCheck = Box<dyn FnMut() -> std::io::Result<bool> + Send>;
 /// The authenticated daemon and its process watcher, pinned before update confirmation.
 #[cfg(desktop)]
 pub(super) struct ManagedUpdateStop {
-    pub(super) mode: EffectiveLifecycleMode,
+    pub(super) mode: LocalLifecycleMode,
     active: ActiveManagedDaemon,
-    watch: std::io::Result<Option<ProcessExitCheck>>,
+    watch: std::io::Result<ProcessExitCheck>,
 }
 
 enum ManagedDaemonProbe {
@@ -252,7 +237,8 @@ async fn active_managed_process(
 ) -> Result<Option<ManagedProcess>, String> {
     use reqwest::StatusCode;
 
-    if session.identity.instance_id != health.instance_id {
+    if session.identity.instance_id != health.instance_id || local_origin(session.address) != origin
+    {
         return Ok(None);
     }
     let response = client
@@ -350,14 +336,40 @@ impl LocalDaemon {
         local_origin(address(DEFAULT_LISTEN_PORT))
     }
 
-    fn read_managed_session(&self) -> Option<SessionFile> {
+    fn read_managed_session(&self) -> Result<Option<SessionFile>, &'static str> {
+        const INVALID: &str = "Invalid local Agent Daemon managed session";
+        const UNREADABLE: &str = "Could not read the local Agent Daemon's managed session";
+        const LIMIT: usize = 1024;
         let path = self.profile_directory.join(MANAGED_SESSION_FILE);
-        if !fs::symlink_metadata(&path).ok()?.is_file() {
-            return None;
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Some platforms also report NotFound when a parent is a regular file.
+                return match fs::metadata(&self.profile_directory) {
+                    Ok(parent) if parent.is_dir() => Ok(None),
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                    _ => Err(UNREADABLE),
+                };
+            }
+            Err(_) => return Err(UNREADABLE),
+            Ok(metadata) if !metadata.is_file() => return Err(INVALID),
+            Ok(_) => {}
         }
-        let reader = File::open(path).ok()?.take(1024);
-        let session: SessionFile = serde_json::from_reader(BufReader::new(reader)).ok()?;
-        valid_token(&session.token).then_some(session)
+        // Never include the session contents or a deserializer error in a shell problem.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
+        File::open(path)
+            .and_then(|file| file.take((LIMIT + 1) as u64).read_to_end(&mut bytes))
+            .map_err(|_| UNREADABLE)?;
+        if bytes.len() > LIMIT {
+            return Err(INVALID);
+        }
+        let session: SessionFile = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        if !session.address.ip().is_loopback()
+            || session.address.port() == 0
+            || !valid_token(&session.token)
+        {
+            return Err(INVALID);
+        }
+        Ok(Some(session))
     }
 
     pub(super) async fn info(&self) -> super::connection_ipc::LocalDaemonInfo {
@@ -366,9 +378,8 @@ impl LocalDaemon {
             .lock()
             .expect("saved daemon identity lock poisoned")
             .is_some();
-        let (mode, problem) = match self.effective_lifecycle_mode() {
-            Ok(EffectiveLifecycleMode::Configured(mode)) => (Some(mode), None),
-            Ok(EffectiveLifecycleMode::Legacy) => (None, None),
+        let (mode, problem) = match self.lifecycle_mode() {
+            Ok(mode) => (Some(mode), None),
             Err(error) => (None, Some(error)),
         };
         let managed = paired && self.attached_managed_instance().await.unwrap_or(false);
@@ -381,26 +392,9 @@ impl LocalDaemon {
         }
     }
 
-    pub(super) fn effective_lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
-        let _guard = self.lifecycle.lock().expect("lifecycle lock poisoned");
-        self.lifecycle_mode()
-    }
-
-    fn lifecycle_mode(&self) -> Result<EffectiveLifecycleMode, ShellError> {
-        let persisted = read_lifecycle_mode(&self.profile_directory)?;
-        let marker = self.profile_directory.join(NO_AUTOSTART);
-        if !marker.try_exists().map_err(lifecycle_failed)? {
-            return Ok(persisted);
-        }
-        let mode = match persisted {
-            EffectiveLifecycleMode::Legacy => {
-                self.write_lifecycle_mode(LocalLifecycleMode::Manual)?;
-                EffectiveLifecycleMode::Configured(LocalLifecycleMode::Manual)
-            }
-            mode => mode,
-        };
-        self.remove_legacy_marker()?;
-        Ok(mode)
+    pub(super) fn lifecycle_mode(&self) -> Result<LocalLifecycleMode, ShellError> {
+        // Match the local pairing screen's default without registering a login item.
+        Ok(read_lifecycle_mode(&self.profile_directory)?.unwrap_or(LocalLifecycleMode::Background))
     }
 
     fn write_lifecycle_mode(&self, mode: LocalLifecycleMode) -> Result<(), ShellError> {
@@ -414,14 +408,6 @@ impl LocalDaemon {
         Ok(())
     }
 
-    fn remove_legacy_marker(&self) -> Result<(), ShellError> {
-        match fs::remove_file(self.profile_directory.join(NO_AUTOSTART)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(lifecycle_failed(error)),
-        }
-    }
-
     pub(super) fn set_lifecycle_mode(
         &self,
         mode: LocalLifecycleMode,
@@ -430,7 +416,6 @@ impl LocalDaemon {
         let _guard = self.lifecycle.lock().expect("lifecycle lock poisoned");
         // Commit the policy first so a stale login entry observes the new mode even if removal fails.
         self.write_lifecycle_mode(mode)?;
-        self.remove_legacy_marker()?;
         let startup = match mode {
             LocalLifecycleMode::Background => LoginStartup::Enabled,
             LocalLifecycleMode::AppBound | LocalLifecycleMode::Manual => LoginStartup::Disabled,
@@ -483,7 +468,7 @@ impl LocalDaemon {
         let _lifecycle = self.lifecycle.lock().expect("lifecycle lock poisoned");
         let allowed = match intent {
             LaunchIntent::Login => login_mode_enabled(&self.profile_directory)?,
-            _ => self.lifecycle_mode()?.starts_with_app(),
+            _ => self.lifecycle_mode()? != LocalLifecycleMode::Manual,
         };
         if std::net::TcpStream::connect_timeout(&address, REQUEST_TIMEOUT).is_ok() {
             return Ok(Some(address));
@@ -590,7 +575,7 @@ impl LocalDaemon {
         }
 
         let _lifecycle = self.lifecycle.lock().expect("lifecycle lock poisoned");
-        if !self.lifecycle_mode()?.starts_with_app() {
+        if self.lifecycle_mode()? == LocalLifecycleMode::Manual {
             return Ok(false);
         }
         let bundled = bundled_daemon_binary().ok_or_else(|| {
@@ -635,6 +620,16 @@ impl LocalDaemon {
                 if let Some(process) = child.as_mut() {
                     // A standalone daemon may hold daemon.lock and still be initializing.
                     child_exit = process.process.try_wait().map_err(launch_failed)?;
+                    if child_exit.and_then(|exit| exit.code())
+                        == Some(i32::from(
+                            metheus_daemon_instance::DATABASE_REBUILD_REQUIRED,
+                        ))
+                    {
+                        return Err(ShellError::new(
+                            ShellDatabaseRebuildRequired,
+                            "The local Agent Daemon needs a fresh Daemon Home",
+                        ));
+                    }
                 } else if intent != LaunchIntent::Login {
                     return match probe {
                         HealthProbe::NotListening => Ok(None),
@@ -661,6 +656,26 @@ impl LocalDaemon {
         ))
     }
 
+    async fn launch_readiness(
+        &self,
+        address: SocketAddr,
+        intent: LaunchIntent,
+        replace: impl FnOnce() -> Result<bool, ShellError> + Send + 'static,
+    ) -> Result<Option<LocalReadiness>, ShellError> {
+        let ready = self.readiness(address, intent).await?;
+        if ready
+            .as_ref()
+            .is_some_and(|r| r.protocol_version < PROTOCOL_VERSION)
+            && tauri::async_runtime::spawn_blocking(replace)
+                .await
+                .map_err(launch_failed)??
+        {
+            // The previous child has exited. Only its replacement can report readiness.
+            return self.readiness(address, intent).await;
+        }
+        Ok(ready)
+    }
+
     async fn readiness(
         &self,
         address: SocketAddr,
@@ -683,7 +698,7 @@ impl LocalDaemon {
                 "The local Agent Daemon identity changed",
             ));
         }
-        let managed_boot = if let Some(session) = self.read_managed_session() {
+        let managed_boot = if let Ok(Some(session)) = self.read_managed_session() {
             active_managed_process(&session, &local_client()?, &local_origin(address), &health)
                 .await
                 .ok()
@@ -706,9 +721,7 @@ impl LocalDaemon {
     }
 
     pub(super) async fn shutdown_on_exit(&self) -> Result<(), ShellError> {
-        if self.effective_lifecycle_mode()?
-            != EffectiveLifecycleMode::Configured(LocalLifecycleMode::AppBound)
-        {
+        if self.lifecycle_mode()? != LocalLifecycleMode::AppBound {
             return Ok(());
         }
         self.stop_managed_daemon(ManagedStopScope::AppExit)
@@ -736,12 +749,8 @@ impl LocalDaemon {
         else {
             return Ok(None);
         };
-        let mode = self.effective_lifecycle_mode()?;
-        let watch = active
-            .process
-            .pid
-            .map(|pid| watch(pid).map(|check| Box::new(check) as ProcessExitCheck))
-            .transpose();
+        let mode = self.lifecycle_mode()?;
+        let watch = watch(active.process.pid).map(|check| Box::new(check) as ProcessExitCheck);
         Ok(Some(ManagedUpdateStop {
             mode,
             active,
@@ -756,13 +765,10 @@ impl LocalDaemon {
     ) -> Result<ManagedStopOutcome, ShellError> {
         let scope = ManagedStopScope::Update;
         let mut exited = target.watch.map_err(|error| scope.failed(error))?;
-        if let Some(check) = &mut exited {
-            if check().map_err(|error| scope.failed(error))? {
-                return Ok(ManagedStopOutcome::Stale);
-            }
+        if exited().map_err(|error| scope.failed(error))? {
+            return Ok(ManagedStopOutcome::Stale);
         }
-        self.stop_active_managed_daemon(scope, target.active, exited)
-            .await
+        Self::stop_active_managed_daemon(scope, target.active, exited).await
     }
 
     /// Restore a daemon stopped by the update, including on an explicit Start in manual mode.
@@ -802,8 +808,6 @@ impl LocalDaemon {
 
     /// Stops the authenticated local boot and waits for its OS process to exit.
     ///
-    /// App-bound exit uses session cleanup for legacy daemons that omit the PID.
-    ///
     /// # Errors
     /// Returns a coded error if shutdown is refused or the required confirmation fails.
     pub(super) async fn stop_managed_daemon(
@@ -828,20 +832,14 @@ impl LocalDaemon {
             ManagedDaemonProbe::NotManaged => return Ok(ManagedStopOutcome::NotManaged),
         };
         // Attach before sending shutdown, while the PID still belongs to this boot.
-        let exited = active
-            .process
-            .pid
-            .map(watch)
-            .transpose()
-            .map_err(|error| scope.failed(error))?;
-        self.stop_active_managed_daemon(scope, active, exited).await
+        let exited = watch(active.process.pid).map_err(|error| scope.failed(error))?;
+        Self::stop_active_managed_daemon(scope, active, exited).await
     }
 
     async fn stop_active_managed_daemon(
-        &self,
         scope: ManagedStopScope,
         active: ActiveManagedDaemon,
-        exited: Option<impl FnMut() -> std::io::Result<bool>>,
+        exited: impl FnMut() -> std::io::Result<bool>,
     ) -> Result<ManagedStopOutcome, ShellError> {
         let ActiveManagedDaemon {
             session,
@@ -849,22 +847,9 @@ impl LocalDaemon {
             origin,
             ..
         } = active;
-        if exited.is_none() && matches!(scope, ManagedStopScope::Update) {
-            return Err(scope.failed("The Agent Daemon did not report a process ID"));
-        }
         Self::request_managed_shutdown(scope, &session, &client, &origin).await?;
-        if let Some(exited) = exited {
-            Self::wait_for_managed_exit(scope, exited).await?;
-            return Ok(ManagedStopOutcome::Stopped);
-        }
-        // Older daemons only report session cleanup. Preserve ordinary app exit for them.
-        Self::wait_for_managed_exit(scope, || {
-            Ok(!self
-                .read_managed_session()
-                .is_some_and(|active| active.identity.boot_id == session.identity.boot_id))
-        })
-        .await?;
-        Ok(ManagedStopOutcome::LegacyShutdownAccepted)
+        Self::wait_for_managed_exit(scope, exited).await?;
+        Ok(ManagedStopOutcome::Stopped)
     }
 
     async fn probe_managed_daemon(
@@ -873,18 +858,18 @@ impl LocalDaemon {
     ) -> Result<ManagedDaemonProbe, ShellError> {
         use ManagedDaemonProbe::{Active, NotManaged, Stale};
 
-        let Some(session) = self.read_managed_session() else {
-            return Ok(NotManaged);
+        let session = match self.read_managed_session() {
+            Ok(Some(session)) => session,
+            Err(error) if matches!(scope, ManagedStopScope::Update) => {
+                return Err(scope.failed(error))
+            }
+            Ok(None) | Err(_) => return Ok(NotManaged),
         };
         let address = match scope {
             ManagedStopScope::AppExit => self.app_bound_shutdown_address(&session)?,
-            ManagedStopScope::Update => session
-                .address
-                .or_else(|| self.legacy_shutdown_address(&session)),
+            ManagedStopScope::Update => Some(session.address),
         };
-        let Some(address) =
-            address.filter(|address| address.ip().is_loopback() && address.port() != 0)
-        else {
+        let Some(address) = address else {
             return Ok(NotManaged);
         };
         let client = local_client().map_err(|error| match scope {
@@ -897,15 +882,14 @@ impl LocalDaemon {
                 self.live_instance(address, &client, REQUEST_TIMEOUT)
                     .await?
             }
-            ManagedStopScope::Update => match probe_health(&client, &origin, REQUEST_TIMEOUT).await
-            {
-                Ok(probe) => probe,
-                Err(_) => return Ok(NotManaged),
-            },
+            ManagedStopScope::Update => probe_health(&client, &origin, REQUEST_TIMEOUT)
+                .await
+                .map_err(|_| scope.failed("Could not verify the local Agent Daemon's health"))?,
         };
         let health = match probe {
             HealthProbe::Ready(health) => health,
             HealthProbe::NotListening => return Ok(Stale),
+            HealthProbe::OtherService => return Ok(NotManaged),
             HealthProbe::TimedOut if matches!(scope, ManagedStopScope::Update) => {
                 return Err(scope.failed("Timed out probing the local Agent Daemon"));
             }
@@ -961,24 +945,6 @@ impl LocalDaemon {
         Ok(Some(address))
     }
 
-    fn legacy_shutdown_address(&self, session: &SessionFile) -> Option<SocketAddr> {
-        let saved = self
-            .saved_instance
-            .lock()
-            .expect("saved daemon identity lock poisoned");
-        let (id, origin) = saved.as_ref()?;
-        if *id != session.identity.instance_id {
-            return None;
-        }
-        let url = url::Url::parse(origin).ok()?;
-        let ip = match url.host()? {
-            url::Host::Ipv4(ip) => ip.into(),
-            url::Host::Ipv6(ip) => ip.into(),
-            url::Host::Domain(_) => return None,
-        };
-        (url.scheme() == "http").then_some(SocketAddr::new(ip, url.port_or_known_default()?))
-    }
-
     async fn request_managed_shutdown(
         scope: ManagedStopScope,
         session: &SessionFile,
@@ -1015,7 +981,7 @@ impl LocalDaemon {
     }
 
     async fn attached_managed_instance(&self) -> Result<bool, ShellError> {
-        let Some(session) = self.read_managed_session() else {
+        let Ok(Some(session)) = self.read_managed_session() else {
             return Ok(false);
         };
         let saved = self
@@ -1091,7 +1057,9 @@ impl LocalDaemon {
             .await?
         {
             HealthProbe::Ready(health) => Ok((client, health)),
-            HealthProbe::NotListening | HealthProbe::TimedOut => Err(unverified()),
+            HealthProbe::NotListening | HealthProbe::TimedOut | HealthProbe::OtherService => {
+                Err(unverified())
+            }
         }
     }
 
@@ -1105,8 +1073,10 @@ impl LocalDaemon {
             return Err(unverified());
         }
         let probe = probe_health(client, &local_origin(address), timeout).await?;
-        let HealthProbe::Ready(health) = probe else {
-            return Ok(probe);
+        let health = match probe {
+            HealthProbe::Ready(health) => health,
+            HealthProbe::OtherService => return Err(unverified()),
+            other => return Ok(other),
         };
         let home = self.home()?;
         let id = home
@@ -1307,8 +1277,7 @@ async fn exchange_remote_code(
     #[serde(rename_all = "camelCase")]
     struct Paired {
         token: String,
-        #[serde(default)]
-        native_credential_enrolled: bool,
+        native_credential_enrolled: Option<bool>,
     }
     let paired: Paired = read_pairing_json(response)
         .await
@@ -1323,11 +1292,17 @@ async fn exchange_remote_code(
                 "Invalid remote Agent Daemon pairing response",
             ),
         })?;
+    if native_credential.is_some() && paired.native_credential_enrolled != Some(true) {
+        return Err(ShellError::new(
+            ShellDaemonResponseInvalid,
+            "The remote Agent Daemon did not enroll the native credential",
+        ));
+    }
     Ok(super::Connection {
         base_url,
         token: paired.token,
         local_instance_id: None,
-        native_credential: native_credential.filter(|_| paired.native_credential_enrolled),
+        native_credential,
     })
 }
 
@@ -1485,6 +1460,21 @@ pub(super) async fn supports_protocol(client: &Client, origin: &str) -> bool {
     )
 }
 
+// Only a refused connection establishes that the recorded listener is gone.
+fn connection_refused(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == ErrorKind::ConnectionRefused)
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
 async fn probe_health(
     client: &Client,
     origin: &str,
@@ -1498,11 +1488,14 @@ async fn probe_health(
     {
         Ok(response) => response,
         Err(error) if error.is_timeout() => return Ok(HealthProbe::TimedOut),
-        Err(error) if error.is_connect() => return Ok(HealthProbe::NotListening),
+        Err(error) if error.is_connect() && connection_refused(&error) => {
+            return Ok(HealthProbe::NotListening)
+        }
         Err(error) => return Err(unverified().detail(error.without_url())),
     };
     match read_json::<Health>(response).await {
         Ok(health) if health.service == SERVICE => Ok(HealthProbe::Ready(health)),
+        Ok(_) => Ok(HealthProbe::OtherService),
         Err(JsonResponseError::TimedOut) => Ok(HealthProbe::TimedOut),
         _ => Err(unverified()),
     }
@@ -1606,6 +1599,7 @@ enum LaunchMode {
 
 enum HealthProbe {
     Ready(Health),
+    OtherService,
     NotListening,
     TimedOut,
 }
@@ -1669,27 +1663,14 @@ pub(super) async fn ensure_local_daemon(
     let Some(address) = address else {
         return Ok(None);
     };
-    let Some(mut readiness) = state.readiness(address, intent).await? else {
-        return Ok(None);
-    };
-    if !accepts_daemon(readiness.protocol_version) {
-        let replacement = tauri::async_runtime::spawn_blocking(move || {
+    let Some(readiness) = state
+        .launch_readiness(address, intent, move || {
             app.state::<LocalDaemon>().replace_outdated_child(address)
         })
-        .await;
-        match replacement {
-            Ok(Ok(true)) => match state.readiness(address, intent).await {
-                Ok(Some(ready)) => readiness = ready,
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "Replacement Agent Daemon did not become ready")
-                }
-            },
-            Ok(Ok(false)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "Could not replace the outdated Agent Daemon"),
-            Err(error) => tracing::warn!(%error, "Could not run Agent Daemon recovery"),
-        }
-    }
+        .await?
+    else {
+        return Ok(None);
+    };
     *recovering = !accepts_daemon(readiness.protocol_version);
     commit.set_local_daemon_managed(readiness.attached && readiness.managed);
     Ok(Some(readiness))
@@ -1719,9 +1700,7 @@ pub(super) async fn set_local_daemon_mode(
     }
     let result = state.set_lifecycle_mode(mode, &*app.autolaunch());
     // The mode file may have been saved even if updating login startup failed.
-    if let Ok(EffectiveLifecycleMode::Configured(effective)) =
-        read_lifecycle_mode(&state.profile_directory)
-    {
+    if let Ok(Some(effective)) = read_lifecycle_mode(&state.profile_directory) {
         commit.set_local_daemon_mode(effective);
     }
     result

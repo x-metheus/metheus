@@ -4,8 +4,7 @@ use super::{Daemon, Provider, ProviderCall, ReplyStream, bot_id, chat_reply, htt
 #[tokio::test]
 async fn user_memory_is_shared_across_bots_and_survives_restart() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
@@ -37,13 +36,9 @@ async fn user_memory_is_shared_across_bots_and_survives_restart() {
 #[tokio::test]
 async fn chinese_corrections_and_moves_change_shared_memory_but_preserve_history() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let key = "facts.home_address";
@@ -92,13 +87,9 @@ async fn chinese_corrections_and_moves_change_shared_memory_but_preserve_history
 #[tokio::test]
 async fn user_memory_inspection_cites_the_current_source_across_bots() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -160,8 +151,7 @@ async fn user_memory_inspection_cites_the_current_source_across_bots() {
 #[tokio::test]
 async fn user_memory_forgetting_survives_delayed_writes_and_restart() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
@@ -280,13 +270,9 @@ async fn user_memory_forgetting_survives_delayed_writes_and_restart() {
 #[tokio::test]
 async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -403,13 +389,9 @@ async fn user_memory_verifies_authored_evidence_and_treats_defaults_as_defaults(
 #[tokio::test]
 async fn user_memory_accepts_canonical_zone_and_units_but_rejects_invalid_values_keys_and_quotes() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let text = "我用上海时间，习惯公制，称呼我鹿。";
     let mut stream = ReplyStream::new(daemon.send(&client, bot_id(&bot), text).await);
@@ -468,13 +450,9 @@ async fn user_memory_accepts_canonical_zone_and_units_but_rejects_invalid_values
 #[tokio::test]
 async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let key = "preferences.reply_language";
@@ -613,13 +591,9 @@ async fn user_memory_shares_explicit_reply_language_defaults_across_bots() {
 #[tokio::test]
 async fn user_memory_preserves_the_exact_source_when_the_model_skips_a_limited_request() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let writer = bot_id(&writer);
@@ -705,13 +679,9 @@ async fn user_memory_preserves_the_exact_source_when_the_model_skips_a_limited_r
 #[tokio::test]
 async fn user_memory_does_not_classify_reply_language_by_english_keywords() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
     let reader = daemon.create(&client).await;
     let key = "preferences.reply_language";
@@ -921,8 +891,7 @@ fn memory_data(call: &ProviderCall) -> Vec<&str> {
 #[tokio::test]
 async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_forgets() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let writer = daemon.create(&client).await;
@@ -1071,13 +1040,9 @@ async fn full_user_memory_evicts_in_source_order_and_uses_only_spare_bytes_for_f
 #[tokio::test]
 async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let first = daemon.create(&client).await;
     let second = daemon.create(&client).await;
     let first = bot_id(&first);
@@ -1111,8 +1076,7 @@ async fn user_memory_uses_committed_order_when_older_tools_finish_later() {
 #[tokio::test]
 async fn user_memory_source_order_survives_existing_history_and_deletion() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("memory/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let existing_bot = daemon.create(&client).await;
@@ -1201,13 +1165,9 @@ async fn user_memory_source_order_survives_existing_history_and_deletion() {
 #[tokio::test]
 async fn a_shared_turn_verifies_memory_against_the_input_delivered_to_its_model_call() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("memory").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory.path().join("memory/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let (earlier, later) = ("Please call me Cedar.", "Please call me Indigo.");

@@ -17,12 +17,9 @@ export function approvalTargetLabel(locale: Locale, { target, display, tool }: B
     const sources = display.sources.map(source => location(locale, source));
     return `${new Intl.ListFormat(locale).format(sources)} → ${location(locale, display.destination)}`;
   }
-  if (typeof target !== "string") {
-    if (target.kind === "device") return location(locale, target);
-    return translate(locale, "conversation.approval.daemonHost", { id: target.id });
-  }
-  const legacyId = /^Agent Daemon host \(([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\)$/i.exec(target)?.[1];
-  return legacyId ? translate(locale, "conversation.approval.daemonHost", { id: legacyId }) : target;
+  if (typeof target === "string") return target;
+  if (target.kind === "device") return location(locale, target);
+  return translate(locale, "conversation.approval.daemonHost", { id: target.id });
 }
 
 export function transcriptionDetails(locale: Locale, plan: TranscriptionPlan) {

@@ -68,7 +68,7 @@ export async function collectDiagnosticsReport({ locale, includeProviderType, pr
   return buildDiagnosticsReport({
     desktop, daemon, locale, providerKinds,
     connectionKind: isLocal ? "local" : scope || mismatch ? "remote" : "disconnected",
-    lifecycleMode: current.localDaemon.mode ?? (current.localDaemon.problem ? null : "legacy"),
+    lifecycleMode: current.localDaemon.mode,
     automaticUpdateChecks: getAutomaticUpdateChecks(),
   });
 }

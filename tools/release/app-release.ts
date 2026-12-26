@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { protocolVersion } from "./protocol";
 
 const decodeEnvelope = (text: string) => Buffer.from(text.trim(), "base64").toString("utf8").split(/\r?\n/);
 const trustedCommentPrefix = "trusted comment: ";
@@ -72,15 +73,6 @@ for (const name of daemonArchives) {
   assert.ok(verify(null, signedComment, publicKey, Buffer.from(globalSignature, "base64")), `Invalid trusted signature comment: ${name}`);
   assert.ok(trustedComment.endsWith(`\tfile:${name}\tversion:${version}`), `Daemon signature does not bind the archive name and version: ${name}`);
 }
-const protocolSource = await Bun.file(new URL("../../crates/protocol/src/lib.rs", import.meta.url)).text();
-function readProtocolConstant(name: string): number {
-  const declaration = new RegExp(`^pub const ${name}:\\s*u32\\s*=\\s*(\\d+);$`, "m").exec(protocolSource);
-  const value = Number(declaration?.[1]);
-  assert.ok(Number.isInteger(value) && value <= 0xffff_ffff, `Could not read the shared ${name}`);
-  return value;
-}
-const protocolVersion = readProtocolConstant("PROTOCOL_VERSION");
-const minDaemonProtocol = readProtocolConstant("MIN_DAEMON_PROTOCOL_VERSION");
-// Only emit the manifest after every installer, payload, checksum and signature passes.
-await Bun.write(path.join(directory, "latest.json"), `${JSON.stringify({ version, protocolVersion, minDaemonProtocol, pub_date: new Date().toISOString(), platforms }, null, 2)}\n`);
+
+await Bun.write(path.join(directory, "latest.json"), `${JSON.stringify({ version, protocolVersion, pub_date: new Date().toISOString(), platforms }, null, 2)}\n`);
 console.log(`Prepared complete app-v${version} manifest for ${Object.keys(platforms).join(", ")}`);

@@ -47,6 +47,8 @@ CREATE TABLE documents (
     workspace_relative_path TEXT,
     authorized_at INTEGER,
     authorization_revoked INTEGER NOT NULL DEFAULT 0 CHECK (authorization_revoked IN (0, 1)),
+    -- Only the title exposed at upload is eligible.
+    upload_title TEXT,
     FOREIGN KEY (bot_id, asset_id) REFERENCES library_assets(bot_id, asset_id),
     CHECK ((origin = 'workspace_link') = (storage_mode = 'workspace_link')),
     CHECK (
@@ -80,6 +82,8 @@ CREATE TABLE document_chunks (
     row_start INTEGER,
     row_end INTEGER,
     extraction_method TEXT NOT NULL,
+    evidence_kind TEXT NOT NULL DEFAULT 'plain'
+        CHECK (evidence_kind IN ('plain', 'unverifiable', 'trusted_cells')),
     UNIQUE (document_id, chunk_index)
 ) STRICT;
 
@@ -106,3 +110,56 @@ END;
 CREATE TRIGGER remove_chunk_tokens AFTER DELETE ON document_chunks BEGIN
     DELETE FROM document_chunks_fts WHERE rowid = OLD.chunk_id;
 END;
+
+-- One row per physical PDF page, including scans with no searchable text.
+-- NULL means needs_ocr. A completed page records the method used for its chunks.
+CREATE TABLE pdf_pages (
+    document_id BLOB NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+    page_number INTEGER NOT NULL CHECK (page_number > 0),
+    extraction_method TEXT CHECK (extraction_method IN ('parser', 'os_ocr', 'vlm')),
+    PRIMARY KEY (document_id, page_number)
+) STRICT;
+
+-- Reserve before sending. A NULL result may already have cost money. There is
+-- deliberately no startup worker or lease expiry that retries such a page.
+CREATE TABLE vlm_pages (
+    bot_id BLOB NOT NULL REFERENCES library_revisions(bot_id) ON DELETE CASCADE,
+    content_hash BLOB NOT NULL,
+    model_id TEXT NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    page INTEGER NOT NULL CHECK(page > 0),
+    attempt BLOB NOT NULL CHECK(length(attempt) = 16),
+    title TEXT,
+    markdown TEXT,
+    CHECK ((title IS NULL) = (markdown IS NULL)),
+    PRIMARY KEY (bot_id, content_hash, model_id, prompt_version, page)
+) STRICT;
+
+-- Document limits span approvals, retries, re-extractions and model changes.
+CREATE TABLE vlm_usage (
+    document_id BLOB NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+    page INTEGER NOT NULL CHECK(page > 0),
+    tokens INTEGER NOT NULL CHECK(tokens >= 0),
+    published_attempt BLOB,
+    PRIMARY KEY (document_id, page)
+) STRICT;
+
+-- Structured evidence is stored only when a parser supplied physical cells.
+-- Each row binds one cell to an exact document revision and published chunk.
+CREATE TABLE document_cells (
+    cell_id INTEGER PRIMARY KEY,
+    document_id BLOB NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+    document_revision INTEGER NOT NULL CHECK (document_revision > 0),
+    chunk_id INTEGER NOT NULL REFERENCES document_chunks(chunk_id) ON DELETE CASCADE,
+    sheet TEXT,
+    section_path TEXT,
+    physical_row INTEGER NOT NULL CHECK (physical_row > 0),
+    physical_column INTEGER NOT NULL CHECK (physical_column > 0),
+    value TEXT NOT NULL CHECK (value <> ''),
+    source_span_start INTEGER NOT NULL CHECK (source_span_start >= 0),
+    source_span_end INTEGER NOT NULL CHECK (source_span_end > source_span_start),
+    UNIQUE (chunk_id, physical_row, physical_column)
+) STRICT;
+CREATE INDEX document_cells_by_chunk ON document_cells(chunk_id);
+CREATE INDEX document_cells_by_revision
+    ON document_cells(document_id, document_revision, sheet, section_path, physical_column, physical_row);

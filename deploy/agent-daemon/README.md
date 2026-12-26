@@ -62,6 +62,8 @@ The same port now speaks HTTPS only. Use the matching `https://` URL below.
 
 For startup failures check `docker logs metheus` or service logs, PEM ownership and hostname, and port conflicts.
 
-For replacement, run `docker stop -t 30 metheus`, back up Daemon Home and the separate `~/.config/metheus/vault.key` volume securely, then `docker rm metheus`. Repeat `docker run` with the new image, same mounts and hostname. Verify the same `instanceId` and reopen the paired desktop. Never run two daemons against one home.
+Before replacing an image, run `docker stop -t 30 metheus` and securely back up Daemon Home and the separate `~/.config/metheus/vault.key` volume. Check the [database and protocol requirements](../../apps/agent-daemon/README.md#headless-startup) for the new image. Keep the previous image available for rollback.
+
+For matching database versions, remove the stopped container with `docker rm metheus`, reuse the same mounts and hostname, and verify the same `instanceId`. If startup reports `database_rebuild_required`, preserve the original volumes and start a fresh deployment with new volumes and a new key. Configure providers and pair the desktop again. Never run two daemons against one home.
 
 Run `bash deploy/agent-daemon/smoke.sh metheus:local` with Docker, curl and jq to exercise a fresh image with a local BusyBox provider fixture. The test monitors the Python executable from startup through shutdown and checks that only the requested Bot shell command uses it.

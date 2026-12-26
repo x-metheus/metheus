@@ -460,8 +460,8 @@ INSERT INTO scheduled_autonomous_reported_findings VALUES (zeroblob(16), zeroblo
 INSERT INTO scheduled_pending_triggers (task_id, input) VALUES (zeroblob(16), 'private-trigger');
 INSERT INTO scheduled_prechecks (task_id, revision, definition) VALUES (zeroblob(16), zeroblob(16), 'private-precheck');
 INSERT INTO scheduled_precheck_runs VALUES (zeroblob(16), zeroblob(16), zeroblob(16), 'private-run', 'precheck');
-INSERT INTO scheduled_run_failures (bot_id, task_id, run_id, problem, deleted_one_time_plan)
-    VALUES (zeroblob(16), zeroblob(16), zeroblob(16), 'private-failure', 0);
+INSERT INTO scheduled_run_failures (bot_id, task_id, run_id, task_name, problem, failed_at, deleted_one_time_plan)
+    VALUES (zeroblob(16), zeroblob(16), zeroblob(16), 'private-task', 'private-failure', 1, 0);
 INSERT INTO external_effect_guards (bot_id, call_id, effect_key, state)
     VALUES (zeroblob(16), zeroblob(16), 'private-guard', 'in_flight');
 INSERT INTO completed_effect_receipts (bot_id, owner_kind, owner_id, effect_key, completed_at)

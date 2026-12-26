@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 #[cfg(unix)]
 #[path = "backup_restore.rs"]
 mod backup_restore;
@@ -23,7 +24,6 @@ use super::{
     settings_json, transcript,
 };
 
-pub(super) const DISCOVER_TOOL: &str = "discover_scheduled_tasks";
 pub(super) const TOOL: &str = "scheduled_tasks";
 
 pub(super) fn tool_definition<'a>(call: &'a ProviderCall, name: &str) -> Option<&'a Value> {
@@ -36,16 +36,12 @@ pub(super) fn tool_definition<'a>(call: &'a ProviderCall, name: &str) -> Option<
 
 fn assert_discovery_offer(call: &ProviderCall) {
     assert!(tool_definition(call, "tool_search").is_some());
-    assert!(tool_definition(call, DISCOVER_TOOL).is_none());
+    assert!(tool_definition(call, "discover_scheduled_tasks").is_none());
     assert!(tool_definition(call, TOOL).is_none());
 }
 
 async fn discover_in_chat(provider: &mut Provider, call: ProviderCall) -> ProviderCall {
-    assert_discovery_offer(&call);
-    call.tools(&[("discover", DISCOVER_TOOL, json!({}))]).await;
-    let continued = provider.next().await;
-    assert!(tool_definition(&continued, TOOL).is_some());
-    continued
+    super::tool_discovery_search::load_native(provider, call, TOOL).await
 }
 
 fn tool_json(call: &ProviderCall) -> Value {
@@ -63,14 +59,8 @@ pub(super) async fn scheduled_tasks_list(daemon: &Daemon, client: &Client, bot: 
     client
         .get(format!("{}/bots/{bot}/scheduled-tasks", daemon.url))
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
+        .checked_json()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
 }
 
 pub(super) async fn wait_for_failures(
@@ -299,7 +289,13 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
     let call = provider.next().await;
     call.assert_request(super::MESSAGES_PATH, MODEL, super::ANTHROPIC_KEY);
     assert_discovery_offer(&call);
-    messages_tool(call, "toolu_discovery", DISCOVER_TOOL, json!({})).await;
+    messages_tool(
+        call,
+        "toolu_discovery",
+        "tool_search",
+        json!({"query":TOOL,"source":"builtin"}),
+    )
+    .await;
     let continued = provider.next().await;
     assert!(
         tool_definition(&continued, TOOL).unwrap()["input_schema"]["required"]
@@ -319,10 +315,7 @@ async fn scheduled_task_discovery_offers_the_native_tool_in_anthropic_messages()
 
 #[tokio::test]
 async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
@@ -362,14 +355,8 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
             daemon.url
         ))
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let path = setup["path"].as_str().unwrap();
     let webhook = |daemon: &Daemon| {
         client
@@ -384,8 +371,7 @@ async fn an_interrupted_precheck_action_reruns_with_the_original_finding() {
     let finding =
         json!({"kind":"script", "paths":["release.json"], "previous":"1.0", "current":"2.0"});
     assert_eq!(brief_data(&run), finding);
-    assert!(tool_definition(&run, DISCOVER_TOOL).is_none());
-    assert!(tool_definition(&run, TOOL).is_none());
+    assert_discovery_offer(&run);
     assert!(tool_definition(&run, "read").is_none());
     assert!(tool_definition(&run, "write").is_none());
     let initial = run.body["tools"].clone();
@@ -492,8 +478,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
     const REQUEST: &str = "Schedule a parcel check in eight seconds in Etc/UTC.";
     const FINAL: &str = "The parcel arrived at the north depot.";
     const NEW_MODEL: &str = "new-model";
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("scheduled/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("scheduled").unwrap();
     provision_settings(&db);
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -539,8 +524,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
             .to_string()
             .contains("Look up the parcel status.")
     );
-    assert!(tool_definition(&scheduled, TOOL).is_none());
-    assert!(tool_definition(&scheduled, DISCOVER_TOOL).is_none());
+    assert_discovery_offer(&scheduled);
     scheduled
         .tools(&[(
             "lookup",
@@ -561,11 +545,10 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
             .to_string()
             .contains("Check the depot manifest.")
     );
-    assert!(tool_definition(&lookup, DISCOVER_TOOL).is_none());
-    assert!(tool_definition(&lookup, TOOL).is_none());
+    assert_discovery_offer(&lookup);
     reply(continuation, "I have delegated the manifest lookup.").await;
     lookup
-        .tools(&[("unavailable", DISCOVER_TOOL, json!({}))])
+        .tools(&[("unavailable", TOOL, json!({"action":"list"}))])
         .await;
     let lookup = provider.next().await;
     assert_eq!(lookup.last_message()["role"], "tool");
@@ -573,7 +556,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
         lookup.last_message()["content"]
             .as_str()
             .unwrap()
-            .contains("There is no tool named `discover_scheduled_tasks`")
+            .contains("There is no tool named `scheduled_tasks`")
     );
 
     let mut ordinary = ReplyStream::new(daemon.send(&client, id, "Can we still chat?").await);
@@ -648,8 +631,7 @@ async fn scheduled_task_restores_at_deadline_and_publishes_one_final_report_duri
 async fn a_run_admitted_after_a_switch_uses_the_new_model_even_during_older_chat() {
     const REQUEST: &str = "Schedule a parcel check in four seconds in Etc/UTC.";
     const NEW_MODEL: &str = "new-run-model";
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("scheduled/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("scheduled").unwrap();
     provision_settings(&db);
     let client = http_client();
     let mut provider = Provider::start().await;
@@ -829,7 +811,8 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
     .await;
     let call = provider.next().await;
     let guidance = super::host_tools::latest_result(&call);
-    assert!(guidance.contains("tool_search") && guidance.contains(DISCOVER_TOOL));
+    assert!(guidance.contains("tool_search") && guidance.contains(TOOL));
+    assert!(!guidance.contains("discover_scheduled_tasks"));
     chat_reply(
         call,
         &mut stream,
@@ -863,8 +846,7 @@ async fn scheduled_tasks_validate_zone_edit_and_cancel_in_chat_and_protocol() {
 
 #[tokio::test]
 async fn one_time_failure_notifies_without_timeline_items_and_can_be_dismissed_after_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("failure/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("failure").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -949,10 +931,7 @@ async fn one_time_failure_notifies_without_timeline_items_and_can_be_dismissed_a
 
 #[tokio::test]
 async fn transient_action_retries_are_bounded_and_authentication_requires_provider_settings() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let (daemon, workspace) = super::host_tools::start(directory.path(), &provider).await;
@@ -1061,10 +1040,7 @@ async fn transient_action_retries_are_bounded_and_authentication_requires_provid
 
 #[tokio::test]
 async fn an_action_that_cannot_spawn_leaves_a_coded_failure() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("spawn-failure/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("spawn-failure").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -1104,8 +1080,7 @@ async fn an_action_that_cannot_spawn_leaves_a_coded_failure() {
 
 #[tokio::test]
 async fn a_replacement_plan_with_the_same_name_keeps_the_original_failure_separate() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("retry/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("retry").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
@@ -1146,8 +1121,7 @@ async fn a_replacement_plan_with_the_same_name_keeps_the_original_failure_separa
 
 #[tokio::test]
 async fn an_interrupted_one_time_task_reruns_and_is_removed_after_completion() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("restart/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("restart").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -1795,10 +1769,7 @@ async fn wait_for_held_time_trigger(daemon: &Daemon, client: &Client, bot: &str,
 #[tokio::test]
 async fn recurring_scheduled_task_restores_pending_overlap_and_skips_downtime() {
     const STEP: i64 = 3000;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("recurring-restart/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("recurring-restart").unwrap();
     let client = http_client();
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
@@ -1917,14 +1888,8 @@ async fn scheduled_findings_publish_images_only_with_new_finding_text() {
             "{}/bots/{id}/scheduled-tasks/{task}/webhook",
             daemon.url
         ))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let trigger = || {
         client
             .post(format!("{}{}", daemon.url, setup["path"].as_str().unwrap()))

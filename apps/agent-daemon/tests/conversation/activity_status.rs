@@ -7,40 +7,6 @@ use super::{
     http_client, settings_json, timeline_items, transcript, turn_id,
 };
 
-// Protocol 15 requires snapshot text and treats null live text as a matching clear.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacyPhrase {
-    turn_id: String,
-    text: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacySnapshot {
-    activity_status: Option<LegacyPhrase>,
-}
-
-impl LegacySnapshot {
-    fn apply(&mut self, update: &Value) {
-        if update["text"].is_string() {
-            self.activity_status = Some(serde_json::from_value(update.clone()).unwrap());
-        } else if self
-            .activity_status
-            .as_ref()
-            .is_some_and(|phrase| phrase.turn_id == update["turnId"])
-        {
-            self.activity_status = None;
-        }
-    }
-
-    fn label(&self) -> &str {
-        self.activity_status
-            .as_ref()
-            .map_or("Working…", |phrase| phrase.text.as_str())
-    }
-}
-
 pub(super) async fn status_frame(stream: &mut ReplyStream) -> Value {
     timeout(DEADLINE, async {
         loop {
@@ -84,8 +50,7 @@ pub(super) async fn expect_running_dispatch(db: &std::path::Path, awaiting: bool
 #[tokio::test]
 async fn a_provider_retry_never_reopens_first_dispatch() {
     let mut provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -110,8 +75,7 @@ async fn a_provider_retry_never_reopens_first_dispatch() {
 #[tokio::test]
 async fn a_failed_dispatch_write_fails_the_turn_without_publishing_a_reply() {
     let provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -133,8 +97,7 @@ async fn a_failed_dispatch_write_fails_the_turn_without_publishing_a_reply() {
 #[tokio::test]
 async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor() {
     let mut provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = super::web_search::configured(&db, &provider).await;
     super::host_tools::set_permissions(
         &daemon,
@@ -169,13 +132,7 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
         thinking,
         json!({"turnId":thinking["turnId"],"text":null,"kind":"thinking"})
     );
-    assert_eq!(before["activityStatus"], Value::Null);
-    let mut legacy: LegacySnapshot = serde_json::from_value(before.clone()).unwrap();
-    assert_eq!(legacy.label(), "Working…");
-    assert_eq!(
-        before["activityStep"],
-        json!({"turnId":thinking["turnId"],"kind":"thinking"})
-    );
+    assert_eq!(before["activityStatus"], thinking);
     let mut initial = daemon.events(&client, bot, 0).await;
     assert_eq!(status_frame(&mut initial).await, thinking);
     let call = super::tool_discovery_search::load_native(&mut provider, call, "web_search").await;
@@ -206,16 +163,12 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
     .expect("scrubbed Activity Status in the Conversation Snapshot");
     assert_eq!(snapshot["work"][0]["status"], "running");
     assert_eq!(timeline_items(&snapshot).len(), 1);
-    assert_eq!(snapshot["provisional"], json!([]));
+    assert!(snapshot.get("provisional").is_none());
     let status = status_frame(&mut live).await;
     let text = status["text"].as_str().unwrap();
     assert!(text.starts_with("Checking reports with [redacted] "));
     assert_eq!(text.chars().count(), 80);
     assert_eq!(snapshot["activityStatus"], status);
-    legacy.apply(&status);
-    assert_eq!(legacy.label(), text);
-    let mut restored: LegacySnapshot = serde_json::from_value(snapshot.clone()).unwrap();
-    assert_eq!(restored.label(), text);
     assert_eq!(snapshot["cursor"], before["cursor"]);
     assert!(
         timeline_items(&snapshot)
@@ -250,8 +203,10 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
     let resumed = status_frame(&mut live).await;
     assert_eq!(resumed, thinking);
     assert_eq!(status_frame(&mut joined).await, thinking);
-    restored.apply(&resumed);
-    assert_eq!(restored.label(), "Working…");
+    assert_eq!(
+        daemon.snapshot(&client, bot).await["activityStatus"],
+        resumed
+    );
     chat_reply(continuation, &mut reply, "The report is ready.").await;
     let cleared = json!({"turnId": status["turnId"], "text": null});
     assert_eq!(status_frame(&mut live).await, cleared);
@@ -278,8 +233,7 @@ async fn thinking_and_scrubbed_search_sync_without_advancing_the_durable_cursor(
 #[tokio::test]
 async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_step_settles() {
     let mut provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -316,7 +270,7 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     let interim = reply.expect("committed").await;
     let interim_id = reply.cursor.expect("Interim Reply has a durable event ID");
     assert_eq!(interim["interim"], true);
-    assert_eq!(interim["segment"], 0);
+    assert!(interim.get("segment").is_none());
     assert_eq!(interim["text"], progress);
     assert_eq!(turn_id(&interim), turn_id(&status));
     let [_, message] = timeline_items(&snapshot) else {
@@ -326,7 +280,7 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
     assert_eq!(message["settled"], true);
     assert_eq!(message["message"]["id"], interim["id"]);
     assert_eq!(message["message"]["text"], progress);
-    assert_eq!(snapshot["provisional"], json!([]));
+    assert!(snapshot.get("provisional").is_none());
     assert_eq!(snapshot["work"][0]["status"], "running");
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut joined = daemon.events(&client, bot, cursor).await;
@@ -399,8 +353,7 @@ async fn an_interim_reply_is_durable_before_fast_siblings_and_an_empty_final_ste
 #[tokio::test]
 async fn steer_keeps_an_accepted_interim_reply_but_never_publishes_a_plain_draft() {
     let mut provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -454,8 +407,7 @@ async fn steer_keeps_an_accepted_interim_reply_but_never_publishes_a_plain_draft
 #[tokio::test]
 async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
     let mut provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -517,8 +469,7 @@ async fn a_failed_interim_write_stops_the_turn_before_sibling_tools_run() {
 #[tokio::test]
 async fn a_question_stays_staged_through_an_interim_reply_and_commits_without_final_text() {
     let mut provider = Provider::start().await;
-    let profile = tempfile::tempdir().unwrap();
-    let db = profile.path().join(".metheus/metheus.sqlite3");
+    let (_profile, db) = crate::test_database("").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -554,7 +505,7 @@ async fn a_question_stays_staged_through_an_interim_reply_and_commits_without_fi
     .await;
     let interim = reply.expect("committed").await;
     assert_eq!(interim["interim"], true);
-    assert_eq!(interim["segment"], 1);
+    assert!(interim.get("segment").is_none());
     assert!(interim.get("cards").is_none());
     let waiting = daemon.snapshot(&client, bot).await;
     assert_eq!(timeline_items(&waiting).len(), 2);
