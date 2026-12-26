@@ -39,20 +39,16 @@ impl InstallLock {
         }
     }
 
-    pub(super) fn revision(&mut self) -> io::Result<Option<Uuid>> {
+    pub(super) fn revision(&mut self) -> io::Result<Uuid> {
         self.file.rewind()?;
         let mut bytes = [0; 16];
-        match self.file.read_exact(&mut bytes) {
-            Ok(()) => Ok(Some(Uuid::from_bytes(bytes))),
-            // Older desktops left the lock file empty. An interrupted write cannot publish a record.
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-            Err(error) => Err(error),
-        }
+        self.file.read_exact(&mut bytes)?;
+        Ok(Uuid::from_bytes(bytes))
     }
 
     pub(super) fn is_current(
         &mut self,
-        revision: Option<Uuid>,
+        revision: Uuid,
         expected: &InstallRecord,
     ) -> io::Result<bool> {
         Ok(self.revision()? == revision && self.read()?.as_ref() == Some(expected))

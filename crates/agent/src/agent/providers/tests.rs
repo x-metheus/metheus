@@ -234,10 +234,23 @@ async fn first_content_deadline_includes_open_and_ignores_non_content() {
     for frame in [
         Relayed::Origin(Origin::new("chat", "openai", "test")),
         Relayed::Usage(Default::default()),
-        Relayed::Item(Item::Event(StreamEvent::Text {
+        progress(StreamEvent::Text {
             part: Part::new(0),
             text: String::new(),
-        })),
+        }),
+        progress(StreamEvent::Reasoning {
+            part: Part::new(1),
+            text: String::new(),
+        }),
+        progress(StreamEvent::Start {
+            part: Part::new(2),
+            kind: rig_core::streaming::PartKind::ToolCall,
+            name: Some(rig_core::message::ToolName::new("ask_bot").unwrap()),
+        }),
+        progress(StreamEvent::Arguments {
+            part: Part::new(2),
+            json: String::new(),
+        }),
     ] {
         frames.send(Ok(frame)).await.unwrap();
     }

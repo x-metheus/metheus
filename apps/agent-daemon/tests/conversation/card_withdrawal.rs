@@ -5,6 +5,7 @@ use super::host_tools::pair;
 use super::{
     Daemon, FULL_CONTEXT_MODEL, Provider, ReplyStream, SETTINGS_TOKEN, bot_id, http_client,
 };
+use crate::test_http::TestRequest;
 use metheus_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -15,8 +16,7 @@ fn withdraw(id: &Value) -> Value {
 
 #[tokio::test]
 async fn withdrawal_replaces_the_surface_and_closes_requests_without_a_blank_reply() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("withdraw/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("withdraw").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -95,8 +95,7 @@ async fn withdrawal_replaces_the_surface_and_closes_requests_without_a_blank_rep
 
 #[tokio::test]
 async fn withdrawal_checks_scope_revision_and_reason_and_discards_failed_or_interrupted_changes() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("scope/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("scope").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -252,8 +251,7 @@ async fn withdrawal_checks_scope_revision_and_reason_and_discards_failed_or_inte
 
 #[tokio::test]
 async fn answer_during_withdrawal_keeps_its_work_receipt_and_keyed_history_after_reconnect() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("race/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("race").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
@@ -339,14 +337,8 @@ async fn answer_during_withdrawal_keeps_its_work_receipt_and_keyed_history_after
         .get(format!("{}/bots/{id}", daemon.url))
         .bearer_auth(&laptop)
         .header(PROTOCOL_VERSION_HEADER, PROTOCOL_VERSION)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let item = message_item(&snapshot, &original);
     let current = &item["message"]["cards"][0];
     assert_eq!(current["reason"], "Release canceled.");

@@ -53,7 +53,7 @@ metheus-credential-redaction.workspace = true
 metheus-daemon-core = { workspace = true, features = ["specta", "test-util"] }
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
-rusqlite = { version = "0.32.1", features = ["hooks"] }
+rusqlite = { version = "0.32.1", features = ["backup", "hooks"] }
 specta = { workspace = true, features = ["serde_json", "uuid"] }
 specta-serde = "=0.0.15"
 specta-typescript.workspace = true

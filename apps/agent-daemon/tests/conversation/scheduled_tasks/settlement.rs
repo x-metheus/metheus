@@ -2,6 +2,7 @@ use super::{
     Daemon, Provider, ReplyStream, StatusCode, bot_id, chat_reply, chat_tool, http_client, json,
     reply, scheduled_tasks_list, tool_json, transcript, webhooks,
 };
+use crate::test_http::TestRequest;
 
 enum Action {
     Quiet,
@@ -252,14 +253,8 @@ async fn corrected_run(action: Action) {
         let restored: serde_json::Value = client
             .get(format!("{}/bots/{id}/scheduled-tasks", daemon.url))
             .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+            .checked_json()
+            .await;
         assert_eq!(restored["failures"], list["failures"]);
     }
     if problem.is_none() || matches!(action, Action::Offline) {

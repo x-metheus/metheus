@@ -6,27 +6,26 @@ import {
   assertActiveScope, connectionChanged, DaemonError, resultOf, waitFor, withDaemonCancellation, withDaemonRequest,
   type NativeResult,
 } from "./daemonIpc.ts";
-import { daemonHealthProtocol, daemonSupportsProtocol, nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
-import type { ScreenChannel } from "./screenChannel.ts";
-import { commands, type ScreenGrant, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
+import { nativeProtocolMismatch, probeDaemonProtocol, protocolMismatch, reportRequestProtocolMismatch } from "./daemonProtocol.ts";
+import { commands, type AttachmentResponse, type CancellationHandle, type CancellationId, type ConnectionScope, type DaemonDiagnostics, type JsonResponse, type StreamFrame, type StreamRequest, type UploadChunkRequest, type UploadReceipt, type UploadTarget } from "./generated/bindings.ts";
 import type {
-  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotCapabilities, BotScreenPreview, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
+  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotPermissionSettings, CardLink, CardPart as ReplyCard, Receipt as CardReceipt,
   ChatWait, CollaborationDecision, ConversationPreview, ConversationSnapshot, ConversationTimelinePage, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, MessageSearchPage, SourceLink,
   DeviceNotification, Item as ConversationItem, LibraryChanged, LibraryFilter, LibraryLocator, LibraryMetadata, LibraryPage, McpApp, McpAuthorization, McpAuthorizationStart, McpPermission,
-  Message as AgentMessage, PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
-  ScheduledTasksList, ScreenCommand, ScreenControl, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
+  PendingDeletion, ProviderAuthentication, ProviderConfiguration, ProviderConfigurations, ProviderModels,
+  ScheduledTasksList, SingleSelection, Space, TranscriptionPlan, TranscriptionRequest, TranscriptionStatus,
   VaultCredential, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 import { decodeDaemonProblem, problemFromError, ProblemError } from "./problems.ts";
 import { deviceRevoked } from "./pairing.ts";
 
 export type {
-  ActivityStatus, ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
+  ActivityStatusUpdate, AgentSettings, Bot as AgentBot, BotApproval, BotPermissionSettings, CardOutcome,
   CardPart as ReplyCard, CardResponse, CardState, Receipt as CardReceipt, ChatWait, ConversationSnapshot, ConversationTimelinePage,
   Collaboration, CollaborationAction, CredentialKind as VaultCredentialKind, DaemonUpdateStatus, DeviceNotification, Item as ConversationItem,
   McpApp, McpConnection, McpPermission, Message as AgentMessage, ProviderAuthentication,
   ProviderConfiguration, ProviderConfigurations, Question as BotQuestionPrompt, Recurrence as ScheduleRecurrence,
-  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, ScreenCommand, ScreenControl, Space, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
+  ScheduledRunFailure, ScheduledTask, ScheduledTasksList, Space, VaultCredential, VaultField, WebhookSetup, Work as AgentWork,
 } from "./generated/daemonApi.ts";
 
 // Future items still have positions and settlement state for paging and caching.
@@ -265,46 +264,6 @@ const switchPath = (path: string, confirmed: boolean) => confirmed ? `${path}?co
 const vaultPath = "/settings/credential-vault";
 const vaultCredentialPath = (handle: string) => `${vaultPath}/${encodeURIComponent(handle)}`;
 
-// The same additive protocol covers creation, profile edits and workspace sync.
-export function supportsBotAvatars(scope: ConnectionScope) {
-  return daemonSupportsProtocol(scope, 14);
-}
-
-function requireAvatarSupport(scope: ConnectionScope, avatar: AgentBot["avatar"]) {
-  if (avatar && !supportsBotAvatars(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
-}
-
-export function supportsMessageSearch(scope: ConnectionScope) {
-  return daemonSupportsProtocol(scope, 18);
-}
-
-export function supportsBotPlacement(scope: ConnectionScope) {
-  return daemonSupportsProtocol(scope, 17);
-}
-
-function requireBotPlacement(scope: ConnectionScope) {
-  if (!supportsBotPlacement(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
-}
-
-export function supportsBotCapabilities(scope: ConnectionScope) {
-  return daemonSupportsProtocol(scope, 11);
-}
-
-function requireBotCapabilities(scope: ConnectionScope) {
-  if (!supportsBotCapabilities(scope)) throw new DaemonError(undefined, { code: "shell_daemon_request_denied" });
-}
-
-// SSE is untrusted at runtime. Keep both allowlists exhaustive as the Rust wire types evolve.
-const controlStatuses = {
-  running: true, stopping: true, controlled: true, paused: true, failed_to_stop: true, handing_back: true,
-} satisfies Record<ScreenControl["status"], true>;
-const controlFailures = {
-  storage: true, executor_unavailable: true, screen_lost: true, queue_full: true,
-  transition_in_progress: true, stop_unconfirmed: true, handback_unconfirmed: true,
-} satisfies Record<NonNullable<ScreenControl["reason"]>, true>;
-
-export type ScreenTransition = Exclude<ScreenCommand, { action: "assist" }>["action"];
-
 export const agentDaemon = {
   async updateStatus(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonUpdateStatus> {
     const status = await json<DaemonUpdateStatus>(updatePath, { signal }, scope);
@@ -325,79 +284,15 @@ export const agentDaemon = {
     }
     return diagnostics;
   },
-  async capabilities(id: string, signal: AbortSignal | undefined, scope: ConnectionScope): Promise<BotCapabilities> {
-    signal?.throwIfAborted();
-    await assertActiveScope(scope);
-    if (daemonHealthProtocol(scope) === undefined) await probeDaemonProtocol(scope.expectedOrigin, { pairedScope: scope, signal });
-    if (!supportsBotCapabilities(scope)) return { botComputer: "unsupported" };
-    return json<BotCapabilities>(`${botPath(id)}/capabilities`, signal ? { signal } : {}, scope);
-  },
-  async openScreen(id: string, signal: AbortSignal, scope: ConnectionScope) {
-    requireBotCapabilities(scope);
-    return json<BotCapabilities>(`${botPath(id)}/computer/open`, { method: "POST", signal }, scope);
-  },
-  async screenThumbnail(id: string, signal: AbortSignal, scope: ConnectionScope) {
-    requireBotCapabilities(scope);
-    return json<BotScreenPreview>(`${botPath(id)}/computer/thumbnail`, { signal }, scope);
-  },
-  async cancelComputerHelp(id: string, helpId: string, signal: AbortSignal, scope: ConnectionScope) {
-    requireBotCapabilities(scope);
-    const { status } = await request(`${botPath(id)}/computer/cancel`, {
-      method: "POST", signal, body: JSON.stringify({ request: helpId }),
-    }, scope);
-    if (status !== 204) throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
-  },
-  async changeScreenControl(id: string, signal: AbortSignal, scope: ConnectionScope, { connection, revision }: ScreenControl,
-    change: ScreenCommand) {
-    requireBotCapabilities(scope);
-    const { status } = await request(`${botPath(id)}/computer/control`, {
-      method: "POST", signal, body: JSON.stringify({ connection, revision, ...change }),
-    }, scope);
-    if (status !== 202) {
-      throw new DaemonError(status, { code: "shell_daemon_response_invalid" });
-    }
-  },
-  controlScreen(id: string, signal: AbortSignal, scope: ConnectionScope, receive: (update: ScreenControl) => void) {
-    requireBotCapabilities(scope);
-    return followDaemonEvents(scope, { path: `${botPath(id)}/computer/control`, lastEventId: null }, signal, payload => {
-      if (payload.kind === "connected") return;
-      if (payload.event === "control" && !payload.id) {
-        const state = readEventData<ScreenControl>(payload.data);
-        if (typeof state?.controller === "boolean" && typeof state.connection === "string" && typeof state.revision === "string" &&
-          typeof state.status === "string" && Object.hasOwn(controlStatuses, state.status) &&
-          (state.reason === undefined || (typeof state.reason === "string" && Object.hasOwn(controlFailures, state.reason)))) return receive(state);
-      }
-      throw new DaemonError(undefined, { code: "shell_daemon_response_invalid" });
-    });
-  },
-  watchScreen(id: string, scope: ConnectionScope, grant: ScreenGrant | null, channel: ScreenChannel) {
-    requireBotCapabilities(scope);
-    return daemonCall(scope, channel.signal, {
-      streamSignal: channel.signal,
-      stream: handle => channel.stream(handle, id, grant),
-    });
-  },
   bots: (signal: AbortSignal | undefined, scope: ConnectionScope) => json<AgentBot[]>("/bots", signal ? { signal } : {}, scope),
-  async spaces(signal: AbortSignal, scope: ConnectionScope) {
-    requireBotPlacement(scope);
-    return json<Space[]>("/spaces", { signal }, scope);
-  },
-  async createSpace(name: string, scope: ConnectionScope) {
-    requireBotPlacement(scope);
-    return json<Space>("/spaces", { method: "POST", body: JSON.stringify({ name }) }, scope);
-  },
-  async renameSpace(id: string, name: string, scope: ConnectionScope) {
-    requireBotPlacement(scope);
-    return json<Space>(spacePath(id), { method: "PATCH", body: JSON.stringify({ name }) }, scope);
-  },
-  async deleteSpace(id: string, scope: ConnectionScope) {
-    requireBotPlacement(scope);
-    await request(spacePath(id), { method: "DELETE" }, scope);
-  },
-  async create(name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) {
-    requireAvatarSupport(scope, avatar);
-    return json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space }) }, scope);
-  },
+  spaces: (signal: AbortSignal, scope: ConnectionScope) => json<Space[]>("/spaces", { signal }, scope),
+  createSpace: (name: string, scope: ConnectionScope) =>
+    json<Space>("/spaces", { method: "POST", body: JSON.stringify({ name }) }, scope),
+  renameSpace: (id: string, name: string, scope: ConnectionScope) =>
+    json<Space>(spacePath(id), { method: "PATCH", body: JSON.stringify({ name }) }, scope),
+  async deleteSpace(id: string, scope: ConnectionScope) { await request(spacePath(id), { method: "DELETE" }, scope); },
+  create: (name: string, scope: ConnectionScope, avatar?: AgentBot["avatar"], space?: string) =>
+    json<AgentBot>("/bots", { method: "POST", body: JSON.stringify({ name, avatar, space }) }, scope),
   searchMessages: (search: { query: string; before: string | null; kind: "links" | "messages" }, signal: AbortSignal, scope: ConnectionScope) =>
     json<MessageSearchPage>("/conversations/search", { method: "POST", body: JSON.stringify(search), signal }, scope),
   async conversation(id: string, signal: AbortSignal | undefined, scope: ConnectionScope) {
@@ -407,11 +302,8 @@ export const agentDaemon = {
   },
   timelinePage: (id: string, before: string, limit: number, signal: AbortSignal, scope: ConnectionScope) =>
     json<WireTimelinePage>(`${botPath(id)}/timeline?${new URLSearchParams({ before, limit: String(limit) })}`, { signal }, scope),
-  async updateBot(id: string, update: BotUpdate, scope: ConnectionScope) {
-    requireAvatarSupport(scope, update.avatar);
-    if (update.pin || update.space) requireBotPlacement(scope);
-    return json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope);
-  },
+  updateBot: (id: string, update: BotUpdate, scope: ConnectionScope) =>
+    json<AgentBot>(botPath(id), { method: "PATCH", body: JSON.stringify(update) }, scope),
   async remove(id: string, scope: ConnectionScope) { await request(botPath(id), { method: "DELETE" }, scope); },
   async pendingDeletions(signal: AbortSignal, scope: ConnectionScope) {
     const rows = await json<PendingDeletion[]>("/bot-deletions", { signal }, scope);

@@ -117,11 +117,6 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
     # Apply reconciliation gaps to the comparison only. Preserve every original judgment below.
     checked = [dict(score, gaps=["missing event evidence"]) if score["trial_id"] in gaps else score
                for score in assessments]
-    if summary and "profile" in manifest and "runner_inputs" not in manifest:
-        # Early previews lacked executor and language checks. Use the frozen
-        # activation outcomes, never the executors installed on the reader.
-        options["legacy_gaps"] = {row["trial_id"]: row["reasons"] for row in summary.get("rows", [])
-                                  if row["status"] == "unavailable" and row.get("reasons")}
     ledger = options.get("ledger")
     stop = (ledger or {}).get("stop") or (summary or {}).get("stop")
     progress = unfinished((summary or {}).get("rows", []), stop, ledger, events, observed)
@@ -136,16 +131,16 @@ def build(manifest, trials, assessments, receipts=(), *, events=None, observatio
     for key, original in (saved_assessments or {}).items():
         samples[key]["saved_assessment"] = original
     report["samples"] = samples
-    runs = manifest.get("scheduled_runs")
-    measured = {key: timing.verified_trial(trial, events[key], manifest)
-                if key in events and ("timing" in trial or manifest.get("timed")) else trial
-                for key, trial in observed.items()}
+    runs = timing.scheduled_runs(manifest)
+    for key, trial in observed.items():
+        if key in events and ("timing" in trial or manifest.get("timed")):
+            timing.verify(trial, events[key], scheduled_runs=runs)
     partial = {key: timing.measure(stream, scheduled_runs=runs) for key, stream in events.items()
                if key not in observed}
     for _, groups in accounting.populations(report):
         for group in groups:
             ids = group["trial_ids"]
-            group["timing"] = timing.summarize([measured[k] for k in ids if k in measured],
+            group["timing"] = timing.summarize([observed[k] for k in ids if k in observed],
                                                [judged[k] for k in ids if k in judged], planned=len(ids),
                                                scheduled_runs=runs, partial=[partial[k] for k in ids if k in partial])
     status = report["reconciliation"]
@@ -202,10 +197,8 @@ def _standalone(run):
     try:
         if "pins" in manifest:
             _, scores = runner.replay_scores(manifest, trials, events)
-            compatible = evidence.digest(scores) == evidence.digest(saved)
         elif row["case_id"] == "small-text":
             scores = [workload.assess(manifest, trial, events)]
-            compatible = workload.compatible(saved, scores[0])
         else:
             raise ValueError("unknown historical scorer")
     except (KeyError, TypeError, ValueError, OSError, ImportError):
@@ -214,9 +207,7 @@ def _standalone(run):
         scores = saved
         issue = "assessment_unverified"
     else:
-        if compatible:
-            if scores != saved:
-                inputs.update(assessments=scores, saved_assessments={key: saved[0]})
+        if evidence.digest(scores) == evidence.digest(saved):
             return inputs
         issue = "assessment_mismatch"
     # Show the original separately. Only an adverse finding can survive a replay gap.
@@ -376,8 +367,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
-        print(f"Invalid private study input or output ({type(error).__name__})", file=sys.stderr)
-        sys.exit(2)
+    evidence.run_cli(main, "private study")

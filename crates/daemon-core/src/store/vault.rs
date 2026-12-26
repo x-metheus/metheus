@@ -334,7 +334,7 @@ impl VaultStore {
         )?;
         write_fields(tx, key, &handle, kind, &input.fields)?;
         let saved = read(tx, &handle)?;
-        saved.validate_bot_entry(None)?;
+        saved.validate_bot_entry()?;
         Ok(saved)
     }
 
@@ -346,7 +346,6 @@ impl VaultStore {
                 if input.revision.is_some_and(|expected| expected != previous.revision) {
                     return Err(WriteError::StaleRevision.into());
                 }
-                let previous_size = previous.oversized_bot_entry_size()?;
                 let metadata = &mut previous.metadata;
                 input.apply(metadata)?;
                 tx.execute(
@@ -355,7 +354,7 @@ impl VaultStore {
                 )?;
                 write_fields(tx, key, &handle, metadata.kind, &input.fields)?;
                 let saved = read(tx, &handle)?;
-                saved.validate_bot_entry(previous_size)?;
+                saved.validate_bot_entry()?;
                 Ok(saved)
             })
         }).await?;

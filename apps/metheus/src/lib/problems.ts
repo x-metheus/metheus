@@ -69,7 +69,6 @@ const infrastructureAction: Partial<Record<DesktopProblem["code"], NextAction>> 
   turn_provider_authentication_failed: "openProviders",
   turn_provider_rate_limited: "retry",
   turn_provider_unavailable: "retry",
-  turn_stream_truncated: "retry",
   turn_daemon_interrupted: "retry",
 };
 
@@ -97,6 +96,7 @@ const nextAction: Partial<Record<DesktopProblem["code"], NextAction>> = {
   shell_local_daemon_port_required: "retry",
   shell_local_daemon_missing: "retry",
   shell_local_daemon_start_failed: "retry",
+  shell_database_rebuild_required: "retry",
   shell_local_autostart_failed: "retry",
   shell_local_login_autostart_failed: "retry",
   shell_daemon_unreachable: "retry",

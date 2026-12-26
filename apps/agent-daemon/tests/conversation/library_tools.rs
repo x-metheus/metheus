@@ -785,8 +785,7 @@ async fn library_save_refuses_unsafe_files_and_unrecognized_modes() -> anyhow::R
 #[tokio::test]
 async fn spreadsheet_attachment_returns_exact_later_rows_and_binds_their_range()
 -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let (_dir, path) = crate::test_database("")?;
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&path, &provider).await;
     let client = http_client();
@@ -889,8 +888,7 @@ async fn spreadsheet_attachment_returns_exact_later_rows_and_binds_their_range()
 
 #[tokio::test]
 async fn removing_a_slide_after_an_interim_citation_prevents_new_citations() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let (_dir, path) = crate::test_database("")?;
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&path, &provider).await;
     let client = http_client();
@@ -1002,8 +1000,7 @@ pub(super) fn output(call: &ProviderCall, id: &str) -> String {
 #[tokio::test]
 async fn only_current_library_evidence_binds_claims_in_live_and_saved_replies() -> anyhow::Result<()>
 {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join(".metheus/metheus.sqlite3");
+    let (_dir, path) = crate::test_database("")?;
     let mut provider = Provider::start().await;
     let daemon = Daemon::start(&path, &provider).await;
     let client = http_client();

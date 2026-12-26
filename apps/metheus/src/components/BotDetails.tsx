@@ -14,10 +14,9 @@ import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar, botAppearance } from "./BotAvatar.tsx";
-import { AvatarUpdateRequired, BotAvatarPicker, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
+import { BotAvatarPicker } from "./BotAvatarPicker.tsx";
 import { BotNameField, useBotUpdate, type BotEdits } from "./BotEditor.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
-import { BotScreen } from "./BotScreen.tsx";
 import { nameDraft } from "./NameDialog.tsx";
 import { ScheduledTasks } from "./ScheduledTasks.tsx";
 import { TitlebarDragRegion } from "./TitlebarDragRegion.tsx";
@@ -41,7 +40,6 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
   // Below lg, keeping both sidebars inline leaves too little space for chat.
   const isMobile = useIsMobile(1024);
   const avatarButton = useRef<HTMLButtonElement>(null);
-  const avatarSupported = useBotAvatarSupport(scope);
   const [localDraft, setDraft] = useState<Draft>();
   const editor = useBotUpdate(edits, renamingInSidebar ? undefined : bot.id, save, reload, () => {
     setDraft(undefined);
@@ -72,10 +70,10 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
     setDraft({ name: bot.name, original: bot.name });
   }
 
-  const title = translate(locale, "botScreen.drawer");
+  const title = translate(locale, "botDetails.drawer");
   const content = <aside id="scheduled-tasks" aria-label={title} className="relative flex h-full flex-col bg-background outline-none">
     <TitlebarDragRegion />
-    <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botScreen.close")}
+    <Button variant="ghost" size="icon" className="absolute top-3 right-3" aria-label={translate(locale, "botDetails.close")}
       onClick={() => changeOpen(false)}><XIcon /></Button>
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pt-10 pb-6 sm:px-6">
       <header className="flex flex-col items-center gap-3">
@@ -86,7 +84,7 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
             reset();
             setDraft({ avatar: botAppearance(bot.id, bot.avatar).identity });
           }}>
-          <BotAvatar botId={bot.id} avatar={avatarSupported && avatar ? avatar : bot.avatar} size={80} frame={avatarFrame} interactive />
+          <BotAvatar botId={bot.id} avatar={avatar ?? bot.avatar} size={80} frame={avatarFrame} interactive />
           <span className="absolute -right-1 -bottom-1 rounded-full border bg-background p-1 opacity-0 shadow-sm transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100">
             <PencilIcon />
           </span>
@@ -105,28 +103,26 @@ export function BotDetails({ scope, bot, avatarFrame, details, openDetails, trig
           className="h-9 w-auto min-w-24 max-w-full field-sizing-content text-center" />}
       </header>
       {avatar && <FieldGroup id="avatar-editor" className="shrink-0 gap-3 border-b border-sidebar-border pb-5">
-        {avatarSupported ? <BotAvatarPicker idPrefix="drawer-avatar" draft={avatar} disabled={busy}
-          onChange={avatar => { reset(); setDraft({ avatar }); }} /> : <AvatarUpdateRequired />}
+        <BotAvatarPicker idPrefix="drawer-avatar" draft={avatar} disabled={busy}
+          onChange={avatar => { reset(); setDraft({ avatar }); }} />
         {notice}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" size="sm" disabled={busy} onClick={closeEditor}>{translate(locale, "conversation.cancel")}</Button>
-          {avatarSupported && <Button size="sm" disabled={busy} onClick={() => commit({ avatar })}>
+          <Button size="sm" disabled={busy} onClick={() => commit({ avatar })}>
             {busy && <Spinner data-icon="inline-start" />}{translate(locale, "conversation.nav.saveChanges")}
-          </Button>}
+          </Button>
         </div>
       </FieldGroup>}
       {!draft && notice}
       <Tabs className="flex-1 gap-6" value={details.tab} onValueChange={value => {
         if (value === "overview" || value === "library" || value === "settings") openDetails(value);
       }}>
-        <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botScreen.drawer")}>
+        <TabsList className="shrink-0 self-center" aria-label={translate(locale, "botDetails.drawer")}>
           <TabsTrigger className="px-3" {...tabProps("overview")}>{translate(locale, "conversation.nav.overview")}</TabsTrigger>
           <TabsTrigger className="px-3" {...tabProps("library")}>{translate(locale, "library.title")}</TabsTrigger>
           <TabsTrigger className="px-3" {...tabProps("settings")}>{translate(locale, "settings.title")}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="flex flex-col gap-4">
-          <h2 className="text-sm font-semibold">{translate(locale, "botScreen.title")}</h2>
-          <BotScreen key={JSON.stringify([scope.expectedOrigin, scope.connectionGeneration, bot.id])} scope={scope} botId={bot.id} />
           <ScheduledTasks scope={scope} botId={bot.id} />
         </TabsContent>
         <TabsContent value="library">

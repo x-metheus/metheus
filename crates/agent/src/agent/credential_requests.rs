@@ -148,9 +148,8 @@ struct RequestArgs {
     label: String,
     reason: String,
     url: Option<String>,
-    #[serde(alias = "suggestedName")]
     suggested_name: Option<String>,
-    #[serde(alias = "allowedHosts", default)]
+    #[serde(default)]
     allowed_hosts: Vec<String>,
     fields: Vec<FieldArgs>,
 }

@@ -166,7 +166,7 @@ Ticket 1 starts by moving the Bot list out of the workspace component, so that l
 - ⌘1 to ⌘9 open the Nth visible **Bot**: pins first, then the current **Space**. Windows and Linux use Ctrl. Match the physical digit row so that layouts with shifted digits work.
 - Holding the modifier alone for a moment shows the numbers, so ordinary shortcuts such as ⌘C do not flash them. Expanded rows show the number at the right in place of the status mark. Pinned and collapsed avatars show it at the upper right and keep the status mark. Releasing the key or leaving the window hides them.
 - ⌥⌘← and ⌥⌘→ go to the previous and next **Space**, as in Arc. Windows and Linux use Ctrl+Alt with the arrows. Some Linux desktops reserve that combination. Clicking and swiping still work there.
-- Shortcuts work from the message composer. They are inactive while a dialog or menu is open, during text composition, and while the user controls a **Bot Screen** that has focus. The sidebar sheet on narrow windows does not count as a dialog. Opening a **Bot** closes it, as a click does.
+- Shortcuts work from the message composer. They are inactive while a dialog or menu is open and during text composition. The sidebar sheet on narrow windows does not count as a dialog. Opening a **Bot** closes it, as a click does.
 - A horizontal swipe over the list or the pinned area moves one **Space**. Over the dots, it scrolls their row. One gesture moves at most one **Space**, however long its momentum lasts. It does not wrap at the ends. Only the list slides. Motion follows the existing Full, Reduced and Off setting.
 
 ### Text

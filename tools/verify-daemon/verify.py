@@ -24,8 +24,6 @@ TARGETS = [
     "host_tools::", "desktop_tools::", "mcp::tool_discovery::",
     "scheduled_tasks::discovery::", "scheduled_tasks::an_interrupted_precheck_action_reruns",
 ]
-if os.name == "posix":
-    TARGETS += ["bot_computer::graphical::browser::scheduled::", "computer_control::scheduled_control::"]
 
 
 def tasks(*names):
@@ -46,18 +44,10 @@ def checks(plan):
             if not (ROOT / path / "node_modules").is_dir():
                 yield f"{name}-install", ["bun", f"--cwd={path}", "install", "--frozen-lockfile"]
         yield from tasks("test-rig-acl", "check-invariants", "check-rust")
-        # Cargo can exclude a package, but not a single integration target.
-        executor = "metheus-bot-screen-executor"
-        yield "test-workspace", (
-            ["cargo", "test", "--workspace", "--locked", "--exclude", executor],
-            ["cargo", "test", "--locked", "-p", executor, "--bins"],
-        )
+        yield "test-workspace", ["cargo", "test", "--workspace", "--locked"]
         yield "generated-diff", [
             "git", "diff", "--exit-code", "HEAD", "--", "apps/metheus/src/lib/generated",
             "apps/metheus/tests/helpers/conversation-snapshot-wire.ts",
-        ]
-        yield "test-bot-screen-graphical", [
-            "cargo", "test", "--locked", "-p", executor, "--test", "graphical", "--", "--test-threads=1",
         ]
         yield from tasks("test-daemon-recovery")
         yield "build-eval-daemon", ["cargo", "build", "--locked", "-p", "metheus-agent-daemon",
@@ -82,7 +72,7 @@ def checks(plan):
 
 def counts_tests(name):
     return (name.startswith("test-daemon-") or name.endswith("-tests")
-            or name in {"test-workspace", "test-bot-screen-graphical", "test-execution-targets", "eval-check"})
+            or name in {"test-workspace", "test-execution-targets", "eval-check"})
 
 
 def test_counts(lines, name):
@@ -337,7 +327,6 @@ def save_report(report, summary):
 
 PR_CI = {
     "test-daemon-recovery": "rust-daemon",
-    "test-bot-screen-graphical": "bot-screen-executor",
     "build-eval-daemon": "eval-offline",
     "eval-check": "eval-offline",
     "eval-offline": "eval-offline",

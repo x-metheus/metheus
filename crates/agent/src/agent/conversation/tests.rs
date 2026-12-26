@@ -209,9 +209,11 @@ async fn an_answerless_detached_turn_settles_without_a_failure_notification() {
     assert!(store.live_events_after(0).await.unwrap().is_empty());
     assert!(events.is_empty());
     let snapshot = store.conversation_snapshot(bot).await.unwrap().unwrap();
-    assert_eq!(
-        serde_json::to_value(snapshot).unwrap()["provisional"],
-        json!([])
+    assert!(
+        serde_json::to_value(snapshot)
+            .unwrap()
+            .get("provisional")
+            .is_none()
     );
 }
 

@@ -132,16 +132,30 @@ pub(in crate::store) async fn upload_and_parse(
 }
 
 pub(in crate::store) async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<Document> {
-    timeout(DEADLINE, async {
+    wait_for_document(owner, id, |doc| {
+        !matches!(
+            doc.parse_status,
+            ParseStatus::Pending | ParseStatus::Running
+        )
+    })
+    .await
+}
+
+async fn wait_for_document(
+    owner: &BotLibrary,
+    id: Uuid,
+    ready: impl Fn(&Document) -> bool,
+) -> Result<Document> {
+    // Parsing and native OCR share workers on a cold runner. Subscribe before
+    // reading so that a commit during the read also wakes this waiter.
+    timeout(Duration::from_secs(30), async {
+        let mut changes = owner.store.subscribe_library_changes();
         loop {
             let (_, doc) = owner.document(id).await?.unwrap();
-            if !matches!(
-                doc.parse_status,
-                ParseStatus::Pending | ParseStatus::Running
-            ) {
+            if ready(&doc) {
                 return Ok(doc);
             }
-            tokio::task::yield_now().await;
+            changes.recv().await?;
         }
     })
     .await?

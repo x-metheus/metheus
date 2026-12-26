@@ -23,7 +23,7 @@ export function remoteUpdateWarning(scope: ConnectionScope | undefined, update: 
   if (!scope || !update || !isAppUpdateIncompatible(update, protocol)) return;
   return {
     text: translate(locale, "update.remoteProtocolWarning", { version: update.version }),
-    confirmationKey: JSON.stringify([scope, protocol, update.version, update.minDaemonProtocol]),
+    confirmationKey: JSON.stringify([scope, protocol, update.version, update.protocolVersion]),
   };
 }
 

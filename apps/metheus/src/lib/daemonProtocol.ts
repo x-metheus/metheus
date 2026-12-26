@@ -1,5 +1,5 @@
 import {
-  assertActiveScope, connectionChanged, currentConnectionSnapshot, DaemonError, desktopProtocolVersion, minimumDaemonProtocolVersion, normalizeNotAgentDaemon,
+  assertActiveScope, connectionChanged, currentConnectionSnapshot, DaemonError, desktopProtocolVersion, normalizeNotAgentDaemon,
   withDaemonCancellation, type ActiveConnectionSnapshot,
 } from "./daemonIpc.ts";
 import { commands, type ConnectionGeneration, type ConnectionScope, type DaemonHealthObservation } from "./generated/bindings.ts";
@@ -25,11 +25,6 @@ const healthListeners = new Set<() => void>();
 
 export function daemonHealthProtocol({ expectedOrigin, connectionGeneration }: ConnectionScope): number | undefined {
   return healthProtocols.get(connectionGeneration)?.get(expectedOrigin);
-}
-
-export function daemonSupportsProtocol(scope: ConnectionScope, minimumVersion: number): boolean {
-  const observed = daemonHealthProtocol(scope);
-  return observed !== undefined && observed >= minimumVersion;
 }
 
 export function subscribeDaemonHealthProtocol(listener: () => void): () => void {
@@ -62,6 +57,10 @@ export function subscribeProtocolMismatch(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+function mismatchReason(daemonVersion: number, appVersion = desktopProtocolVersion()): ProtocolMismatchReason {
+  return daemonVersion < appVersion ? "daemon-too-old" : "app-too-old";
+}
+
 function reportProtocolMismatch(reason: ProtocolMismatchReason, baseUrl: string, daemonVersion: number,
   appVersion = desktopProtocolVersion(), generation: ConnectionGeneration = "0"): ProtocolMismatch {
   const key = mismatchKey(baseUrl, generation);
@@ -74,12 +73,12 @@ function reportProtocolMismatch(reason: ProtocolMismatchReason, baseUrl: string,
 }
 
 export function reportRequestProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion?: number, generation?: ConnectionGeneration): ProtocolMismatch {
-  return reportProtocolMismatch("app-too-old", baseUrl, daemonVersion, appVersion, generation);
+  return reportProtocolMismatch(mismatchReason(daemonVersion, appVersion), baseUrl, daemonVersion, appVersion, generation);
 }
 
 export function reportHealthProtocolMismatch(baseUrl: string, daemonVersion: number, appVersion?: number, generation: ConnectionGeneration = "0"): ProtocolMismatch {
   recordDaemonHealthProtocol({ expectedOrigin: baseUrl, connectionGeneration: generation }, daemonVersion);
-  return reportProtocolMismatch("daemon-too-old", baseUrl, daemonVersion, appVersion, generation);
+  return reportProtocolMismatch(mismatchReason(daemonVersion, appVersion), baseUrl, daemonVersion, appVersion, generation);
 }
 
 export function clearProtocolMismatch(checked: ProtocolMismatch): void {
@@ -105,7 +104,7 @@ export function nativeProtocolMismatch(error: unknown, baseUrl?: string, trackMi
     || !("baseUrl" in error) || typeof error.baseUrl !== "string" || (baseUrl !== undefined && error.baseUrl !== baseUrl)
     || !("protocolVersion" in error) || !isProtocolVersion(error.protocolVersion)) return;
   return trackMismatch ? reportHealthProtocolMismatch(error.baseUrl, error.protocolVersion, appVersion, generation)
-    : new ProtocolMismatch("daemon-too-old", error.baseUrl, error.protocolVersion, appVersion, generation);
+    : new ProtocolMismatch(mismatchReason(error.protocolVersion, appVersion), error.baseUrl, error.protocolVersion, appVersion, generation);
 }
 
 function isProtocolVersion(value: unknown): value is number {
@@ -130,7 +129,7 @@ export async function refreshDaemonHealthProtocol(scope: ConnectionScope, signal
   return observation instanceof ProtocolMismatch ? observation.daemonVersion : observation.protocolVersion;
 }
 
-/** Verify the paired daemon's identity even when its protocol is below the floor. */
+/** Verify the paired daemon's identity even when its protocol differs. */
 export async function observePairedDaemonHealth(scope: ConnectionScope, signal: AbortSignal): Promise<DaemonHealthObservation> {
   await assertActiveScope(scope);
   const health = await probeDaemonHealth(scope, await currentConnectionSnapshot(), signal, "refresh");
@@ -163,7 +162,7 @@ async function probeDaemonHealth(scope: ConnectionScope, snapshot: ActiveConnect
   }
   checkScope(await currentConnectionSnapshot());
   if (health.connectionGeneration !== scope.connectionGeneration) throw connectionChanged();
-  if (purpose !== "refresh" && health.protocolVersion < minimumDaemonProtocolVersion()) {
+  if (purpose !== "refresh" && health.protocolVersion !== snapshot.protocolVersion) {
     return reportHealthProtocolMismatch(scope.expectedOrigin, health.protocolVersion, snapshot.protocolVersion, scope.connectionGeneration);
   }
   if (purpose === "refresh" || snapshot.paired) recordDaemonHealthProtocol(scope, health.protocolVersion);

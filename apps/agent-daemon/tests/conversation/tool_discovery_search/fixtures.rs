@@ -16,6 +16,8 @@ pub(super) const SCHEDULED_TASKS: &[Case] = &[
     ),
     ("en_schedule", "Help me schedule a task", "scheduled_tasks"),
     ("en_name", "SCHEDULED_TASKS", "scheduled_tasks"),
+    ("en_legacy", "Load plan management", "scheduled_tasks"),
+    ("zh_legacy", "加载计划管理工具", "scheduled_tasks"),
 ];
 
 pub(super) const CONVERSATION: &[Case] = &[
@@ -59,12 +61,6 @@ pub(super) const CONVERSATION: &[Case] = &[
     ("zh_forget", "帮我删除记忆", "forget_user_memory"),
     ("en_duties", "Change ongoing duties", "set_bot_duties"),
     ("zh_duties", "修改你的职责", "set_bot_duties"),
-    (
-        "en_legacy",
-        "Load plan management",
-        "discover_scheduled_tasks",
-    ),
-    ("zh_legacy", "加载计划管理工具", "discover_scheduled_tasks"),
 ];
 
 pub(super) const WORK: &[Case] = &[

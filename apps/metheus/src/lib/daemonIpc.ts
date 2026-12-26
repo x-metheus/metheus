@@ -65,10 +65,6 @@ export function desktopProtocolVersion(): number {
   return getDesktopProtocol().version;
 }
 
-export function minimumDaemonProtocolVersion(): number {
-  return getDesktopProtocol().minDaemonVersion;
-}
-
 export async function daemonBootstrap() {
   const bootstrap = await resultOf(commands.bootstrap());
   setDesktopProtocol(bootstrap.protocol);

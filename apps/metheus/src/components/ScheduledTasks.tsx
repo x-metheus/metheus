@@ -98,8 +98,7 @@ export function ScheduledTasks({ scope, botId }: { scope: ConnectionScope; botId
 function FailureRow({ failure, locale, dismiss, busy }: {
   failure: ScheduledRunFailure; locale: Locale; dismiss: () => void; busy: boolean;
 }) {
-  const date = failure.failedAt != null ? new Date(failure.failedAt) : null;
-  const taskName = failure.taskName ?? translate(locale, "scheduledTasks.unnamedTask");
+  const date = new Date(failure.failedAt);
   const shortcuts = {
     providers: { section: "providers", label: problemControls[locale].openProviders },
     credentials: { section: "credential-vault", label: problemControls[locale].openCredentialVault },
@@ -107,16 +106,16 @@ function FailureRow({ failure, locale, dismiss, busy }: {
   } as const;
   const shortcut = failure.settingsShortcut && shortcuts[failure.settingsShortcut];
   return <li className="flex flex-col gap-2 rounded-md border p-3">
-    <h4 className="wrap-break-word text-sm font-medium">{taskName}</h4>
-    {date && <time dateTime={date.toISOString()} className="text-xs text-muted-foreground">
+    <h4 className="wrap-break-word text-sm font-medium">{failure.taskName}</h4>
+    <time dateTime={date.toISOString()} className="text-xs text-muted-foreground">
       {new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date)}
-    </time>}
+    </time>
     {failure.deletedOneTimePlan && <p className="text-xs text-muted-foreground">{translate(locale, "scheduledTasks.oneTimePlanRemoved")}</p>}
     <p className="wrap-break-word text-sm text-destructive">{renderProblem(locale, failure.problem).text}</p>
     <div className="flex flex-wrap gap-2">
       {shortcut && <Button size="sm" variant="outline" onClick={() => openSettings(shortcut.section)}>{shortcut.label}</Button>}
       <Button size="sm" variant="ghost" disabled={busy} onClick={dismiss}
-        aria-label={translate(locale, "scheduledTasks.dismissFailureFor", { name: taskName })}>
+        aria-label={translate(locale, "scheduledTasks.dismissFailureFor", { name: failure.taskName })}>
         {translate(locale, "scheduledTasks.dismissFailure")}
       </Button>
     </div>

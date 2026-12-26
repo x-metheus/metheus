@@ -13,8 +13,7 @@ fn http(handle: &str, host: &str) -> Value {
 
 #[tokio::test]
 async fn one_time_http_is_scoped_to_live_work() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider).await;
     let client = unauthenticated_client();

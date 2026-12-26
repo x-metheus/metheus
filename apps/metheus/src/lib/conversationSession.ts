@@ -32,9 +32,8 @@ import { ConversationActivity } from "./conversationActivity.ts";
 import { cardSelector, forgetCardSubmission, reconcileCardSubmission, reconcileDecisions, rememberCardSubmission, restoreCardSubmissions, submissionKey, type Decision } from "./conversationCards.ts";
 import { upsertCredentialRequest, type CredentialRequest } from "./credentialRequests.ts";
 import { followWithReconnect, isTerminalDaemonError } from "./daemonReconnect.ts";
-import { daemonSupportsProtocol, ProtocolMismatch, subscribeDaemonHealthProtocol } from "./daemonProtocol.ts";
+import { ProtocolMismatch } from "./daemonProtocol.ts";
 import type { ConnectionScope } from "./generated/bindings.ts";
-import type { ComputerHelp } from "./generated/daemonApi.ts";
 import type { DisplayProblem } from "./i18n/problems/types.ts";
 import { decodeDaemonProblem, isRetryableInfrastructure, problemFromError } from "./problems.ts";
 import type { CachedConversationTimeline } from "./timelineCache.ts";
@@ -72,7 +71,6 @@ type ConversationTimelinePart = { liveArrival?: true } & (
   | { kind: "message"; message: AgentMessage; cards?: ConversationCard[] }
   | { kind: "approval"; approval: BotApproval }
   | { kind: "collaboration"; collaboration: Collaboration }
-  | { kind: "computer_help"; help: ComputerHelp }
   | { kind: "credential_request"; request: CredentialRequest }
 );
 
@@ -93,7 +91,6 @@ export interface ConversationFeed {
   work: Map<number, AgentWork>;
   approvals: Map<string, BotApproval>;
   collaborations: Map<string, Extract<ConversationItem, { kind: "collaboration" }>>;
-  computerHelp: Map<string, ComputerHelp>;
   credentialRequests: Map<string, CredentialRequest>;
   activityStatus: ActivityStatusUpdate | null;
   nativeDesktopConsentPending: boolean;
@@ -145,7 +142,6 @@ export function createConversationFeed(drafts?: ConversationFeed["drafts"]): Con
     work: new Map(),
     approvals: new Map(),
     collaborations: new Map(),
-    computerHelp: new Map(),
     credentialRequests: new Map(),
     activityStatus: null,
     nativeDesktopConsentPending: false,
@@ -239,7 +235,7 @@ export function applyConversationFrame(
         }
         if (!outsidePage) activity?.recordArrival(id);
       }
-      placeTimelineItem(feed, item, outsidePage ? { outsidePage: true } : {});
+      placeTimelineItem(feed, item, outsidePage);
       return true;
     }
     case "bot":
@@ -251,8 +247,6 @@ export function applyConversationFrame(
       return true;
     case "error": {
       const body = frame.data && typeof frame.data === "object" ? frame.data as Record<string, unknown> : undefined;
-      // Old Conversations can replay this retired code for an ordinary Bot failure.
-      if (body?.code === "turn_failed") return false;
       const problem = decodeDaemonProblem(body);
       if (!isTurnNotice(problem)) return false;
       const id = body?.messageId;
@@ -272,11 +266,9 @@ function isTurnNotice(problem: DisplayProblem | undefined): problem is DisplayPr
 
 export function getWorkNoticeProblem(work: AgentWork): DisplayProblem | undefined {
   if (work.status === "queued" && work.reason === "provider_unconfigured") return { code: "provider_unconfigured" };
-  if (work.status !== "interrupted" && work.status !== "failed") return;
-  if (work.problem) {
-    const problem = decodeDaemonProblem(work.problem);
-    if (isTurnNotice(problem)) return problem;
-  } else if (work.status === "interrupted") return { code: "turn_daemon_interrupted" };
+  if (!work.problem || (work.status !== "interrupted" && work.status !== "failed")) return;
+  const problem = decodeDaemonProblem(work.problem);
+  if (isTurnNotice(problem)) return problem;
 }
 
 function validProvenance({ progress, source, referencesUnavailable }: Collaboration) {
@@ -312,7 +304,6 @@ function decodeTimelineItem(wire: WireTimelineItem, feed: ConversationFeed, sour
       return source === "page" ? previous : undefined;
     }
     case "approval":
-    case "computer_help":
     case "credential_request":
       return item;
   }
@@ -323,16 +314,11 @@ function timelineItemId(item: ConversationItem): number | string {
     case "message": return item.message.id;
     case "approval": return item.approval.id;
     case "collaboration": return item.collaboration.id;
-    case "computer_help": return item.help.id;
     case "credential_request": return item.credentialRequest.id;
   }
 }
 
-function placeTimelineItem(
-  feed: ConversationFeed,
-  item: ConversationItem,
-  { outsidePage }: Pick<ItemPlacement, "outsidePage"> = {},
-): void {
+function placeTimelineItem(feed: ConversationFeed, item: ConversationItem, outsidePage: boolean): void {
   switch (item.kind) {
     case "message": {
       const id = item.message.id;
@@ -353,18 +339,21 @@ function placeTimelineItem(
     case "approval":
       feed.approvals.set(item.approval.id, item.approval);
       break;
-    case "computer_help":
-      feed.computerHelp.set(item.help.id, item.help);
-      break;
     case "credential_request":
       upsertCredentialRequest(feed.credentialRequests, item.credentialRequest);
       break;
   }
-  const id = timelineItemId(item);
-  feed.placements.set(id, {
-    position: BigInt(item.position),
-    ...(outsidePage && { outsidePage }),
-  });
+  feed.placements.set(timelineItemId(item), { position: BigInt(item.position), ...(outsidePage && { outsidePage }) });
+}
+
+function placeTimelinePage(feed: ConversationFeed, { items, hasEarlier }: WireTimelinePage): void {
+  for (const wire of items) {
+    const item = decodeTimelineItem(wire, feed);
+    if (item) placeTimelineItem(feed, item, false);
+  }
+  // Future item kinds still count toward the daemon's paging boundary.
+  if (hasEarlier && items[0]) feed.before = items[0].position;
+  else delete feed.before;
 }
 
 export function reconcileConversationSnapshot(
@@ -374,9 +363,6 @@ export function reconcileConversationSnapshot(
   void cache?.saveSnapshot({ items: snapshot.items, unsettled: snapshot.unsettled, hasEarlier: snapshot.hasEarlier });
   delete feed.timelineRequest;
   delete feed.timelineError;
-  const oldest = snapshot.items[0]?.position;
-  if (snapshot.hasEarlier && oldest !== undefined) feed.before = oldest;
-  else delete feed.before;
   feed.messages.clear();
   feed.placements.clear();
   feed.earlierSourceLinks.clear();
@@ -384,21 +370,17 @@ export function reconcileConversationSnapshot(
   feed.work.clear();
   feed.approvals.clear();
   feed.collaborations.clear();
-  feed.computerHelp.clear();
-  feed.activityStatus = snapshot.activityStatus ?? (snapshot.activityStep ? { ...snapshot.activityStep, text: null } : null);
+  feed.activityStatus = snapshot.activityStatus;
   feed.nativeDesktopConsentPending = snapshot.nativeDesktopConsentPending;
   if (feed.error?.problem.code !== "turn_result_unsaved") feed.error = undefined;
 
   feed.bot = snapshot.bot;
   feed.cursor = snapshot.cursor;
   for (const work of snapshot.work) feed.work.set(work.messageId, work);
-  for (const wire of snapshot.items) {
-    const item = decodeTimelineItem(wire, feed);
-    if (item) placeTimelineItem(feed, item);
-  }
+  placeTimelinePage(feed, snapshot);
   for (const wire of snapshot.unsettled) {
     const item = decodeTimelineItem(wire, feed);
-    if (item) placeTimelineItem(feed, item, { outsidePage: true });
+    if (item) placeTimelineItem(feed, item, true);
   }
 }
 
@@ -426,13 +408,9 @@ export async function loadEarlierTimelinePage(
       const sourceLinks = item.message.sourceLinks.filter(link => retained.has(link.id));
       return { ...item, message: { ...item.message, sourceLinks } };
     });
-    if (!cached) void cache?.savePage(before, { ...page, items });
-    for (const wire of items) {
-      const item = decodeTimelineItem(wire, feed);
-      if (item) placeTimelineItem(feed, item);
-    }
-    if (page.hasEarlier && page.items[0]) feed.before = page.items[0].position;
-    else delete feed.before;
+    const merged = { ...page, items };
+    if (!cached) void cache?.savePage(before, merged);
+    placeTimelinePage(feed, merged);
   } catch (error) {
     if (!request.controller.signal.aborted) {
       feed.timelineError = problemFromError(error);
@@ -454,28 +432,26 @@ function blockingDecision({ card, outcome, decisions }: ConversationCard) {
     decisions && [...decisions.values()].some(group => group.blocking && group.available);
 }
 
-function selectUserInput(feed: ConversationFeed, timeline = selectConversationTimeline(feed), pending = selectConversationTimeline(feed, "pending")) {
-  const waitingForUser = feed.nativeDesktopConsentPending ||
-    [...feed.computerHelp.values()].some(help => help.status === "pending" || help.status === "waiting_for_handback") ||
-    [...feed.approvals.values()].some(approval => approval.status === "pending") ||
-    [...feed.credentialRequests.values()].some(request => request.status === "pending" && feed.placements.has(request.id));
-  // Cards can require an answer without hiding the existing Activity Status.
-  const needsAnswer = (part: ConversationTimelinePart) => part.kind === "message" && part.cards?.some(blockingDecision);
-  return { waitingForUser, attention: waitingForUser || timeline.some(needsAnswer) || pending.some(needsAnswer) };
-}
-
 export function selectConversationTimeline(
   feed: ConversationFeed, area: "page" | "pending" = "page", arrivals?: ReadonlySet<string | number>,
 ): ConversationTimelinePart[] {
-  if (!feed.placements.size) return [];
+  return selectConversation(feed, arrivals)[area];
+}
+
+// Build each card's decision graph once, in the area where the item is placed.
+function selectConversation(feed: ConversationFeed, arrivals?: ReadonlySet<string | number>) {
+  const page: ConversationTimelinePart[] = [], pending: ConversationTimelinePart[] = [];
+  let waitingForUser = feed.nativeDesktopConsentPending;
+  let needsAnswer = false;
   const entries: { placement: ItemPlacement; part: ConversationTimelinePart }[] = [];
-  function add(key: string | number, part: ConversationTimelinePart, pending: boolean) {
+  function add(key: string | number, part: ConversationTimelinePart, outstanding: boolean) {
     const placement = feed.placements.get(key);
-    if (!placement) return;
-    if (area === "page" ? !placement.outsidePage : placement.outsidePage && pending) {
-      if (arrivals?.has(key)) part.liveArrival = true;
-      entries.push({ placement, part });
-    }
+    if (!placement || (placement.outsidePage && !outstanding)) return;
+    // Cards can require an answer without hiding the existing Activity Status.
+    if (part.kind === "message") needsAnswer ||= Boolean(part.cards?.some(blockingDecision));
+    else if (part.kind !== "collaboration" && outstanding) waitingForUser = true;
+    if (arrivals?.has(key)) part.liveArrival = true;
+    entries.push({ placement, part });
   }
 
   const messages = selectOrderedMessages(feed);
@@ -484,8 +460,8 @@ export function selectConversationTimeline(
     const work = feed.work.get(message.id);
     const pendingWork = work !== undefined && work.status !== "completed" && work.status !== "failed";
     const cards = message.cards?.map(card => selectCard(card, message.id));
-    const visibleCards = area === "page" ? cards : cards?.filter(card =>
-      blockingDecision(card) || (card.work && getWorkNoticeProblem(card.work)));
+    const visibleCards = feed.placements.get(message.id)?.outsidePage ? cards?.filter(card =>
+      blockingDecision(card) || (card.work && getWorkNoticeProblem(card.work))) : cards;
     add(message.id, visibleCards?.length ? { kind: "message", message, cards: visibleCards } : { kind: "message", message },
       pendingWork || Boolean(visibleCards?.length));
   }
@@ -495,16 +471,14 @@ export function selectConversationTimeline(
   for (const approval of feed.approvals.values()) {
     add(approval.id, { kind: "approval", approval }, approval.status === "pending");
   }
-  for (const help of feed.computerHelp.values()) {
-    add(help.id, { kind: "computer_help", help }, help.status === "pending" || help.status === "waiting_for_handback");
-  }
   for (const request of feed.credentialRequests.values()) {
     add(request.id, { kind: "credential_request", request }, request.status === "pending");
   }
   entries.sort(({ placement: a }, { placement: b }) =>
     a.position < b.position ? -1 : a.position > b.position ? 1 : 0,
   );
-  return entries.map(({ part }) => part);
+  for (const { placement, part } of entries) (placement.outsidePage ? pending : page).push(part);
+  return { page, pending, waitingForUser, attention: waitingForUser || needsAnswer };
 }
 
 export async function submitCardResponse(
@@ -635,6 +609,7 @@ export function useConversationSession(
   const source = useMemo(() => ({ botId, feed, scope, transport: transport ?? createDaemonConversationTransport(scope) }),
     [botId, feed, scope, transport]);
   const activeTransport = source.transport;
+  const [navigationSource, setNavigationSource] = useState<typeof source>();
   const [stream, setStream] = useState<"connecting" | "offline" | { source: typeof source; activity: ConversationActivity }>("connecting");
   const activity = typeof stream === "object" && stream.source === source ? stream.activity : undefined;
   const connection: ConversationConnection = typeof stream === "string" ? stream : activity ? "connected" : "connecting";
@@ -666,14 +641,6 @@ export function useConversationSession(
   useLayoutEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const supportsChatWait = () => scope && daemonSupportsProtocol(scope, 19);
-    let live: ConversationActivity | undefined;
-    const unsubscribe = subscribeDaemonHealthProtocol(() => {
-      if (live?.chatWait && !supportsChatWait()) {
-        live.chatWait = null;
-        notify();
-      }
-    });
     setStream("connecting");
 
     void followWithReconnect(async () => {
@@ -682,6 +649,7 @@ export function useConversationSession(
     const result = await activeTransport.conversation(botId, signal);
     if (signal.aborted) return;
     reconcileConversationSnapshot(feed, result, cache);
+    setNavigationSource(source);
     onBotChanged?.(result.bot, "snapshot");
     notify();
     let latest = result.items.at(-1)?.position ?? "0";
@@ -690,25 +658,25 @@ export function useConversationSession(
       if (BigInt(item.position) > BigInt(latest)) latest = item.position;
     });
     let following = true;
+    let live: ConversationActivity | undefined;
     await activeTransport.follow(
       botId,
       result.cursor,
       signal,
       () => {
         if (signal.aborted || !following) return;
-        live = new ConversationActivity(feed, supportsChatWait() ? result.chatWait : null);
+        live = new ConversationActivity(feed, result.chatWait);
         setConnectionProblem(undefined);
         setStream({ source, activity: live });
         onScheduledTasksChanged?.(botId);
       },
       frame => {
         if (signal.aborted || !following) return;
-        if (frame.event === "chat_wait" && !supportsChatWait()) return;
         if (frame.event === "scheduled_tasks") onScheduledTasksChanged?.(botId);
         if (applyConversationFrame(feed, frame, recordItem, live)) {
           // Check requests at completion, before a later delivery in the same render can close them.
           const completed = live?.observe(frame);
-          if (completed && live?.pose(selectUserInput(feed).attention) === "idle") {
+          if (completed && live?.pose(selectConversation(feed).attention) === "idle") {
             live.cue = { kind: "done", id: completed };
           }
           if (frame.event === "bot" && feed.bot) onBotChanged?.(feed.bot, "event");
@@ -717,7 +685,6 @@ export function useConversationSession(
       },
     ).finally(() => {
       following = false;
-      live = undefined;
       if (!signal.aborted) setStream("offline");
     });
     }, signal, {
@@ -727,16 +694,16 @@ export function useConversationSession(
           onMissing(botId, error.problem);
           return "stop";
         }
+        setNavigationSource(source);
         setConnectionProblem(problemFromError(error));
       },
       onOffline: () => setStream("offline"),
     });
     return () => {
-      unsubscribe();
       controller.abort();
       feed.timelineRequest?.controller.abort();
     };
-  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount, scope, source]);
+  }, [activeTransport, botId, cache, feed, notify, onBotChanged, onMissing, onScheduledTasksChanged, reconnectDelayMs, reloadCount, source]);
 
   const reloadConversation = useCallback(() => {
     setStream("connecting");
@@ -748,15 +715,15 @@ export function useConversationSession(
     void loadEarlierTimelinePage(feed, (before, limit, signal) => activeTransport.timelinePage(botId, before, limit, signal), cache);
   }, [activeTransport, botId, cache, connection, feed]);
 
-  const timeline = selectConversationTimeline(feed, "page", activity?.arrivals);
+  const { page: timeline, pending, waitingForUser, attention } = selectConversation(feed, activity?.arrivals);
   // Keep first deliveries through batched updates, even when work settles immediately.
   useLayoutEffect(() => { activity?.arrivals.clear(); });
-  const pending = selectConversationTimeline(feed, "pending");
-  // A revisited Bot may still have the target in its old feed until the snapshot replaces it.
+  // Wait for this source's first snapshot attempt. If it fails, a visible
+  // Credential Request in the retained feed is still a navigation target.
   const targetAnchor = target && [...timeline, ...pending].some(part =>
     (connection === "connected" && part.kind === "message" && String(part.message.id) === target.messageId) ||
     (connection === "connected" && part.kind === "collaboration" && `collaboration-${part.collaboration.id}` === target.messageId) ||
-    (part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId))
+    (navigationSource === source && part.kind === "credential_request" && `credential-request-${part.request.id}` === target.messageId))
     ? target.messageId : undefined;
   const { before, timelineError, timelineRequest } = feed;
   useEffect(() => {
@@ -824,31 +791,29 @@ export function useConversationSession(
     }
   }, [activeTransport, botId, connection, feed, notify]);
 
-  const retry = useCallback(async (messageId: number) => {
-    if (connection !== "connected") return;
+  const runAction = useCallback(async (action: () => Promise<void>) => {
+    if (connection !== "connected") return false;
     feed.failure = "";
     notify();
     try {
-      await activeTransport.retry(botId, messageId);
-    } catch (error) {
-      if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
-      notify();
-    }
-  }, [activeTransport, botId, connection, feed, notify]);
-
-  const respondApproval = useCallback(async (id: string, decision: ApprovalDecision) => {
-    if (connection !== "connected" || feed.approvals.get(id)?.status !== "pending" || !activeTransport.respondApproval) return false;
-    feed.failure = "";
-    notify();
-    try {
-      await activeTransport.respondApproval(botId, id, decision);
+      await action();
       return true;
     } catch (error) {
       if (!(error instanceof ProtocolMismatch)) feed.failure = problemFromError(error);
       notify();
       return false;
     }
-  }, [activeTransport, botId, connection, feed, notify]);
+  }, [connection, feed, notify]);
+
+  const retry = useCallback(async (messageId: number) => {
+    await runAction(() => activeTransport.retry(botId, messageId));
+  }, [activeTransport, botId, runAction]);
+
+  const respondApproval = useCallback(async (id: string, decision: ApprovalDecision) => {
+    const respond = activeTransport.respondApproval;
+    if (!respond || feed.approvals.get(id)?.status !== "pending") return false;
+    return runAction(() => respond.call(activeTransport, botId, id, decision));
+  }, [activeTransport, botId, feed, runAction]);
 
   const respondToCard = useCallback(async (input: CardResponseInput, onAccepted?: OnAccepted) => {
     const submit = activeTransport.respondToCard;
@@ -856,7 +821,6 @@ export function useConversationSession(
     await submitCardResponse(feed, input, request => submit(botId, request), onAccepted);
   }, [activeTransport, botId, connection, feed]);
 
-  const { waitingForUser, attention } = selectUserInput(feed, timeline, pending);
   const chatWait = activity?.caughtUp && !options.providerMissing ? activity.chatWait : null;
   const pose = activity?.pose(attention, options.providerMissing) ?? "unknown";
   const cue = activity?.cue;

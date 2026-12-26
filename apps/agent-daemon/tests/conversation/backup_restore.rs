@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
@@ -234,14 +235,8 @@ async fn offline_backup_restores_only_one_active_deployment() {
     let snapshot: Value = rotated_client
         .get(&endpoint)
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(
         Daemon::conversation_from_snapshot(&snapshot),
         restored_conversation
@@ -276,14 +271,8 @@ async fn offline_backup_restores_only_one_active_deployment() {
 async fn instance_id(daemon: &Daemon) -> Value {
     let health: Value = unauthenticated_client()
         .get(format!("{}/health", daemon.url))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert!(health["instanceId"].is_string());
     health["instanceId"].clone()
 }

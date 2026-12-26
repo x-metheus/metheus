@@ -4,9 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-pub use metheus_protocol::conversation::{
-    ActivityKind, ActivityStatus, ActivityStatusUpdate, ActivityStep, ReplyFragment, ReplySegment,
-};
+pub use metheus_protocol::conversation::{ActivityKind, ActivityStatusUpdate};
 use metheus_protocol::conversation::{AttachmentWarning, ChatWait};
 use metheus_protocol::{Problem, ProblemBody};
 use rusqlite::{Connection, params};
@@ -323,7 +321,7 @@ pub struct ConversationReplay {
     store: Store,
     bot: Uuid,
     changes: watch::Receiver<u64>,
-    roots: Option<watch::Receiver<()>>,
+    roots: watch::Receiver<()>,
     commits: Option<watch::Receiver<()>>,
     // A visible message keeps its identity but no longer arms a timer.
     deadline: Option<(i64, Option<Instant>)>,
@@ -344,10 +342,8 @@ impl ConversationReplay {
         let bot = self.bot;
         loop {
             self.changes.borrow_and_update();
-            if let Some(roots) = &mut self.roots {
-                roots.borrow_and_update();
-            }
-            let live = self.roots.as_ref().map(|_| self.store.live.clone());
+            self.roots.borrow_and_update();
+            let live = self.store.live.clone();
             let result = self
                 .store
                 .run(move |db| {
@@ -356,9 +352,7 @@ impl ConversationReplay {
                         return Ok(None);
                     }
                     let page = events_after(db_conn, bot, after)?;
-                    if page.is_empty()
-                        && let Some(live) = live
-                    {
+                    if page.is_empty() {
                         let pending = live.pending_chat(db_conn, bot)?;
                         let commits = pending.as_ref().map(|_| live.commits.subscribe());
                         return Ok(Some((
@@ -378,11 +372,11 @@ impl ConversationReplay {
             }
             self.commits = commits;
             if self.changes.has_changed()?
+                || self.roots.has_changed()?
                 || self
-                    .roots
-                    .iter()
-                    .chain(&self.commits)
-                    .any(|rx| rx.has_changed().unwrap_or(true))
+                    .commits
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(true))
             {
                 continue;
             }
@@ -414,7 +408,7 @@ impl ConversationReplay {
         }
         tokio::select! {
             _ = self.changes.changed() => {},
-            _ = watch(&mut self.roots) => {},
+            _ = self.roots.changed() => {},
             _ = watch(&mut self.commits) => {},
             () = async {
                 if let Some((_, Some(deadline))) = self.deadline {
@@ -459,17 +453,13 @@ pub(super) fn append(
 }
 
 impl Store {
-    /// Subscribe before the first replay read, including the unnumbered state for protocol 19.
-    pub fn conversation_replay(&self, bot: Uuid, chat_wait: bool) -> Option<ConversationReplay> {
+    /// Subscribe before the first replay read, including unnumbered chat wait updates.
+    pub fn conversation_replay(&self, bot: Uuid) -> Option<ConversationReplay> {
         Some(ConversationReplay {
             store: self.clone(),
             bot,
             changes: self.watch_events(),
-            roots: if chat_wait {
-                Some(self.watch_root_waits(bot)?)
-            } else {
-                None
-            },
+            roots: self.watch_root_waits(bot)?,
             commits: None,
             deadline: None,
         })
@@ -648,7 +638,7 @@ mod tests {
                 .await?;
             Ok(UserMessageSource { bot, message_id })
         };
-        let mut feed = store.conversation_replay(bot, true).unwrap();
+        let mut feed = store.conversation_replay(bot).unwrap();
         let mut cursor = 0;
         let mut read = async |now_ms| -> Result<Option<ChatWait>> {
             loop {
@@ -989,18 +979,8 @@ mod tests {
             );
             let snapshot =
                 serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
-            if text.is_some() {
-                assert!(snapshot.get("activityStep").is_none());
-                assert_eq!(snapshot["activityStatus"], json!(update));
-            } else {
-                assert!(snapshot["activityStatus"].is_null());
-                let mut step = json!(update);
-                assert_eq!(
-                    step.as_object_mut().unwrap().remove("text"),
-                    Some(json!(null))
-                );
-                assert_eq!(snapshot["activityStep"], step);
-            }
+            assert_eq!(snapshot["activityStatus"], json!(update));
+            assert!(snapshot.get("activityStep").is_none());
         }
     }
 
@@ -1045,15 +1025,12 @@ mod tests {
         let database = tempfile::NamedTempFile::new().unwrap();
         let store = Store::open(database.path()).unwrap();
         let bot = store.create_bot("Streamer".into()).await.unwrap().id;
-        let position = ReplySegment {
-            turn_id: Uuid::new_v4(),
-            segment: 0,
-        };
+        let turn_id = Uuid::new_v4();
         let entry = ReplyEntryId(4);
-        store.begin_activity(bot, position.turn_id, vec![1], ActivityStart::Message);
-        assert!(store.publish_activity_status(bot, position.turn_id, reading("Working")));
+        store.begin_activity(bot, turn_id, vec![1], ActivityStart::Message);
+        assert!(store.publish_activity_status(bot, turn_id, reading("Working")));
         let (event, id) = store
-            .commit_interim_reply(bot, position, entry, "Progress".into())
+            .commit_interim_reply(bot, turn_id, entry, "Progress".into())
             .await
             .unwrap();
         let receipt: serde_json::Value = serde_json::from_str(&event.data).unwrap();
@@ -1065,12 +1042,12 @@ mod tests {
         );
         let snapshot =
             serde_json::to_value(store.conversation_snapshot(bot).await.unwrap()).unwrap();
-        assert_eq!(snapshot["provisional"], json!([]));
+        assert!(snapshot.get("provisional").is_none());
 
         store
             .fail_work(
                 bot,
-                position.turn_id,
+                turn_id,
                 Settlement::default(),
                 super::super::work::TurnFailure::ProviderUnavailable,
             )
@@ -1079,7 +1056,7 @@ mod tests {
         drop(store);
         let store = Store::open(database.path()).unwrap();
         let (repeat, repeated_id) = store
-            .commit_interim_reply(bot, position, entry, "Duplicate".into())
+            .commit_interim_reply(bot, turn_id, entry, "Duplicate".into())
             .await
             .unwrap();
         assert_eq!((repeat.id, repeated_id), (event.id, id));
@@ -1089,6 +1066,6 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["message"]["text"], "Progress");
         assert_eq!(items[0]["settled"], true);
-        assert_eq!(snapshot["provisional"], json!([]));
+        assert!(snapshot.get("provisional").is_none());
     }
 }

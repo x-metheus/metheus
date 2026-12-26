@@ -1,118 +1,61 @@
 //! Durable Precheck configuration, snapshots, and stage transitions.
 
 use anyhow::Result;
-use metheus_protocol::ProblemBody;
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::run_inputs::{Attempt, TriggerInput};
-use super::{
-    Release, Run, Stage, Task, action_stage, changed, find, record_interrupted_run, release_plan,
-};
+use super::{Release, Run, Stage, Task, action_stage, active_plan, changed, release_plan};
 use crate::precheck::{Definition, Finding, Observation};
 use crate::settings::ModelAdmissionSnapshot;
 use crate::shutdown::Shutdown;
-use crate::store::recovery::{self, ReceiptOwner};
-use crate::store::{Database, History, Store};
+use crate::store::{Database, History, Store, recovery};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct PrecheckInput {
-    pub(crate) task: Task,
-    pub(crate) definition: Definition,
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RunInput {
+    task: Task,
+    definition: Definition,
     revision: Uuid,
     previous: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    trigger: Option<TriggerInput>,
+    // An Action must keep the original observation even if the plan is edited.
+    observation: Option<Observation>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(super) struct RunInput {
-    #[serde(flatten)]
-    pub(super) check: PrecheckInput,
-    // The plan's baseline can change when its Precheck is edited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    observed: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    failure: Option<FailureFinding>,
-}
-
-impl From<PrecheckInput> for RunInput {
-    fn from(check: PrecheckInput) -> Self {
-        Self {
-            check,
-            observed: None,
-            failure: None,
-        }
+impl RunInput {
+    pub(super) fn into_action(self) -> Option<(Task, bool)> {
+        Some((self.task, self.observation?.is_err()))
     }
-}
 
-#[derive(Debug, Deserialize, Serialize)]
-struct FailureFinding {
-    problem: ProblemBody,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    rerun: bool,
+    fn into_run(
+        self,
+        db: &Connection,
+        bot: Uuid,
+        id: Uuid,
+        history: History,
+        model: Option<ModelAdmissionSnapshot>,
+    ) -> Result<Run> {
+        let stage = if let Some(observation) = self.observation {
+            let finding = match observation {
+                Ok(current) => self.definition.finding(self.previous, current)?,
+                Err(problem) => Finding::Failure { problem },
+            };
+            action_stage(db, bot, id, history, model, Some(finding))?
+        } else {
+            Stage::Precheck(self.definition)
+        };
+        Ok(Run {
+            id,
+            bot,
+            task: self.task,
+            stage,
+        })
+    }
 }
 
 pub(crate) struct Completion {
     pub(crate) action: Option<Run>,
     pub(crate) release: Release,
-}
-
-pub(super) fn recover_detached(
-    tx: &Transaction<'_>,
-    model: Option<ModelAdmissionSnapshot>,
-    eligible: impl Fn(Uuid) -> bool,
-    after_handback: bool,
-) -> Result<Vec<Run>> {
-    let interrupted = tx
-        .prepare(
-            "SELECT r.bot_id, r.input, r.id FROM scheduled_precheck_runs r
-             LEFT JOIN scheduled_tasks t ON r.task_id = t.id WHERE t.id IS NULL",
-        )?
-        .query_map([], |row| {
-            let (bot, input) = read_input(row)?;
-            Ok((bot, input, Uuid::from_bytes(row.get(2)?)))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut reruns = Vec::new();
-    for (bot, mut input, run) in interrupted {
-        if !eligible(bot) {
-            continue;
-        }
-        if let Some(failure) = input.failure.as_mut().filter(|failure| !failure.rerun) {
-            // A confirmed Precheck retry can fail after its one-time plan was removed.
-            failure.rerun = true;
-            clear(tx, run)?;
-            let mut task = input.check.task.clone();
-            task.after_handback |= after_handback;
-            task.instructions = Attempt {
-                trigger: None,
-                rerun: true,
-                recheck: None,
-            }
-            .brief(task.instructions, true);
-            let id = Uuid::new_v4();
-            recovery::transfer_effect_receipts(
-                tx,
-                bot,
-                ReceiptOwner::ScheduledRun(run),
-                ReceiptOwner::ScheduledRun(id),
-            )?;
-            let stage = resume(tx, id, bot, input, &task, model.clone())?;
-            reruns.push(Run {
-                id,
-                bot,
-                task,
-                stage,
-            });
-        } else {
-            record_interrupted_run(tx, bot, run, input.check.task, chrono::Utc::now())?;
-            clear(tx, run)?;
-            changed(tx, bot)?;
-        }
-    }
-    Ok(reruns)
 }
 
 pub(super) fn from_column<T: serde::de::DeserializeOwned>(
@@ -154,28 +97,31 @@ pub(super) fn admit(
     db: &Connection,
     run: Uuid,
     bot: Uuid,
-    task: &Task,
+    task: Task,
     definition: Definition,
-) -> Result<Stage> {
-    let input = db.query_row(
+) -> Result<Run> {
+    let (revision, previous) = db.query_row(
         "SELECT revision, observed FROM scheduled_prechecks WHERE task_id = ?1",
         [task.id.as_bytes()],
-        |row| {
-            Ok(PrecheckInput {
-                task: task.clone(),
-                definition,
-                revision: Uuid::from_bytes(row.get(0)?),
-                previous: row.get(1)?,
-                trigger: None,
-            })
-        },
+        |row| Ok((Uuid::from_bytes(row.get(0)?), row.get(1)?)),
     )?;
-    let input = RunInput::from(input);
+    let input = RunInput {
+        task,
+        definition,
+        revision,
+        previous,
+        observation: None,
+    };
     insert(db, run, bot, &input)?;
-    Ok(Stage::Precheck(input.check.definition))
+    Ok(Run {
+        id: run,
+        bot,
+        task: input.task,
+        stage: Stage::Precheck(input.definition),
+    })
 }
 
-pub(super) fn interrupted(db: &Connection, run: Uuid) -> Result<Option<RunInput>> {
+pub(super) fn load(db: &Connection, run: Uuid) -> Result<Option<RunInput>> {
     Ok(db
         .query_row(
             "SELECT input FROM scheduled_precheck_runs WHERE id = ?1",
@@ -190,34 +136,16 @@ pub(super) fn resume(
     run: Uuid,
     bot: Uuid,
     mut input: RunInput,
-    task: &Task,
+    task: Task,
     model: Option<ModelAdmissionSnapshot>,
-) -> Result<Stage> {
-    input.check.task = task.clone();
+) -> Result<Run> {
+    input.task = task;
     insert(db, run, bot, &input)?;
-    let finding = if let Some(failure) = input.failure {
-        Finding::Failure {
-            problem: failure.problem,
-        }
-    } else if let Some(current) = input.observed {
-        input
-            .check
-            .definition
-            .finding(input.check.previous, current)?
-    } else {
-        return Ok(Stage::Precheck(input.check.definition));
-    };
-    action_stage(db, bot, run, History::Restore, model, Some(finding))
-}
-
-impl RunInput {
-    pub(super) fn failed(&self) -> bool {
-        self.failure.is_some()
-    }
+    input.into_run(db, bot, run, History::Restore, model)
 }
 
 fn insert(db: &Connection, run: Uuid, bot: Uuid, input: &RunInput) -> Result<()> {
-    let stage = if input.observed.is_some() || input.failed() {
+    let stage = if input.observation.is_some() {
         "action"
     } else {
         "precheck"
@@ -227,7 +155,7 @@ fn insert(db: &Connection, run: Uuid, bot: Uuid, input: &RunInput) -> Result<()>
         params![
             run.as_bytes(),
             bot.as_bytes(),
-            input.check.task.id.as_bytes(),
+            input.task.id.as_bytes(),
             serde_json::to_string(input)?,
             stage,
         ],
@@ -244,24 +172,6 @@ pub(crate) fn is_checking(db: &Connection, run: Uuid, bot: Option<Uuid>) -> rusq
     )
 }
 
-pub(super) fn action_owner(db: &Connection, run: Uuid) -> Result<Option<(Uuid, RunInput)>> {
-    load(db, run, "action")
-}
-
-fn load(db: &Connection, run: Uuid, stage: &str) -> Result<Option<(Uuid, RunInput)>> {
-    Ok(db
-        .query_row(
-            "SELECT bot_id, input FROM scheduled_precheck_runs WHERE id = ?1 AND stage = ?2",
-            params![run.as_bytes(), stage],
-            read_input,
-        )
-        .optional()?)
-}
-
-fn read_input(row: &Row<'_>) -> rusqlite::Result<(Uuid, RunInput)> {
-    Ok((Uuid::from_bytes(row.get(0)?), from_column(row, 1)?))
-}
-
 pub(super) fn clear(db: &Connection, run: Uuid) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM scheduled_precheck_runs WHERE id = ?1",
@@ -270,31 +180,11 @@ pub(super) fn clear(db: &Connection, run: Uuid) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub(super) fn is_detached(db: &Connection, bot: Uuid, run: Uuid) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_precheck_runs r
-         LEFT JOIN scheduled_tasks t ON t.id = r.task_id
-         WHERE r.id = ?1 AND r.bot_id = ?2 AND t.id IS NULL)",
-        params![run.as_bytes(), bot.as_bytes()],
-        |row| row.get(0),
-    )
-}
-
 impl Store {
     /// Check that a queued Precheck has not been cancelled before dispatch.
     pub fn precheck_is_active(&self, run: Uuid) -> Result<bool> {
         let db = self.db.checkout()?;
         Ok(is_checking(&db.connection, run, None)?)
-    }
-
-    /// Recheck durable eligibility at Rig's Action spawn gate.
-    pub fn precheck_action_is_active(&self, run: Uuid) -> Result<bool> {
-        let db = self.db.checkout()?;
-        Ok(db.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM scheduled_precheck_runs WHERE id = ?1 AND stage = 'action')",
-            [run.as_bytes()],
-            |row| row.get(0),
-        )?)
     }
 
     pub(crate) async fn complete_precheck(
@@ -325,83 +215,47 @@ fn complete(
         return Ok(None);
     }
     let tx = db.connection.transaction()?;
-    let Some((bot, mut input)) = load(&tx, run, "precheck")? else {
+    let Some(mut input) = load(&tx, run)?.filter(|input| input.observation.is_none()) else {
         return Ok(None);
     };
-    let check = &mut input.check;
-    let finding = match observation {
-        Ok(current) if Some(current.as_str()) != check.previous.as_deref() => {
-            // A retry keeps its original baseline. It cannot overwrite a newer observation or an edited check.
-            tx.execute(
-                "UPDATE scheduled_prechecks SET observed = ?4 WHERE task_id = ?1 AND revision = ?2 AND observed IS ?3",
-                params![check.task.id.as_bytes(), check.revision.as_bytes(), check.previous, current],
-            )?;
-            let finding = check
-                .definition
-                .finding(check.previous.clone(), current.clone())?;
-            input.observed = Some(current);
-            Some(finding)
-        }
-        Err(problem) => {
-            input.failure = Some(FailureFinding {
-                problem: problem.clone(),
-                rerun: false,
-            });
-            Some(Finding::Failure { problem })
-        }
-        Ok(_) => None,
+    let Some(plan) = active_plan(&tx, run)? else {
+        return Ok(None);
     };
-    if let Some(finding) = finding {
+    let bot = plan.bot;
+    if let Ok(current) = &observation {
+        if Some(current.as_str()) == input.previous.as_deref() {
+            if plan.is_ongoing() {
+                recovery::clear_scheduled_failures(
+                    &tx,
+                    bot,
+                    plan.id,
+                    chrono::Utc::now().timestamp_millis(),
+                )?;
+            }
+            clear(&tx, run)?;
+            let release = release_plan(&tx, plan, &db.settings, shutdown)?;
+            changed(&tx, bot)?;
+            tx.commit()?;
+            return Ok(Some(Completion {
+                action: None,
+                release,
+            }));
+        }
+        // A retry cannot overwrite a newer observation or an edited check.
         tx.execute(
-            "UPDATE scheduled_precheck_runs SET stage = 'action', input = ?2 WHERE id = ?1",
-            params![run.as_bytes(), serde_json::to_string(&input)?],
-        )?;
-        let stage = action_stage(
-            &tx,
-            bot,
-            run,
-            history,
-            db.settings.admission_snapshot(),
-            Some(finding),
-        )?;
-        tx.commit()?;
-        return Ok(Some(Completion {
-            action: Some(Run {
-                id: run,
-                bot,
-                task: input.check.task,
-                stage,
-            }),
-            release: Release::default(),
-        }));
-    }
-    let plan = find(&tx, bot, input.check.task.id)?
-        .filter(|plan| plan.active_run == Some(*run.as_bytes()));
-    if plan.as_ref().is_some_and(super::Plan::is_ongoing) {
-        recovery::clear_scheduled_failures(
-            &tx,
-            bot,
-            input.check.task.id,
-            chrono::Utc::now().timestamp_millis(),
+            "UPDATE scheduled_prechecks SET observed = ?4 WHERE task_id = ?1 AND revision = ?2 AND observed IS ?3",
+            params![plan.id.as_bytes(), input.revision.as_bytes(), input.previous, current],
         )?;
     }
-    clear(&tx, run)?;
-    let release = plan
-        .map(|plan| {
-            release_plan(
-                &tx,
-                plan,
-                db.settings.admission_snapshot(),
-                shutdown,
-                &db.scheduled_pauses,
-            )
-        })
-        .transpose()?
-        .unwrap_or_default();
-    changed(&tx, bot)?;
+    input.observation = Some(observation);
+    tx.execute(
+        "UPDATE scheduled_precheck_runs SET stage = 'action', input = ?2 WHERE id = ?1",
+        params![run.as_bytes(), serde_json::to_string(&input)?],
+    )?;
+    let action = input.into_run(&tx, bot, run, history, db.settings.admission_snapshot())?;
     tx.commit()?;
     Ok(Some(Completion {
-        action: None,
-        release,
+        action: Some(action),
+        release: Release::default(),
     }))
 }

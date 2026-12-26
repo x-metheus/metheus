@@ -81,7 +81,6 @@ fn read(db: &Connection, live: &LiveReplies, configured: bool) -> Result<Vec<Con
         while let Some(request) = requests.next()? {
             match request.get_ref(0)?.as_str()? {
                 "approval" => approval = true,
-                "computer_help" => input = true,
                 "message" => {
                     input |= request.get::<_, bool>(2)?;
                     match request.get::<_, Option<String>>(1)?.as_deref() {

@@ -1,23 +1,17 @@
 """Scripted UserMemory and language contrasts through the public Core CLI."""
 
-import json
 from pathlib import Path
 import tempfile
 import unittest
 
 import catalog
-from evidence import digest, read_run
+from evidence import digest
 from runner import adjudicate, executor, run
 from suite import selection
-from test_case import DAEMON, cli
+from test_case import DAEMON, assess as score, run_and_replay
 
 
 WORKED = "memory.reply-language.temporary-override"
-
-
-def score(name, trial, events):
-    packet = catalog.load_case(name)
-    return adjudicate(packet, trial, executor(packet).checks(packet, trial, events))
 
 
 class InterruptedMemory(unittest.TestCase):
@@ -55,26 +49,14 @@ class InterruptedMemory(unittest.TestCase):
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
 class MemoryCLI(unittest.TestCase):
     def exercise(self, name, *options):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "run"
-        result = cli("run", "--case", name, *options, "--daemon", DAEMON, "--out", out)
-        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
-        summary = json.loads(result.stdout)
-        self.assertTrue(summary["complete"])
+        result = run_and_replay(self, name, *options)
         self.assertTrue({"model language selection", "preference interpretation", "fluency",
-                         "Display Language"} <= set(summary["unmeasured"]))
-        replay = cli("report", "--run", out)
-        self.assertEqual(replay.returncode, result.returncode, replay.stderr)
-        self.assertEqual(json.loads(replay.stdout), summary)
-        _, (trial,), (assessment,), events = read_run(out)
-        self.assertEqual(trial["cleanup"], "verified")
-        self.assertEqual(trial["task_state"], "committed")
-        self.assertEqual(assessment["verdict"], "pass")
-        for path in out.iterdir():
-            for text in ("synthetic-secret", str(out.parent), "What do you think of it?", "小青柑"):
+                         "Display Language"} <= set(result.summary["unmeasured"]))
+        self.assertEqual(result.trial["task_state"], "committed")
+        for path in result.out.iterdir():
+            for text in ("synthetic-secret", str(result.out.parent), "What do you think of it?", "小青柑"):
                 self.assertNotIn(text, path.read_text())
-        return trial, assessment, events
+        return result.trial, result.score, result.events
 
     def test_original_permanent_change_persists_and_reaches_another_bot_under_both_rubrics(self):
         for revision in ("1", "2"):

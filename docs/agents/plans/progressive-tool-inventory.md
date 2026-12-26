@@ -8,7 +8,7 @@ The migration inventory is empty. Runtime assembly compares every Rig definition
 | --- | --- | --- |
 | Core | Shared | `tool_search`, `task`, `message`, `wait` |
 | Core | Root only | `work_status`, `stop_work`, `redirect_work` |
-| Deferred | Root only | `scheduled_tasks`, `discover_scheduled_tasks`, `set_status`, `set_bot_duties`, `recall`, `remember_user_memory`, `inspect_user_memory`, `forget_user_memory` |
+| Deferred | Root only | `scheduled_tasks`, `set_status`, `set_bot_duties`, `recall`, `remember_user_memory`, `inspect_user_memory`, `forget_user_memory` |
 | Deferred | Shared, reply required | `ask_question`, `show_card`, `card_components`, `attach_images` (also requires workspace read access) |
 | Deferred | Root only | `mcp_register` |
 | Core | Shared, configured MCP connections | `mcp_list`, `mcp_call` |
@@ -19,11 +19,11 @@ Each file or shell call requires a `target` as defined in [ADR 0036](../adr/0036
 
 File, shell, credential and network operations depend on the requested task and destination. Deferring their schemas keeps ordinary chat small without adding a Core Tool. Search checks the workspace, paired sender and online targets, HTTP configuration and Web Search provider availability. Scheduled Runs omit interactive Credential Requests. Normal Runs can also read, edit and write files on online paired devices using the saved request for approval. Device shell commands are always unavailable to Runs. Read-only Runs can only read files in the Agent Workspace. Direct attempts still reach the existing recovery handlers for Credential Requests and shell credential attachments.
 
-The [scripted provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) keep the original names and byte measurements separate from current expectations. Both `tool_search` and direct calls to `discover_scheduled_tasks` can load `scheduled_tasks`.
+The [scripted provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) keep the original names and byte measurements separate from current expectations. Use `tool_search` to load `scheduled_tasks`. Calling an eligible tool by its known name still works without loading its schema.
 
 ### Discovery and ordinary chat
 
-The fixed task sequence makes two `tool_search` calls including a repeated load. Its Chat Completions definition costs 644 bytes excluding array punctuation. It provides the shared entry point for all deferred built-ins and targeted MCP discovery. The initial allowlists in the [provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) apply in Rig name order across the three providers. The configured case adds only `mcp_call` and `mcp_list`. Disabling the `http_request` registration leaves both serialized inputs unchanged. A subsequent search checks the difference in eligibility.
+The fixed task sequence makes four `tool_search` calls covering exact names, English and Chinese aliases, and repeated loads. Its Chat Completions definition costs 644 bytes excluding array punctuation. It provides the shared entry point for all deferred built-ins and targeted MCP discovery. The initial allowlists in the [provider fixtures](../../../apps/agent-daemon/tests/conversation/tool_discovery.rs) apply in Rig name order across the three providers. The configured case adds only `mcp_call` and `mcp_list`. Disabling the `http_request` registration leaves both serialized inputs unchanged. A subsequent search checks the difference in eligibility.
 
 ### MCP browsing and execution
 

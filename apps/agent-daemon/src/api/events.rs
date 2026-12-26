@@ -44,19 +44,7 @@ fn conversation_events(
     let catch_up = headers
         .get(metheus_protocol::conversation::CATCH_UP_HEADER)
         .is_some_and(|value| value == "1");
-    // Pairing already enforces one version header for devices. Operator requests
-    // without a version retain the legacy stream.
-    let mut versions = headers
-        .get_all(metheus_protocol::PROTOCOL_VERSION_HEADER)
-        .iter();
-    let chat_wait = versions
-        .next()
-        .and_then(|v| v.to_str().ok()?.parse::<u32>().ok())
-        .is_some_and(|v| v >= 19)
-        && versions.next().is_none();
-    let replay = store
-        .conversation_replay(bot, chat_wait)
-        .ok_or(BOT_NOT_FOUND)?;
+    let replay = store.conversation_replay(bot).ok_or(BOT_NOT_FOUND)?;
     let subscription = store.subscribe_replies(bot).ok_or(BOT_NOT_FOUND)?;
     let page = IntoIter::<ConversationEvent>::default();
     // Without the catch-up handshake an empty stream stays quiet until a
@@ -75,14 +63,10 @@ fn conversation_events(
                     Some(ReplayBatch::Page(events)) => page = events.into_iter(),
                     Some(ReplayBatch::Current(wait)) => {
                         let first = last.is_none();
-                        if chat_wait && last.as_ref() != Some(&wait) {
+                        if last.as_ref() != Some(&wait) {
                             let frame = event(ChatWait::NAME, &wait);
                             last = Some(wait);
                             break (frame, first);
-                        }
-                        last = Some(wait);
-                        if first {
-                            break (event("caught_up", ()), false);
                         }
                         replay.changed().await;
                     }
@@ -326,8 +310,6 @@ async fn wait_for_events(
 
 #[cfg(test)]
 mod tests {
-    use crate::approvals::Reason as ApprovalReason;
-
     use axum::body::BodyDataStream;
     use futures::StreamExt;
     use serde_json::{Value, json};
@@ -349,9 +331,8 @@ mod tests {
         str::from_utf8(&bytes).unwrap().to_owned()
     }
 
-    fn subscribe(store: &Store, bot: Uuid, version: u32, after: i64) -> BodyDataStream {
+    fn subscribe(store: &Store, bot: Uuid, after: i64) -> BodyDataStream {
         let mut headers = HeaderMap::new();
-        headers.insert(metheus_protocol::PROTOCOL_VERSION_HEADER, version.into());
         headers.insert(
             metheus_protocol::conversation::CATCH_UP_HEADER,
             "1".parse().unwrap(),
@@ -386,12 +367,7 @@ mod tests {
         let store = Store::open(file.path())?;
         let bot = store.create_bot("Test".into()).await?.id;
         let caught_up = "event: caught_up\ndata: null\n\n";
-        for version in 15..=18 {
-            let mut stream = subscribe(&store, bot, version, 0);
-            initial_frames(&mut stream).await;
-            assert_eq!(next_frame(&mut stream).await, caught_up);
-        }
-        let mut lagged = subscribe(&store, bot, 19, 0);
+        let mut lagged = subscribe(&store, bot, 0);
         initial_frames(&mut lagged).await;
         assert_eq!(
             next_frame(&mut lagged).await,
@@ -425,7 +401,7 @@ mod tests {
                 .await?;
         }
         let mut cursor = store.events_after(bot, 0).await?[0].id;
-        let mut stream = subscribe(&store, bot, 19, cursor);
+        let mut stream = subscribe(&store, bot, cursor);
         initial_frames(&mut stream).await;
         let mut count = 0;
         loop {
@@ -477,7 +453,7 @@ mod tests {
         };
         let snapshot = store.conversation_snapshot(bot).await?.unwrap();
         let mut cursor = snapshot.cursor.parse()?;
-        let mut stream = subscribe(&store, bot, 19, cursor);
+        let mut stream = subscribe(&store, bot, cursor);
         initial_frames(&mut stream).await;
         assert_eq!(
             next_frame(&mut stream).await,
@@ -855,7 +831,10 @@ mod tests {
                         tool: "write".into(),
                         operation: "Change a file".into(),
                         status: Status::Pending,
-                        reason: ApprovalReason::Legacy("Requires approval".to_owned()),
+                        reason: metheus_daemon_core::activity_problems::problem(
+                            metheus_protocol::Problem::ApprovalAlwaysAsk,
+                            "Requires approval",
+                        ),
                         resolution: None,
                         display: None,
                         credential_detail: None,

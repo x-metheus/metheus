@@ -4,11 +4,10 @@ on:
     paths:
       - 'apps/metheus/src-tauri/**'
       - 'apps/metheus/src/lib/generated/bindings.ts'
-      # Include new crates by default. The desktop does not depend on these three.
+      # Include new crates by default. The desktop does not depend on these two.
       - 'crates/**'
       - '!crates/agent/**'
       - '!crates/daemon-core/**'
-      - '!crates/bot-screen-protocol/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'clippy.toml'

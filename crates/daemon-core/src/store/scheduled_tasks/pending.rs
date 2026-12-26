@@ -65,14 +65,6 @@ fn insert(tx: &Transaction<'_>, task: Uuid, input: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
-pub(super) fn exists(tx: &Transaction<'_>, task: Uuid) -> rusqlite::Result<bool> {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM scheduled_pending_triggers WHERE task_id = ?1)",
-        [task.as_bytes()],
-        |row| row.get(0),
-    )
-}
-
 pub(super) fn take(tx: &Transaction<'_>, task: Uuid) -> rusqlite::Result<Vec<String>> {
     let inputs = tx
         .prepare_cached(

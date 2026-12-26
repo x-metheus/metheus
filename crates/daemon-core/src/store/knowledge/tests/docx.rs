@@ -3,13 +3,12 @@ use std::io::{Cursor, Write};
 use anyhow::Result;
 use futures::stream;
 use metheus_protocol::library::UploadTarget;
-use tokio::time::timeout;
 use zip::write::SimpleFileOptions;
 
 use super::{
-    BotLibrary, DEADLINE, KnowledgeIndex, ParseStatus, Uuid,
+    BotLibrary, KnowledgeIndex, ParseStatus, Uuid,
     markdown::{ChunkBudget, parse_docx},
-    private_library, stage,
+    private_library, stage, wait_for_parse,
 };
 
 const FILING: &[u8] = include_bytes!("../markdown/fixtures/filing.docx");
@@ -177,20 +176,7 @@ async fn upload_and_wait(owner: &BotLibrary, bytes: &[u8]) -> Result<(Uuid, Pars
         .upload(upload, stream::iter(bytes.chunks(47).map(Ok::<_, ()>)))
         .await?;
     let id = receipt.document_id.unwrap();
-    Ok((id, wait_for_parse(owner, id).await?))
-}
-
-async fn wait_for_parse(owner: &BotLibrary, id: Uuid) -> Result<ParseStatus> {
-    timeout(DEADLINE, async {
-        loop {
-            let document = owner.document(id).await?.unwrap().1;
-            match document.parse_status {
-                ParseStatus::Pending | ParseStatus::Running => tokio::task::yield_now().await,
-                status => return Ok(status),
-            }
-        }
-    })
-    .await?
+    Ok((id, wait_for_parse(owner, id).await?.parse_status))
 }
 
 #[tokio::test]
@@ -201,7 +187,10 @@ async fn private_dispatch_leaves_unrecognized_parser_versions_pending() -> Resul
     owner.reindex(unknown, "docx-v2".into(), None).await?;
     owner.reindex(supported, "docx-v1".into(), None).await?;
     owner.dispatch_private([unknown, supported]);
-    assert_eq!(wait_for_parse(&owner, supported).await?, ParseStatus::Ready);
+    assert_eq!(
+        wait_for_parse(&owner, supported).await?.parse_status,
+        ParseStatus::Ready
+    );
     let doc = owner.document(unknown).await?.unwrap().1;
     assert_eq!(doc.parse_status, ParseStatus::Pending);
     Ok(())

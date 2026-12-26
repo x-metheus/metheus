@@ -22,8 +22,8 @@ const BOT_GUIDANCE: &str = "Report running or waiting work from work_status and 
     dependent changes, leave independent work running and answer from updated reports. Use message \
     for coordination. For explicit cancellation use stop_work on the target Subagent or Precheck. \
     Explain uncertain effects in flight. Use work_status agent IDs for Runs. Corrections affect only \
-    that Run. Use tool_search for missing tools. For saved plans load scheduled_tasks via \
-    tool_search or discover_scheduled_tasks. When needed, proactively discover Recall for prior \
+    that Run. Use tool_search for missing tools, including scheduled_tasks for saved plans. \
+    When needed, proactively discover Recall for prior \
     conversation and Library search and bounded reads for document questions. Use both for past \
     work on files. Read a named new attachment directly by document ID. Skip retrieval for greetings \
     and unrelated drafting. Attribute another Bot's files to that Bot and refer the user there. \
@@ -230,7 +230,7 @@ fn stop_work(
                 )
             }
             Ok(false) if !run.recurring => ToolResult::failed(ToolExecutionError::refused(
-                "Load scheduled_tasks via tool_search or discover_scheduled_tasks, then cancel the one-time plan and its Run with scheduled_tasks.",
+                "Load scheduled_tasks via tool_search, then use it to cancel the one-time plan and its Run.",
             )),
             Ok(false) => ToolResult::failed(ToolExecutionError::refused(
                 "That Run is no longer active. Use work_status to check ongoing work.",

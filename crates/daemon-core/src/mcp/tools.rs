@@ -243,7 +243,7 @@ impl Registry {
                     tool: tool.name.clone(),
                     operation,
                     status: approvals::Status::Pending,
-                    reason: reason.into(),
+                    reason,
                     resolution: None,
                     display: None,
                     credential_detail: None,

@@ -11,8 +11,8 @@ use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 use super::{
-    Bot, Message, ReplyFragment, Store,
-    events::{ActivityStatus, ActivityStep, LiveReplies},
+    Bot, Message, Store,
+    events::{ActivityStatusUpdate, LiveReplies},
     restore_conversation,
 };
 use crate::cards::{CardPart, CardResponse};
@@ -37,10 +37,7 @@ pub struct ConversationSnapshot {
     pub page: ConversationTimelinePage,
     pub unsettled: Vec<Item>,
     pub work: Vec<Work>,
-    pub provisional: Vec<ReplyFragment>,
-    pub activity_status: Option<ActivityStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub activity_step: Option<ActivityStep>,
+    pub activity_status: Option<ActivityStatusUpdate>,
     // Omit an absent hint on the wire. Readers also accept explicit null.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "specta", specta(type = Option<Option<ChatWait>>))]
@@ -105,9 +102,6 @@ pub enum Content {
     },
     CredentialRequest {
         credential_request: crate::credential_requests::Event,
-    },
-    ComputerHelp {
-        help: ComputerHelp,
     },
     Collaboration {
         collaboration: metheus_protocol::collaboration::Collaboration,
@@ -334,92 +328,6 @@ pub(super) fn save_credential_request(
     )
 }
 
-#[derive(Clone, Debug, Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-pub struct ComputerHelp {
-    pub id: Uuid,
-    pub reason: HelpReason,
-    pub status: HelpStatus,
-}
-
-#[derive(Clone, Debug, Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum HelpReason {
-    Request { text: String },
-    Verification,
-    IdentityChanged,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(rename_all = "snake_case")]
-pub enum HelpStatus {
-    Pending,
-    WaitingForHandback,
-    HandedBack,
-    Cancelled,
-    Stale,
-}
-
-fn publish_help(db: &Connection, bot: Uuid, help: &ComputerHelp) -> Result<()> {
-    let position = save_activity(
-        db,
-        bot,
-        "computer_help",
-        help.id,
-        help,
-        !matches!(
-            help.status,
-            HelpStatus::Pending | HelpStatus::WaitingForHandback
-        ),
-    )?;
-    publish_item(db, bot, position, true)
-}
-
-// Live requests belong to a specific tool call and executor generation. A
-// restarted daemon recovers interrupted work separately, never the old grant.
-pub(super) fn expire_help(db: &Connection) -> Result<()> {
-    let pending = db.prepare("SELECT bot_id, data FROM conversation_timeline WHERE kind = 'computer_help' AND settled = 0")?
-        .query_map([], |row| Ok((Uuid::from_bytes(row.get(0)?), row.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (bot, data) in pending {
-        let mut help: ComputerHelp = serde_json::from_str(&data)?;
-        help.status = HelpStatus::Stale;
-        publish_help(db, bot, &help)?;
-    }
-    Ok(())
-}
-
-impl Store {
-    pub(crate) async fn computer_help(&self, bot: Uuid, help: ComputerHelp) -> Result<bool> {
-        let updated = self
-            .with_connection(move |db| {
-                let tx = db.transaction()?;
-                // A delayed retry must never recreate a deleted prompt or overwrite
-                // a terminal outcome after its waiting work was dropped.
-                if help.status != HelpStatus::Pending
-                    && !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM conversation_timeline
-                 WHERE bot_id = ?1 AND kind = 'computer_help' AND item_id = ?2 AND settled = 0)",
-                        params![bot.as_bytes(), help.id.to_string()],
-                        |row| row.get::<_, bool>(0),
-                    )?
-                {
-                    return Ok(false);
-                }
-                publish_help(&tx, bot, &help)?;
-                tx.commit()?;
-                Ok(true)
-            })
-            .await?;
-        if updated {
-            self.events_changed();
-        }
-        Ok(updated)
-    }
-}
-
 pub(super) fn publish_collaboration(
     db: &Connection,
     bot: Uuid,
@@ -561,37 +469,12 @@ fn load(
         .prepare_cached("SELECT coalesce(max(id), 0) FROM conversation_events WHERE bot_id = ?1")?
         .query_row([id.as_bytes()], |row| row.get(0))?;
     let snapshot = live.snapshot(id);
-    let (activity_status, activity_step) = match snapshot.current_activity {
-        Some(status) => match status.text {
-            Some(text) => (
-                Some(ActivityStatus {
-                    turn_id: status.turn_id,
-                    text,
-                    kind: status.kind,
-                    app: status.app,
-                }),
-                None,
-            ),
-            None => (
-                None,
-                status.kind.map(|kind| ActivityStep {
-                    turn_id: status.turn_id,
-                    kind,
-                    app: status.app,
-                }),
-            ),
-        },
-        None => (None, None),
-    };
     Ok(Some(ConversationSnapshot {
         bot: restored.bot,
         page,
         unsettled,
         work,
-        // Protocol 15 requires this field even when no reply is pending.
-        provisional: Vec::new(),
-        activity_status,
-        activity_step,
+        activity_status: snapshot.current_activity,
         chat_wait: if configured {
             live.pending_chat(db, id)?.filter(|wait| {
                 super::events::remaining_wait(
@@ -637,9 +520,6 @@ fn read_item(db: &Connection, position: i64, configured: bool) -> Result<Item> {
         ("message", Some(id), _) => read_message(db, id, configured)?,
         ("collaboration", _, Some(data)) => Content::Collaboration {
             collaboration: serde_json::from_str(data)?,
-        },
-        ("computer_help", _, Some(data)) => Content::ComputerHelp {
-            help: serde_json::from_str(data)?,
         },
         ("approval", _, Some(data)) => Content::Approval {
             approval: serde_json::from_str(data)?,
@@ -722,7 +602,6 @@ fn read_message(db: &Connection, id: i64, configured: bool) -> Result<Content> {
 #[cfg(test)]
 mod tests {
     use super::super::{Reply, ReplyOrigin, ReplyParts, Role, Store, settle_reply};
-    use crate::approvals::Reason as ApprovalReason;
     use crate::approvals::{Event as Approval, Status};
     use crate::store::work::TurnFailure;
     use rusqlite::params;
@@ -763,7 +642,7 @@ mod tests {
         let initial = snapshot().await;
         assert!(initial["chatWait"].is_null());
         let cursor = initial["cursor"].as_str().unwrap().parse()?;
-        let mut replay = store.conversation_replay(bot, true).unwrap();
+        let mut replay = store.conversation_replay(bot).unwrap();
         assert!(matches!(
             replay.read(cursor).await?,
             Some(ReplayBatch::Current(None))
@@ -790,7 +669,7 @@ mod tests {
             let store = store.clone();
             let task = tokio::spawn(call.scope(async move {
                 let request = store
-                    .root_wait(bot, RootBlockerKind::ComputerHelp, Uuid::from_u128(id))
+                    .root_wait(bot, RootBlockerKind::Approval, Uuid::from_u128(id))
                     .unwrap();
                 request.activate();
                 ready.send(()).unwrap();
@@ -817,8 +696,8 @@ mod tests {
             json!({
                 "oldestMessageId": message_id, "latestMessageId": message_id, "messageCount": 1,
                 "pendingSinceMs": 1000, "rootTurnId": turn_id, "rootBlockers": [
-                    { "kind": "computer_help", "requestId": Uuid::from_u128(2) },
-                    { "kind": "computer_help", "requestId": Uuid::from_u128(3) }
+                    { "kind": "approval", "requestId": Uuid::from_u128(2) },
+                    { "kind": "approval", "requestId": Uuid::from_u128(3) }
                 ]
             })
         );
@@ -945,7 +824,10 @@ mod tests {
                         tool: "write".into(),
                         operation: "draft.txt".into(),
                         status: Status::Pending,
-                        reason: ApprovalReason::Legacy("Ask before writing".to_owned()),
+                        reason: crate::activity_problems::problem(
+                            metheus_protocol::Problem::ApprovalAlwaysAsk,
+                            "Ask before writing",
+                        ),
                         resolution: None,
                         display: None,
                         credential_detail: None,

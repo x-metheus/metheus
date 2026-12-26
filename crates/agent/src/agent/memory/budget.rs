@@ -33,6 +33,10 @@ pub(super) fn text_tokens(text: &str) -> u64 {
     (text.len() as u64).div_ceil(2)
 }
 
+pub(super) fn history_tokens(messages: &[Arc<Message>]) -> u64 {
+    messages.iter().map(message_tokens).sum()
+}
+
 pub(super) fn message_tokens(message: &Arc<Message>) -> u64 {
     let plain: usize = match &**message {
         Message::User { content } => content

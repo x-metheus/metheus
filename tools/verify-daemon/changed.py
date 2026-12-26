@@ -50,7 +50,7 @@ def related_tests(package, paths, folder="tests"):
 def rust_checks(paths):
     if paths & {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}:
         yield ["cargo", "check", "--locked", "--workspace"]
-    if not any(path.startswith(("crates/", "apps/agent-daemon/", "apps/bot-screen-executor/",
+    if not any(path.startswith(("crates/", "apps/agent-daemon/",
                                 "apps/metheus/src-tauri/")) for path in paths):
         return
     with open("Cargo.toml", "rb") as manifest:
@@ -71,8 +71,6 @@ def rust_checks(paths):
         else:
             for suite in sorted(suites):
                 command.extend(["--test", suite])
-        if member == "crates/daemon-core" and "takeover" in suites:
-            command.extend(["--features", "test-util"])
         yield command
 
 

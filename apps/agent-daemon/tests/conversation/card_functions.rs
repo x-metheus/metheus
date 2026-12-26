@@ -4,15 +4,9 @@ use serde_json::{Value, json};
 #[tokio::test]
 async fn function_traffic_is_correlated_without_admitting_a_turn() {
     let provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let before = daemon.read(&client, id).await;

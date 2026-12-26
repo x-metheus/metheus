@@ -20,17 +20,11 @@ const CLIENT_ID: &str = "fixture-client";
 const CALLBACK: &str = "/mcp/oauth/callback";
 const HTTPS_CALLBACK: &str = "https://daemon.example.test/mcp/oauth/callback";
 const SECRET_PREFIX: &str = "oauth-private-fixture-";
-const MODERN: &str = "2026-07-28";
+const MCP_VERSION: &str = "2026-07-28";
 const TOOL: &str = "read_inventory";
 const TOOL_RESULT: &str = "Warehouse A has 24 bolts";
 
 type Fields = HashMap<String, String>;
-
-#[derive(Clone, Copy)]
-enum Protocol {
-    Modern,
-    Legacy,
-}
 
 struct IssuedCode {
     challenge: String,
@@ -76,7 +70,6 @@ struct IssuerState {
 #[derive(Clone)]
 struct Issuer {
     origin: Url,
-    protocol: Protocol,
     state: Arc<Mutex<IssuerState>>,
 }
 
@@ -112,7 +105,7 @@ pub(super) struct OAuthFixture {
 
 impl OAuthFixture {
     pub(super) async fn for_transport(db: &Path, tls: Option<&super::https::Https>) -> Self {
-        let fixture = Self::start(Protocol::Modern).await;
+        let fixture = Self::start().await;
         let callback = tls.map(|tls| format!("{}{CALLBACK}", tls.url()));
         fixture.config(db, callback.as_deref());
         fixture
@@ -147,11 +140,10 @@ impl OAuthFixture {
         settings.outcome(&attempt, "connected").await;
     }
 
-    async fn start(protocol: Protocol) -> Self {
+    async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = Issuer {
             origin: Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap(),
-            protocol,
             state: Arc::new(Mutex::new(IssuerState {
                 identity: OWNER,
                 pending: HashMap::new(),
@@ -382,20 +374,13 @@ async fn mcp(State(issuer): State<Issuer>, headers: HeaderMap, body: Bytes) -> F
     let access = grant.access.clone();
     let identity = grant.identity;
     let body: Value = serde_json::from_slice(&body).expect("MCP JSON-RPC request");
+    assert_eq!(headers["mcp-protocol-version"], MCP_VERSION);
+    assert!(!headers.contains_key("mcp-session-id"));
     let result = match body["method"].as_str().expect("MCP method") {
-        "server/discover" if matches!(issuer.protocol, Protocol::Legacy) => {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
         "server/discover" => json!({
-            "resultType":"complete", "supportedVersions":[MODERN],
+            "resultType":"complete", "supportedVersions":[MCP_VERSION],
             "capabilities":{"tools":{}}, "ttlMs":0, "cacheScope":"private"
         }),
-        "initialize" => {
-            assert!(matches!(issuer.protocol, Protocol::Legacy));
-            json!({"protocolVersion":body["params"]["protocolVersion"],
-                "capabilities":{"tools":{}}, "serverInfo":{"name":"OAuth fixture", "version":"1"}})
-        }
-        "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
         "tools/list" => {
             state.discoveries += 1;
             state.last_discovery_identity = Some(identity);
@@ -420,12 +405,7 @@ async fn mcp(State(issuer): State<Issuer>, headers: HeaderMap, body: Bytes) -> F
         }
         method => panic!("unexpected MCP method {method}"),
     };
-    let reply = Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result}));
-    if body["method"] == "initialize" {
-        ([("mcp-session-id", "oauth-fixture-session")], reply).into_response()
-    } else {
-        reply.into_response()
-    }
+    Json(json!({"jsonrpc":"2.0", "id":body["id"], "result":result})).into_response()
 }
 
 struct Settings<'a> {
@@ -591,11 +571,8 @@ async fn new_message(settings: &Settings<'_>, bot: &str) -> ReplyStream {
 
 #[tokio::test]
 async fn loopback_grant_survives_restart_and_drives_a_conversation() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
-    let fixture = OAuthFixture::start(Protocol::Modern).await;
+    let (_directory, db) = crate::test_database("conversation").unwrap();
+    let fixture = OAuthFixture::start().await;
     fixture.config(&db, None);
     let mut provider = Provider::start().await;
     let daemon = launch(&db, &provider).await;
@@ -795,11 +772,8 @@ async fn loopback_grant_survives_restart_and_drives_a_conversation() {
 
 #[tokio::test]
 async fn relay_accepts_only_the_originating_device_and_rejects_replay() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
-    let fixture = OAuthFixture::start(Protocol::Legacy).await;
+    let (_directory, db) = crate::test_database("conversation").unwrap();
+    let fixture = OAuthFixture::start().await;
     fixture.config(&db, None);
     let provider = Provider::start().await;
     let daemon = launch(&db, &provider).await;
@@ -878,11 +852,8 @@ async fn relay_accepts_only_the_originating_device_and_rejects_replay() {
 
 #[tokio::test]
 async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
-    let fixture = OAuthFixture::start(Protocol::Modern).await;
+    let (_directory, db) = crate::test_database("conversation").unwrap();
+    let fixture = OAuthFixture::start().await;
     fixture.config(&db, Some(HTTPS_CALLBACK));
     let provider = Provider::start().await;
     let daemon = launch(&db, &provider).await;
@@ -1015,11 +986,8 @@ async fn https_callback_checks_issuer_and_preserves_the_original_identity() {
 #[tokio::test]
 async fn targeted_discovery_requires_authored_account_selection_before_peer_access() {
     use super::scheduled_tasks::discovery::search;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
-    let fixture = OAuthFixture::start(Protocol::Modern).await;
+    let (_directory, db) = crate::test_database("conversation").unwrap();
+    let fixture = OAuthFixture::start().await;
     fixture.config(&db, None);
     let mut provider = Provider::start().await;
     let daemon = launch(&db, &provider).await;
@@ -1150,7 +1118,7 @@ async fn targeted_discovery_requires_authored_account_selection_before_peer_acce
         chat_reply(next, &mut stream, "Checked.").await;
     }
 
-    // Legacy detail must still check the live definition. A rejected token
+    // Connection detail must still check the live definition. A rejected token
     // invalidates the fresh listing, even when rotation retains the revision.
     fixture.issuer.state().grants[0].rejected = true;
     let settings = Settings {
@@ -1185,11 +1153,8 @@ async fn targeted_discovery_requires_authored_account_selection_before_peer_acce
 
 #[tokio::test]
 async fn concurrent_discovery_rotates_the_refresh_token_once_and_persists_it() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
-    let fixture = OAuthFixture::start(Protocol::Modern).await;
+    let (_directory, db) = crate::test_database("conversation").unwrap();
+    let fixture = OAuthFixture::start().await;
     fixture.config(&db, None);
     fixture.issuer.state().lifetime = Duration::from_secs(5);
     let provider = Provider::start().await;

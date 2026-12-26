@@ -51,7 +51,7 @@ Motion in the desktop is inconsistent elsewhere too. Only icons and the **Bot Av
 16. As a **Bot** user, I want the **Activity Status** to stay while the **Bot** keeps working after an **Interim Reply**, to change its phrase smoothly, and to give way to the final reply without an empty gap.
 17. As a **Bot** user, I want items that were already there (on opening a **Conversation**, loading earlier messages, reconnecting or switching **Bots**) to appear without animation, so that the screen never fills with moving content.
 18. As a **Bot** user, I want the view to stay pinned to the newest message while it enters when I am already at the end, and not to move when I have scrolled up.
-19. As a **Bot** user, I want approvals, **Credential Requests** and **Computer Help Requests** that arrive live to enter the same way as messages.
+19. As a **Bot** user, I want approvals and **Credential Requests** that arrive live to enter the same way as messages.
 
 ### Bot Card motion
 
@@ -120,12 +120,11 @@ Tickets 1 and 2 are independent because both protocol-15 combinations interopera
   | `reading` | `web_fetch`, `read`, `recall` | `web_fetch` only | `reading` |
   | `writing` | `edit`, `write`, `attach_images` | no | `writing` |
   | `running_command` | `shell` | yes | `executing` |
-  | `using_computer` | `bot_computer::is_computer_tool(name)`, including window, screenshot, browser tools and `bot_computer_request_help` | yes | `executing` |
   | `using_app` | `mcp_call` | yes | `working` |
   | `contacting_service` | `http_request` | yes | `working` |
   | `delegating` | `task`, `message`, `wait` | `task` only | `working` |
 
-  All other tools leave the status unchanged, including `mcp_list`, `mcp_register`, Tool Discovery, work control, duties, scheduled-task and memory management, vault listing, Bot Questions, Bot Cards and Credential Requests. Pending Computer Help still hides the status through the desktop's waiting predicate.
+  All other tools leave the status unchanged, including `mcp_list`, `mcp_register`, Tool Discovery, work control, duties, scheduled-task and memory management, vault listing, Bot Questions, Bot Cards and Credential Requests.
 - **`purpose` arguments.** `purpose` is optional top-level tool-call metadata on the tools marked above. Its description tells the model to write one short phrase in the **Conversation**'s language saying what the call is for, which is shown to the user while it runs, with no tool names or secrets.
   - Keep the registered Rig definition, the provider-facing schema and argument validation consistent.
   - Extend `task` through Rig's plugin parameter mechanism (rig-basics flattened `extra`). Its `description` and the Subagent brief stay unchanged. Do not modify the dependency or register a second `task`.
@@ -151,7 +150,7 @@ Tickets 1 and 2 are independent because both protocol-15 combinations interopera
   - *New desktop, protocol-15 daemon.* Text-only updates and snapshots are accepted unchanged.
 - **Desktop.**
   - Localize each kind in all four catalogs; `using_app` interpolates the app name, with an unnamed-app variant. Show `text` when present, otherwise the localized kind, otherwise the existing fallback.
-  - Keep the existing `waitingForUser` predicate for hiding the status: pending approvals, native desktop consent, Credential Requests and Computer Help Requests hide it. A blocking Bot Question or Bot Card can require avatar attention without hiding the status.
+  - Keep the existing `waitingForUser` predicate for hiding the status: pending approvals, native desktop consent and Credential Requests hide it. A blocking Bot Question or Bot Card can require avatar attention without hiding the status.
   - In `conversationActivity.pose()`, apply the kind-to-pose mapping only in the existing running branch, after attention, and keep the queued, waiting, blocked, unknown and idle precedence.
 
 ### Motion foundation
@@ -225,7 +224,7 @@ The original ticket 1 converted the daemon integration fake provider, smoke prov
 - Optimistic display of the user's message before the **Agent Daemon** accepts it.
 - A Stop control in the **Conversation**.
 - A client-visible token streaming fallback or per-provider streaming setting (upstream daemon-buffered streaming and transport timeouts are governed by [the Bot Steer specification](bot-steer-interruption.md#bs-05-buffered-upstream-model-transport)).
-- Agent cursor or click overlays on the **Bot Screen**, and GIF or video replay of **Bot** work.
+- GIF or video replay of **Bot** work.
 - Evaluating `purpose` quality across providers (fold into #390's live evaluation if needed).
 - Status updates from inside a **Subagent**'s own steps.
 - New animation libraries. Use the existing `motion` dependency.

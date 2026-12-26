@@ -123,22 +123,13 @@ impl Credential {
         }
     }
 
-    pub(super) fn oversized_bot_entry_size(&self) -> Result<Option<usize>> {
+    pub(super) fn validate_bot_entry(&self) -> Result<()> {
         let mut entry = self.bot_entry();
         // Reserve space for the timestamp added or replaced on dispatch.
         entry.last_used_at = Some("9999-12-31T23:59:59.999999999+00:00");
         let mut size = JsonSize::default();
         serde_json::to_writer(&mut size, &entry)?;
-        // Exclude the one-byte difference between true and false from legacy growth checks.
-        Ok((size.0 > MAX_ENTRY_BYTES)
-            .then_some(size.0 + usize::from(entry.require_approval_on_use)))
-    }
-
-    pub(super) fn validate_bot_entry(&self, previous_size: Option<usize>) -> Result<()> {
-        if self
-            .oversized_bot_entry_size()?
-            .is_some_and(|size| size > previous_size.unwrap_or_default())
-        {
+        if size.0 > MAX_ENTRY_BYTES {
             return Err(WriteError::MetadataTooLarge.into());
         }
         Ok(())

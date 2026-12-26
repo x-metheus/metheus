@@ -1,7 +1,7 @@
 //! Credential-free Agent Daemon connection metadata and its Tauri IPC bindings.
 
+use metheus_protocol::PROTOCOL_VERSION;
 use metheus_protocol::{diagnostics::DaemonDiagnostics, Problem, ProblemBody};
-use metheus_protocol::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Runtime, State, Webview};
@@ -71,7 +71,7 @@ pub(super) struct CancellationHandle {
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalDaemonInfo {
     pub(super) base_url: String,
-    /// No mode and no problem indicate legacy launch-on-open behavior.
+    /// Unavailable only when reading the mode failed.
     pub(super) mode: Option<agent_daemon::LocalLifecycleMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) problem: Option<ShellError>,
@@ -79,12 +79,11 @@ pub(super) struct LocalDaemonInfo {
     pub(super) managed: bool,
 }
 
-/// The desktop protocol version and the oldest Agent Daemon it supports.
+/// Protocol shared by this desktop and its Agent Daemon.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 struct DaemonProtocol {
     version: u32,
-    min_daemon_version: u32,
 }
 
 /// Connection metadata shared with the main WebView.
@@ -121,7 +120,6 @@ impl BootstrapState {
             local_daemon,
             protocol: DaemonProtocol {
                 version: PROTOCOL_VERSION,
-                min_daemon_version: MIN_DAEMON_PROTOCOL_VERSION,
             },
             problem,
             revoked_origin,
@@ -182,8 +180,6 @@ pub(super) fn bindings() -> tauri_specta::Builder<tauri::Wry> {
             daemon_proxy::attachments::upload::write_daemon_upload_chunk::<tauri::Wry>,
             daemon_proxy::attachments::download_daemon_attachment::<tauri::Wry>,
             daemon_proxy::sse::stream_daemon_events::<tauri::Wry>,
-            daemon_proxy::screen::watch_bot_screen::<tauri::Wry>,
-            daemon_proxy::screen::write_bot_screen::<tauri::Wry>,
             daemon_proxy::sse::acknowledge_daemon_stream::<tauri::Wry>,
             daemon_proxy::probe_daemon_protocol::<tauri::Wry>,
             daemon_proxy::register_daemon_request::<tauri::Wry>,

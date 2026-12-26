@@ -24,7 +24,6 @@ fn allows_tool(mode: PermissionMode, name: &str, place: PlaceKind) -> bool {
     }
     mode == PermissionMode::Normal
         || CARD_TOOLS.contains(&name)
-        || super::bot_computer::allows_read_only(name)
         || matches!(
             name,
             TASK | MESSAGE
@@ -288,7 +287,6 @@ mod tests {
             request: Some(TaskRequest::Duties(DutyRevisionId(42))),
             reporting_mode: ReportingMode::NewFindings,
             precheck_failure: false,
-            after_handback: false,
         };
         let root = world.spawn(AgentId("chat-root".into())).id();
         let action = world.spawn((AgentId("action".into()), child_of(root))).id();

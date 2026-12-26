@@ -1,36 +1,24 @@
 use super::{Client, Daemon, Provider, Value, bot_id, http_client, json};
+use crate::test_http::TestRequest;
 
 async fn edit(client: &Client, daemon: &Daemon, bot: &Value, change: Value) -> Value {
     client
         .patch(format!("{}/bots/{}", daemon.url, bot_id(bot)))
         .json(&change)
-        .send()
+        .checked_json()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
 }
 
 async fn list(client: &Client, daemon: &Daemon) -> Value {
     client
         .get(format!("{}/bots", daemon.url))
-        .send()
+        .checked_json()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
 }
 
 #[tokio::test]
 async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
@@ -41,14 +29,8 @@ async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
             client
                 .post(&spaces)
                 .json(&json!({"name": name}))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap(),
+                .checked_json::<Value>()
+                .await,
         );
     }
     let work = &created[0]["id"];
@@ -144,8 +126,7 @@ async fn placement_preserves_hidden_neighbors_and_membership_across_restart() {
 
 #[tokio::test]
 async fn unknown_space_rejects_creation_and_rolls_back_the_entire_edit() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
@@ -170,8 +151,7 @@ async fn unknown_space_rejects_creation_and_rolls_back_the_entire_edit() {
 
 #[tokio::test]
 async fn pins_reorder_independently_and_unpin_to_the_saved_list_after_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();

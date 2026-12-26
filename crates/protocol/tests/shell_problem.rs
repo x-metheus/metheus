@@ -1,23 +1,14 @@
 use metheus_protocol::{
-    Health, MIN_CLIENT_PROTOCOL_VERSION, MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION, Problem,
-    ProblemBody, SERVICE, ShellProblem, accepts_daemon,
+    Health, PROTOCOL_VERSION, Problem, ProblemBody, SERVICE, ShellProblem, accepts_daemon,
 };
 use serde_json::json;
 use uuid::Uuid;
 
 #[test]
 fn health_and_protocol_version_contracts_stay_frozen() {
-    const {
-        assert!(PROTOCOL_VERSION >= MIN_CLIENT_PROTOCOL_VERSION);
-        assert!(PROTOCOL_VERSION >= MIN_DAEMON_PROTOCOL_VERSION);
-    }
-    assert!(!accepts_daemon(11), "v11 still exposes queued operations");
-    assert!(!accepts_daemon(12), "v12 only supports JPEG watch streams");
-    assert!(!accepts_daemon(19), "v19 predates the Bot Library contract");
-    assert!(!accepts_daemon(20), "v20 predates Bot Collaboration");
-    const { assert!(MIN_CLIENT_PROTOCOL_VERSION >= 21) };
     assert!(accepts_daemon(PROTOCOL_VERSION));
-    assert!(!accepts_daemon(MIN_DAEMON_PROTOCOL_VERSION - 1));
+    assert!(!accepts_daemon(PROTOCOL_VERSION - 1));
+    assert!(!accepts_daemon(PROTOCOL_VERSION + 1));
     assert_eq!(SERVICE, "metheus-agent-daemon");
 
     let instance_id = Uuid::from_u128(7);
@@ -32,6 +23,10 @@ fn health_and_protocol_version_contracts_stay_frozen() {
         "protocolVersion": PROTOCOL_VERSION,
     });
     assert_eq!(serde_json::to_value(&health).unwrap(), wire);
+    assert!(
+        serde_json::from_value::<Health>(json!({"service": SERVICE, "instanceId": instance_id}))
+            .is_err()
+    );
     let decoded: Health = serde_json::from_value(wire).unwrap();
     assert_eq!(decoded.service, SERVICE);
     assert_eq!(decoded.instance_id, instance_id);
@@ -56,19 +51,6 @@ fn shell_problem_serializes_as_a_flat_body_with_typed_params_and_detail() {
     assert_eq!(
         serde_json::from_value::<ProblemBody>(wire).unwrap(),
         problem
-    );
-}
-
-#[test]
-fn stored_stream_truncation_notices_still_decode() {
-    let stored = json!({
-        "code": "turn_stream_truncated",
-        "message": "The model provider's stream ended before the reply finished"
-    });
-    let problem: ProblemBody = serde_json::from_value(stored).unwrap();
-    assert_eq!(
-        problem.problem,
-        metheus_protocol::ProblemKind::Daemon(Problem::TurnStreamTruncated)
     );
 }
 

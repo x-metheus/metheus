@@ -136,16 +136,11 @@ impl Vision for Paused {
 #[tokio::test]
 async fn approved_transcription_can_fill_a_blank_scan_after_partial_local_ocr() -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;
-    let mut requests = ocr::controlled_ocr(&mut owner);
+    let calls = ocr::scripted_ocr(&mut owner, [Some("HarborOCR".into()), Some(String::new())]);
     configure(&owner, "gpt-4o").await?;
     let doc = upload_pdf(&owner, "ledger.pdf").await?;
-    for text in ["HarborOCR", ""] {
-        timeout(DEADLINE, requests.recv())
-            .await?
-            .unwrap()
-            .send(text.into())?;
-    }
     let doc = ocr::wait_for_ocr(&owner, doc.id, "ready").await?;
+    assert_eq!(*calls.lock().await, 2);
     assert_eq!(doc.parse_status, ParseStatus::NeedsOcr);
     let provider = Counting::default();
     assert_eq!(approve(&owner, &doc, vec![5], &provider).await?, [5]);
@@ -257,8 +252,7 @@ async fn a_replacement_request_can_stop_after_publishing_its_first_page() -> Res
 #[tokio::test]
 async fn cancellation_keeps_commits_and_reservations_across_restart_and_requires_fresh_consent()
 -> Result<()> {
-    use crate::store::{schema, vault};
-    let (_dir, home, owner) = private_library().await?;
+    let (_dir, mut home, owner) = private_library().await?;
     configure(&owner, "gpt-4o").await?;
     let doc = upload_pdf(&owner, "ledger.pdf").await?;
     let doc = ocr::wait_for_ocr(&owner, doc.id, "unavailable").await?;
@@ -280,12 +274,7 @@ async fn cancellation_keeps_commits_and_reservations_across_restart_and_requires
     let bot = owner.bot;
     drop(owner);
     let knowledge = home.path().join("knowledge.db");
-    let store = Store::recover_on_startup(
-        schema::open(&home.path().join("metheus.sqlite3"))?,
-        schema::open_knowledge(&knowledge)?,
-        vault::KeySource::Fixture,
-    )?;
-    store.recover_library_deletions(&home).await?;
+    let store = open_private_store(&mut home).await?;
     store.recover_library_jobs().await?;
     let owner = store.knowledge_index(bot);
     let plan = owner

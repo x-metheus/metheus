@@ -46,8 +46,8 @@ test("the drawer previews and discards avatar drafts and retries an avatar-only 
   await exerciseOnboarding("bot-avatar-drawer");
 });
 
-test("an older compatible daemon offers an update and still accepts name-only creation", async () => {
-  await exerciseOnboarding("bot-old-peer");
+test("cancelling avatar edits keeps the saved avatar out of a name-only patch", async () => {
+  await exerciseOnboarding("bot-cancel-avatar");
 });
 
 test.each([
@@ -121,7 +121,7 @@ test("Bot shortcuts work with the narrow sidebar closed and dismiss the open she
   await exerciseOnboarding("bot-sidebar-narrow");
 });
 
-test.each(["macos", "ctrl", "old-peer"])("physical Bot shortcuts from the composer open the pending credential request on %s", async platform => {
+test.each(["macos", "ctrl"])("physical Bot shortcuts from the composer open the pending credential request on %s", async platform => {
   await exerciseOnboarding(`bot-sidebar-${platform}-digits`);
 });
 
@@ -137,8 +137,8 @@ test("deleting the open Bot falls back to pins, the current Space, the full list
   await exerciseOnboarding("bot-sidebar-space-delete");
 });
 
-test("a scheduled notification waits for a new Bot on daemons without Spaces", async () => {
-  await exerciseOnboarding("bot-sidebar-old-peer-task-notification");
+test("a scheduled notification waits for a new Bot in Home", async () => {
+  await exerciseOnboarding("bot-sidebar-task-notification");
 });
 
 test("notifications reveal an unpinned Bot’s Space once and keep the intended destination", async () => {
@@ -206,8 +206,8 @@ test("the sidebar confirms deletion, returns focus to a neighbor and keeps the c
   await exerciseOnboarding("bot-sidebar-delete");
 });
 
-test("inline sidebar rename cancels on blur, validates and retries with Enter on protocol 16", async () => {
-  await exerciseOnboarding("bot-sidebar-old-peer");
+test("inline sidebar rename cancels on blur, validates and retries with Enter", async () => {
+  await exerciseOnboarding("bot-sidebar-rename-retry");
 });
 
 test("a remote move or deletion cancels inline editing without opening a dialog", async () => {

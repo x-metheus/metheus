@@ -43,8 +43,7 @@ async fn failed_publication_preserves_delivery_and_releases_chat() -> anyhow::Re
 }
 
 async fn exercise(fault: Fault) -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let (dir, db) = crate::test_database("conversation")?;
     let mut provider = Provider::start().await;
     let (daemon, _) = host_tools::start_for_model(dir.path(), &provider, FULL_CONTEXT_MODEL).await;
     let client = http_client();

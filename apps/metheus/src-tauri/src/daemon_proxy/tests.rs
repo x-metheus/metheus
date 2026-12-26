@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use metheus_daemon_instance::DaemonHome;
-use metheus_protocol::{MIN_DAEMON_PROTOCOL_VERSION, PROTOCOL_VERSION, SERVICE};
+use metheus_protocol::{PROTOCOL_VERSION, SERVICE};
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::MockRuntime;
@@ -380,8 +380,7 @@ fn an_attachment_download_rejects_a_drive_qualified_filename() {
 #[test]
 fn attachment_commands_require_the_main_webview_and_an_allowed_attachment_scope() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for command in [
         "preview_daemon_attachment",
         "download_daemon_attachment",
@@ -699,8 +698,7 @@ fn download_into(
 #[test]
 fn json_requests_require_the_active_origin_and_generation() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for (label, expected_origin, generation, expected_code) in [
         ("secondary", origin, "0", "shell_command_failed"),
         (
@@ -825,8 +823,7 @@ fn restored_remote_http_pairing_probes_and_fetches_bots_without_a_local_identity
 #[test]
 fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for (label, expected_origin, generation, expected_code) in [
         ("secondary", origin, "0", "shell_command_failed"),
         (
@@ -854,7 +851,7 @@ fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
         .try_clone()
         .expect("share fixture listener");
     let instance_id = fixture.id;
-    let old_protocol = MIN_DAEMON_PROTOCOL_VERSION - 1;
+    let old_protocol = PROTOCOL_VERSION - 1;
     let server = thread::spawn(move || {
         let mut request = accept_request(&listener);
         assert_eq!(request.request, "GET /health HTTP/1.1");
@@ -881,8 +878,7 @@ fn scoped_health_probes_return_the_observed_daemon_protocol_and_identity() {
 #[test]
 fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
     let origin = "https://daemon.example";
-    let connection = decode_connection(&json!({"baseUrl": origin, "token": "fixture"}).to_string())
-        .expect("valid fixture connection");
+    let connection = crate::saved_https_connection(origin, "fixture");
     for request in [
         json!({"method": "POST", "path": "/internal/shutdown"}),
         json!({"method": "GET", "path": "/internal/diagnostics"}),
@@ -899,13 +895,6 @@ fn json_requests_reject_routes_and_methods_outside_the_allowlist() {
         json!({"method": "GET", "path": "/bot-deletions/abc/retry"}),
         json!({"method": "POST", "path": "/bot-deletions/abc/retry?force=true"}),
         json!({"method": "GET", "path": "/bots/abc/events"}),
-        json!({"method": "POST", "path": "/bots/abc/capabilities"}),
-        json!({"method": "GET", "path": "/bots/abc/capabilities?open=true"}),
-        json!({"method": "GET", "path": "/bots/abc/computer/open"}),
-        json!({"method": "POST", "path": "/bots/abc/computer/open", "body":"{}"}),
-        json!({"method": "POST", "path": "/bots/abc/computer/thumbnail"}),
-        json!({"method": "GET", "path": "/bots/abc/computer/thumbnail?display=1"}),
-        json!({"method": "POST", "path": "/bots/abc/computer/control"}),
         json!({"method": "GET", "path": "/bots/abc/attachments/def"}),
         json!({"method": "GET", "path": format!("{ATTACHMENT_PATH}/thumbnail")}),
         json!({"method": "POST", "path": "/bots/abc/uploads?target=chat", "body":"{}"}),
@@ -1232,85 +1221,6 @@ fn message_search_uses_the_authenticated_json_proxy() {
 }
 
 #[test]
-fn bot_capabilities_use_the_authenticated_json_proxy() {
-    let fixture = LocalFixture::new();
-    let (_app, window) = fixture.app();
-    let server = fixture.reply(
-        "GET /bots/abc/capabilities HTTP/1.1",
-        "200 OK",
-        r#"{"botComputer":"paused"}"#,
-    );
-    let response = json_request(
-        &window,
-        &fixture.origin,
-        json!({"method":"GET", "path":"/bots/abc/capabilities"}),
-    )
-    .unwrap();
-    assert_eq!(response["outcome"]["body"]["botComputer"], "paused");
-    server.join().unwrap();
-}
-
-#[test]
-fn bot_screen_operations_use_the_paired_json_proxy_only_from_main() {
-    for (method, operation, expected) in [
-        ("POST", "open", "POST /bots/abc/computer/open HTTP/1.1"),
-        ("POST", "cancel", "POST /bots/abc/computer/cancel HTTP/1.1"),
-        (
-            "POST",
-            "control",
-            "POST /bots/abc/computer/control HTTP/1.1",
-        ),
-        (
-            "GET",
-            "thumbnail",
-            "GET /bots/abc/computer/thumbnail HTTP/1.1",
-        ),
-    ] {
-        let path = format!("/bots/abc/computer/{operation}");
-        let mut request = json!({"method":method, "path":path});
-        if operation == "control" {
-            request["body"] = json!(r#"{"action":"takeover"}"#);
-        } else if operation == "cancel" {
-            request["body"] = json!(r#"{"request":"8c9570ec-eacd-4677-8513-7a308f7a3729"}"#);
-        }
-        let fixture = LocalFixture::new();
-        let (_app, window) = fixture.app();
-        let server = fixture.reply(expected, "200 OK", r#"{"screen":"active"}"#);
-        let response = json_request(&window, &fixture.origin, request.clone()).unwrap();
-        assert_eq!(response["outcome"]["body"]["screen"], "active");
-        server.join().unwrap();
-        let error = invoke(
-            "other",
-            Proxy::new(None, ConnectionGeneration::INITIAL),
-            "daemon_json_request",
-            json!({"scope":{"expectedOrigin": fixture.origin,"connectionGeneration":"0"},"request":request}),
-        ).unwrap_err();
-        assert_eq!(error["code"], "shell_command_failed");
-    }
-}
-
-#[test]
-fn oversized_screen_data_cannot_reach_the_webview() {
-    let fixture = LocalFixture::new();
-    let (_app, window) = fixture.app();
-    let server = fixture.serve("GET /bots/abc/computer/thumbnail HTTP/1.1", |wire| {
-        write_response(
-            wire,
-            "200 OK",
-            &json!({"jpeg":"A".repeat(65536)}).to_string(),
-        );
-    });
-    let error = json_request(
-        &window,
-        &fixture.origin,
-        json!({"method":"GET", "path":"/bots/abc/computer/thumbnail"}),
-    )
-    .expect_err("oversized thumbnail");
-    server.join().unwrap();
-    assert_eq!(error["code"], "shell_daemon_response_invalid");
-}
-
-#[test]
 fn diagnostics_sanitizes_the_remote_response_before_it_reaches_ipc() {
     let fixture = LocalFixture::new();
     let (_app, window) = fixture.app();
@@ -1482,13 +1392,13 @@ fn an_unverified_or_outdated_loopback_instance_never_receives_the_device_bearer(
         ),
         (
             uuid::Uuid::new_v4(),
-            MIN_DAEMON_PROTOCOL_VERSION - 1,
+            PROTOCOL_VERSION - 1,
             "/update",
             "shell_local_daemon_unverified",
         ),
         (
             fixture.id,
-            MIN_DAEMON_PROTOCOL_VERSION - 1,
+            PROTOCOL_VERSION - 1,
             "/bots",
             "protocol_version_mismatch",
         ),
@@ -1535,18 +1445,19 @@ fn a_verified_outdated_loopback_instance_receives_paired_update_requests() {
             .try_clone()
             .expect("share fixture listener");
         let id = fixture.id;
-        let server = thread::spawn(move || {
-            let mut health = accept_request(&listener);
-            assert_eq!(health.request, "GET /health HTTP/1.1");
-            assert!(!health.headers.contains_key("authorization"));
-            write_response(&mut health.wire, "200 OK", &json!({
-                "service": SERVICE, "instanceId": id, "protocolVersion": MIN_DAEMON_PROTOCOL_VERSION - 1,
+        let server =
+            thread::spawn(move || {
+                let mut health = accept_request(&listener);
+                assert_eq!(health.request, "GET /health HTTP/1.1");
+                assert!(!health.headers.contains_key("authorization"));
+                write_response(&mut health.wire, "200 OK", &json!({
+                "service": SERVICE, "instanceId": id, "protocolVersion": PROTOCOL_VERSION - 1,
             }).to_string());
-            let mut request = accept_request(&listener);
-            assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
-            assert_eq!(request.headers["authorization"], "Bearer fixture");
-            write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
-        });
+                let mut request = accept_request(&listener);
+                assert_eq!(request.request, format!("{method} {path} HTTP/1.1"));
+                assert_eq!(request.headers["authorization"], "Bearer fixture");
+                write_response(&mut request.wire, status, r#"{"version":"2.0.0"}"#);
+            });
         let response = json_request(
             &window,
             &fixture.origin,
@@ -1931,122 +1842,6 @@ fn conversation_stream_resumes_and_waits_for_the_webview_before_delivering_each_
     server.join().expect("finish HTTP fixture");
 }
 
-fn watch_screen(
-    window: &WebviewWindow<MockRuntime>,
-    origin: &str,
-    grant: Option<Value>,
-) -> (Value, thread::JoinHandle<Result<Value, Value>>) {
-    let handle = json!({"expectedOrigin":origin, "connectionGeneration":"0", "cancellationId":uuid::Uuid::new_v4()});
-    invoke_window(window, "register_daemon_request", json!({"handle":handle})).unwrap();
-    let args = json!({"handle":handle, "bot":uuid::Uuid::from_u128(1), "grant":grant, "frames":"__CHANNEL__:42"});
-    let target = window.clone();
-    let stream = thread::spawn(move || invoke_window(&target, "watch_bot_screen", args));
-    (handle, stream)
-}
-
-#[test]
-fn live_view_rejects_a_jpeg_only_daemon_before_sending_credentials() {
-    let fixture = LocalFixture::new();
-    let (_app, window) = fixture.app();
-    let (_, stream) = watch_screen(&window, &fixture.origin, None);
-    let mut health = accept_request(&fixture.listener);
-    assert_eq!(health.request, "GET /health HTTP/1.1");
-    assert!(!health.headers.contains_key("authorization"));
-    let body = json!({"service": SERVICE, "instanceId": fixture.id, "protocolVersion":12});
-    write_response(&mut health.wire, "200 OK", &body.to_string());
-    assert_eq!(
-        stream.join().unwrap().unwrap_err()["code"],
-        "protocol_version_mismatch"
-    );
-    fixture.listener.set_nonblocking(true).unwrap();
-    assert!(
-        matches!(fixture.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
-    );
-}
-
-#[test]
-fn live_view_uses_bounded_binary_delivery_and_cancels_idle_or_blocked_reads() {
-    for idle in [false, true] {
-        let fixture = LocalFixture::new();
-        let (tx, frames) = mpsc::channel();
-        let builder = mock_builder().channel_interceptor(move |_, _, _, body| {
-            let tauri::ipc::InvokeResponseBody::Raw(bytes) = body else {
-                panic!("expected binary IPC")
-            };
-            tx.send(bytes.clone()).unwrap();
-            true
-        });
-        let (_app, window) = fixture.app_with(builder);
-        let (sent, ready) = mpsc::channel();
-        let expected = if idle {
-            "GET /bots/00000000-0000-0000-0000-000000000001/computer/watch?connection=00000000-0000-0000-0000-000000000002&revision=00000000-0000-0000-0000-000000000003 HTTP/1.1"
-        } else {
-            "GET /bots/00000000-0000-0000-0000-000000000001/computer/watch HTTP/1.1"
-        };
-        let server = fixture.serve_request(expected, move |request| {
-            assert_eq!(request.headers["upgrade"], "rfb");
-            assert!(request.headers["connection"].eq_ignore_ascii_case("upgrade"));
-            write!(request.wire, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rfb\r\n\r\nRFB 003.008\n").unwrap();
-            let mut version = [0; 12];
-            request.wire.read_exact(&mut version).unwrap();
-            assert_eq!(&version, b"RFB 003.008\n");
-            if !idle { request.wire.write_all(&[255, 0, 128]).unwrap(); }
-            sent.send(()).unwrap();
-            assert_peer_closed(&mut request.wire);
-        });
-        let grant = idle.then(
-            || json!({"connection":uuid::Uuid::from_u128(2),"revision":uuid::Uuid::from_u128(3)}),
-        );
-        let (handle, stream) = watch_screen(&window, &fixture.origin, grant);
-        let wait = Duration::from_secs(3);
-        assert_eq!(frames.recv_timeout(wait).unwrap(), b"RFB 003.008\n");
-        let oversized = invoke_window(
-            &window,
-            "write_bot_screen",
-            json!({"handle":handle, "bytes":vec![0u8; 65537]}),
-        )
-        .unwrap_err();
-        assert_eq!(oversized["code"], "shell_daemon_request_denied");
-        invoke_window(
-            &window,
-            "write_bot_screen",
-            json!({"handle":handle,"bytes":b"RFB 003.008\n"}),
-        )
-        .unwrap();
-        ready.recv_timeout(wait).unwrap();
-        if !idle {
-            invoke_window(
-                &window,
-                "acknowledge_daemon_stream",
-                json!({"handle":handle,"sequence":1}),
-            )
-            .unwrap();
-            assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
-        }
-        invoke_window(
-            &window,
-            "acknowledge_daemon_stream",
-            json!({"handle":handle,"sequence":0}),
-        )
-        .unwrap();
-        if !idle {
-            assert_eq!(frames.recv_timeout(wait).unwrap(), [255, 0, 128]);
-        }
-        invoke_window(&window, "cancel_daemon_request", json!({"handle":handle})).unwrap();
-        assert_eq!(
-            stream.join().unwrap().unwrap_err()["code"],
-            "shell_daemon_request_cancelled"
-        );
-        assert!(invoke_window(
-            &window,
-            "write_bot_screen",
-            json!({"handle":handle, "bytes":[1]})
-        )
-        .is_err());
-        server.join().unwrap();
-    }
-}
-
 #[test]
 fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
     let fixture = LocalFixture::new();
@@ -2056,12 +1851,6 @@ fn the_stream_allowlist_excludes_other_endpoints_and_url_delimiters() {
         ("/bots", None, "path"),
         ("/bots/%2e%2e/events", None, "path"),
         ("/bots/abc/events?next=1", None, "path"),
-        ("/bots/abc/computer/watch", None, "path"),
-        ("/bots/abc/computer/control", Some("1"), "lastEventId"),
-        ("/bots/abc/computer/control?input=1", None, "path"),
-        ("/bots/abc/computer/watch?input=1", None, "path"),
-        ("/bots/abc/computer/controller", None, "path"),
-        ("/bots/abc/def/computer/watch", None, "path"),
         ("/conversations/events#suffix", None, "path"),
         ("/conversations/events", Some("1\n"), "lastEventId"),
     ] {
@@ -2415,8 +2204,6 @@ fn mock_window_with(
                 attachments::upload::write_daemon_upload_chunk,
                 attachments::download_daemon_attachment,
                 sse::stream_daemon_events,
-                screen::watch_bot_screen,
-                screen::write_bot_screen,
                 sse::acknowledge_daemon_stream,
                 probe_daemon_protocol,
                 register_daemon_request,

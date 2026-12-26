@@ -7,9 +7,9 @@ import unittest
 
 import catalog
 import delegation
-from evidence import digest, read_run
+from evidence import digest
 from runner import adjudicate
-from test_case import DAEMON, cli
+from test_case import DAEMON, cli, run_and_replay
 
 
 class Prerequisites(unittest.TestCase):
@@ -27,28 +27,12 @@ class Prerequisites(unittest.TestCase):
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon for Delegation evidence")
 class Delegation(unittest.TestCase):
     def run_case(self, scenario, verdict="pass"):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        out = Path(tmp.name) / "run"
         name = "cross.delegation." + scenario
-        result = cli("run", "--case", name, "--daemon", DAEMON, "--out", out)
-        replay = cli("report", "--run", out)
-        self.assertEqual(replay.returncode, result.returncode, replay.stderr)
-        summary = json.loads(replay.stdout)
-        self.assertEqual(summary, json.loads(result.stdout))
-        manifest, [trial], [score], events = read_run(out)
-        if trial["status"] == "unavailable":
-            self.assertEqual(result.returncode, 2)
-            self.assertFalse(summary["complete"])
-            self.skipTest("confinement unavailable")
-        self.assertEqual(result.returncode, int(verdict != "pass"), (score["failures"], score["gaps"]))
-        self.assertTrue(summary["complete"])
-        self.assertEqual(summary["verdicts"], [verdict])
-        self.assertEqual(manifest["pins"]["id"], name)
-        self.assertEqual(trial["cleanup"], "verified")
-        self.assertEqual(len(score["checks"]), 8 if scenario == "interrupted" else 7)
-        self.assertTrue(all(c["events"] and c["passed"] is not None for c in score["checks"]))
-        return trial, score, events
+        run = run_and_replay(self, name, confined=True, verdict=verdict)
+        self.assertEqual(run.manifest["pins"]["id"], name)
+        self.assertEqual(len(run.score["checks"]), 8 if scenario == "interrupted" else 7)
+        self.assertTrue(all(c["events"] and c["passed"] is not None for c in run.score["checks"]))
+        return run.trial, run.score, run.events
 
     def test_success_links_two_outstanding_requests_to_independent_reservations(self):
         trial, score, events = self.run_case("success")

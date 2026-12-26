@@ -23,7 +23,6 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@metheus/avatar": "file:../../packages/avatar",
     "@metheus/brand-avatars": "file:../metheus-avatars",
-    "@novnc/novnc": "1.7.0",
     "@shadcn/react": "^0.3.1",
     "@tailwindcss/vite": "^4",
     "@tanstack/react-query": "^5.108.4",

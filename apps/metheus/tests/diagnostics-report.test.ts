@@ -9,6 +9,11 @@ const input = {
   locale: "ja", connectionKind: "local", lifecycleMode: "manual", automaticUpdateChecks: false,
 } satisfies DiagnosticsReportInput;
 
+test("the report distinguishes the default lifecycle mode from an unreadable preference", () => {
+  expect(buildDiagnosticsReport({ ...input, lifecycleMode: "background" })).toContain("Local lifecycle mode: background");
+  expect(buildDiagnosticsReport({ ...input, lifecycleMode: null })).toContain("Local lifecycle mode: unavailable");
+});
+
 test("the English report includes only allowlisted fields and validates wire values", () => {
   const secret = "sk-private_fixture";
   const path = "/Users/private-name/.metheus/logs";

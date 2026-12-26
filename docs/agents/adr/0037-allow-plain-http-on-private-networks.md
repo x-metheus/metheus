@@ -15,4 +15,4 @@ Requiring a trusted certificate kept people from reaching a daemon in a containe
 
 ## Consequences
 
-Anyone who can observe the private network can read the device token and the traffic, including input sent during **Takeover**. The token then controls the **Bots** and, through `shell`, the host. Delivering **Vault Credentials** to a **Target Device** shell still requires a TLS connection, so it is unavailable over plain HTTP. Docker's userland proxy rewrites the peer to a bridge address. A container port published on a public interface therefore passes the private-address check.
+Anyone who can observe the private network can read the device token and the traffic. The token then controls the **Bots** and, through `shell`, the host. Delivering **Vault Credentials** to a **Target Device** shell still requires a TLS connection, so it is unavailable over plain HTTP. Docker's userland proxy rewrites the peer to a bridge address. A container port published on a public interface therefore passes the private-address check.

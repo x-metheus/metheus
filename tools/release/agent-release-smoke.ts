@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { protocolVersion } from "./protocol";
 import { verifyNotices } from "./verify-notices";
 
 const nativeScript = path.join(import.meta.dirname, "windows-app/native.ps1");
@@ -250,7 +251,7 @@ try {
   const health = await ready(origin);
   const instanceId = readFileSync(instanceIdPath, "utf8").trim();
   assert.equal(health.instanceId, instanceId);
-  assert.ok(Number.isInteger(health.protocolVersion) && health.protocolVersion >= 20, "Agent Daemon supports binary Library uploads");
+  assert.equal(health.protocolVersion, protocolVersion, "Agent Daemon protocol matches the release");
   const operator = readFileSync(tokenPath, "utf8").trim();
   writeFileSync(path.join(daemonHome, "workspace/sample.txt"), readMarker);
   await recallReady(origin, operator);
@@ -262,7 +263,7 @@ try {
   const { code }: PairingCode = await (await request(origin, "/api/pairing/codes", operator, { name: "Release smoke" })).json();
   const { token }: PairingExchange = await (await request(origin, "/api/pairing/exchange", undefined, { code })).json();
   assert.ok(token);
-  const device = { token, protocolVersion: health.protocolVersion };
+  const device = { token, protocolVersion };
   const { id } = await (await request(origin, "/bots", device, { name: "Standalone fixture" })).json();
   const turn = async (text: string, attachments?: object[]) => (await request(origin, `/bots/${id}/messages`, device, { text, attachments })).text();
   assert.match(await turn(marker), /event: committed/);
@@ -298,25 +299,22 @@ try {
     const local = `http://127.0.0.1:${port}`;
     assert.ok(desktopPreferences);
     mkdirSync(desktopPreferences, { recursive: true });
-    const disabled = path.join(desktopPreferences, "disable-autostart");
+    const lifecycle = path.join(desktopPreferences, "lifecycle-mode.json");
     writeFileSync(configPath, `listen_port = ${port}\n`);
-    writeFileSync(disabled, "", { flag: "wx" });
-    try {
-      await until("native driver", async () => (await fetch(`${driver}/status`)).ok);
-      await openDesktop();
-      await visible("Connect to an Agent Daemon");
-      await click("Check local daemon");
-      assert.equal(await fetch(`${local}/health`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false), false);
-      await closeDesktop();
-    } finally {
-      rmSync(disabled);
-    }
+    writeFileSync(lifecycle, JSON.stringify("manual"), { flag: "wx" });
+    await until("native driver", async () => (await fetch(`${driver}/status`)).ok);
     await openDesktop();
-    await click("Start or check local daemon");
+    await visible("Connect to an Agent Daemon");
+    assert.equal(await fetch(`${local}/health`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false), false);
+    const appBound = await until("Run with app", () => script(`
+      return [...document.querySelectorAll('button span')].find(el => el.textContent === 'Run with app')?.closest('button');
+    `));
+    await browser("POST", `/element/${appBound[elementKey]}/click`, {});
+    await click("Start and pair local Agent Daemon");
     assert.equal((await ready(local)).instanceId, instanceId);
     assert.ok(readFileSync(tokenPath, "utf8").trim() === operator, "desktop launch preserves the settings token");
     await recallReady(local, operator);
-    await click("Pair local daemon");
+    assert.equal(JSON.parse(readFileSync(lifecycle, "utf8")), "app-bound");
     await until("paired device stored by the native shell", () => {
       const credential = process.platform === "win32"
         ? command(["pwsh", "-NoProfile", "-File", nativeScript, "credential", "-CredentialTarget", "agent-daemon-connection.com.metheus.desktop"])
@@ -328,9 +326,9 @@ try {
     await visible("Standalone fixture");
     const { devices }: PairedDevices = await (await request(local, "/api/devices/paired", operator)).json();
     assert.equal(devices.length, 2);
-    pass("Packaged WebView honors disabled launch, starts the bundled daemon in the shared Daemon Home, and reopens the paired desktop with the standalone Bot");
+    pass("Packaged WebView starts offline in manual mode, pairs the app-bound daemon in the shared Daemon Home, and reopens with the standalone Bot");
     await click("Settings");
-    await visible("Start the local daemon on launch");
+    await visible("Local Agent Daemon mode");
     await until("Settings content scrolls from below the close button at the right edge", () => script(`
       const close = document.querySelector('button[aria-label="Close Settings"]');
       const dialog = close.closest('[role="dialog"]');

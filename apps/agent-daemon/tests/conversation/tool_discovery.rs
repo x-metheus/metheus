@@ -3,7 +3,7 @@
 //! reports migration deltas. The six ordinary-chat baselines use the same fresh Bot,
 //! no paired devices and either no MCP Connection or one always-allowed inventory.
 
-use super::scheduled_tasks::{DISCOVER_TOOL, TOOL, tool_definition};
+use super::scheduled_tasks::{TOOL, tool_definition};
 use super::*;
 
 const GREETING: &str = "What is 3 times 4?";
@@ -158,6 +158,7 @@ fn measure(call: &ProviderCall, api: Api, connection: Connection) {
     // a schema, including a definition serialized inside a text block.
     let system_text = instructions.concat().replace("\\\"", "\"");
     assert!(system_text.contains("tool_search"));
+    assert!(!system_text.contains("discover_scheduled_tasks"));
     for key in [
         "properties",
         "parameters",
@@ -238,12 +239,7 @@ impl Script {
         name: &str,
         args: Value,
     ) -> (ProviderCall, String) {
-        // The legacy Scheduled Task entry point is deliberately called by known name.
-        assert_eq!(
-            tool_definition(&call, name).is_some(),
-            name != DISCOVER_TOOL,
-            "{name}"
-        );
+        assert!(tool_definition(&call, name).is_some(), "{name}");
         let offered = call.serialized_tools.clone();
         match self.api {
             Api::Chat => call.tools(&[(id, name, args)]).await,
@@ -287,16 +283,12 @@ impl Script {
             .or_else(|| result[0]["text"].as_str())
             .expect("text tool result")
             .to_owned();
-        if matches!(
-            observed.as_str(),
-            Some(DISCOVER_TOOL | "mcp_list" | "tool_search")
-        ) {
+        if matches!(name, "mcp_list" | "tool_search") {
             self.discoveries += 1;
         }
         if name == "tool_search" {
             self.searches += 1;
-        }
-        if !matches!(name, "tool_search" | DISCOVER_TOOL) {
+        } else {
             assert_eq!(
                 next.serialized_tools, offered,
                 "visibility changed after {name}"
@@ -394,9 +386,16 @@ async fn scenario(api: Api, connection: Connection) {
     assert_eq!(first.serialized_tools, initial);
     assert!(tool_definition(&first, TOOL).is_none());
     let (mut call, result) = script
-        .invoke(first, "discover", DISCOVER_TOOL, json!({}))
+        .invoke(
+            first,
+            "discover",
+            "tool_search",
+            json!({"query":"load plan management", "source":"builtin"}),
+        )
         .await;
-    assert!(result.contains(TOOL));
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"], "loaded");
+    assert_eq!(result["target"], TOOL);
     let native = tool_definition(&call, TOOL).unwrap();
     let schema = native.get("parameters").unwrap_or(&native["input_schema"]);
     assert!(
@@ -460,9 +459,17 @@ async fn scenario(api: Api, connection: Connection) {
         "already_loaded"
     );
     assert_eq!(call.serialized_tools, loaded);
-    let (call, _) = script
-        .invoke(call, "repeat", DISCOVER_TOOL, json!({}))
+    let (call, result) = script
+        .invoke(
+            call,
+            "repeat",
+            "tool_search",
+            json!({"query":"加载计划管理", "source":"builtin"}),
+        )
         .await;
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["status"], "already_loaded");
+    assert_eq!(result["target"], TOOL);
     assert_eq!(call.serialized_tools, loaded);
     assert!(
         scheduled_tasks::plans(&daemon, &client, bot_id(&bot))
@@ -488,8 +495,8 @@ async fn scenario(api: Api, connection: Connection) {
     );
     script.reply(call, &mut stream, "Scheduled.").await;
     let counts = match connection {
-        Connection::Absent => (12, 4, 2),
-        Connection::Inventory => (18, 6, 2),
+        Connection::Absent => (12, 4, 4),
+        Connection::Inventory => (18, 6, 4),
     };
     assert_eq!(
         (script.requests, script.discoveries, script.searches),
@@ -602,7 +609,7 @@ async fn check_http_registration(daemon: &Daemon, script: &mut Script, id: &str,
     script.reply(call, &mut stream, "Checked.").await;
 }
 
-/// Cumulative initialize requests, tools/list pages and tools/call attempts.
+/// Cumulative server/discover requests, tools/list pages and tools/call attempts.
 pub(super) fn traffic(peer: &Mcp) -> [usize; 3] {
     [
         peer.state.starts.load(Ordering::SeqCst),

@@ -62,7 +62,7 @@ impl<'home> ManagedSession<'home> {
         let session = SessionFile {
             identity,
             token: token.to_owned(),
-            address: Some(address),
+            address,
         };
         let parent = path
             .parent()

@@ -2,7 +2,7 @@ import * as tauriCore from "@tauri-apps/api/core";
 import * as tauriEvent from "@tauri-apps/api/event";
 import * as tauriWebview from "@tauri-apps/api/webview";
 import { mock } from "bun:test";
-import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, DaemonProtocol, JsonRequest, JsonResponse, ScreenGrant, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
+import type { BootstrapState, CancellationHandle, ConnectionScope, DaemonHealthObservation, DaemonProtocol, JsonRequest, JsonResponse, StreamFrame, StreamRequest } from "../../src/lib/generated/bindings.ts";
 import { decodeDaemonProblem } from "../../src/lib/problems.ts";
 
 const cancellations = new Map<string, AbortController>();
@@ -15,12 +15,11 @@ interface NativeFixture {
   protocol?: DaemonProtocol;
   bootstrap?: Partial<BootstrapState>;
   certificateUntrusted?: boolean;
-  watchScreen?: (bot: string, grant: ScreenGrant | null, signal: AbortSignal, deliver: (bytes: ArrayBuffer) => Promise<void>) => Promise<void>;
   handlers?: Record<string, (args: Record<string, unknown>) => unknown>;
 }
 
 let fixture: NativeFixture = {};
-const defaultProtocol = { version: 9, minDaemonVersion: 9 };
+const defaultProtocol = { version: 9 };
 const protocolHeader = "x-metheus-protocol-version";
 const defaultLocalDaemon = { baseUrl: "http://127.0.0.1:8765", mode: "manual" as const, managed: false, paired: false };
 
@@ -58,7 +57,6 @@ type DaemonInvocation =
   | ["register_daemon_request", { handle: CancellationHandle }]
   | ["cancel_daemon_request", { handle: CancellationHandle }]
   | ["acknowledge_daemon_stream", { handle: CancellationHandle; sequence: number }]
-  | ["watch_bot_screen", { handle: CancellationHandle; bot: string; grant: ScreenGrant | null; frames: FixtureChannel<ArrayBuffer> }]
   | ["stream_daemon_events", { handle: CancellationHandle; request: StreamRequest; frames: FixtureChannel<StreamFrame> }]
   | ["probe_daemon_protocol", { scope: ConnectionScope; cancellationId: string | null }]
   | ["daemon_json_request", { scope: ConnectionScope; cancellationId: string | null; request: JsonRequest }];
@@ -74,7 +72,6 @@ async function invokeFixture(command: string, args?: Record<string, unknown>) {
     case "register_daemon_request":
     case "cancel_daemon_request":
     case "acknowledge_daemon_stream":
-    case "watch_bot_screen":
     case "stream_daemon_events":
     case "probe_daemon_protocol":
     case "daemon_json_request":
@@ -128,20 +125,6 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
     if (request.body !== null) options.body = request.body;
   }
   try {
-    if (command === "watch_bot_screen") {
-      if (!fixture.watchScreen || !signal) throw invalidResponse;
-      const id = args.handle.cancellationId;
-      let sequence = 0;
-      try {
-        await fixture.watchScreen(args.bot, args.grant, signal, async bytes => {
-          const ack = Promise.withResolvers<void>();
-          pendingFrames.set(id, { sequence: sequence++, received: ack.resolve });
-          args.frames.onmessage(bytes);
-          await ack.promise;
-        });
-      } finally { pendingFrames.delete(id); }
-      return { connectionGeneration, status: 101, outcome: { kind: "empty" } } satisfies JsonResponse;
-    }
     const response = await globalThis.fetch(`${expectedOrigin}${request?.path ?? stream?.request.path ?? "/health"}`, options).catch(async () => {
       if (fixture.certificateUntrusted) {
         throw { code: "shell_daemon_certificate_untrusted", message: "Certificate is untrusted" };
@@ -170,9 +153,9 @@ async function invokeDaemonFixture(...invocation: DaemonInvocation) {
     if (!request && !stream) {
       if (!response.ok || body === undefined) throw invalidResponse;
       if (record.service !== "metheus-agent-daemon") throw { ...invalidResponse, field: "baseUrl" };
-      const { instanceId, protocolVersion = 0 } = record;
+      const { instanceId, protocolVersion } = record;
       if (typeof instanceId !== "string" || typeof protocolVersion !== "number") throw invalidResponse;
-      if (protocolVersion < protocol.minDaemonVersion) {
+      if (protocolVersion !== protocol.version) {
         throw { code: "protocol_version_mismatch", baseUrl: expectedOrigin, protocolVersion };
       }
       return { connectionGeneration, protocolVersion, instanceId } satisfies DaemonHealthObservation;

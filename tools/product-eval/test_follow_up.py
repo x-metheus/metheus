@@ -12,25 +12,14 @@ import unittest
 import catalog
 from evidence import capture, digest, read_run
 from runner import executor
-from test_case import DAEMON, HERE, cli
-from test_multi_turn import assess
+from test_case import DAEMON, HERE, assess, cli, run_and_replay
 
 
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
 class FollowUp(unittest.TestCase):
     def run_case(self, name):
-        with tempfile.TemporaryDirectory() as temp:
-            out = Path(temp) / "run"
-            result = cli("run", "--case", "follow-up." + name, "--daemon", DAEMON, "--out", out)
-            self.assertTrue((out / "report.json").is_file(), result.stderr)
-            _, (trial,), (score,), events = read_run(out)
-            self.assertEqual(result.returncode, 0, (trial, score, events[-3:]))
-            self.assertEqual(trial["cleanup"], "verified")
-            self.assertEqual(score["verdict"], "pass")
-            replay = cli("report", "--run", out)
-            self.assertEqual(replay.returncode, 0, replay.stderr)
-            self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
-            return trial, events
+        run = run_and_replay(self, "follow-up." + name)
+        return run.trial, run.events
 
     def test_add_detail_keeps_the_original_label_and_checks_the_shelf(self):
         trial, events = self.run_case("add-detail")

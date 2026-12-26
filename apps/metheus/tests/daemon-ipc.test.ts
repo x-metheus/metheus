@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import * as webview from "@tauri-apps/api/webview";
+import { currentConnectionSnapshot } from "../src/lib/daemonIpc.ts";
 import { agentDaemon, followConversation, followConversationSync } from "../src/lib/agentDaemon.ts";
-import { clearProtocolMismatch, daemonHealthProtocol, daemonSupportsProtocol, observePairedDaemonHealth, probeDaemonProtocol, ProtocolMismatch, protocolMismatch, recordDaemonHealthProtocol } from "../src/lib/daemonProtocol.ts";
-import { commands, events, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
-import { ScreenChannel } from "../src/lib/screenChannel.ts";
-import { initializeConnection, watchConnection } from "../src/lib/pairing.ts";
+import { clearProtocolMismatch, daemonHealthProtocol, observePairedDaemonHealth, probeDaemonProtocol, ProtocolMismatch, protocolMismatch } from "../src/lib/daemonProtocol.ts";
+import { commands, type BootstrapState, type StreamFrame } from "../src/lib/generated/bindings.ts";
+import { connectionState, deviceRevoked, disconnectService, initializeConnection, pairService, subscribeConnection, watchConnection } from "../src/lib/pairing.ts";
 import { metheusAvatar } from "./helpers/bot-avatar.ts";
 import { fixtureDaemonInstanceId } from "./helpers/native-defaults.ts";
 
@@ -14,7 +15,7 @@ const snapshot: BootstrapState = {
   baseUrl,
   connectionGeneration: "12",
   localDaemon: { baseUrl: "http://127.0.0.1:8765", mode: "manual", managed: false, paired: false },
-  protocol: { version: 9, minDaemonVersion: 9 },
+  protocol: { version: 23 },
   problem: null,
   revokedOrigin: null,
   preferredLanguages: [],
@@ -22,7 +23,7 @@ const snapshot: BootstrapState = {
 };
 
 const scope = { expectedOrigin: baseUrl, connectionGeneration: "12" };
-const daemonHealth = { connectionGeneration: "12", protocolVersion: 9, instanceId: fixtureDaemonInstanceId };
+const daemonHealth = { connectionGeneration: "12", protocolVersion: snapshot.protocol.version, instanceId: fixtureDaemonInstanceId };
 
 const botId = "ab193370-7814-45b9-9f33-6af3cf97818b";
 const attachmentId = "e30e61e5-aaea-4840-a622-ebe5167d4df5";
@@ -309,44 +310,22 @@ test("JSON callers use a scoped native request without WebView fetch", async () 
   }
 });
 
-test("a stale avatar draft cannot be posted to an older daemon", async () => {
-  const peer = { ...scope, expectedOrigin: "https://previous-daemon.example" };
+test("avatar and placement writes use the active connection without a cached health probe", async () => {
+  const peer = { ...scope, expectedOrigin: "https://workspace.example" };
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: { ...snapshot, baseUrl: peer.expectedOrigin } });
-  const request = spyOn(commands, "daemonJsonRequest").mockRejectedValue(new Error("Unexpected write"));
-  try {
-    recordDaemonHealthProtocol(peer, 13);
-    await expect(agentDaemon.create("New", peer, metheusAvatar)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
-    await expect(agentDaemon.updateBot("existing", { avatar: metheusAvatar }, peer)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
-    expect(request).not.toHaveBeenCalled();
-    expect(protocolMismatch(peer.expectedOrigin, peer.connectionGeneration)).toBeUndefined();
-  } finally {
-    bootstrap.mockRestore();
-    request.mockRestore();
-  }
-});
-
-test("Bot capabilities require a compatible health observation on this connection", async () => {
-  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValueOnce({ status: "ok", data: { ...daemonHealth, protocolVersion: 10 } })
-    .mockResolvedValue({ status: "ok", data: { ...daemonHealth, protocolVersion: 11 } });
   const request = spyOn(commands, "daemonJsonRequest").mockResolvedValue({
-    status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "json", body: { botComputer: "paused" } } },
+    status: "ok", data: { connectionGeneration: peer.connectionGeneration, status: 200, outcome: { kind: "json", body: {} } },
   });
   try {
-    await expect(agentDaemon.capabilities(botId, undefined, scope)).resolves.toEqual({ botComputer: "unsupported" });
-    const signal = new AbortController().signal;
-    await expect(agentDaemon.openScreen(botId, signal, scope)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
-    await expect(agentDaemon.screenThumbnail(botId, signal, scope)).rejects.toMatchObject({ code: "shell_daemon_request_denied" });
-    expect(request).not.toHaveBeenCalled();
-    await probeDaemonProtocol(baseUrl, { pairedScope: scope });
-    await expect(agentDaemon.capabilities(botId, undefined, scope)).resolves.toEqual({ botComputer: "paused" });
-    expect(request).toHaveBeenCalledWith(scope, expect.objectContaining({ method: "GET", path: `/bots/${botId}/capabilities` }), null);
-    expect(probe).toHaveBeenCalledTimes(2);
-    bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
-    await expect(agentDaemon.capabilities(botId, undefined, scope)).rejects.toMatchObject({ code: "desktop_connection_changed" });
+    expect(daemonHealthProtocol(peer)).toBeUndefined();
+    await agentDaemon.create("New", peer, metheusAvatar, "work");
+    await agentDaemon.updateBot("existing", { avatar: metheusAvatar }, peer);
+    expect(request.mock.calls.map(([connection, { method, path, body }]) => [connection, method, path, JSON.parse(body!)])).toEqual([
+      [peer, "POST", "/bots", { name: "New", avatar: metheusAvatar, space: "work" }],
+      [peer, "PATCH", "/bots/existing", { avatar: metheusAvatar }],
+    ]);
   } finally {
     bootstrap.mockRestore();
-    probe.mockRestore();
     request.mockRestore();
   }
 });
@@ -408,13 +387,13 @@ test("the protocol upgrade requires the native mismatch outcome and HTTP 409", a
     connectionGeneration: "12", status: 409,
     outcome: { kind: "problem", problem: { code: "provider_switch_confirmation_required", message: "Confirm switch" } },
   } }).mockResolvedValueOnce({ status: "ok", data: {
-    connectionGeneration: "12", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 6 },
+    connectionGeneration: "12", status: 409, outcome: { kind: "protocol_mismatch", protocolVersion: 24 },
   } });
   try {
     await expect(agentDaemon.bots(undefined, scope)).rejects.toMatchObject({ code: "provider_switch_confirmation_required", status: 409 });
     expect(protocolMismatch(baseUrl)).toBeUndefined();
     await expect(agentDaemon.bots(undefined, scope)).rejects.toBeInstanceOf(ProtocolMismatch);
-    expect(protocolMismatch(baseUrl)).toMatchObject({ daemonVersion: 6, reason: "app-too-old" });
+    expect(protocolMismatch(baseUrl)).toMatchObject({ daemonVersion: 24, reason: "app-too-old" });
   } finally {
     const mismatch = protocolMismatch(baseUrl);
     if (mismatch) clearProtocolMismatch(mismatch);
@@ -495,86 +474,6 @@ test.each([
     acknowledge.mockRestore();
     cancel.mockRestore();
     fetcher.mockRestore();
-  }
-});
-
-test("RFB acknowledgments stay consecutive when the next chunk arrives before the previous invocation resolves", async () => {
-  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
-  const first = Promise.withResolvers<void>();
-  const second = Promise.withResolvers<void>();
-  const stream = spyOn(commands, "watchBotScreen").mockImplementation(async (_, __, ___, frames) => {
-    frames.onmessage(new Uint8Array([1]).buffer);
-    await first.promise;
-    frames.onmessage(new Uint8Array([2]).buffer);
-    await second.promise;
-    return { status: "ok", data: { connectionGeneration: "12", status: 101, outcome: { kind: "empty" } } };
-  });
-  const sequences: number[] = [];
-  const ack = spyOn(commands, "acknowledgeDaemonStream").mockImplementation(async (_, sequence) => {
-    sequences.push(sequence);
-    if (sequences.length === 1) {
-      first.resolve();
-      await second.promise;
-    } else second.resolve();
-    return { status: "ok", data: null };
-  });
-  const channel = new ScreenChannel();
-  const received: number[] = [];
-  channel.onmessage = ({ data }) => received.push(...new Uint8Array(data));
-  recordDaemonHealthProtocol(scope, 13);
-  try {
-    await agentDaemon.watchScreen(botId, scope, null, channel);
-    expect(received).toEqual([1, 2]);
-    expect(sequences).toEqual([0, 1]);
-  } finally {
-    channel.close();
-    recordDaemonHealthProtocol(scope, daemonHealth.protocolVersion);
-    bootstrap.mockRestore();
-    register.mockRestore();
-    stream.mockRestore();
-    ack.mockRestore();
-  }
-});
-
-test("controlScreen rejects non-control events and invalid grants before delivery or acknowledgment", async () => {
-  const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
-  const stream = spyOn(commands, "streamDaemonEvents");
-  const acknowledge = spyOn(commands, "acknowledgeDaemonStream").mockResolvedValue({ status: "ok", data: null });
-  const cancel = spyOn(commands, "cancelDaemonRequest");
-  const received: unknown[] = [];
-  recordDaemonHealthProtocol(scope, 11);
-  try {
-    const invalid = [
-      { event: "frame", id: null, data: "{}" },
-      { event: "control", id: "1", data: '{"controller":true,"connection":"x","revision":"y","status":"controlled"}' },
-      { event: "control", id: null, data: "{}" },
-      { event: "control", id: null, data: '{"controller":false,"connection":"x","revision":"y","status":"failed_to_stop","reason":"unexpected"}' },
-      { event: "control", id: null, data: '{"controller":false,"connection":"x","revision":"y","status":"toString"}' },
-    ];
-    for (const payload of invalid) {
-      const ended = Promise.withResolvers<Awaited<ReturnType<typeof commands.streamDaemonEvents>>>();
-      stream.mockImplementationOnce((_, __, channel) => {
-        channel.onmessage({ connectionGeneration: "12", sequence: 0, payload: { kind: "event", ...payload } });
-        return ended.promise;
-      });
-      cancel.mockImplementationOnce(async () => {
-        ended.resolve({ status: "error", error: { code: "shell_daemon_request_cancelled", message: "Cancelled" } });
-        return { status: "ok", data: null };
-      });
-      await expect(agentDaemon.controlScreen("bot", AbortSignal.timeout(1500), scope, data => received.push(data)))
-        .rejects.toMatchObject({ code: "shell_daemon_response_invalid" });
-    }
-    expect(received).toEqual([]);
-    expect(acknowledge).not.toHaveBeenCalled();
-  } finally {
-    recordDaemonHealthProtocol(scope, daemonHealth.protocolVersion);
-    bootstrap.mockRestore();
-    register.mockRestore();
-    stream.mockRestore();
-    acknowledge.mockRestore();
-    cancel.mockRestore();
   }
 });
 
@@ -664,15 +563,12 @@ test.each([401, 409])("an SSE HTTP %d from a previous generation has no terminal
 
 test("a successful native health probe records the observed protocol for its connection scope", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: { ...daemonHealth, protocolVersion: 9 } });
+  const probe = spyOn(commands, "probeDaemonProtocol").mockResolvedValue({ status: "ok", data: daemonHealth });
   try {
     await expect(probeDaemonProtocol(baseUrl, { pairedScope: scope })).resolves.toBe(true);
-    expect(daemonHealthProtocol(scope)).toBe(9);
-    expect(daemonSupportsProtocol(scope, 8)).toBe(true);
-    expect(daemonSupportsProtocol(scope, 9)).toBe(true);
-    expect(daemonSupportsProtocol(scope, 10)).toBe(false);
-    expect(daemonSupportsProtocol({ ...scope, connectionGeneration: "13" }, 0)).toBe(false);
-    expect(daemonSupportsProtocol({ ...scope, expectedOrigin: "https://other.example" }, 0)).toBe(false);
+    expect(daemonHealthProtocol(scope)).toBe(daemonHealth.protocolVersion);
+    expect(daemonHealthProtocol({ ...scope, connectionGeneration: "13" })).toBeUndefined();
+    expect(daemonHealthProtocol({ ...scope, expectedOrigin: "https://other.example" })).toBeUndefined();
   } finally {
     bootstrap.mockRestore();
     probe.mockRestore();
@@ -720,9 +616,82 @@ test("the health probe preserves native TLS diagnostics without WebView fetch", 
   }
 });
 
+test.each(["disconnect", "pair"])("a failed revocation during %s keeps the error and releases the pending action", async action => {
+  initializeConnection(snapshot);
+  const failure = { status: "error", error: { code: "shell_keychain_unavailable", message: "Locked" } } as const;
+  const gate = Promise.withResolvers<void>();
+  const clear = spyOn(commands, "clearConnection").mockImplementation(async reason => {
+    if (reason === "disconnect") await gate.promise;
+    return failure;
+  });
+  const pair = spyOn(commands, "pairRemoteConnection").mockImplementation(async () => {
+    await gate.promise;
+    return failure;
+  });
+  const notice = Promise.withResolvers<void>();
+  const stop = subscribeConnection(() => { if (connectionState().problem) notice.resolve(); });
+  try {
+    const pending = action === "disconnect" ? disconnectService(scope).catch(error => error)
+      : pairService({ serviceUrl: baseUrl, code: "123456", localInstanceId: null });
+    deviceRevoked(scope);
+    await notice.promise;
+    expect(connectionState().pending).toBe(true);
+    gate.resolve();
+    await pending;
+    expect(connectionState()).toMatchObject({ paired: true, pending: false, problem: { code: "shell_keychain_unavailable" } });
+  } finally {
+    gate.resolve();
+    stop();
+    pair.mockRestore();
+    clear.mockRestore();
+  }
+});
+
+test.each(["listen", "bootstrap"])("failed connection %s cannot pin a stale generation", async stage => {
+  initializeConnection(snapshot);
+  const failed = Promise.withResolvers<unknown>();
+  const error = new Error("native connection unavailable");
+  const native = spyOn(webview, "getCurrentWebview");
+  const bootstrap = spyOn(commands, "bootstrap");
+  if (stage === "listen") native.mockImplementationOnce(() => { throw error; });
+  else bootstrap.mockRejectedValueOnce(error);
+  bootstrap.mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
+  const stop = watchConnection(failed.resolve);
+  try {
+    await failed.promise;
+    expect((await currentConnectionSnapshot()).connectionGeneration).toBe("13");
+  } finally {
+    stop();
+    native.mockRestore();
+    bootstrap.mockRestore();
+  }
+});
+
+test("stopping a watcher during reconciliation cannot reactivate its cached generation", async () => {
+  initializeConnection(snapshot);
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof commands.bootstrap>>>();
+  const bootstrap = spyOn(commands, "bootstrap").mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  }).mockResolvedValue({ status: "ok", data: { ...snapshot, connectionGeneration: "14" } });
+  const stop = watchConnection(started.reject);
+  try {
+    await started.promise;
+    stop();
+    pending.resolve({ status: "ok", data: { ...snapshot, connectionGeneration: "13" } });
+    await currentConnectionSnapshot();
+    expect(connectionState().connectionGeneration).toBe("12");
+    expect((await currentConnectionSnapshot()).connectionGeneration).toBe("14");
+  } finally {
+    stop();
+    bootstrap.mockRestore();
+  }
+});
+
 test("streaming frames validates against watched connection state without calling bootstrap per frame", async () => {
   const bootstrap = spyOn(commands, "bootstrap").mockResolvedValue({ status: "ok", data: snapshot });
-  const listen = spyOn(events.connectionChanged, "listen").mockResolvedValue(() => {});
+  const ready = Promise.withResolvers<void>();
   const register = spyOn(commands, "registerDaemonRequest").mockResolvedValue({ status: "ok", data: null });
   const acknowledge = spyOn(commands, "acknowledgeDaemonStream").mockResolvedValue({ status: "ok", data: null });
   const delivered: unknown[] = [];
@@ -739,10 +708,11 @@ test("streaming frames validates against watched connection state without callin
     }
     return { status: "ok", data: { connectionGeneration: "12", status: 200, outcome: { kind: "empty" } } };
   });
-  initializeConnection(snapshot);
-  const stop = watchConnection(() => {});
+  initializeConnection({ ...snapshot, connectionGeneration: "11" });
+  const unsubscribe = subscribeConnection(ready.resolve);
+  const stop = watchConnection(ready.reject);
   try {
-    await Promise.resolve();
+    await ready.promise;
     bootstrap.mockClear();
     await followConversation("bot", "41", AbortSignal.timeout(1500), () => {}, frame => delivered.push(frame), scope);
     expect(delivered).toHaveLength(2);
@@ -750,7 +720,7 @@ test("streaming frames validates against watched connection state without callin
   } finally {
     stop();
     bootstrap.mockRestore();
-    listen.mockRestore();
+    unsubscribe();
     register.mockRestore();
     acknowledge.mockRestore();
     stream.mockRestore();

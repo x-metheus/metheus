@@ -172,7 +172,7 @@ def _comparison(arms, control, candidate, seed):
 
 
 def _check_slots(planned):
-    # Single-trial v1 replay bundles predate the language and repeat fields.
+    # Standalone case and workload captures have no study language or repeat axis.
     cells = {}
     seen = set()
     for row in planned:
@@ -187,12 +187,11 @@ def _check_slots(planned):
         seen.add((row["arm"], cell))
 
 
-def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None, legacy_gaps=None,
-            progress=None):
+def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_manifests=None, progress=None):
     """Summarize each arm independently before selecting matched populations.
 
-    Accept current plan.prepare manifests and v1 replay records. Preserve saved
-    summaries for historical profiles whose catalog or other inputs have drifted.
+    Accept plan.prepare manifests, standalone captures and synthetic populations.
+    Preserve saved summaries when the catalog or other inputs have drifted.
     Each link is (control, candidate). By default compare the first arm with
     each other arm. Pass [] for standalone records only. The interval describes
     sensitivity to this case mix and cannot establish general superiority.
@@ -211,10 +210,6 @@ def compare(manifest, trials, assessments, *, links=None, seed=0, k=2, trial_man
     observed = {t["trial_id"]: t for t in trials}
     unavailable = {row["trial_id"]: row["unavailable"] for row in manifest["planned"]
                    if row.get("unavailable") and row["trial_id"] not in observed}
-    if legacy_gaps:
-        if "runner_inputs" in manifest:
-            raise ValueError("use frozen availability from the plan")
-        unavailable = {**legacy_gaps, **unavailable}
     evidence.classify_unavailable(reconciliation, unavailable)
     progress = progress or {}
     if progress.keys() - set(reconciliation["missing"]):

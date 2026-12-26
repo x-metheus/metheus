@@ -32,9 +32,9 @@ const KEYCHAIN_USER: &str = "agent-daemon-connection";
 pub(super) struct Connection {
     pub(super) base_url: String,
     pub(super) token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) local_instance_id: Option<uuid::Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) native_credential: Option<String>,
 }
 
@@ -133,6 +133,13 @@ pub(super) enum PairingSource {
     Link,
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Type)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ConnectionLoadAction {
+    Reload,
+    ResetInvalid,
+}
+
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ClearConnectionReason {
@@ -203,6 +210,9 @@ impl ConnectionState {
         if decision == PairingDecision::Pair && pending.info.requires_confirmation {
             return Err(pairing_link_required());
         }
+        if decision != PairingDecision::Cancel {
+            self.check_pairing_commit(pending.info.connection_generation, PairingSource::Link)?;
+        }
         let pending = self.pending_pairing.take();
         Ok(pending.filter(|_| decision != PairingDecision::Cancel))
     }
@@ -224,6 +234,25 @@ impl ConnectionState {
         Ok(())
     }
 
+    fn load_problem(&self) -> Option<&ShellError> {
+        if self.bootstrap.connection_generation != ConnectionGeneration::INITIAL
+            || self.bootstrap.base_url.is_some()
+        {
+            return None;
+        }
+        self.bootstrap.problem.as_ref().filter(|error| {
+            matches!(
+                error,
+                ShellError::Problem(ProblemBody {
+                    problem: ProblemKind::Shell(
+                        ShellSavedConnectionInvalid | ShellKeychainUnavailable
+                    ),
+                    ..
+                })
+            )
+        })
+    }
+
     fn check_pairing_commit(
         &self,
         generation: ConnectionGeneration,
@@ -235,6 +264,9 @@ impl ConnectionState {
                 && self.pending_pairing.is_some())
         {
             return Err(connection_changed());
+        }
+        if let Some(error) = self.load_problem() {
+            return Err(error.clone());
         }
         Ok(())
     }
@@ -322,7 +354,7 @@ pub(super) fn pairing_request(value: &str) -> Option<PairingLink> {
 
 fn keychain_error(error: keyring::Error) -> ShellError {
     match error {
-        keyring::Error::BadEncoding(_) => invalid_saved_connection().detail(error),
+        keyring::Error::BadEncoding(_) => invalid_saved_connection(),
         _ => ShellError::new(ShellKeychainUnavailable, "Could not access the OS keychain")
             .detail(error),
     }
@@ -352,16 +384,16 @@ pub(super) fn decode_connection(secret: &str) -> Result<Connection, ShellError> 
     let mut connection: Connection =
         serde_json::from_str(secret).map_err(|_| invalid_saved_connection())?;
     let origin = service_origin(&connection.base_url).map_err(|_| invalid_saved_connection())?;
-    // A saved local pairing pins the instance and the canonical loopback endpoint.
-    // The live identity is verified again before sending the device token.
-    if origin.scheme() == "https" {
-        connection.local_instance_id = None;
-    } else if connection.local_instance_id.is_some()
-        && !agent_daemon::is_local_endpoint_candidate(&origin)
+    // Only HTTPS pairing enrolls a native credential. A local pairing also pins its instance.
+    let valid_credential = match connection.native_credential.as_deref() {
+        Some(credential) => origin.scheme() == "https" && !credential.is_empty(),
+        None => origin.scheme() == "http",
+    };
+    if connection.token.is_empty()
+        || !valid_credential
+        || (connection.local_instance_id.is_some()
+            && !agent_daemon::is_local_endpoint_candidate(&origin))
     {
-        return Err(invalid_saved_connection());
-    }
-    if connection.token.is_empty() {
         return Err(invalid_saved_connection());
     }
     connection.base_url = origin.origin().ascii_serialization();
@@ -614,16 +646,44 @@ pub(super) async fn clear_connection(
     app.state::<CurrentProxy>()
         .get()
         .paired_connection(&scope)?;
-    keychain_task(|| match keychain()?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(keychain_error(error)),
-    })
-    .await?;
+    keychain_task(delete_connection).await?;
     let revoked_origin = match reason {
         ClearConnectionReason::Disconnect => None,
         ClearConnectionReason::Revoked => Some(scope.expected_origin),
     };
     Ok(publish_connection(&app, &mut state, None, revoked_origin, &*app.autolaunch()).await)
+}
+
+fn delete_connection() -> Result<(), ShellError> {
+    match keychain()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(keychain_error(error)),
+    }
+}
+
+fn is_invalid_record(error: &ShellError) -> bool {
+    matches!(
+        error,
+        ShellError::Problem(ProblemBody {
+            problem: ProblemKind::Shell(ShellSavedConnectionInvalid),
+            ..
+        })
+    )
+}
+
+// Re-read under the connection commit lock. A repaired record wins over a stale reset request.
+fn recover_connection(
+    action: ConnectionLoadAction,
+    read: impl FnOnce() -> Result<Option<Connection>, ShellError>,
+    delete: impl FnOnce() -> Result<(), ShellError>,
+) -> Result<Option<Connection>, ShellError> {
+    match read() {
+        Err(error) if action == ConnectionLoadAction::ResetInvalid && is_invalid_record(&error) => {
+            delete()?;
+            Ok(None)
+        }
+        result => result,
+    }
 }
 
 #[tauri::command]
@@ -632,17 +692,30 @@ pub(super) async fn retry_connection_load(
     webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, ShellState>,
+    action: ConnectionLoadAction,
 ) -> Result<BootstrapState, ShellError> {
     daemon_proxy::require_main(&webview)?;
     let mut state = state.commit.lock().await;
-    if state.bootstrap.connection_generation != ConnectionGeneration::INITIAL
-        || !matches!(state.bootstrap.problem, Some(ShellError::Problem(_)))
-        || state.bootstrap.revoked_origin.is_some()
-    {
+    let Some(problem) = state.load_problem() else {
         return Ok(state.bootstrap.clone());
+    };
+    if action == ConnectionLoadAction::ResetInvalid && !is_invalid_record(problem) {
+        return Err(problem.clone());
     }
-    let connection = keychain_task(read_connection).await?;
-    Ok(publish_connection(&app, &mut state, connection, None, &*app.autolaunch()).await)
+    let connection =
+        keychain_task(move || recover_connection(action, read_connection, delete_connection))
+            .await
+            .inspect_err(|error| {
+                if is_invalid_record(error) {
+                    state.bootstrap.problem = Some(error.clone());
+                }
+            })?;
+    let revoked = if connection.is_none() {
+        state.bootstrap.revoked_origin.clone()
+    } else {
+        None
+    };
+    Ok(publish_connection(&app, &mut state, connection, revoked, &*app.autolaunch()).await)
 }
 
 #[tauri::command]
@@ -707,4 +780,87 @@ pub(super) async fn resolve_pairing_request(
     )
     .await
     .map(Some)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use ConnectionLoadAction::{Reload, ResetInvalid};
+
+    #[test]
+    fn only_a_confirmed_reset_of_a_still_invalid_record_deletes_it() {
+        let obsolete = || {
+            decode_connection(r#"{"baseUrl":"https://daemon.example","token":"fixture"}"#).map(Some)
+        };
+        let never_delete =
+            || -> Result<(), ShellError> { panic!("must not remove this credential") };
+        assert!(recover_connection(Reload, obsolete, never_delete).is_err());
+        let valid = || {
+            Ok(Some(crate::saved_https_connection(
+                "https://daemon.example",
+                "fixture",
+            )))
+        };
+        assert!(recover_connection(ResetInvalid, valid, never_delete)
+            .unwrap()
+            .is_some());
+        assert!(recover_connection(ResetInvalid, || Ok(None), never_delete)
+            .unwrap()
+            .is_none());
+        let unavailable = || ShellError::new(ShellKeychainUnavailable, "keychain locked");
+        for result in [
+            recover_connection(ResetInvalid, || Err(unavailable()), never_delete),
+            recover_connection(ResetInvalid, obsolete, || Err(unavailable())),
+        ] {
+            let error = result.err().expect("keychain failure must propagate");
+            assert_eq!(
+                serde_json::to_value(error).unwrap()["code"],
+                "shell_keychain_unavailable"
+            );
+        }
+        let mut removed = false;
+        assert!(recover_connection(ResetInvalid, obsolete, || {
+            removed = true;
+            Ok(())
+        })
+        .unwrap()
+        .is_none());
+        assert!(removed);
+    }
+
+    #[tokio::test]
+    async fn failed_startup_blocks_pairing_until_recovery_advances_the_generation() {
+        let profile = tempfile::tempdir().unwrap();
+        let local = LocalDaemon::for_desktop(profile.path().into(), None, None)
+            .info()
+            .await;
+        let initial = ConnectionGeneration::INITIAL;
+        let mut state = ConnectionState {
+            bootstrap: BootstrapState::initial(
+                "1.2.3".into(),
+                None,
+                local.clone(),
+                Some(invalid_saved_connection()),
+                None,
+            ),
+            pending_pairing: None,
+        };
+        let origin = pairing_origin("https://daemon.example").unwrap();
+        assert!(state.authorize_manual_pairing(initial, &origin).is_err());
+        state.queue_pairing(
+            pairing_request("metheus://pair?service=https://daemon.example&code=fixture").unwrap(),
+        );
+        let id = state.pending_pairing.as_ref().unwrap().info.id;
+        assert!(state.decide_pairing(id, PairingDecision::Pair).is_err());
+        assert!(state
+            .decide_pairing(id, PairingDecision::Cancel)
+            .unwrap()
+            .is_none());
+        state.bootstrap.replace_connection(None, local, None);
+        assert!(state.load_problem().is_none());
+        assert!(state.authorize_manual_pairing(initial, &origin).is_err());
+        state
+            .authorize_manual_pairing(state.bootstrap.connection_generation, &origin)
+            .unwrap();
+    }
 }

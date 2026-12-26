@@ -1,3 +1,4 @@
+use anyhow::Context;
 use futures::future::BoxFuture;
 
 use super::*;
@@ -18,19 +19,7 @@ pub(super) fn screenshot() -> Result<Vec<u8>> {
 }
 
 pub(super) async fn wait_for_ocr(owner: &BotLibrary, id: Uuid, expected: &str) -> Result<Document> {
-    // Native recognition can take several seconds on a cold runner.
-    timeout(Duration::from_secs(30), async {
-        // Subscribe before reading so a commit during the read also wakes us.
-        let mut changes = owner.store.subscribe_library_changes();
-        loop {
-            let (_, doc) = owner.document(id).await?.unwrap();
-            if doc.ocr_status == expected {
-                return Ok(doc);
-            }
-            changes.recv().await?;
-        }
-    })
-    .await?
+    wait_for_document(owner, id, |doc| doc.ocr_status == expected).await
 }
 
 #[tokio::test]
@@ -74,7 +63,7 @@ async fn screenshot_ocr_is_searchable_and_scoped_to_the_upload() -> Result<()> {
 }
 
 /// Block a native call without holding the Store. Each response permits one more page.
-pub(super) fn controlled_ocr(
+fn controlled_ocr(
     owner: &mut BotLibrary,
 ) -> tokio::sync::mpsc::UnboundedReceiver<std::sync::mpsc::Sender<String>> {
     let (started, requests) = tokio::sync::mpsc::unbounded_channel();
@@ -117,9 +106,9 @@ async fn late_image_ocr_cannot_replace_a_retry_or_resurrect_a_deleted_bot() -> R
 }
 
 /// Holding the call counter delays the first response until the test is ready.
-fn scripted_ocr<const N: usize>(
+pub(super) fn scripted_ocr<const N: usize>(
     owner: &mut BotLibrary,
-    responses: [&'static str; N],
+    responses: [Option<String>; N],
 ) -> std::sync::Arc<tokio::sync::Mutex<usize>> {
     let calls = std::sync::Arc::new(tokio::sync::Mutex::new(0));
     let count = calls.clone();
@@ -129,7 +118,7 @@ fn scripted_ocr<const N: usize>(
         *count += 1;
         assert_eq!(image::guess_format(bytes)?, image::ImageFormat::Png);
         ensure!(index < responses.len(), "unexpected extra OCR request");
-        Ok(responses[index].into())
+        responses[index].clone().context("native OCR failed")
     }));
     calls
 }
@@ -141,7 +130,7 @@ async fn blank_scan_preserves_search_on_both_sides_and_stays_unresolved_after_re
 
     let (_dir, mut home, mut owner) = private_library().await?;
     let responses = ["Northwind", " \n\t", "Southport"];
-    let calls = scripted_ocr(&mut owner, responses);
+    let calls = scripted_ocr(&mut owner, responses.map(|text| Some(text.into())));
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdf");
     let bytes = pdf_oxide::api::merge_pdfs(
         &["scan.pdf", "scan.pdf", "scan.pdf", "columns.pdf"].map(|name| fixtures.join(name)),
@@ -205,7 +194,7 @@ async fn partial_ocr_invalidates_a_racing_embedding_claim_and_backfills() -> Res
 async fn check_embedding_race(last_page: &'static str, expected: ParseStatus) -> Result<()> {
     let (_dir, _home, mut owner) = private_library().await?;
     let responses = ["Portage", last_page];
-    let calls = scripted_ocr(&mut owner, responses);
+    let calls = scripted_ocr(&mut owner, responses.map(|text| Some(text.into())));
     // OCR must already be running and can publish only inside the embedding claim.
     let hold_ocr = calls.lock().await;
     let doc = upload_pdf(&owner, "ledger.pdf").await?;
@@ -284,19 +273,10 @@ async fn blank_image_and_all_blank_scans_fail_without_publishing_ocr() -> Result
 async fn oversized_blank_or_native_error_still_rejects_the_entire_ocr_pass() -> Result<()> {
     for response in [Some(" ".repeat(pdf::MAX_PAGE_TEXT + 1)), None] {
         let (_dir, _home, mut owner) = private_library().await?;
-        let mut requests = controlled_ocr(&mut owner);
+        let calls = scripted_ocr(&mut owner, [Some("Unpublished".into()), response]);
         let doc = upload_pdf(&owner, "ledger.pdf").await?;
-        timeout(DEADLINE, requests.recv())
-            .await?
-            .unwrap()
-            .send("Unpublished".into())?;
-        let second = timeout(DEADLINE, requests.recv()).await?.unwrap();
-        if let Some(text) = response {
-            second.send(text)?;
-        } else {
-            drop(second); // The recognizer returns an error instead of empty text.
-        }
         wait_for_ocr(&owner, doc.id, "failed").await?;
+        assert_eq!(*calls.lock().await, 2);
         assert!(owner.search_chunks("Unpublished", 1).await?.is_empty());
         let pages = owner.pdf_pages(doc.id, 1).await?;
         assert_eq!(pages[1].extraction_method, None);

@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -74,7 +75,7 @@ async fn exchange(serve: impl AsyncFnOnce(BufReader<TcpStream>, &Path)) -> Outpu
 }
 
 fn health() -> Value {
-    json!({"service":"metheus-agent-daemon", "instanceId":ID})
+    json!({"service":"metheus-agent-daemon", "instanceId":ID, "protocolVersion": metheus_protocol::PROTOCOL_VERSION})
 }
 
 async fn receive_pairing_request(socket: &mut BufReader<TcpStream>) {
@@ -114,8 +115,8 @@ async fn pairs_only_on_the_connection_that_reported_the_home_identity() {
 #[tokio::test]
 async fn rejects_other_instances_and_services_before_reading_the_token() {
     for invalid in [
-        json!({"service":"metheus-agent-daemon", "instanceId":uuid::Uuid::nil()}),
-        json!({"service":"other", "instanceId":ID}),
+        json!({"service":"metheus-agent-daemon", "instanceId":uuid::Uuid::nil(), "protocolVersion": metheus_protocol::PROTOCOL_VERSION}),
+        json!({"service":"other", "instanceId":ID, "protocolVersion": metheus_protocol::PROTOCOL_VERSION}),
     ] {
         let output = exchange(async |mut socket, home| {
             fs::remove_file(home.join("settings-token")).unwrap();
@@ -225,14 +226,8 @@ async fn printed_code_pairs_the_named_device_with_a_running_agent_daemon() {
         .unwrap()
         .post(format!("{endpoint}/api/pairing/exchange"))
         .json(&json!({"code":code}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(paired["device"]["name"], NAME);
 }
 

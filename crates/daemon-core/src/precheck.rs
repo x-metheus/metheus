@@ -268,8 +268,7 @@ impl Definition {
                 reason: activity_problems::problem(
                     Problem::ApprovalPrecheckRules,
                     "A model-free Precheck needs approval under the current Bot Approval Rules.",
-                )
-                .into(),
+                ),
                 resolution: None,
                 display: None,
                 credential_detail: None,

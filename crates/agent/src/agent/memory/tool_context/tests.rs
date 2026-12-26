@@ -148,7 +148,7 @@ fn chat_keeps_contiguous_tool_messages_for_every_sibling() {
         results(&calls, &"🫠".repeat(4000)),
     ]);
     let mut projection = original.request_view();
-    assert!(compact(&mut projection, 0, 2000, &[], |_| false));
+    assert!(compact(&mut projection, 0, 2000, &[], |_| false) <= 2000);
     assert!(
         original.messages()[2]
             .results()
@@ -233,7 +233,7 @@ fn anthropic_preserves_client_status_and_the_native_server_tool_pair() {
         ),
         results(&calls, &"x".repeat(12000)),
     ]);
-    assert!(compact(&mut projection, 0, 2000, &[], |_| false));
+    assert!(compact(&mut projection, 0, 2000, &[], |_| false) <= 2000);
     let body = encoded(
         &AnthropicConfig::new("fixture-key").completion(model),
         &projection,
@@ -277,7 +277,7 @@ fn responses_keeps_reasoning_and_native_item_identity_when_results_shrink() {
         reply(origin, content),
         results(&calls, &"x".repeat(12000)),
     ]);
-    assert!(compact(&mut projection, 0, 2000, &[], |_| false));
+    assert!(compact(&mut projection, 0, 2000, &[], |_| false) <= 2000);
     let wire = Responses::new(OpenAIConfig::new("fixture-key"), model).with_store(false);
     let body = encoded(&wire, &projection);
     let input = body["input"].as_array().unwrap();
@@ -315,6 +315,48 @@ fn responses_keeps_reasoning_and_native_item_identity_when_results_shrink() {
 }
 
 #[test]
+fn admission_keeps_protected_calls_and_reasoning_even_when_the_target_is_impossible() {
+    let origin = Origin::new("openai.responses", "custom/same/revision", "gpt-5.2");
+    let reasoning = AssistantContent::Reasoning(Reasoning::new("plan")).with_native(
+        json!({"type":"reasoning", "id":"rs_1", "encrypted_content":"cipher", "summary":[]}),
+    );
+    let keep = call("loaded", json!({}));
+    let sibling = call("sibling", json!({"query":"x".repeat(8000)}));
+    let history = Conversation::from_messages([
+        Message::user("Earlier turn"),
+        Message::user("Look it up"),
+        reply(origin.clone(), vec![reasoning.clone()]),
+        reply(
+            origin.clone(),
+            vec![
+                AssistantContent::ToolCall(keep.clone()),
+                AssistantContent::ToolCall(sibling.clone()),
+            ],
+        ),
+        results(&[keep.clone(), sibling], "loaded schema"),
+    ]);
+    let expected = Conversation::from_messages([
+        Message::user("Look it up"),
+        reply(origin.clone(), vec![reasoning]),
+        reply(origin, vec![AssistantContent::ToolCall(keep.clone())]),
+        results(std::slice::from_ref(&keep), "loaded schema"),
+    ]);
+    let protected = std::slice::from_ref(&keep.id);
+    let cost = history_tokens(expected.messages());
+    assert_eq!(
+        admission_cost(&history, 1, 17, 0, protected, |_| false),
+        Some(17 + cost)
+    );
+    assert_eq!(history.messages()[4].results().count(), 2);
+    let mut projection = history.request_view();
+    assert_eq!(
+        compact(&mut projection, 1, cost, protected, |_| false),
+        cost
+    );
+    assert_eq!(&projection.messages()[1..], expected.messages());
+}
+
+#[test]
 fn removes_the_oldest_complete_group_and_its_preceding_reasoning() {
     let origin = Origin::new("openai.responses", "custom/same/revision", "gpt-5.2");
     let reasoning = AssistantContent::Reasoning(Reasoning::new("plan")).with_native(
@@ -341,11 +383,11 @@ fn removes_the_oldest_complete_group_and_its_preceding_reasoning() {
         results(&[recent], "new result"),
     ]);
     let expected = [0, 5, 6].map(|index| projection.id(index).unwrap());
-    assert!(compact(&mut projection, 0, 512, &[], |_| false));
+    assert!(compact(&mut projection, 0, 512, &[], |_| false) <= 512);
     assert!(projection.entries().map(|entry| entry.id).eq(expected));
 
     // Even removing the last complete group cannot make fixed user input fit.
-    assert!(!compact(&mut projection, 0, 1, &[], |_| false));
+    assert!(compact(&mut projection, 0, 1, &[], |_| false) > 1);
     assert_eq!(projection.messages().len(), 1);
     assert_eq!(projection.id(0), Some(expected[0]));
 }

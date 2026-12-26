@@ -24,5 +24,5 @@ Metheus lets users supplement, correct, or stop work in ordinary chat while a **
 
 - Phase 1 ships with a single additive protocol bump (Protocol 19, keeping minimum supported versions at 15 under [ADR 0029](0029-minimum-protocol-version.md)) and targets zero changes to locked Rig 0.47.1 (contingent on verifying same-frame `Correction` gating in tests).
 - Explicit user revocations in a multi-message turn take precedence over `Allow Without Asking` and `Run All` bypasses, while ordinary authorization uncertainty keeps existing rule behavior.
-- Phase 1 covers waiting on **Subagents** (`wait`) and uncommitted thinking; detaching foreground approvals, long root `shell` commands, **Computer Help Requests**, and **Credential Requests** is deferred to a separate Phase 2 detached-work lifecycle specification.
+- Phase 1 covers waiting on **Subagents** (`wait`) and uncommitted thinking; detaching foreground approvals, long root `shell` commands, and **Credential Requests** is deferred to a separate Phase 2 detached-work lifecycle specification.
 - Cancelled in-flight model attempts cannot guarantee immediate upstream stop or zero billing and are accounted as `unknown` usage rather than `0`.

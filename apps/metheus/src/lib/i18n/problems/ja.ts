@@ -23,8 +23,8 @@ export const jaProblems = problemMessages({
 
   // native shell (#181)
   shell_command_failed: "Metheus で操作を完了できませんでした。再試行するか、Metheus を再起動してください。",
-  shell_keychain_unavailable: "システムのキーチェーンを開けませんでした。ロックを解除してから Metheus を開き直してください。",
-  shell_saved_connection_invalid: "保存済みの接続が無効です。システムのキーチェーンから Metheus の Agent Daemon 接続を削除し、Metheus を開き直して再度ペアリングしてください。",
+  shell_keychain_unavailable: "システムのキーチェーンを開けませんでした。ロックを解除して再試行してください。",
+  shell_saved_connection_invalid: "保存済みの Agent Daemon 接続が無効です。接続を削除して再度ペアリングしてください。",
   shell_pairing_save_failed: "ペアリングコードは使用済みですが、Metheus は接続を保存できませんでした。システムのキーチェーンを確認し、新しいペアリングコードを取得してください。",
   shell_daemon_address_invalid: "Agent Daemon の HTTPS アドレスを入力してください。プライベート IP アドレスやホスト名には HTTP も使えます。パスや認証情報は含めないでください。",
   shell_pairing_link_required: "接続先を変更するには、新しい Agent Daemon のペアリングリンクを開いてください。",
@@ -35,6 +35,7 @@ export const jaProblems = problemMessages({
   shell_local_daemon_config_invalid: "ローカルの Agent Daemon の設定を読み込めませんでした。設定が有効で、読み取り可能か確認してください。",
   shell_local_daemon_port_required: "ローカルの Agent Daemon に固定の待ち受けポートを設定し、再試行してください。",
   shell_local_daemon_missing: "Agent Daemon をインストールするか、起動済みの Agent Daemon のアドレスを入力してください。",
+  shell_database_rebuild_required: "このバージョンには新しいデータベースが必要です。Metheus と Agent Daemon を終了し、~/.metheus フォルダー全体と別に保存した保管庫の鍵をバックアップしてください。元のフォルダーを移動し、Metheus を再度開いてペアリングし直してください。",
   shell_local_daemon_start_failed: "ローカルの Agent Daemon を起動できませんでした。設定を確認して再試行してください。",
   shell_local_daemon_shutdown_failed: "ローカルの Agent Daemon を停止できませんでした。",
   shell_local_autostart_failed: "ローカルの Agent Daemon の起動設定を保存または読み取りできませんでした。Metheus が設定にアクセスできるか確認してください。",
@@ -69,18 +70,15 @@ export const jaProblems = problemMessages({
   // Turn failures (#177)
   turn_context_retryable: "会話がこのモデルで処理できる長さを超えています。以前のメッセージの要約が完了してから再試行するか、より長い文章を処理できるモデルを選んでください。",
   turn_context_after_tools: "ツールを実行した後、会話がこのモデルで処理できる長さを超えました。再試行すると、ツールの操作が繰り返される可能性があります。実行結果を確認し、短いメッセージを送るか、より長い文章を処理できるモデルで続けてください。",
-  turn_reply_incomplete: "Bot は返信を完了できませんでした。プロバイダーとモデルの設定を確認してから、メッセージを送り直してください。",
   turn_provider_authentication_failed: "プロバイダーが認証情報を拒否しました。続行する前にプロバイダーの設定を確認してください。",
   turn_provider_rate_limited: "モデルプロバイダーへのリクエストが多すぎます。しばらく待ってから再試行してください。",
   turn_provider_unavailable: "モデルプロバイダーに一時的に接続できません。しばらくしてから再試行してください。",
-  turn_stream_truncated: "返信が完了する前にモデルプロバイダーとの接続が切れました。",
   turn_daemon_interrupted: "作業が完了する前に Agent Daemon が再起動しました。",
   turn_empty_model_reply: "モデルから有効な返信が返りませんでした。",
   turn_bot_failed: "Bot はこの作業を完了できませんでした。",
   turn_retry_unavailable: "この作業は現在の状態では再試行できません。会話で作業の状態を確認してください。",
   turn_result_unsaved: "Agent Daemon は結果を保存できませんでした。メッセージを送り直す前に、会話を確認してください。",
   turn_retry_not_found: "この作業は利用できなくなりました。会話を開き直して、最新のアクティビティを確認してください。",
-  turn_retry_not_interrupted: "この作業は中断状態ではなくなりました。会話で現在の状態を確認してください。",
 
   // credentials and identity (#175)
   vault_host_invalid: "ホスト名を入力してください。*.example.com のようなワイルドカードも使用できます。HTTP を使用できるのは、プライベートネットワークまたはループバック内のホストだけです。",
@@ -203,7 +201,6 @@ export const jaProblems = problemMessages({
   precheck_input_too_large: "事前チェックの入力が {limit_kib} KiB を超えています。より小さいファイルを使ってください。",
   precheck_observation_failed: "事前チェックが結果を生成できませんでした。入力と式を確認してください。",
   precheck_timed_out: "事前チェックが入力の読み取り中にタイムアウトしました。",
-  precheck_interrupted_by_restart: "事前チェックの完了前に Agent Daemon が再起動しました。",
   // MCP (#174)
   mcp_app_not_found: "このコネクタは利用できなくなりました。コネクタ一覧を再読み込みしてください。",
   mcp_connection_not_found: "この MCP 接続は利用できなくなりました。コネクタの詳細を再読み込みしてください。",
@@ -268,7 +265,6 @@ export const jaProblems = problemMessages({
   // remaining legacy codes (#205)
   message_text_required: "メッセージを入力してから送信してください。",
   attachment_count_exceeded: "1 件のメッセージには {max_count} 個まで添付できます。別のファイルを追加するには、添付ファイルを 1 個削除してください。",
-  attachment_metadata_invalid: "添付ファイルの名前または形式が無効です。該当するファイルを削除し、添付し直してください。",
   attachment_not_found: "この会話ではこの添付ファイルを利用できません。",
   library_document_not_found: "この Bot のライブラリではこの項目を利用できません。",
   attachment_unavailable: "この添付ファイルの内容は利用できなくなりました。元のファイルがある場合は、添付し直してください。",

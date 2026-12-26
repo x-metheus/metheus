@@ -35,11 +35,11 @@ Key private data by connection and authorization context. Invalidate on replacem
 
 ### 3. Exercise one built-in end to end
 
-Start with [Scheduled Tasks](../../../crates/agent/src/agent/scheduled_tasks.rs). Let `discover_scheduled_tasks` and `tool_search` share a single load transition. Attach visibility and budget to Rig's turn, including turns without a root Bot's `ReplyTurn`. Keep bounded history on the owning Agent. Track successful identifiers only. Discard history when the Agent ends.
+Start with [Scheduled Tasks](../../../crates/agent/src/agent/scheduled_tasks.rs). Load `scheduled_tasks` through `tool_search` by exact name or by an English or Chinese alias. Attach visibility and budget to Rig's turn, including turns without a root Bot's `ReplyTurn`. Keep bounded history on the owning Agent. Track successful identifiers only. Discard history when the Agent ends.
 
 In `PrepareSystems::Edit`, explicitly order visibility filtering after existing configuration, device, reply and Run restrictions and before `PrepareSystems::Fit`. Filter the eligible list in place. Keep the existing [execution gates](../../../crates/agent/src/agent/execution_permissions.rs). Coordinate the discovery allowance with [memory budgeting](../../../crates/agent/src/agent/memory/mod.rs) so each definition is charged once in the final request.
 
-**Done when** both entry points reveal the same native tool on the next request. Repeated discovery is idempotent. A new turn, another Bot, a Subagent and a scheduled Run each start with their own eligible Core Tools. History affects ranking only. A read-only Run cannot gain write access.
+**Done when** a successful search by name or alias reveals the same native tool on the next request. Repeated discovery is idempotent. A new turn, another Bot, a Subagent and a scheduled Run each start with their own eligible Core Tools. History affects ranking only. A read-only Run cannot gain write access.
 
 ### 4. Connect MCP search and preserve direct calls
 

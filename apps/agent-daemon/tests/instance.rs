@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 mod https;
 #[path = "instance/pair_device.rs"]
 mod pair_device;
+#[path = "support/http.rs"]
+mod test_http;
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const METHEUS_APP_ID: i32 = 0x4D54_4833;
@@ -264,25 +267,13 @@ async fn standalone_update_execs_in_place_and_reopens_its_daemon_home_and_listen
         .post(format!("{endpoint}/api/pairing/codes"))
         .bearer_auth(operator)
         .json(&json!({"name": "Update test desktop"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let device: Value = client
         .post(format!("{endpoint}/api/pairing/exchange"))
         .json(&json!({"code": code["code"]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let bearer = device["token"].as_str().unwrap();
     let status = || {
         client
@@ -572,92 +563,54 @@ async fn assert_crash_left_wal_refused(arg: Option<&str>) {
 }
 
 #[tokio::test]
-async fn upgrade_backup_survives_startup_failure_until_the_local_api_is_serving() {
+async fn older_database_requires_rebuild_without_modifying_data_or_backups() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
-    let database = home.join("metheus.sqlite3");
-    fs::File::create(&database).unwrap();
-    drop(metheus_daemon_core::store::schema::open(&database).unwrap());
-    // A prior upgrade committed but the daemon never reached readiness.
-    let backups = home.join("backups");
-    fs::create_dir(&backups).unwrap();
-    let snapshot = backups.join("metheus.sqlite3.pre-upgrade.bak");
-    let staging = backups.join(".metheus.sqlite3.pre-upgrade.tmp");
-    fs::write(&staging, b"interrupted snapshot").unwrap();
-    let manual = backups.join("manual.sqlite3");
-    let old = backups
-        .join("metheus.sqlite3.v1-20000101T000000.000000000Z-00000000000040008000000000000000.bak");
-    let knowledge_snapshot = backups.join("knowledge.db.pre-upgrade.bak");
-    let knowledge_staging = backups.join(".knowledge.db.pre-upgrade.tmp");
-    fs::write(&knowledge_snapshot, b"original library").unwrap();
-    fs::write(&knowledge_staging, b"interrupted library snapshot").unwrap();
-    fs::write(&snapshot, b"original database").unwrap();
-    fs::write(&manual, b"operator copy").unwrap();
-    fs::write(&old, b"old automatic copy").unwrap();
-
-    // Managed session publication fails after binding the local port.
-    let token = metheus_daemon_instance::generate_token().unwrap();
-    let missing = profile.path().join("missing/session");
-    let output = startup_failure(managed_daemon(profile.path(), &missing, &token)).await;
+    let _occupied = occupied_daemon_port(&home);
+    let path = home.join("metheus.sqlite3");
+    let db = database_with_marker(&path, METHEUS_APP_ID, CURRENT_SCHEMA_VERSION - 1);
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let output = startup_failure(daemon(profile.path())).await;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("managed_session_write_failed"), "{stderr}");
-    assert!(
-        stderr.contains(&format!("backup_path={}", snapshot.display())),
-        "{stderr}"
-    );
-    assert_eq!(fs::read(&snapshot).unwrap(), b"original database");
-    assert!(
-        stderr.contains(&format!("backup_path={}", knowledge_snapshot.display())),
-        "{stderr}"
-    );
-    assert_eq!(fs::read(&knowledge_snapshot).unwrap(), b"original library");
-
-    let (mut child, endpoint) = listening(daemon(profile.path())).await;
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(DEADLINE)
-        .build()
-        .unwrap();
+    assert!(stderr.contains("database_rebuild_required"), "{stderr}");
     assert_eq!(
-        instance_id(&client, &endpoint).await,
-        fs::read_to_string(home.join("instance-id")).unwrap()
+        output.status.code(),
+        Some(i32::from(
+            metheus_daemon_instance::DATABASE_REBUILD_REQUIRED
+        ))
     );
-    assert!(!snapshot.exists());
-    assert!(!staging.exists());
-    assert!(!knowledge_snapshot.exists());
-    assert!(!knowledge_staging.exists());
-    assert_eq!(fs::read(&manual).unwrap(), b"operator copy");
-    assert_eq!(fs::read(&old).unwrap(), b"old automatic copy");
-    child.kill().unwrap();
+    assert!(stderr.contains("fresh Daemon Home"), "{stderr}");
+    assert!(fs::read(&path).unwrap() == before);
+    assert!(!home.join("backups").exists());
 }
 
 #[tokio::test]
-async fn failed_backup_removal_warns_and_is_retried_on_the_next_managed_start() {
+async fn startup_never_deletes_existing_snapshots() {
     let profile = tempfile::tempdir().unwrap();
     let home = configured_home(profile.path());
-    let snapshot = home.join("backups/metheus.sqlite3.pre-upgrade.bak");
-    // A directory at the reserved name makes remove_file fail even as root.
-    fs::create_dir_all(&snapshot).unwrap();
+    let backups = home.join("backups");
+    fs::create_dir(&backups).unwrap();
+    let copies = [
+        "metheus.sqlite3.pre-upgrade.bak",
+        "knowledge.db.pre-upgrade.bak",
+        "manual.sqlite3",
+    ];
+    for name in copies {
+        fs::write(backups.join(name), name).unwrap();
+    }
     let token = metheus_daemon_instance::generate_token().unwrap();
-    let session = profile.path().join("session");
-    let mut command = managed_daemon(profile.path(), &session, &token);
-    command.arg("--file-logs");
-    let (mut child, _) = listening(command).await;
-    assert!(snapshot.is_dir());
-    let logs = fs::read_to_string(home.join("logs/agent-daemon.log")).unwrap();
-    assert!(
-        logs.lines().any(|line| line.contains("WARN")
-            && line.contains("database_backup_cleanup_failed")
-            && line.contains(&snapshot.display().to_string())),
-        "{logs}"
-    );
+    let missing = profile.path().join("missing/session");
+    failed(
+        managed_daemon(profile.path(), &missing, &token),
+        "managed_session_write_failed",
+    )
+    .await;
+    let (mut child, _) = listening(daemon(profile.path())).await;
+    for name in copies {
+        assert_eq!(fs::read_to_string(backups.join(name)).unwrap(), name);
+    }
     child.kill().unwrap();
-
-    fs::remove_dir(&snapshot).unwrap();
-    fs::write(&snapshot, b"snapshot").unwrap();
-    let (mut restarted, _) = listening(managed_daemon(profile.path(), &session, &token)).await;
-    assert!(!snapshot.exists());
-    restarted.kill().unwrap();
 }
 
 #[tokio::test]
@@ -745,6 +698,7 @@ async fn incompatible_knowledge_database_prevents_binding_and_preserves_both_sna
     for (marker, version, code) in [
         (METHEUS_APP_ID, 1, "database_schema_unversioned"),
         (0x4D54_4B31, 0, "database_schema_unversioned"),
+        (0x4D54_4B31, 5, "database_rebuild_required"),
         (0x4D54_4B31, i32::MAX, "database_schema_too_new"),
     ] {
         let profile = tempfile::tempdir().unwrap();
@@ -928,14 +882,8 @@ async fn startup_cleans_stale_shell_attachments_with_host_tools_disabled() {
 async fn instance_id(client: &Client, endpoint: &str) -> String {
     let health: Value = client
         .get(format!("{endpoint}/health"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     health["instanceId"].as_str().unwrap().to_owned()
 }
 
@@ -962,14 +910,8 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
         .unwrap();
     let health: Value = client
         .get(format!("{endpoint}/health"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(
         health,
         json!({
@@ -981,14 +923,8 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
     let active: Value = client
         .get(format!("{endpoint}/internal/managed-session"))
         .header("X-Metheus-Shutdown-Token", &token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(
         active,
         json!({
@@ -999,10 +935,7 @@ async fn managed_daemon_atomically_publishes_its_private_session() {
     );
     let active: metheus_daemon_instance::ManagedProcess = serde_json::from_value(active).unwrap();
     assert_eq!(active.identity, record.identity);
-    assert_eq!(
-        active.pid.expect("managed process reports its PID").get(),
-        daemon.0.id()
-    );
+    assert_eq!(active.pid.get(), daemon.0.id());
     assert_eq!(record.identity.boot_id.get_version_num(), 4);
     let boot_id = record.identity.boot_id;
     assert_eq!(
@@ -1228,11 +1161,8 @@ async fn signals_drain_requests_checkpoint_wal_and_release_the_home() {
         let mut events = client
             .get(format!("{endpoint}/conversations/events"))
             .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            .send_checked()
+            .await;
         assert!(events.chunk().await.unwrap().is_some());
         let body = r#"{"name":"Committed during signal shutdown"}"#;
         let mut write = begin_json_write(&endpoint, "POST /bots", &token, body).await;
@@ -1263,14 +1193,8 @@ async fn signals_drain_requests_checkpoint_wal_and_release_the_home() {
         let bots: Value = client
             .get(format!("{endpoint}/bots"))
             .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+            .checked_json()
+            .await;
         assert_eq!(bots[0]["name"], "Committed during signal shutdown");
     }
 }
@@ -1292,23 +1216,14 @@ async fn managed_shutdown_closes_streams_and_drains_an_admitted_write() {
         .post(format!("{endpoint}/bots"))
         .bearer_auth(&settings_token)
         .json(&json!({"name": "Before shutdown"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let bot_id = bot["id"].as_str().unwrap();
     let mut events = client
         .get(format!("{endpoint}/conversations/events"))
         .bearer_auth(&settings_token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let first = events.chunk().await.unwrap().unwrap();
     assert!(str::from_utf8(&first).unwrap().contains("event: caught_up"));
 
@@ -1373,14 +1288,8 @@ async fn managed_shutdown_closes_streams_and_drains_an_admitted_write() {
     let bots: Value = client
         .get(format!("{endpoint}/bots"))
         .bearer_auth(&settings_token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(bots.as_array().unwrap().len(), 1);
     assert_eq!(bots[0]["name"], "Committed during shutdown");
 }
@@ -1422,14 +1331,8 @@ async fn managed_shutdown_rejects_a_webhook_trigger_submitted_during_the_drain()
             "{endpoint}/bots/{bot}/scheduled-tasks/{task}/webhook"
         ))
         .bearer_auth(&settings_token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let body = "{}";
     let target = format!("POST {}", webhook["path"].as_str().unwrap());
     let mut write =
@@ -1465,17 +1368,6 @@ async fn managed_shutdown_exits_at_the_deadline_with_a_blocked_sqlite_write() {
     let home = configured_home(profile.path());
     let path = profile.path().join("managed-session");
     let command = managed_daemon(profile.path(), &path, "managed-token");
-    #[cfg(unix)]
-    let command = {
-        use std::os::unix::fs::PermissionsExt;
-        // Ignore transport EOF so an extra executor grace period would exceed the deadline.
-        let binary = profile.path().join("stalled-executor");
-        fs::write(&binary, "#!/bin/sh\nexec sleep 15\n").unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut command = command;
-        command.env("METHEUS_BOT_SCREEN_EXECUTOR", binary);
-        command
-    };
     let (mut child, endpoint) = listening(command).await;
     let client = Client::builder()
         .no_proxy()
@@ -1518,14 +1410,8 @@ async fn managed_shutdown_exits_at_the_deadline_with_a_blocked_sqlite_write() {
     let bots: Value = client
         .get(format!("{endpoint}/bots"))
         .bearer_auth(&settings_token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(bots, json!([]));
 }
 
@@ -1589,14 +1475,8 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
         .post(format!("{endpoint}/bots"))
         .bearer_auth(&token)
         .json(&json!({"name": "Saved Bot"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     first.kill().unwrap();
     let db = rusqlite::Connection::open(home.join("metheus.sqlite3")).unwrap();
     assert_eq!(
@@ -1639,14 +1519,8 @@ async fn the_startup_lock_survives_until_exit_and_restart_preserves_state() {
     let bots: Value = client
         .get(format!("{endpoint}/bots"))
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(bots[0]["id"], bot["id"]);
     assert_eq!(
         database_marker(&db),
@@ -2000,13 +1874,7 @@ async fn stalled_remote_connections_are_bounded_and_expire() {
             .expect("connection limit")
     ));
     let client = tls.client().timeout(DEADLINE).build().unwrap();
-    client
-        .get(format!("{local}/health"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    client.get(format!("{local}/health")).send_checked().await;
     assert!(closed(
         timeout(DEADLINE, stalled[0].read(&mut [0]))
             .await
@@ -2019,11 +1887,8 @@ async fn stalled_remote_connections_are_bounded_and_expire() {
     ));
     client
         .get(format!("{}/health", tls.url()))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
 }
 
 #[tokio::test]

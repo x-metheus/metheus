@@ -26,16 +26,7 @@ pub enum SearchMode {
 }
 
 /// Protocol version shared by this release of the Agent Daemon and desktop.
-pub const PROTOCOL_VERSION: u32 = 21;
-
-/// HTTP/1.1 upgrade token for a paired Bot Screen watch connection.
-pub const RFB_UPGRADE: &str = "rfb";
-
-/// Oldest desktop protocol version accepted by the Agent Daemon.
-pub const MIN_CLIENT_PROTOCOL_VERSION: u32 = 21;
-
-/// Oldest Agent Daemon protocol version accepted by the desktop.
-pub const MIN_DAEMON_PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// Header sent with paired-device requests to the Agent Daemon.
 pub const PROTOCOL_VERSION_HEADER: &str = "x-metheus-protocol-version";
@@ -46,7 +37,7 @@ pub const SERVICE: &str = "metheus-agent-daemon";
 /// Returns whether the desktop supports the Agent Daemon's reported protocol version.
 #[must_use]
 pub fn accepts_daemon(version: u32) -> bool {
-    version >= MIN_DAEMON_PROTOCOL_VERSION
+    version == PROTOCOL_VERSION
 }
 
 /// Identity and compatibility reported by the Agent Daemon’s health endpoint.
@@ -57,8 +48,7 @@ pub struct Health {
     /// Persisted identity of the Daemon Home.
     #[serde(rename = "instanceId")]
     pub instance_id: Uuid,
-    /// Zero identifies a health response from before protocol negotiation.
-    #[serde(rename = "protocolVersion", default)]
+    #[serde(rename = "protocolVersion")]
     pub protocol_version: u32,
 }
 
@@ -123,16 +113,12 @@ pub enum Problem {
     TurnContextRetryable,
     /// The Turn exceeded the model context after tool execution and should not be rerun.
     TurnContextAfterTools,
-    /// Legacy problem retained for persisted Conversation events.
-    TurnReplyIncomplete,
     /// The provider rejected the Turn's credentials.
     TurnProviderAuthenticationFailed,
     /// The provider is limiting the rate of model requests.
     TurnProviderRateLimited,
     /// The provider's connection or service failed.
     TurnProviderUnavailable,
-    /// The provider stopped streaming before the reply finished.
-    TurnStreamTruncated,
     /// The Agent Daemon restarted before the Turn finished.
     TurnDaemonInterrupted,
     /// The model returned no usable reply or refused the request.
@@ -143,8 +129,6 @@ pub enum Problem {
     TurnResultUnsaved,
     /// The work to retry could not be found.
     TurnRetryNotFound,
-    /// Legacy problems retained for persisted Conversation events.
-    TurnRetryNotInterrupted,
     /// The work's current state does not admit message retry.
     TurnRetryUnavailable,
     // credentials and identity (#175)
@@ -412,8 +396,6 @@ pub enum Problem {
     PrecheckObservationFailed,
     /// The Precheck timed out while reading its input.
     PrecheckTimedOut,
-    /// The Agent Daemon restarted before the Precheck finished.
-    PrecheckInterruptedByRestart,
 
     // MCP (#174)
     /// The requested MCP App Store entry does not exist.
@@ -527,8 +509,6 @@ pub enum Problem {
         /// Maximum number of attachments per message.
         max_count: u32,
     },
-    /// An attachment name or media type is invalid.
-    AttachmentMetadataInvalid,
     /// The attachment is not linked to this Conversation.
     AttachmentNotFound,
     /// The linked attachment has no downloadable content.
@@ -586,6 +566,8 @@ pub enum ShellProblem {
     ShellLocalDaemonPortRequired,
     ShellLocalDaemonMissing,
     ShellLocalDaemonStartFailed,
+    /// The local daemon needs a fresh Daemon Home to initialize its databases.
+    ShellDatabaseRebuildRequired,
     ShellLocalDaemonShutdownFailed,
     ShellLocalAutostartFailed,
     ShellLocalLoginAutostartFailed,
@@ -635,7 +617,6 @@ impl Problem {
             Self::TurnProviderAuthenticationFailed
                 | Self::TurnProviderRateLimited
                 | Self::TurnProviderUnavailable
-                | Self::TurnStreamTruncated
                 | Self::TurnDaemonInterrupted
         )
     }

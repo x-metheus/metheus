@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 
+from evidence import run_cli
 import runner
 
 
@@ -42,8 +43,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except (ValueError, OSError, KeyError, TypeError) as error:
-        print(f"Invalid case input or output ({type(error).__name__})", file=sys.stderr)
-        sys.exit(2)
+    run_cli(main, "case")

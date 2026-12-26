@@ -484,6 +484,12 @@ fn run_desktop(
 #[cfg(test)]
 mod bootstrap_tests;
 
+#[cfg(test)]
+fn saved_https_connection(origin: &str, token: &str) -> Connection {
+    let record = serde_json::json!({"baseUrl": origin, "token": token, "nativeCredential": "native-fixture"});
+    decode_connection(&record.to_string()).expect("valid HTTPS pairing")
+}
+
 #[test]
 fn remote_pairing_links_and_saved_connections_require_tls_for_public_ips() {
     for (origin, allowed) in [
@@ -501,7 +507,10 @@ fn remote_pairing_links_and_saved_connections_require_tls_for_public_ips() {
     ] {
         let link = format!("metheus://pair?service={origin}&code=fixture");
         assert_eq!(pairing_request(&link).is_some(), allowed, "{origin}");
-        let saved = serde_json::json!({"baseUrl": origin, "token": "fixture"});
+        let mut saved = serde_json::json!({"baseUrl": origin, "token": "fixture"});
+        if origin.starts_with("https://") {
+            saved["nativeCredential"] = "native-fixture".into();
+        }
         assert_eq!(
             decode_connection(&saved.to_string()).is_ok(),
             allowed,
@@ -524,30 +533,28 @@ fn saved_local_pairing_requires_a_daemon_identity() {
         .is_some());
     let other_loopback = verified.replace("127.0.0.1", "127.0.0.2");
     assert!(decode_connection(&other_loopback).is_err());
-    let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
-    assert!(decode_connection(https)
-        .unwrap()
-        .saved_local_instance()
-        .is_none());
+    let https = r#"{"baseUrl":"https://daemon.example","token":"fixture-token","nativeCredential":"native-fixture","localInstanceId":"36a5fcd7-34b8-41f5-9487-82aff9ad6469"}"#;
+    assert!(decode_connection(https).is_err());
     assert!(decode_connection("{invalid").is_err());
 }
 
 #[test]
 fn native_credential_round_trips_in_keychain_storage() {
-    let legacy =
-        decode_connection(r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#)
-            .unwrap();
-    assert!(legacy.native_credential.is_none());
-    let paired = decode_connection(
-        r#"{"baseUrl":"https://daemon.example","token":"fixture-token","nativeCredential":"native-fixture"}"#,
-    ).unwrap();
+    for invalid in [
+        r#"{"baseUrl":"https://daemon.example","token":"fixture-token"}"#,
+        r#"{"baseUrl":"https://daemon.example","token":"fixture-token","nativeCredential":""}"#,
+        r#"{"baseUrl":"http://daemon.lan","token":"fixture-token","nativeCredential":"native-fixture"}"#,
+    ] {
+        assert!(decode_connection(invalid).is_err());
+    }
+    let paired = saved_https_connection("https://daemon.example", "fixture-token");
     let stored = serde_json::to_string(&paired).unwrap();
     let restored = decode_connection(&stored).unwrap();
     assert_eq!(
         restored.native_credential.as_deref(),
         Some("native-fixture")
     );
-    assert_eq!(restored.token, legacy.token);
+    assert_eq!(restored.token, paired.token);
 }
 
 #[test]

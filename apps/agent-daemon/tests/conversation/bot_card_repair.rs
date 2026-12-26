@@ -13,8 +13,7 @@ fn card(text: Value) -> Value {
 #[tokio::test]
 async fn anthropic_card_repair_exhaustion_disables_tools_and_commits_the_fallback() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     super::provision_settings(&db);
     let daemon = Daemon::launch(super::settings_command(&db, &provider)).await;
     let client = http_client();
@@ -172,8 +171,7 @@ async fn exhaustion_keeps_the_result_and_sibling_without_repeating_work() {
 #[tokio::test]
 async fn exhausting_one_parallel_presentation_cannot_spend_its_siblings_corrections() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("repairs/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("repairs").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -237,10 +235,7 @@ async fn exhausting_one_parallel_presentation_cannot_spend_its_siblings_correcti
 #[tokio::test]
 async fn an_unsent_draft_and_retry_preserve_staged_cards_and_pending_repairs() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -305,10 +300,7 @@ async fn an_unsent_draft_and_retry_preserve_staged_cards_and_pending_repairs() {
 #[tokio::test]
 async fn correction_gets_only_the_failing_component_and_function_schemas_once() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let daemon = Daemon::start_with_model(&db, &provider, FULL_CONTEXT_MODEL).await;
     let client = http_client();
     let bot = daemon.create(&client).await;

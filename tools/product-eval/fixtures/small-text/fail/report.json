@@ -28,7 +28,7 @@
       "trial_id": "small-text-fail-1",
       "evidence_sha256": "07b7bbddf4b09e3d49e34a5e0a901606cd7abeb5c3a4081daddcb32ba93339c7",
       "rubric": "small-text-v1",
-      "scorer": "offline-mechanical-v1",
+      "scorer": "offline-mechanical-v2",
       "checks": [
         {
           "rule": "turn_ids",

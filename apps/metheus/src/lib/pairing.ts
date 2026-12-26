@@ -3,7 +3,7 @@ import {
   connectionChanged, daemonBootstrap, desktopProtocolVersion, normalizeNotAgentDaemon, resultOf,
   setDesktopProtocol, setWatchedConnection,
 } from "./daemonIpc.ts";
-import { commands, events, type BootstrapState, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
+import { commands, events, type BootstrapState, type ConnectionLoadAction, type ConnectionScope, type PairingDecision, type PairingRequest, type PendingPairingInfo } from "./generated/bindings.ts";
 import { removeCardDrafts } from "./botCardDrafts.ts";
 import { desktopTimelineCache } from "./indexedTimelineCache.ts";
 import { subscribeNativeEvent } from "./nativeEvents.ts";
@@ -22,7 +22,7 @@ interface ConnectionState {
 
 let state: ConnectionState | undefined;
 let startupProblem: BootstrapState["problem"];
-let connectionWatchers = 0;
+const connectionWatchers = new Set<() => void>();
 const listeners = new Set<() => void>();
 
 function publishSnapshot(bootstrap: BootstrapState, cacheReset?: Promise<void>, previousAddress?: string): void {
@@ -65,7 +65,7 @@ function applyConnectionSnapshot(bootstrap: BootstrapState): void {
 }
 
 function syncWatchedConnection(): void {
-  setWatchedConnection(connectionWatchers > 0 && state ? {
+  setWatchedConnection(connectionWatchers.size > 0 && state ? {
     paired: state.paired,
     local: state.localDaemon.paired,
     baseUrl: state.paired ? state.serviceUrl : null,
@@ -75,14 +75,24 @@ function syncWatchedConnection(): void {
 }
 
 export function watchConnection(onError: (error: unknown) => void): () => void {
-  connectionWatchers++;
-  syncWatchedConnection();
   let active = true;
   const stop = subscribeNativeEvent(events.connectionChanged, applyConnectionSnapshot, onError, () => {
-    // Reconcile any commit between the initial bootstrap and event registration.
-    void daemonBootstrap().then(snapshot => { if (active) applyConnectionSnapshot(snapshot); }, error => { if (active) onError(error); });
+    // Cache only after both registration and reconciliation succeed. Otherwise
+    // requests must keep checking the native connection generation directly.
+    void daemonBootstrap().then(snapshot => {
+      if (!active) return;
+      connectionWatchers.add(stop);
+      applyConnectionSnapshot(snapshot);
+      syncWatchedConnection();
+    }, error => { if (active) onError(error); });
   });
-  return () => { connectionWatchers--; syncWatchedConnection(); active = false; stop(); };
+  return () => {
+    if (!active) return;
+    active = false;
+    connectionWatchers.delete(stop);
+    syncWatchedConnection();
+    stop();
+  };
 }
 
 export function connectionState(): ConnectionState {
@@ -129,6 +139,14 @@ function publish(next: ConnectionState): void {
   for (const listener of listeners) listener();
 }
 
+function finishPending(attempt: ConnectionState, result: ConnectionState): void {
+  const latest = connectionState();
+  // A revocation error can update the same generation while the action is pending.
+  if (latest.pending && latest.connectionGeneration === attempt.connectionGeneration) {
+    publish(latest === attempt ? result : { ...latest, pending: false });
+  }
+}
+
 async function pair(
   serviceUrl: string,
   exchange: (current: ConnectionState) => Promise<BootstrapState | null>,
@@ -138,20 +156,20 @@ async function pair(
   if (current.pending) return;
   const attempt = { ...current, pending: true, serviceUrl: current.paired ? current.serviceUrl : serviceUrl };
   delete attempt.problem;
+  const result = { ...attempt, pending: false };
   publish(attempt);
   try {
     if (startupProblem && startupProblem.code !== "device_pairing_required") throw startupProblem;
-    const result = await exchange(current);
-    if (result) applyConnectionSnapshot(result);
+    const snapshot = await exchange(current);
+    if (snapshot) applyConnectionSnapshot(snapshot);
   } catch (error) {
     if (connectionState() !== attempt) return;
-    const result = { ...attempt, pending: false };
     const healthMismatch = nativeProtocolMismatch(error, undefined, false);
     const mismatch = healthMismatch ?? (error instanceof ProtocolMismatch ? error : undefined);
     if (mismatch && (!current.paired || mismatch.baseUrl === current.serviceUrl)) {
       const reportMismatch = mismatch.reason === "daemon-too-old" ? reportHealthProtocolMismatch : reportRequestProtocolMismatch;
       reportMismatch(mismatch.baseUrl, mismatch.daemonVersion, mismatch.appVersion, current.connectionGeneration);
-      publish({ ...result, serviceUrl: mismatch.baseUrl });
+      result.serviceUrl = mismatch.baseUrl;
       return;
     }
     const failure = problemFromError(error);
@@ -160,9 +178,8 @@ async function pair(
       : normalizeNotAgentDaemon(error, "baseUrl") ?? failure;
     if (onProblem && (!problem.code.startsWith("shell_") || problem.field !== undefined)) onProblem(problem);
     else result.problem = problem;
-    publish(result);
   } finally {
-    if (connectionState() === attempt) publish({ ...attempt, pending: false });
+    finishPending(attempt, result);
   }
 }
 
@@ -204,8 +221,8 @@ export async function resolvePairingLink(request: PendingPairingInfo, decision: 
   await pair(request.serviceUrl, () => resultOf(commands.resolvePairingRequest(request.id, decision)));
 }
 
-export async function retryConnectionLoad(): Promise<void> {
-  applyConnectionSnapshot(await resultOf(commands.retryConnectionLoad()));
+export async function retryConnectionLoad(action: ConnectionLoadAction): Promise<void> {
+  applyConnectionSnapshot(await resultOf(commands.retryConnectionLoad(action)));
 }
 
 export async function retryDisableLocalLoginStartup(): Promise<void> {
@@ -220,7 +237,7 @@ export async function disconnectService(scope: ConnectionScope): Promise<void> {
   try {
     applyConnectionSnapshot(await resultOf(commands.clearConnection("disconnect", scope)));
   } finally {
-    if (connectionState() === disconnecting) publish(current);
+    finishPending(disconnecting, current);
   }
 }
 

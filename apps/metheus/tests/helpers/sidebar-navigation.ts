@@ -39,17 +39,6 @@ export async function checkFocusGuards(browser: Window, shortcut: Shortcut) {
   composer.dispatchEvent(new browser.Event("compositionstart", { bubbles: true }));
   assert.equal(await shortcut("Digit2"), false);
   composer.dispatchEvent(new browser.Event("compositionend", { bubbles: true }));
-  // noVNC owns a focusable canvas inside the controlled Screen's application region.
-  const screen = document.createElement("div");
-  screen.role = "application";
-  const canvas = document.createElement("canvas");
-  canvas.tabIndex = 0;
-  screen.append(canvas);
-  document.body.append(screen);
-  canvas.focus();
-  assert.equal(await shortcut("Digit2"), false);
-  screen.remove();
-  composer.focus();
   assert.equal(await shortcut("Digit1"), true);
 }
 

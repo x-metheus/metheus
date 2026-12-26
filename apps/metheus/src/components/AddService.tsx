@@ -9,10 +9,11 @@ import { setOnboardingConnectionTab, useAppUi } from "../lib/appUiStore.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import type { DisplayProblem } from "../lib/i18n/problems/types.ts";
-import type { ConnectionGeneration } from "../lib/generated/bindings.ts";
+import type { ConnectionGeneration, ConnectionLoadAction } from "../lib/generated/bindings.ts";
 import type { LocalDaemonController } from "../lib/localDaemon.ts";
 import { pairRemoteService, retryConnectionLoad } from "../lib/pairing.ts";
 import { problemField, shellNotice, type ShellNotice } from "../lib/problems.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { LocalLifecycleOptions } from "./LocalLifecycleOptions.tsx";
 import { OnboardingShell } from "./OnboardingShell.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
@@ -36,7 +37,8 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
   const [starting, setStarting] = useState(false);
   const [modeError, setModeError] = useState<ShellNotice>();
   const [reloadError, setReloadError] = useState<ShellNotice>();
-  const pending = pairingPending || starting;
+  const [reloading, setReloading] = useState(false);
+  const pending = pairingPending || starting || reloading;
   const address = problemField(pairingError, "baseUrl", "daemon-address");
   const pairingCode = problemField(pairingError, "code", "pairing-code");
   const title = translate(locale, "connection.title");
@@ -48,9 +50,24 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
     codeInput.current?.select();
   }
 
-  function reload() {
+  function recover(action: ConnectionLoadAction) {
+    if (pending) return;
+    setReloading(true);
     setReloadError(undefined);
-    void retryConnectionLoad().catch(error => setReloadError(shellNotice(error)));
+    void retryConnectionLoad(action).catch(error => setReloadError(shellNotice(error))).finally(() => setReloading(false));
+  }
+
+  if (connectionGeneration === "0" && (pairingError?.code === "shell_saved_connection_invalid" || pairingError?.code === "shell_keychain_unavailable")) {
+    const problem = reloadError ?? pairingError;
+    return <OnboardingShell step={1} title={title}>
+      <ProblemDisplay problem={problem} retry={() => recover("reload")} busy={pending} />
+      {problem.code === "shell_saved_connection_invalid" && <ConfirmDialog
+        trigger={<Button variant="outline" disabled={pending}>{translate(locale, "connection.resetInvalid")}</Button>}
+        title={translate(locale, "connection.resetInvalidTitle")} description={translate(locale, "connection.resetInvalidHint")}
+        cancelLabel={translate(locale, "conversation.cancel")} confirmLabel={translate(locale, "connection.resetInvalid")}
+        confirmVariant="destructive" focusCancel disabled={pending} onConfirm={() => recover("reset_invalid")} />}
+      {shellProblems}
+    </OnboardingShell>;
   }
 
   function submitRemote() {
@@ -80,9 +97,8 @@ export function AddService({ local, baseUrl, connectionGeneration, pairingError,
 
   return <OnboardingShell step={1} title={title}>
     {pairingError && !address.error && !pairingCode.error && <ProblemDisplay problem={pairingError}
-      actions={{ reload, pairAgain, ...(retryPairing && { retry: retryPairing }) }} busy={pending} />}
+      actions={{ pairAgain, ...(retryPairing && { retry: retryPairing }) }} busy={pending} />}
     {shellProblems}
-    {reloadError && <ProblemDisplay problem={reloadError} actions={{ reload }} />}
     <Tabs value={tab} onValueChange={value => {
       if (value === "local" || value === "remote") setOnboardingConnectionTab(value);
     }} className="gap-4">

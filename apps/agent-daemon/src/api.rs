@@ -2,7 +2,6 @@ mod approvals;
 mod card_errors;
 mod card_functions;
 mod collaboration;
-mod computer;
 mod credential_requests;
 mod desktop;
 mod diagnostics;
@@ -57,7 +56,6 @@ use crate::store::{
     ConversationTimelinePage, MessageInput, Receipt, Space, Store,
 };
 use crate::updates::Updates;
-use metheus_daemon_core::bot_computer::{BotComputer, BotComputerStatus, ScreenState};
 
 use pairing::{Access, PairedDevice, Pairing};
 use request::{RequestJson, RequestPath, RequestQuery};
@@ -68,7 +66,6 @@ use routes::{Local, Routes, Shared};
 pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
     pairing::register_response_types(types)
         .register::<Availability>()
-        .register::<BotCapabilities>()
         .register::<metheus_protocol::library::UploadTarget>()
         .register::<metheus_protocol::library::UploadReceipt>()
         .register::<metheus_protocol::library::LibraryPage>()
@@ -80,9 +77,6 @@ pub(crate) fn register_response_types(types: specta::Types) -> specta::Types {
         .register::<metheus_protocol::library::LibraryFilter>()
         .register::<Space>()
         .register::<crate::store::PendingDeletion>()
-        .register::<computer::BotScreenPreview>()
-        .register::<metheus_daemon_core::bot_computer::ScreenControl>()
-        .register::<metheus_daemon_core::bot_computer::Action>()
         .register::<crate::store::web_search::Status>()
         .register::<providers::Models>()
         .register::<update::InstallVersion>()
@@ -95,7 +89,6 @@ struct Daemon {
     conversations: ConversationWriter,
     recall: Recall,
     desktops: TargetDevices,
-    computer: BotComputer,
     pairing: Pairing,
     webhook_signer: webhooks::Signer,
 }
@@ -107,7 +100,6 @@ pub(crate) struct DiagnosticsSource {
 }
 
 pub(crate) struct StatusSources {
-    pub(crate) computer: BotComputer,
     pub(crate) diagnostics: DiagnosticsSource,
     pub(crate) updates: Updates,
 }
@@ -134,7 +126,6 @@ impl Api {
             conversations,
             recall,
             desktops,
-            computer: status.computer,
             pairing,
             webhook_signer: webhooks::Signer::new(settings_token),
         };
@@ -165,11 +156,6 @@ impl Api {
             Conversation,
             "/bots/{bot}",
             get(read_bot).patch(update_bot).delete(delete_bot),
-        );
-        routes.both(
-            Conversation,
-            "/bots/{bot}/capabilities",
-            get(bot_capabilities),
         );
         library::routes(&mut routes);
         uploads::routes(&mut routes);
@@ -232,7 +218,6 @@ impl Api {
         web_search::routes(&mut routes);
         credential_requests::routes(&mut routes);
         desktop::routes(&mut routes);
-        computer::routes(&mut routes);
         diagnostics::routes(&mut routes, self.diagnostics.clone());
         pairing::routes(&mut routes);
         update::routes(&mut routes, audience, self.updates.clone());
@@ -402,32 +387,6 @@ async fn update_bot(
         .map_err(store_error)?
         .map(Json)
         .ok_or(BOT_NOT_FOUND)
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(specta::Type))]
-#[serde(rename_all = "camelCase")]
-struct BotCapabilities {
-    bot_computer: BotComputerStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    screen: Option<ScreenState>,
-}
-
-async fn bot_capabilities(
-    State(daemon): State<Daemon>,
-    RequestPath(bot): RequestPath<Uuid>,
-) -> Result<Json<BotCapabilities>, ApiError> {
-    if !daemon.store.bot_exists(bot).await.map_err(store_error)? {
-        return Err(BOT_NOT_FOUND);
-    }
-    let (bot_computer, screen) = match daemon.computer.screen_state(bot).await {
-        Ok((_, screen)) => (BotComputerStatus::Available, screen),
-        Err(status) => (status, None),
-    };
-    Ok(Json(BotCapabilities {
-        bot_computer,
-        screen,
-    }))
 }
 
 async fn read_bot(

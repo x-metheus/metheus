@@ -9,10 +9,9 @@ type Props = Pick<ComponentProps<typeof AgentBotNav>, "lists" | "switchSpace" | 
 
 const hintDelayMs = 250;
 
-// noVNC owns canvas focus and Base UI owns the portal layers outside the sidebar sheet.
+// Base UI owns the portal layers outside the sidebar sheet.
 function shortcutsBlocked() {
-  return document.activeElement?.closest('[role="application"]') ||
-    document.querySelector('[role="dialog"]:not([data-sidebar="sidebar"]), [role="alertdialog"], [role="menu"], [role="listbox"]');
+  return document.querySelector('[role="dialog"]:not([data-sidebar="sidebar"]), [role="alertdialog"], [role="menu"], [role="listbox"]');
 }
 
 export function BotShortcuts({ macos, lists, select, credentialRequests, showHints, switchSpace }: Props) {

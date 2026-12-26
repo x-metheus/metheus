@@ -1,4 +1,4 @@
-use super::{MIGRATIONS, Migration, OpenError, initialize, open, pragma};
+use super::{MAIN, open, pragma};
 use crate::store::Store;
 use crate::store::schema::open_knowledge_in_memory;
 use crate::store::vault::{KeySource, ProtectionError, References};
@@ -25,7 +25,7 @@ fn assert_secret_free(bytes: &[u8]) {
 }
 
 #[tokio::test]
-async fn migration_snapshots_contain_only_ciphertext() {
+async fn reopened_database_and_offline_copy_contain_only_ciphertext() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join(".metheus");
     fs::create_dir(&home).unwrap();
@@ -48,7 +48,7 @@ async fn migration_snapshots_contain_only_ciphertext() {
     let handle = credential["handle"].as_str().unwrap();
     drop(store);
     let db = open(&database).unwrap();
-    let current = i32::try_from(MIGRATIONS.len()).unwrap();
+    let current = MAIN.version;
     assert_eq!(pragma::<i32>(&db, "user_version"), current);
     assert_secret_free(&fs::read(&database).unwrap());
     let first_envelope = ciphertext(&db, handle);
@@ -74,30 +74,13 @@ async fn migration_snapshots_contain_only_ciphertext() {
     drop(vault);
     drop(store);
 
-    let mut db = Connection::open(&database).unwrap();
+    let db = open(&database).unwrap();
     let envelope = ciphertext(&db, handle);
     assert_ne!(envelope, first_envelope);
-    let mut migrations = MIGRATIONS.to_vec();
-    migrations.push(Migration {
-        apply: |_| Ok(()),
-        disable_foreign_keys: false,
-    });
-    initialize(&mut db, Some(&database), &migrations).unwrap();
-    assert!(matches!(
-        initialize(&mut db, Some(&database), MIGRATIONS),
-        Err(OpenError::SchemaTooNew {
-            found_version,
-            supported_version,
-        }) if found_version == current + 1 && supported_version == current
-    ));
-    assert_eq!(pragma::<i32>(&db, "user_version"), current + 1);
-    assert_eq!(ciphertext(&db, handle), envelope);
     drop(db);
-
-    let snapshot = home.join("backups/metheus.sqlite3.pre-upgrade.bak");
-    assert_secret_free(&fs::read(&snapshot).unwrap());
+    assert_secret_free(&fs::read(&database).unwrap());
     let rollback_db = home.join("rollback.sqlite3");
-    fs::copy(&snapshot, &rollback_db).unwrap();
+    fs::copy(&database, &rollback_db).unwrap();
     let restored = open(&rollback_db).unwrap();
     assert_eq!(pragma::<i32>(&restored, "user_version"), current);
     assert_eq!(ciphertext(&restored, handle), envelope);

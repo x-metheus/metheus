@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::fs;
 
 use base64::Engine;
@@ -14,8 +15,7 @@ use super::{
 
 #[tokio::test]
 async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let writer = unauthenticated_client();
@@ -190,14 +190,8 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("inventory.md"),
         )
         .body("# Inventory\n\nShip the persimmons to Shanghai.")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     // Upload, parser claim and completed indexing are separate commits.
     for revision in 1..=3 {
         for stream in [&mut plain, &mut previews] {
@@ -237,8 +231,7 @@ async fn paired_desktops_receive_bot_list_changes_with_and_without_previews() {
 async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_either_cleanup() {
     use std::time::Duration;
 
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let provider = Provider::start().await;
     let daemon = Daemon::start(&db, &provider).await;
     let writer = unauthenticated_client();
@@ -253,14 +246,8 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
         reader
             .get(&url)
             .bearer_auth(&second)
-            .send()
+            .checked_json::<serde_json::Value>()
             .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json::<serde_json::Value>()
-            .await
-            .unwrap()
     };
     let delete = async || {
         writer
@@ -282,17 +269,10 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
     main.execute_batch("DROP TRIGGER reject_marker").unwrap();
     drop(main);
 
-    let profile = daemon_home(&db).join("chromium").join(bot);
-    fs::create_dir_all(profile.parent().unwrap()).unwrap();
-    fs::write(&profile, b"not a directory").unwrap();
     let assets = daemon_home(&db).join(LIBRARY_ASSETS).join(bot);
     fs::create_dir_all(assets.parent().unwrap()).unwrap();
     fs::write(&assets, b"not a directory").unwrap();
     assert_eq!(delete().await, StatusCode::NO_CONTENT);
-    // Only the Library fault is transient. The automatic worker must finish
-    // that half even though the profile fault persists until manual retry.
-    fs::remove_file(&assets).unwrap();
-    fs::create_dir(&assets).unwrap();
     assert_eq!(pending().await, json!([{"bot": bot, "state": "cleaning"}]));
     timeout(DEADLINE, async {
         while pending().await != json!([{"bot": bot, "state": "failed"}]) {
@@ -301,10 +281,8 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
     })
     .await
     .unwrap();
-    assert!(!assets.exists());
+    fs::remove_file(&assets).unwrap();
     fs::create_dir(&assets).unwrap();
-    fs::remove_file(&profile).unwrap();
-    fs::create_dir(&profile).unwrap();
     let request = |token: &str| reader.post(&retry).bearer_auth(token).send();
     let (a, b) = tokio::join!(request(&first), request(&second));
     for response in [a, b] {
@@ -317,24 +295,20 @@ async fn paired_desktops_can_retry_an_exhausted_deletion_without_repeating_eithe
     })
     .await
     .unwrap();
-    assert!(!profile.exists());
-    fs::create_dir(&profile).unwrap();
+    assert!(!assets.exists());
+    fs::create_dir(&assets).unwrap();
     assert_eq!(
         request(&second).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
     assert_eq!(pending().await, json!([]));
-    assert!(profile.exists());
     assert!(assets.exists());
     daemon.stop().await;
 }
 
 #[tokio::test]
 async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
@@ -369,15 +343,13 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     let snapshot = daemon.snapshot(&client, bot).await;
     let cursor = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut events = daemon.events(&client, bot, cursor).await;
-    assert_eq!(snapshot["provisional"], serde_json::json!([]));
+    assert!(snapshot.get("provisional").is_none());
 
     let mut other = ReplyStream::new(daemon.send(&client, survivor, "Record violet.").await);
     let other_call = provider.next().await;
     other_call.assert_messages(&[("user", "Record violet.")]);
-    // A failure after the main commit must not prevent runtime or profile teardown.
-    let profile = daemon_home(&db).join("chromium").join(bot);
+    // A failure after the main commit must not prevent runtime teardown.
     let assets = daemon_home(&db).join(LIBRARY_ASSETS).join(bot);
-    fs::create_dir_all(&profile).unwrap();
     fs::create_dir_all(&assets).unwrap();
     fs::write(assets.join("upload"), b"private").unwrap();
     let knowledge = daemon_home(&db).join("knowledge.db");
@@ -397,7 +369,6 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     drop(library);
     let url = format!("{}/bots/{bot}", daemon.url);
     let response = client.delete(&url).send().await.unwrap();
-    assert!(!profile.exists());
     assert!(assets.join("upload").exists());
     let pending = client
         .get(format!("{}/bot-deletions", daemon.url))
@@ -408,8 +379,6 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
         .await
         .unwrap();
     assert_eq!(pending, json!([{"bot": bot, "state": "cleaning"}]));
-    // Startup may retry only the Library half, never this replacement profile.
-    fs::create_dir(&profile).unwrap();
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
     timeout(DEADLINE, async {
@@ -436,7 +405,6 @@ async fn deleting_an_active_bot_closes_its_streams_and_stops_its_subagent() {
     drop(library);
     let daemon = Daemon::start(&db, &provider).await;
     assert!(!assets.exists());
-    assert!(profile.exists());
     assert_eq!(
         client
             .get(format!("{}/bot-deletions", daemon.url))
@@ -500,10 +468,7 @@ async fn deleting_one_library_preserves_other_bots_and_lexical_recall() {
 }
 
 async fn check_cross_bot_deletion(model: Option<std::ffi::OsString>) {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let command = |provider: &Provider| {

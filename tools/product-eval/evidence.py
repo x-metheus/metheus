@@ -7,9 +7,19 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from uuid import uuid4
+
+
+def run_cli(main, subject):
+    """Keep malformed private inputs and local paths out of CLI diagnostics."""
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as error:
+        print(f"Invalid {subject} input or output ({type(error).__name__})", file=sys.stderr)
+        sys.exit(2)
 
 
 def private_output(path):

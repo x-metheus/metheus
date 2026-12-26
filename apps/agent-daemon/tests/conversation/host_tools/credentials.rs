@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_http::TestRequest;
 
 use super::super::{assert_secret_free, settings_json};
 use base64::Engine;
@@ -169,11 +170,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
                     .patch(format!("{}/settings/credential-vault/{handle}", daemon.url))
                     .bearer_auth(SETTINGS_TOKEN)
                     .json(&json!({"description":"Updated fixture"}))
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap();
+                    .send_checked()
+                    .await;
                 "stale"
             }
             decision => {
@@ -232,11 +230,8 @@ async fn host_tools_credentials_require_fresh_manual_approval_and_scrub_output()
     client
         .delete(&bot_url)
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     let response = client
         .post(format!(
             "{bot_url}/approvals/{}",
@@ -387,11 +382,8 @@ async fn host_tools_credentials_clean_up_after_timeout_abort_and_restart() {
     client
         .delete(&bot_url)
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+        .send_checked()
+        .await;
     tokio::time::timeout(Duration::from_secs(2), async {
         while !empty(&root) {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -538,14 +530,8 @@ async fn host_tools_credentials_refuse_unattended_runs_and_surface_a_drawer_fail
     let webhook: Value = client
         .get(format!("{bot_url}/scheduled-tasks/{task}/webhook"))
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let mut alerts = ReplyStream::new(
         client
             .get(format!("{}/conversations/events", daemon.url))

@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 use std::path::Path;
 
 #[path = "credential_requests/one_time.rs"]
@@ -161,8 +162,7 @@ fn tool_output(body: &Value, id: &str) -> Value {
 
 #[tokio::test]
 async fn credential_requests_sync_across_paired_clients() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider).await;
     let first_client = unauthenticated_client();
@@ -361,8 +361,7 @@ async fn credential_requests_sync_across_paired_clients() {
 
 #[tokio::test]
 async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider).await;
     let client = unauthenticated_client();
@@ -596,8 +595,7 @@ async fn credential_requests_save_once_and_reuse_only_the_reviewed_entry() {
 
 #[tokio::test]
 async fn credential_requests_refuse_invalid_prompts_and_open_a_fresh_request_after_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider).await;
     let client = unauthenticated_client();
@@ -815,8 +813,7 @@ async fn credential_requests_refuse_invalid_prompts_and_open_a_fresh_request_aft
 
 #[tokio::test]
 async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider).await;
     let client = unauthenticated_client();
@@ -891,8 +888,7 @@ async fn credential_requests_stale_when_the_user_stops_the_owning_subagent() {
 async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_paired_desktop() {
     use super::scheduled_tasks::wait_for_failures;
 
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join(".metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("").unwrap();
     let mut provider = Provider::start().await;
     let daemon = start(&db, &provider).await;
     let client = unauthenticated_client();
@@ -922,14 +918,8 @@ async fn credential_requests_refuse_unattended_read_only_runs_and_notify_the_pai
     let webhook: Value = client
         .get(chat.url(&format!("/scheduled-tasks/{task}/webhook")))
         .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     let mut alerts = ReplyStream::new(
         client
             .get(format!("{}/conversations/events", daemon.url))

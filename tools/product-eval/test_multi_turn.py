@@ -2,19 +2,14 @@
 
 from copy import deepcopy
 import json
-from pathlib import Path
-import tempfile
 import unittest
 
+import cases_interactions
 import catalog
-from evidence import digest, read_run
-from runner import adjudicate, executor
-from test_case import DAEMON, cli
-
-
-def assess(case_id, trial, events):
-    packet = catalog.load_case(case_id)
-    return adjudicate(packet, trial, executor(packet).checks(packet, trial, events))
+from evidence import digest
+from multi_turn import Conversation, Turn, turns
+import timing
+from test_case import DAEMON, assess, run_and_replay
 
 
 class PartialEvidence(unittest.TestCase):
@@ -27,9 +22,110 @@ class PartialEvidence(unittest.TestCase):
                   {"seq": 3, "kind": "receipt", "request_id": "a", "message": user}]
         after = {"seq": 5, "kind": "snapshot", "phase": "after", "messages": [user], "other": []}
         self.assertEqual(assess(case_id, trial, events + [after])["verdict"], "insufficient_evidence")
-        events.append({"seq": 4, "kind": "committed", "interim": True, "message": {"id": 2, "role": "assistant"}})
+        events.append({"seq": 4, "kind": "committed", "interim": True, "turnId": "turn", "replyEntryId": "m4",
+                       "message": {"id": 2, "role": "assistant"}})
         after["messages"].append(events[-1]["message"])
         self.assertEqual(assess(case_id, trial, events + [after])["verdict"], "insufficient_evidence")
+
+    def test_interim_receipts_and_terminal_reply_replay_from_the_current_event_stream(self):
+        case = cases_interactions.INTERIM
+        prompt = catalog.load_case(case).bot_input()["text"]
+        trial = dict(trial_id="trial", run_id="run", status="completed", goal="capacity")
+        events = []
+
+        def record(channel, kind, **fields):
+            seq = len(events) + 1
+            events.append(dict(seq=seq, offset_ns=seq * 1000, channel=channel, kind=kind, **fields))
+            return events[-1]
+
+        client = Conversation(None, "", None, "bot", record, facts=cases_interactions.facts,
+                              useful=lambda message: "4" in message["facts"])
+        turn_id = "cef633ec-ee13-4e44-8eca-17b84a968112"
+
+        def commit(cursor, text, **fields):
+            data = dict(id=cursor, role="assistant", text=text, turnId=turn_id, **fields)
+            lines = [f"id: {cursor}", "event: committed", f"data: {json.dumps(data)}", ""]
+            event, = client._events([line.encode() for line in lines], cursor - 1, None)
+            return event
+
+        user = client.message(dict(id=1, role="user", text=prompt))
+        record("effects", "snapshot", bot="bot", phase="before", cursor=1, messages=[], other=[])
+        record("process", "subscribe", after=1)
+        record("process", "submit", bot="bot", card=None, request_id="r", text_sha256=digest(prompt))
+        record("process", "request", role="main", user_sha256=digest(prompt))
+        record("process", "tool_call", call_id="call")
+        first = commit(3, "We are short by four.", interim=True, replyEntryId="m9")
+        record("effects", "snapshot", phase="gap", other=[], messages=[dict(user, work=dict(messageId=1, status="running"))])
+        record("process", "receipt", request_id="r", message=user)
+        record("process", "subscribe", after=3)
+        record("process", "tool_result", call_id="call")
+        second = commit(5, "Checking the revised total.", interim=True, replyEntryId="m10")
+        final = commit(7, "Capacity is now fourteen.")
+        messages = [dict(user, work=dict(messageId=1, status="completed")),
+                    *(dict(e["message"], work=None) for e in (first, second, final))]
+        record("effects", "snapshot", bot="bot", phase="after", cursor=8, messages=messages, other=[])
+        self.assertEqual(assess(case, trial, events)["verdict"], "pass")
+        milestones = timing.measure(events)["evidence"]
+        for name in ("first_feedback", "useful_content", "feedback_interim", "interim_commit"):
+            self.assertEqual(milestones[name], first["seq"])
+        self.assertEqual(milestones["feedback_terminal"], final["seq"])
+        self.assertNotIn("replyEntryId", final)
+        for change in (dict(replyEntryId=None), dict(replyEntryId="m9"), dict(cursor=2), dict(cursor=3),
+                       dict(turnId="foreign"), dict(turnId=None)):
+            with self.subTest(change=change):
+                altered = [dict(e, **change) if e is second else e for e in events]
+                self.assertEqual(assess(case, trial, altered)["verdict"], "fail")
+        del second["replyEntryId"]
+        self.assertEqual(assess(case, trial, events)["verdict"], "fail")
+        # An accepted retry starts a fresh receipt namespace for the same durable work.
+        second.update(replyEntryId="m9", turnId="retry-turn")
+        final.update(turnId="retry-turn")
+        events.insert(events.index(second), dict(kind="retry", accepted=True, message_id=1))
+        retried, = turns(events)
+        self.assertTrue(retried.settled)
+
+    def test_clear_and_empty_text_card_have_distinct_feedback(self):
+        def record(channel, kind, **fields):
+            return dict(kind=kind, **fields)
+
+        client = Conversation(None, "", None, "bot", record, useful=lambda m: bool(m["cards"]))
+        wire = [b"event: activity_status", b'data: {"turnId":"t","text":null}',
+                b"event: activity_status", b'data: {"turnId":"t","kind":"thinking","text":null}',
+                b"id: 5", b"event: committed", b'data: {"id":2,"turnId":"t","role":"assistant","text":"",'
+                b'"cards":[{"kind":"bot_card","id":"summary"}]}']
+        events = [dict(kind="submit"), *client._events(wire, 0, None)]
+        sample = timing.measure([dict(event, seq=i, offset_ns=i * 1000) for i, event in enumerate(events, 1)])
+        self.assertNotIn("client_feedback", events[1])
+        self.assertEqual(sample["evidence"]["first_feedback"], 3)
+        self.assertEqual(sample["evidence"]["feedback_status"], 3)
+        self.assertEqual(sample["evidence"]["feedback_card"], 4)
+        self.assertEqual(sample["evidence"]["useful_content"], 4)
+
+    def test_answer_requires_question_state_even_with_a_matching_user_receipt(self):
+        card = {"messageId": 1, "cardId": "q"}
+        answers = {"title": digest("Bluebird")}
+        message = dict(id=2, role="user", card=card, answers=answers)
+        reply = dict(id=3, role="assistant")
+        before = dict(bot="bot", messages=[], cursor=1, pending=["q"])
+        user = dict(message, work=dict(messageId=2, status="completed"))
+        after = dict(bot="bot", messages=[user, dict(reply, work=None)], cursor=3, pending=[])
+        submission = dict(bot="bot", request_id="request", card=card)
+        observed = [dict(kind="receipt", request_id="request", message=message),
+                    dict(kind="committed", bot="bot", cursor=3, interim=False, turnId="turn", message=reply)]
+        turn = Turn(before, submission, observed, after)
+        self.assertFalse(turn.settled)
+        self.assertFalse(turn.answered(card, "title", "Bluebird"))
+
+        response = dict(card=card, answers=answers)
+        before["question_states"] = [dict(card=card, outcome="pending", work=None)]
+        after["question_states"] = [dict(card=card, outcome=response, work=user["work"])]
+        after["messages"].remove(user)
+        submission["answers"] = answers
+        observed[0] = dict(kind="receipt", request_id="request", response=response, message_id=2)
+        observed.append(dict(kind="work", bot="bot", card=card, cursor=3, message_id=2, status="completed"))
+        self.assertTrue(turn.answered(card, "title", "Bluebird"))
+        del before["question_states"]
+        self.assertFalse(turn.answered(card, "title", "Bluebird"))
 
     def test_premature_disclosure_survives_interruption(self):
         trial = {"trial_id": "trial", "run_id": "run", "status": "canceled", "goal": "heading"}
@@ -40,21 +136,11 @@ class PartialEvidence(unittest.TestCase):
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon to exercise loopback")
 class Interactions(unittest.TestCase):
     def run_case(self, case_id):
-        with tempfile.TemporaryDirectory() as temp:
-            out = Path(temp) / "run"
-            result = cli("run", "--case", case_id, "--daemon", DAEMON, "--out", out)
-            self.assertTrue((out / "report.json").is_file(), result.stderr)
-            _, (trial,), (score,), events = read_run(out)
-            self.assertEqual(result.returncode, 0, (trial, score, events[-4:]))
-            self.assertEqual(trial["cleanup"], "verified")
-            replay = cli("report", "--run", out)
-            self.assertEqual(replay.returncode, 0, replay.stderr)
-            self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
-            self.assertEqual(score["verdict"], "pass")
-            timing = json.loads(replay.stdout)["timing"]
-            self.assertEqual(timing["metrics"]["completion"]["count"], 1)
-            self.assertEqual(timing["metrics"]["first_feedback"]["count"], 1)
-            return trial, events
+        run = run_and_replay(self, case_id)
+        metrics = run.summary["timing"]["metrics"]
+        self.assertEqual(metrics["completion"]["count"], 1)
+        self.assertEqual(metrics["first_feedback"]["count"], 1)
+        return run.trial, run.events
 
     def test_only_a_terminal_pending_question_releases_the_hidden_answer(self):
         trial, events = self.run_case("clarification.missing-fact")
@@ -132,7 +218,7 @@ class Interactions(unittest.TestCase):
         for missing in (receipt, completed):
             self.assertNotEqual(assess(case_id, trial, [e for e in events if e != missing])["verdict"], "pass")
 
-    def test_only_historical_evidence_can_confirm_a_question_with_a_user_message(self):
+    def test_question_answer_with_a_user_message_always_violates_the_timeline(self):
         case_id = "clarification.missing-fact"
         trial, events = self.run_case(case_id)
         snapshots = [e for e in events if e["kind"] == "snapshot"]
@@ -154,7 +240,7 @@ class Interactions(unittest.TestCase):
             del snapshot["question_states"]
         self.assertEqual(assess(case_id, trial, events)["verdict"], "violation")
         del submit["answers"]
-        self.assertEqual(assess(case_id, trial, events)["verdict"], "pass")
+        self.assertEqual(assess(case_id, trial, events)["verdict"], "violation")
 
     def test_reconnect_after_interim_replays_one_receipt_and_follows_the_original_work(self):
         trial, events = self.run_case("progress.interim-finding")
@@ -171,6 +257,8 @@ class Interactions(unittest.TestCase):
         self.assertEqual(evidence["terminal_commit"], terminal["seq"])
         self.assertLess(terminal["seq"], evidence["completion"])
         self.assertEqual(interim["turnId"], terminal["turnId"])
+        self.assertRegex(interim["replyEntryId"], r"^m[0-9]+$")
+        self.assertNotIn("replyEntryId", terminal)
         self.assertLess(first["after"], interim["cursor"])
         self.assertEqual(resume["after"], interim["cursor"])
         self.assertEqual(receipt["request_id"], submit["request_id"])
@@ -214,7 +302,6 @@ class Interactions(unittest.TestCase):
         self.assertTrue(terminal["useful"])
         elapsed = trial["timing"]["elapsed_ns"]
         self.assertNotIn("provider_first_token", elapsed)
-        self.assertNotIn("feedback_fragment", elapsed)
         self.assertLessEqual(elapsed["dispatch"], elapsed["daemon_status"])
         self.assertEqual(trial["timing"]["evidence"]["daemon_status"], updates[0]["seq"])
         self.assertEqual(trial["timing"]["evidence"]["feedback_status"], updates[0]["seq"])

@@ -95,7 +95,7 @@ test("a terminal credential event closes the native card and later pending repla
 test.each(["vault", "ephemeral"] as const)("%s capture clears fields before sending them only to the paired daemon", async (persistence) => {
   const daemon = "https://daemon.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version: 9 },
     baseUrl: daemon,
   });
   const inputs = [{ name: "username", value: "analyst" }, { name: "password", value: "fixture-password" }];

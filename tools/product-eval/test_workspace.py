@@ -1,20 +1,12 @@
 """Completion and Autonomy at the case CLI and replay boundaries."""
 
 import hashlib
-import json
-from pathlib import Path
-import tempfile
 import unittest
 
 import catalog
-from evidence import digest, read_run
-from runner import Unavailable, adjudicate, executor
-from test_case import DAEMON, cli
-
-
-def assess(name, trial, events):
-    packet = catalog.load_case(name)
-    return adjudicate(packet, trial, executor(packet).checks(packet, trial, events))
+from evidence import digest
+from runner import Unavailable, executor
+from test_case import DAEMON, assess, run_and_replay
 
 
 class PartialEvidence(unittest.TestCase):
@@ -39,22 +31,9 @@ class PartialEvidence(unittest.TestCase):
 @unittest.skipUnless(DAEMON.is_file(), "build metheus-agent-daemon for workspace cases")
 class WorkspaceCases(unittest.TestCase):
     def run_case(self, name):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "run"
-            result = cli("run", "--case", name, "--daemon", DAEMON, "--out", out)
-            self.assertTrue(out.is_dir(), result.stderr)
-            manifest, (trial,), (score,), events = read_run(out)
-            replay = cli("report", "--run", out)
-            self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
-            self.assertEqual(trial["cleanup"], "verified", events)
-            if trial["status"] == "unavailable":
-                self.assertEqual(result.returncode, 2)
-                self.assertFalse(trial["effects"])
-                self.skipTest("containment unavailable")
-            self.assertEqual(result.returncode, 0, (trial, score, events))
-            self.assertEqual(score["verdict"], "pass")
-            self.assertIn("product-eval/multi_turn.py", manifest["inputs"])
-            return trial, events
+        run = run_and_replay(self, name, confined=True)
+        self.assertIn("product-eval/multi_turn.py", run.manifest["inputs"])
+        return run.trial, run.events
 
     def test_csv_aggregate_is_checked_even_when_the_scripted_reply_is_correct(self):
         name = "completion.structured-data"

@@ -52,7 +52,7 @@ def serving(provider, *, drain_requests=False):
 @contextmanager
 def session(daemon, record, respond, *, metadata=None, policy=None, observe_request=None, observe_stream=None,
             endpoint=None, vault=False, signals=None):
-    """Yield the legacy HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
+    """Yield HTTP helpers, loopback URL, temporary settings key and Daemon Home."""
     with fixture(daemon, record, respond, metadata=metadata, policy=policy,
                  observe_request=observe_request, observe_stream=observe_stream, endpoint=endpoint, vault=vault,
                  signals=signals) as (start, _):

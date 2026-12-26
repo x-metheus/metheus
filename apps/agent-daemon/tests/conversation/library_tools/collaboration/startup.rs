@@ -41,8 +41,7 @@ async fn first_reads(
 
 #[tokio::test]
 async fn failed_retirement_prevents_startup_until_references_are_safe() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = dir.path().join("conversation/.metheus/metheus.sqlite3");
+    let (dir, db) = crate::test_database("conversation")?;
     let mut provider = Provider::start().await;
     let (daemon, workspace) =
         host_tools::start_for_model(dir.path(), &provider, FULL_CONTEXT_MODEL).await;
@@ -145,7 +144,7 @@ async fn failed_retirement_prevents_startup_until_references_are_safe() -> anyho
     rusqlite::Connection::open(&db)?.execute_batch("DROP TRIGGER refuse_retirement")?;
     let daemon = Daemon::start(&db, &provider).await;
     first_reads(&daemon, [a, b], &token, doc, true).await?;
-    assert!(!backup.exists());
+    assert_eq!(fs::read(&backup)?, b"previous upgrade");
     daemon.stop().await;
     assert!(provider.calls.try_recv().is_err());
     Ok(())

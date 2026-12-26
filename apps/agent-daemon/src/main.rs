@@ -75,6 +75,12 @@ fn main() -> ExitCode {
         Ok(exit) => exit,
         Err(error) => {
             logging::startup_failure(&error);
+            if error
+                .downcast_ref::<schema::OpenError>()
+                .is_some_and(schema::OpenError::requires_rebuild)
+            {
+                return ExitCode::from(metheus_daemon_instance::DATABASE_REBUILD_REQUIRED);
+            }
             ExitCode::FAILURE
         }
     }
@@ -186,19 +192,7 @@ fn run(
             store::vault::export_native_key(&home, &destination)?;
         }
         Command::Start { home, options } => {
-            let backups = [
-                instance::database_backup_path(home.path()),
-                instance::knowledge_backup_path(home.path()),
-            ];
-            return serve(home, options, diagnostics, launch).inspect_err(|_| {
-                for backup in backups.iter().filter(|path| path.is_file()) {
-                    tracing::error!(
-                        error_code = "database_backup_retained",
-                        backup_path = %backup.display(),
-                        "Database upgrade backup retained"
-                    );
-                }
-            });
+            return serve(home, options, diagnostics, launch);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -212,7 +206,6 @@ fn serve(
 ) -> Result<ExitCode> {
     let started_at = Instant::now();
     let remote = options.remote.take();
-    let screen_executor = options.screen_executor.take();
     let config = options.apply(home.read_config()?);
     let instance = Instance::initialize_with_config(&mut home, config)?;
     let key_source = KeySource::select(home.path(), instance.config.vault_key_file.as_deref());
@@ -253,30 +246,6 @@ fn serve(
     runtime
         .block_on(store.recover_uploads())
         .map_err(schema::OpenError::OpenFailed)?;
-    let executor = screen_executor.as_deref().map(|path| {
-        let _runtime = runtime.enter();
-        use metheus_daemon_core::bot_computer::{Executor, ExecutorSettings};
-        Executor::start_with_settings(
-            path,
-            home.path(),
-            &instance.workspace,
-            ExecutorSettings {
-                idle_seconds: std::env::var_os("METHEUS_BOT_SCREEN_IDLE_SECONDS"),
-            },
-        )
-    });
-    let profiles = runtime.block_on(metheus_daemon_core::bot_computer::Profiles::recover(
-        &store,
-        home.directory()
-            .try_clone()
-            .context("daemon_home_unavailable")?,
-        executor.as_ref(),
-    ));
-    let computer = metheus_daemon_core::bot_computer::BotComputer::new(
-        executor.as_ref(),
-        &store,
-        runtime.handle(),
-    );
     let runs = runtime
         .block_on(store.recover_scheduled())
         .context("scheduled_recovery_failed")?;
@@ -326,22 +295,19 @@ fn serve(
         .config
         .host_tools_enabled
         .then_some(instance.workspace);
-    let agent = runtime::build_with_computer(
-        RuntimeConfig {
-            store: &store,
-            scratch: scratch.path(),
-            tokio: runtime.handle().clone(),
-            conversations: conversations.clone(),
-            http_request_enabled: instance.config.http_request_enabled,
-            recall: recall.clone(),
-            mcp: mcp.clone(),
-            workspace: workspace.clone(),
-            credential_files,
-            instance_id: instance.id,
-            desktops: desktops.clone(),
-        },
-        computer.clone(),
-    )?;
+    let agent = runtime::build(RuntimeConfig {
+        store: &store,
+        scratch: scratch.path(),
+        tokio: runtime.handle().clone(),
+        conversations: conversations.clone(),
+        http_request_enabled: instance.config.http_request_enabled,
+        recall: recall.clone(),
+        mcp: mcp.clone(),
+        workspace: workspace.clone(),
+        credential_files,
+        instance_id: instance.id,
+        desktops: desktops.clone(),
+    })?;
     let api = api::Api::new(
         store.clone(),
         conversations.clone(),
@@ -350,7 +316,6 @@ fn serve(
         recall.clone(),
         desktops.clone(),
         api::StatusSources {
-            computer,
             diagnostics: api::DiagnosticsSource {
                 started_at,
                 diagnostics,
@@ -366,11 +331,7 @@ fn serve(
         agent.planner,
         commands,
         recall,
-        conversation_writer::ConversationStartup {
-            workspace,
-            runs,
-            profiles: Some(profiles),
-        },
+        conversation_writer::ConversationStartup { workspace, runs },
     ));
     runtime.block_on(conversations.wait_until_ready())?;
     let remote = remote
@@ -437,23 +398,12 @@ fn serve(
         },
         async move {
             drop(close_http);
-            // HTTP and the screen executor share the original shutdown deadline.
-            tokio::join!(
-                async {
-                    let _ = http.await;
-                    if let Some(remote) = remote {
-                        let _ = remote.await;
-                    }
-                },
-                async {
-                    if let Some(executor) = executor {
-                        executor.shutdown().await;
-                    }
-                }
-            );
+            let _ = http.await;
+            if let Some(remote) = remote {
+                let _ = remote.await;
+            }
         },
     ));
-    schema::discard_upgrade_backup(home.directory(), home.path());
     tracing::info!(port = address.port(), "Agent Daemon ready");
     println!("LISTENING http://{address}");
     let exit = (agent.run)();

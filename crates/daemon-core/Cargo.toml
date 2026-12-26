@@ -8,11 +8,10 @@ publish = false
 [features]
 default = []
 recall = ["dep:fastembed", "dep:ort", "dep:rayon", "fastembed/ort-download-binaries"]
-specta = ["dep:specta", "dep:specta-typescript", "metheus-bot-screen-protocol/specta"]
+specta = ["dep:specta", "dep:specta-typescript"]
 test-util = []
 
 [dependencies]
-metheus-bot-screen-protocol.workspace = true
 anyhow = "1"
 base64.workspace = true
 cap-fs-ext.workspace = true
@@ -42,7 +41,7 @@ regex = "1"
 reqwest = { workspace = true, features = ["json", "rustls"] }
 ring = "0.17"
 rmcp = { version = "=3.12.0", default-features = false, features = ["auth", "client", "transport-streamable-http-client-reqwest"] }
-rusqlite = { version = "0.32.1", features = ["backup", "bundled", "hooks"] }
+rusqlite = { version = "0.32.1", features = ["bundled", "hooks"] }
 schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
@@ -109,7 +108,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 metheus-daemon-core = { workspace = true, features = ["test-util"] }
 metheus-daemon-instance = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["test-util"] }
-tokio-stream = { version = "0.1", default-features = false }
 toml = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 

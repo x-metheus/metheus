@@ -29,10 +29,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run
     uses: ./.github/workflows/ci-avatar.yml
-  bot-screen:
-    needs: changes
-    if: needs.changes.outputs.run
-    uses: ./.github/workflows/ci-bot-screen.yml
   boundaries:
     needs: changes
     if: needs.changes.outputs.run

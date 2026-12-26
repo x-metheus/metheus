@@ -38,7 +38,6 @@ fn bootstrap_returns_only_public_connection_metadata() {
             "localDaemon": {"baseUrl": "http://127.0.0.1:8765", "mode": "background", "paired": false, "managed": false},
             "protocol": {
                 "version": metheus_protocol::PROTOCOL_VERSION,
-                "minDaemonVersion": metheus_protocol::MIN_DAEMON_PROTOCOL_VERSION,
             },
             "problem": null,
             "revokedOrigin": null,
@@ -69,10 +68,8 @@ fn bootstrap_rejects_other_webviews_with_a_coded_error() {
 
 #[test]
 fn bootstrap_returns_the_replacement_generation_after_same_origin_pairing() {
-    let saved = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"first"}"#)
-        .expect("valid first connection");
-    let replacement = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"second"}"#)
-        .expect("valid replacement connection");
+    let saved = crate::saved_https_connection("https://daemon.example", "first");
+    let replacement = crate::saved_https_connection("https://daemon.example", "second");
     let mut state = connection_ipc::BootstrapState::initial(
         "1.2.3".into(),
         Some(&saved),
@@ -154,9 +151,7 @@ fn cancellation_handles_preserve_the_origin_and_exact_generation() {
 
 #[test]
 fn the_main_webview_sees_confirmation_metadata_without_exposing_the_link_code() {
-    let saved =
-        decode_connection(r#"{"baseUrl":"https://active.example","token":"fixture-bearer"}"#)
-            .expect("valid active connection");
+    let saved = crate::saved_https_connection("https://active.example", "fixture-bearer");
     let state = connection_ipc::BootstrapState::initial(
         "1.2.3".into(),
         Some(&saved),
@@ -276,9 +271,7 @@ fn a_link_delivered_before_setup_is_available_to_the_main_webview() {
 
 #[tokio::test]
 async fn a_different_origin_pairing_link_requires_confirmation_and_is_single_use() {
-    let saved =
-        decode_connection(r#"{"baseUrl":"https://active.example","token":"existing-bearer"}"#)
-            .expect("valid active connection");
+    let saved = crate::saved_https_connection("https://active.example", "existing-bearer");
     let state = connection_ipc::BootstrapState::initial(
         "1.2.3".into(),
         Some(&saved),
@@ -332,11 +325,8 @@ async fn concurrent_pairing_commits_publish_only_the_persisted_generation() {
     use tauri::Manager;
     use tokio::sync::oneshot;
 
-    let saved = decode_connection(r#"{"baseUrl":"https://daemon.example","token":"original"}"#)
-        .expect("valid original pairing");
-    let replacement =
-        decode_connection(r#"{"baseUrl":"https://daemon.example","token":"replacement"}"#)
-            .expect("valid replacement pairing");
+    let saved = crate::saved_https_connection("https://daemon.example", "original");
+    let replacement = crate::saved_https_connection("https://daemon.example", "replacement");
     let initial = connection_ipc::BootstrapState::initial(
         "1.2.3".into(),
         Some(&saved),
@@ -544,8 +534,7 @@ async fn live_pairing_links_take_precedence_over_an_in_flight_manual_exchange() 
         });
         state.pending_pairing.as_ref().unwrap().info.id
     };
-    let first =
-        decode_connection(r#"{"baseUrl":"https://first.example","token":"device-token"}"#).unwrap();
+    let first = crate::saved_https_connection("https://first.example", "device-token");
     let committed = save_connection(
         app.handle(),
         &shell,
@@ -609,8 +598,7 @@ async fn switching_remote_disables_login_startup_while_leaving_the_local_daemon_
         local_instance_id: Some(uuid::Uuid::new_v4()),
         native_credential: None,
     };
-    let remote =
-        decode_connection(r#"{"baseUrl":"https://daemon.example","token":"replacement"}"#).unwrap();
+    let remote = crate::saved_https_connection("https://daemon.example", "replacement");
     let directory = tempfile::tempdir().unwrap();
     let daemon = crate::LocalDaemon::for_desktop(
         directory.path().into(),

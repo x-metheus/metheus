@@ -13,7 +13,7 @@ use metheus_protocol::ProblemKind;
 use uuid::Uuid;
 
 use crate::store::InvalidTimelineItem;
-use crate::store::schema::{BackupOperation, OpenError};
+use crate::store::schema::OpenError;
 use crate::tool_names::tool_name;
 
 pub fn init(
@@ -282,45 +282,25 @@ pub fn startup_failure(error: &anyhow::Error) {
     if let Some(open_error) = error.downcast_ref::<OpenError>() {
         let error_code = open_error.code();
         match open_error {
-            OpenError::SchemaTooNew {
+            OpenError::SchemaMismatch {
+                application_id,
                 found_version,
                 supported_version,
-            } => tracing::error!(error_code, found_version, supported_version, "{MESSAGE}"),
+            } => tracing::error!(
+                error_code,
+                application_id,
+                found_version,
+                supported_version,
+                remedy = "Use the matching daemon or a fresh Daemon Home",
+                "{MESSAGE}"
+            ),
             OpenError::SchemaUnversioned {
                 application_id,
                 found_version,
             } => tracing::error!(error_code, application_id, found_version, "{MESSAGE}"),
-            OpenError::MigrationFailed {
-                from,
-                to,
-                backup_path,
-                cause,
-            } => {
-                let (sqlite_code, io_kind) = cause_codes(cause);
-                let vault_code = cause
-                    .downcast_ref::<crate::store::vault::ProtectionError>()
-                    .map(|cause| cause.diagnostic().0);
-                tracing::error!(
-                    error_code,
-                    vault_code,
-                    from,
-                    to,
-                    backup_path = backup_path
-                        .as_ref()
-                        .map(|path| tracing::field::display(path.display())),
-                    ?sqlite_code,
-                    ?io_kind,
-                    "{MESSAGE}"
-                );
+            OpenError::BackupPermissionsFailed(_) | OpenError::OpenFailed(_) => {
+                failure(error_code, MESSAGE, error)
             }
-            OpenError::BackupFailed(cause) | OpenError::BackupPermissionsFailed(cause) => {
-                let operation = cause
-                    .downcast_ref::<BackupOperation>()
-                    .map(|operation| operation.0);
-                let (sqlite_code, io_kind) = cause_codes(cause);
-                tracing::error!(error_code, operation, ?sqlite_code, ?io_kind, "{MESSAGE}");
-            }
-            OpenError::OpenFailed(_) => failure(error_code, MESSAGE, error),
         }
         return;
     }

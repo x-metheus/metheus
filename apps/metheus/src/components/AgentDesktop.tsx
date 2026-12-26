@@ -44,7 +44,7 @@ import { AgentConversationView } from "./AgentConversation.tsx";
 import { AgentBotNav } from "./AgentBotNav.tsx";
 import { SidebarRenameStatus, useSidebarRename } from "./BotNavItem.tsx";
 import { useBotLists } from "./useBotLists.ts";
-import { AvatarUpdateRequired, BotAvatarPicker, newAvatarDraft, useBotAvatarSupport } from "./BotAvatarPicker.tsx";
+import { BotAvatarPicker, newAvatarDraft } from "./BotAvatarPicker.tsx";
 import { BotDetails } from "./BotDetails.tsx";
 import { BotDeletionStatus, refreshDeletions } from "./BotDeletionStatus.tsx";
 import { BotEditFailures } from "./BotEditor.tsx";
@@ -254,7 +254,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
       });
     }
   });
-  const { bots, edits, spaceQuery: spaces, supported: placementSupported, refresh, visible, forgetBot } = lists;
+  const { bots, edits, spaceQuery: spaces, refresh, visible, forgetBot } = lists;
   const selected = useAppUi(state => state.selectedBots[baseUrl]);
   useLayoutEffect(() => restoreSelectedBot(baseUrl), [baseUrl]);
   const [target, setTarget] = useState<{ scope: ConnectionScope; bot: string; messageId: string; citation?: LibraryCitation }>();
@@ -373,9 +373,9 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
   const selectAcrossSpaces = useCallback((bot: AgentBot, messageId?: string, destination?: "overview" | "conversation", citation?: LibraryCitation) => {
     const spaces = queryClient.getQueryData(daemonQueries.spaces(scope).queryKey);
     // useBotLists validates the selected Space when the first list arrives.
-    if (placementSupported && !bot.pinned && (!bot.space || !spaces || spaces.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
+    if (!bot.pinned && (!bot.space || !spaces || spaces.some(space => space.id === bot.space))) switchSpace(baseUrl, bot.space);
     select(bot.id, messageId, destination, citation);
-  }, [baseUrl, placementSupported, queryClient, scope, select]);
+  }, [baseUrl, queryClient, scope, select]);
 
   const targetReached = useCallback((reached: { messageId: string }) => {
     setTarget(current => current === reached ? undefined : current);
@@ -444,7 +444,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     },
   };
   return <TranscriptionApprovalProvider><ConversationLayout sidebar={<AgentBotNav {...navigation} scope={scope} selectAcrossSpaces={selectAcrossSpaces} hints={hints} selected={botId} avatarFrame={avatarFrame}
-      previews={previews} setUnread={setUnread} feeds={feeds} createDisabled={unconfiguredSettings !== undefined}
+      previews={previews} setUnread={setUnread} createDisabled={unconfiguredSettings !== undefined}
       settingsButton={settingsButton} settingsOpen={settings.open} showSettings={() => openSettings("general", settingsReturnFocus)} create={create} />}
     details={bot && <BotDetails key={bot.id} edits={edits} renamingInSidebar={rename?.bot.id === bot.id} details={details} openDetails={openDetails} trigger={detailsButton} scope={scope} bot={bot} avatarFrame={avatarFrame} reload={lists.reload}
       save={patch => lists.saveBot(bot.id, patch)} />}
@@ -457,7 +457,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
           <BotEditFailures edits={edits} bots={bots.data} details={details.botId} rename={rename?.bot.id} />
           {missingBot && <ProblemDisplay problem={missingBot} />}
           <BotDeletionStatus scope={scope} />
-          {placementSupported && spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
+          {spaces.isError && <ProblemDisplay problem={problemFromError(spaces.error)} actions={{ retry: () => void spaces.refetch() }} />}
           {syncProblem && <ProblemDisplay problem={syncProblem} />}
         </div>
         <div className="relative min-h-0 flex-1">
@@ -505,7 +505,7 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
     <BotShortcuts macos={macos} showHints={showHints} {...navigation} />
     <SettingsDialog scope={scope} local={local} settings={settings} returnFocus={settingsReturnFocus} />
     {botDialog && <BotDialog key={botDialog.kind === "create" ? "create" : `${botDialog.kind}:${botDialog.bot.id}`}
-      action={botDialog} scope={scope} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, botDialog)} reload={() => {
+      action={botDialog} unconfiguredSettings={unconfiguredSettings} close={() => setBotAction(undefined, botDialog)} reload={() => {
       setBotAction(undefined, botDialog);
       void bots.refetch();
     }} submit={async (name, avatar) => {
@@ -535,9 +535,8 @@ function AgentWorkspace({ macos, scope, cacheAvailable, local, feeds, unconfigur
 
 class DeletionFailed extends Error {}
 
-function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit }: {
+function BotDialog({ action, unconfiguredSettings, close, reload, submit }: {
   action: Exclude<BotAction, { kind: "rename" }>;
-  scope: ConnectionScope;
   unconfiguredSettings: AgentSettings | undefined;
   close: () => void;
   reload: () => void;
@@ -545,7 +544,6 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
 }) {
   const { locale } = useDisplayLanguage();
   const [name, setName] = useState("");
-  const avatarSupported = useBotAvatarSupport(scope);
   const [avatar, setAvatar] = useState(() => action.kind === "create" ? newAvatarDraft() : undefined);
   const nameRef = useRef<HTMLInputElement>(null);
   const deleting = action.kind === "delete";
@@ -556,7 +554,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
     mutationFn: () => {
       const trimmed = name.trim();
       if (!deleting && !trimmed) throw new ProblemError({ code: "bot_name_required", field: "name" });
-      return submit(trimmed, avatarSupported ? avatar : undefined);
+      return submit(trimmed, avatar);
     },
   });
   const busy = saveMutation.isPending;
@@ -601,9 +599,7 @@ function BotDialog({ action, scope, unconfiguredSettings, close, reload, submit 
             }} required disabled={busy} {...nameProblem.control} />
             {nameProblem.error && <ProblemDisplay problem={nameProblem.error} variant="field" id={nameProblem.id} />}
           </Field>
-          {avatarSupported && avatar
-            ? <BotAvatarPicker draft={avatar} onChange={setAvatar} disabled={busy} />
-            : <AvatarUpdateRequired />}
+          {avatar && <BotAvatarPicker draft={avatar} onChange={setAvatar} disabled={busy} />}
         </FieldGroup>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={cancel} disabled={busy}>{translate(locale, "conversation.cancel")}</Button>

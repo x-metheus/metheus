@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 #[path = "work_control_live.rs"]
 mod live;
 
@@ -46,11 +47,8 @@ impl<'a> ToolExecutor<'a> {
             .post(format!("{}/{id}", self.session))
             .bearer_auth(self.token)
             .json(&execution)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+            .send_checked()
+            .await;
         request
     }
 }
@@ -173,10 +171,7 @@ async fn a_streaming_call_can_pause_after_a_frame_and_observe_disconnect() {
 
 #[tokio::test]
 async fn replacing_thinking_disconnects_each_stream_and_records_unknown_usage_once() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let mut provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     command
@@ -401,15 +396,9 @@ async fn a_correction_updates_one_lookup_when_the_obsolete_result_returns_late()
     const BIRCH: &str = "Birch count: 12";
     const FINAL: &str = "Alder is BLU-159 in the south depot. Birch count is 12.";
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut started = ReplyStream::new(daemon.send(&client, id, START).await);
@@ -560,15 +549,9 @@ async fn progress_and_ambiguity_preserve_work_until_a_targeted_cancel() {
     const CANCEL: &str = "Cancel the Alder lookup and keep the Birch count going.";
     const FINAL: &str = "The Birch count is 12.";
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = crate::test_database("conversation").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let mut started = ReplyStream::new(daemon.send(&client, id, "Check Alder and Birch.").await);

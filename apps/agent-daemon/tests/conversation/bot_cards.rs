@@ -1,4 +1,5 @@
 use super::{Daemon, Provider, ReplyStream, bot_id, http_client};
+use crate::test_http::TestRequest;
 use serde_json::{Value, json};
 
 pub(super) fn action_message(
@@ -169,14 +170,8 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
                 daemon.url
             ))
             .bearer_auth(super::SETTINGS_TOKEN)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+            .checked_json()
+            .await;
     }
     assert_eq!(
         messages.len(),
@@ -285,8 +280,7 @@ async fn bot_cards_follow_the_committed_reply_across_history_views() {
 
 #[tokio::test]
 async fn renderer_errors_are_diagnostics_only() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("renderer/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("renderer").unwrap();
     let mut provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     command
@@ -345,8 +339,7 @@ async fn renderer_errors_are_diagnostics_only() {
 
 #[tokio::test]
 async fn staged_surface_is_atomic_and_replays_after_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("surface/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("surface").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
@@ -427,8 +420,7 @@ async fn staged_surface_is_atomic_and_replays_after_restart() {
 
 #[tokio::test]
 async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("upgrade/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("upgrade").unwrap();
     let mut provider = Provider::start().await;
     let client = http_client();
     let daemon = Daemon::start_with_model(&db, &provider, super::FULL_CONTEXT_MODEL).await;
@@ -554,14 +546,8 @@ async fn startup_skips_pending_old_catalog_cards_and_replays_stored_responses() 
             daemon.url
         ))
         .bearer_auth(super::SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(message_item(&page, &answered), answered_item);
     daemon.stop().await;
 }

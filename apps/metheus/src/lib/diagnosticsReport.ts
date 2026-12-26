@@ -9,7 +9,7 @@ export type DiagnosticsReportInput = {
     | { kind: "unavailable"; code: string; healthProtocolVersion?: number };
   locale: Locale;
   connectionKind: "local" | "remote" | "disconnected";
-  lifecycleMode: LocalLifecycleMode | "legacy" | null;
+  lifecycleMode: LocalLifecycleMode | null;
   automaticUpdateChecks: boolean;
   providerKinds?: readonly DiagnosticProviderKind[] | null | undefined;
 };
@@ -89,7 +89,7 @@ export function buildDiagnosticsReport(input: DiagnosticsReportInput): string {
     `Display Language: ${choice(input.locale, Object.keys(languageNames))}`,
     `Connection: ${choice(input.connectionKind, ["local", "remote", "disconnected"])}`,
     ...(input.connectionKind === "local" ? [
-      `Local lifecycle mode: ${input.lifecycleMode === null ? "unavailable" : choice(input.lifecycleMode, ["background", "app-bound", "manual", "legacy"])}`,
+      `Local lifecycle mode: ${input.lifecycleMode === null ? "unavailable" : choice(input.lifecycleMode, ["background", "app-bound", "manual"])}`,
     ] : []),
     `Automatic update checks: ${input.automaticUpdateChecks === true ? "on" : input.automaticUpdateChecks === false ? "off" : "invalid"}`,
     ...(input.providerKinds === null ? ["Provider types: unavailable"] : Array.isArray(input.providerKinds) ? [

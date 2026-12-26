@@ -1,16 +1,15 @@
 import { useDraggable } from "@dnd-kit/react";
 import type { AvatarFrame } from "@metheus/avatar";
 import { cn } from "cn";
-import { ArrowUpCircleIcon, CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { CirclePlusIcon, ForwardIcon, MailIcon, MailOpenIcon, PinIcon, PinOffIcon, ShieldEllipsisIcon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { CircleAlertIcon, ClockIcon, KeyRoundIcon, MessageSquareIcon, PencilIcon, Trash2Icon } from "@/components/icons";
 import { ContextMenu, ContextMenuContent, ContextMenuGroup, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import type { AgentBot } from "../lib/agentDaemon.ts";
-import { setAboutOpen, setBotAction, type BotAction } from "../lib/appUiStore.ts";
+import { setBotAction, type BotAction } from "../lib/appUiStore.ts";
 import { botStatus, type BotPreview } from "../lib/conversationPreviews.ts";
-import type { ConversationFeed } from "../lib/conversationSession.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { BotAvatar } from "./BotAvatar.tsx";
@@ -20,32 +19,6 @@ import { nameDraft } from "./NameDialog.tsx";
 import { ProblemDisplay } from "./ProblemDisplay.tsx";
 import type { BotLists } from "./useBotLists.ts";
 import type { SidebarMenuTarget } from "./useSidebarMenu.ts";
-
-// Older daemons don't publish workspace previews. Use already-opened Conversations
-// without starting a stream or loading history for each Bot in the sidebar.
-function useLastMessage(feed: ConversationFeed | undefined) {
-  const subscribe = useCallback((notify: () => void) => {
-    feed?.listeners.add(notify);
-    return () => { feed?.listeners.delete(notify); };
-  }, [feed]);
-  const latest = useCallback(() => {
-    if (!feed) return;
-    let position = 0n;
-    let text: string | undefined;
-    for (const message of feed.messages.values()) {
-      const placement = feed.placements.get(message.id);
-      if (!placement || placement.position <= position) continue;
-      position = placement.position;
-      const card = message.cards?.[0];
-      const answer = message.cardResponse?.botAuthored;
-      const cardText = card?.kind === "question" ? (card.question ?? card.questions?.[0])?.prompt
-        : card?.kind === "bot_card" ? card.summary : card?.reason;
-      text = message.text.trimStart() || cardText || (answer && "label" in answer ? answer.label : message.attachments?.[0]?.name);
-    }
-    return text && Array.from(text.trimStart().slice(0, 96)).slice(0, 48).join("");
-  }, [feed]);
-  return useSyncExternalStore(subscribe, latest, latest);
-}
 
 const indicators = {
   credential: KeyRoundIcon,
@@ -108,17 +81,16 @@ export function SidebarRenameStatus({ rename }: { rename: Rename }) {
   return !visible && error && <ProblemDisplay problem={error} />;
 }
 
-export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, frame, preview, setUnread, feed, credentialRequested, menu, onClick }: {
+export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, frame, preview, setUnread, credentialRequested, menu, onClick }: {
   bot: AgentBot;
   hint: number | undefined;
-  lists: Pick<BotLists, "spaces" | "placement" | "supported" | "edits">;
+  lists: Pick<BotLists, "spaces" | "placement" | "edits">;
   newSpace: (returnFocus: SidebarMenuTarget["returnFocus"], onCreated: (id: string) => void) => void;
   selected: boolean;
   collapsed: boolean;
   frame: AvatarFrame | undefined;
   preview: BotPreview | undefined;
   setUnread: (row: BotPreview, unread: boolean) => void;
-  feed: ConversationFeed | undefined;
   credentialRequested: boolean;
   menu: SidebarMenuTarget;
   onClick: () => void;
@@ -126,14 +98,13 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
   const { locale } = useDisplayLanguage();
   const { returnFocus } = menu;
   const submission = useBotSubmission(lists.edits, bot.id);
-  const { spaces, placement, supported } = lists;
-  const pinned = supported && bot.pinned;
-  const disabled = !supported || placement.isPending;
+  const { spaces, placement } = lists;
+  const { pinned } = bot;
+  const disabled = placement.isPending;
   const togglePin = () => placement.mutate({ id: bot.id, patch: { pin: pinned ? { kind: "unpin" } : { kind: "pin" } } });
   const moveTo = (id: string | undefined) => placement.mutate({ id: bot.id, patch: { space: id ? { kind: "space", id } : { kind: "home" } } });
   const tile = pinned && !collapsed;
-  const fallback = useLastMessage(preview ? undefined : feed);
-  const text = preview?.text ?? fallback;
+  const text = preview?.text;
   const summary = text?.trim() ? <ConversationPreviewMarkdown text={text} />
     : preview && translate(locale, preview.position === "0" ? "conversation.nav.empty" : "conversation.nav.attachment");
   const status = botStatus(preview, credentialRequested);
@@ -199,9 +170,6 @@ export function BotNavItem({ bot, hint, lists, newSpace, selected, collapsed, fr
             </ContextMenuGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        {!supported && <ContextMenuItem onClick={() => setAboutOpen(true)}>
-          <ArrowUpCircleIcon />{translate(locale, "connection.upgrade.daemonTitle")}
-        </ContextMenuItem>}
         <ContextMenuItem disabled={preview?.role !== "assistant"} onClick={() => preview && setUnread(preview, !preview.unread)}>
           {preview?.unread ? <MailOpenIcon /> : <MailIcon />}
           {translate(locale, preview?.unread ? "conversation.nav.markRead" : "conversation.nav.markUnread")}

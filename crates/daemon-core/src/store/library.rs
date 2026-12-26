@@ -186,25 +186,34 @@ impl Store {
     /// Returns an error if the home or pending deletion list is unavailable.
     pub async fn recover_library_deletions(&self, home: &LockedDaemonHome) -> Result<()> {
         let directory = home.directory().try_clone()?;
-        self.run(move |db| {
-            let pending = db
-                .connection
-                .prepare("SELECT bot_id FROM pending_library_deletions")?
-                .query_map([], |row| row.get(0).map(Uuid::from_bytes))?
-                .collect::<Result<Vec<_>, _>>()?;
-            db.library.home.get_or_insert(directory);
-            for bot in pending {
-                db.finish_library_deletion(bot);
-            }
-            Ok(())
-        })
-        .await
+        let retries = self
+            .run(move |db| {
+                let pending = db
+                    .connection
+                    .prepare("SELECT bot_id FROM pending_library_deletions")?
+                    .query_map([], |row| row.get(0).map(Uuid::from_bytes))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                db.library.home.get_or_insert(directory);
+                let mut retries = Vec::new();
+                for bot in pending {
+                    db.finish_library_deletion(bot);
+                    if db.library_deletion_marked(bot).unwrap_or(true) && db.cleaning.insert(bot) {
+                        retries.push(bot);
+                    }
+                }
+                Ok(retries)
+            })
+            .await?;
+        for bot in retries {
+            self.schedule_library_cleanup(bot, false);
+        }
+        Ok(())
     }
 }
 
 impl Database {
     // The Bot is already gone. Returning an error to the Conversation writer
-    // here would skip runtime teardown and browser profile deletion.
+    // here would skip runtime teardown.
     pub(super) fn finish_library_deletion(&mut self, bot: Uuid) {
         self.library.jobs.remove(&bot);
         if self.delete_library(bot).is_err() {

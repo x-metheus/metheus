@@ -14,6 +14,8 @@ mise run daemon
 
 On startup it acquires `~/.metheus/daemon.lock`, auto-initializes missing state in `~/.metheus` (`config.toml` optional, `metheus.sqlite3`, `settings-token`, `instance-id`, `workspace/`, `logs/`, `cache/`), and prints its `LISTENING` loopback readiness line on stdout.
 
+This build requires [main schema 5 and Library schema 6](../../crates/daemon-core/src/store/schema.rs). It initializes empty files and rejects older versions with `database_rebuild_required`. To start fresh, stop the desktop and daemon, preserve the entire Daemon Home and any separate Vault key securely, and start with an empty Daemon Home. A fresh home has a new identity. Pair devices again and reconfigure providers. Keep the previous home together with its matching daemon for access to historical data. Never edit SQLite version numbers or mix databases across homes.
+
 Command-line options override environment variables for one launch. Unspecified settings retain their Daemon Home values. Startup leaves `config.toml` unchanged.
 
 | Option | Environment variable | Effect |
@@ -22,14 +24,9 @@ Command-line options override environment variables for one launch. Unspecified 
 | `--no-self-update` | `METHEUS_NO_SELF_UPDATE` | Disable update checks and omit the local install route. Paired devices can still read update status. |
 | `--vault-key-file PATH` | `METHEUS_VAULT_KEY_FILE` | Select an external Vault key by absolute path or a literal `$CREDENTIALS_DIRECTORY/filename`. |
 | `--host-tools=true` or `--host-tools=false` | `METHEUS_HOST_TOOLS` | Host file and shell tools are on by default. Bare `--host-tools` means `true`. |
-| `--bot-screen-executor PATH` | `METHEUS_BOT_SCREEN_EXECUTOR` | Launch the optional Bot Screen executable directly. A missing or exited executor reports `temporarily_unavailable` until daemon restart. |
 | `--workspace PATH` | `METHEUS_WORKSPACE` | Select `workspace` or an existing absolute directory disjoint from Daemon Home. This setting alone leaves host tools unchanged. |
 
 To disable the host target, pass `--host-tools=false`, set `METHEUS_HOST_TOOLS=false`, or set `host_tools_enabled = false` in `~/.metheus/config.toml`. The flag takes precedence over the environment variable, which takes precedence over the config file. Shell commands run with the daemon account’s permissions and can access files outside the Agent Workspace.
-
-The [Bot Screen v1 protocol](../../crates/bot-screen-protocol/src/lib.rs) uses one bounded JSON record per line. On Unix, stdin and stdout are duplicates of the same inherited socketpair endpoint. The executable reads requests from stdin, writes correlated replies to stdout, and cleans up on EOF. Redirect the standard streams of its subprocesses so they cannot retain this channel. The daemon passes the resolved `METHEUS_DAEMON_HOME` and `METHEUS_WORKSPACE` paths. A probe must never start a desktop.
-
-Each Bot can open its own Bot Screen concurrently. Opening one screen never evicts another. The executor reclaims unpinned screens after 900 idle seconds by default. Set `METHEUS_BOT_SCREEN_IDLE_SECONDS` to change that interval. A close request for a pinned screen returns `pinned`, overlapping stop or resume requests return `transition_in_progress`, and a full request queue on one screen returns `queue_full` without blocking other Bots.
 
 Boolean environment variables accept `true` or `false`. Duplicate flags and malformed values fail startup.
 
@@ -44,6 +41,8 @@ Tests that spawn a standalone process isolate the Daemon Home with an absolute `
 ## Pairing and API contracts
 
 - Pair a desktop client via the local pairing flow or the remote HTTP or HTTPS listener. Keep the loopback HTTP listener private for administration.
+- Ordinary paired requests require exactly protocol 23. The desktop and daemon must be updated together. Authenticated update routes remain available during a version mismatch.
+- MCP servers must implement `2026-07-28` discovery, including `server/discover`. Resource watches use `subscriptions/listen` over POST.
 - Wire types and error codes are defined in [crates/protocol/src/lib.rs](../../crates/protocol/src/lib.rs) and exported to TypeScript via `mise run gen-types`.
 - HTTP routes and SSE streams are defined in [src/api.rs](src/api.rs).
 

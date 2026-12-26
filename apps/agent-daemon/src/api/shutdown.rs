@@ -36,10 +36,7 @@ pub(super) fn routes(routes: &mut Routes<'_>, managed: Managed) {
             get(move || async move {
                 (
                     [(header::CACHE_CONTROL, "no-store")],
-                    Json(ManagedProcess {
-                        identity,
-                        pid: Some(pid),
-                    }),
+                    Json(ManagedProcess { identity, pid }),
                 )
             }),
         );

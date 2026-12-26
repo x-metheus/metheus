@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::{fmt, future::Future, time::Duration};
 
 use metheus_protocol::{
-    accepts_daemon, diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
+    diagnostics::DaemonDiagnostics, Problem, ProblemBody, ProblemKind, ShellProblem,
+    PROTOCOL_VERSION,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
@@ -27,12 +28,10 @@ use crate::{shell_error::ShellError, Connection};
 
 pub(super) mod attachments;
 pub(super) mod opened_files;
-pub(super) mod screen;
 pub(super) mod sse;
 
 const MAX_PROBLEM_BYTES: usize = 64 * 1024;
 const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
-const MAX_SCREEN_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// In-flight commands keep the exact proxy they started with, even after publication.
 pub(super) struct CurrentProxy(RwLock<Arc<Proxy>>);
@@ -73,7 +72,6 @@ struct CancellableRequest {
     token: CancellationToken,
     started: bool,
     pending_frame: Option<(u32, oneshot::Sender<()>)>,
-    screen_writer: Option<tokio::sync::mpsc::Sender<screen::Write>>,
     upload_chunk: Option<attachments::upload::PendingChunk>,
 }
 
@@ -147,11 +145,11 @@ impl Proxy {
             .protocol_mismatch
             .lock()
             .expect("proxy protocol lock poisoned");
-        // The daemon's advertised version does not tell us its minimum client version.
-        if !matches!(*mismatch, Some(PeerProtocolMismatch::AppTooOld(_))) {
-            *mismatch =
-                (!accepts_daemon(version)).then_some(PeerProtocolMismatch::DaemonTooOld(version));
-        }
+        *mismatch = match version.cmp(&PROTOCOL_VERSION) {
+            std::cmp::Ordering::Less => Some(PeerProtocolMismatch::DaemonTooOld(version)),
+            std::cmp::Ordering::Greater => Some(PeerProtocolMismatch::AppTooOld(version)),
+            std::cmp::Ordering::Equal => None,
+        };
     }
 
     fn requests(&self) -> MutexGuard<'_, HashMap<CancellationHandle, CancellableRequest>> {
@@ -171,7 +169,6 @@ impl Proxy {
                     token: self.retired.child_token(),
                     started: false,
                     pending_frame: None,
-                    screen_writer: None,
                     upload_chunk: None,
                 });
                 Ok(())
@@ -382,19 +379,8 @@ impl JsonRequest {
     fn validate(&self) -> Result<Method, ShellError> {
         let method =
             Method::from_bytes(self.method.as_bytes()).map_err(|_| request_denied("method"))?;
-        if self.body.is_some()
-            && (!matches!(method, Method::POST | Method::PUT | Method::PATCH)
-                || self.path.ends_with("/computer/open"))
-        {
+        if self.body.is_some() && !matches!(method, Method::POST | Method::PUT | Method::PATCH) {
             return Err(request_denied("body"));
-        }
-        if (self.path.ends_with("/computer/control") || self.path.ends_with("/computer/cancel"))
-            && self
-                .body
-                .as_ref()
-                .is_none_or(|body| body.is_empty() || body.len() > 64 * 1024)
-        {
-            return Err(request_denied("path"));
         }
         if is_daemon_update_request(&method, &self.path) {
             return Ok(method);
@@ -480,9 +466,7 @@ fn allowed_route(method: &Method, path: &[&str], query: Option<&str>) -> bool {
         | ("GET", ["bots", _, "credential-requests"], Some("status=pending"))
         | ("GET", ["diagnostics"], None)
         | ("POST", ["credential-requests", "host-bindings"], None)
-        | ("GET", ["bots", _, "scheduled-tasks" | "capabilities"], None)
-        | ("POST", ["bots", _, "computer", "open" | "control" | "cancel"], None)
-        | ("GET", ["bots", _, "computer", "thumbnail"], None)
+        | ("GET", ["bots", _, "scheduled-tasks"], None)
         | ("PATCH" | "DELETE", ["bots", _, "scheduled-tasks", _], None)
         | ("GET", ["bots", _, "scheduled-tasks", _, "webhook"], None)
         | ("DELETE", ["bots", _, "scheduled-tasks", "failures", _], None)
@@ -587,16 +571,6 @@ async fn json_outcome(
     let status = response.status();
     if let Some(outcome) = immediate_outcome(status, message_submission)? {
         return Ok(outcome);
-    }
-    if path.ends_with("/computer/thumbnail") || path.ends_with("/computer/open") {
-        let bytes = read_body(response, MAX_SCREEN_RESPONSE_BYTES, || {
-            ShellError::new(
-                ShellProblem::ShellDaemonResponseInvalid,
-                "Bot Screen response is too large",
-            )
-        })
-        .await?;
-        return Ok(decode_json_outcome(status, &bytes));
     }
     if status.is_success() && path == "/diagnostics" {
         let bytes = read_body(response, MAX_DIAGNOSTICS_BYTES, || {
@@ -838,7 +812,7 @@ async fn paired_request<R: Runtime>(
                 ));
             }
             Some(PeerProtocolMismatch::AppTooOld(version)) => {
-                return Ok(ControlFlow::Break(version))
+                return Ok(ControlFlow::Break(version));
             }
             None => {}
         }

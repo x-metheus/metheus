@@ -61,7 +61,7 @@ async fn a_retryable_model_call_is_scheduled_for_retry() {
     );
 }
 #[test]
-fn scheduling_tool_schema_exposes_script_and_legacy_prechecks() {
+fn scheduling_tool_schema_exposes_script_and_file_digest_prechecks() {
     let schema =
         rig_core::tool::args_schema::<metheus_daemon_core::store::scheduled_tasks::Arguments>();
     let variants = schema["properties"]["precheck"]["oneOf"]

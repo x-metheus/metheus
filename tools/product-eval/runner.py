@@ -95,15 +95,14 @@ def summarize(manifest, trials, assessments, *, replay_events=None):
         summary.update(complete=False, plan_mismatch=mismatches)
     if "purpose" in manifest:
         summary["purpose"] = manifest["purpose"]
-    if manifest.get("timed"):
+    if manifest.get("timed") or "scheduled_runs" in manifest or "scheduled_timing_version" in manifest:
         import timing
+        runs = timing.scheduled_runs(manifest)
+        if replay_events is not None:
+            for trial in trials:
+                timing.verify(trial, replay_events, scheduled_runs=runs)
         excluded = set(summary["duplicates"] + summary["wrong_run"] + mismatches)
-        # Reconcile the assessment against the original trial digest. Only timing
-        # aggregates may include observations omitted by the original collector.
-        measured = trials if replay_events is None else [
-            timing.verified_trial(trial, replay_events, manifest) for trial in trials]
-        matched = [t for t in measured if t["trial_id"] in planned and t["trial_id"] not in excluded]
-        runs = manifest.get("scheduled_runs")
+        matched = [t for t in trials if t["trial_id"] in planned and t["trial_id"] not in excluded]
         partial = [timing.measure(replay_events, scheduled_runs=runs)] if replay_events and not trials else []
         summary["timing"] = timing.summarize(matched, assessments, planned=len(planned),
                                              scheduled_runs=runs, partial=partial)
@@ -160,9 +159,10 @@ def run(case_id, revision, daemon, out, *, study_row=None):
         manifest["study_sha256"] = study_row.study_sha256
         inputs.update(study_row.inputs)
     if timed:
+        import timing
         manifest["timed"] = True
         if scheduled_runs:
-            manifest.update(scheduled_runs=scheduled_runs, scheduled_timing_version=2)
+            manifest.update(scheduled_runs=scheduled_runs, scheduled_timing_version=timing.SCHEDULED_TIMING_VERSION)
     trial = {**plan, "run_id": run_id, "manifest_sha256": digest(manifest), "task_state": "unresolved",
              "status": "completed", "error": None, "stop": None, "counts": {}, "cleanup": "unknown"}
     with capture(out, manifest) as (events, append):
@@ -201,7 +201,6 @@ def run(case_id, revision, daemon, out, *, study_row=None):
         trial[channel] = [e["seq"] for e in events if e["channel"] == channel]
     trial["events_sha256"] = digest(events)
     if timed:
-        import timing
         trial["timing"] = timing.measure(events, scheduled_runs=scheduled_runs)
     score = adjudicate(packet, trial, module.checks(packet, trial, events))
     summary = summarize(manifest, [trial], [score])

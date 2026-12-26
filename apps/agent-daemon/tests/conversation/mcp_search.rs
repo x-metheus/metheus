@@ -256,14 +256,7 @@ fn inventory() -> Value {
 async fn read_only_run_filters_before_ranking_on_refresh_and_offline() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let peer = Mcp::with_pages(
-        "find_item",
-        ToolPages::Script {
-            modern: true,
-            pages: vec![inventory()],
-        },
-    )
-    .await;
+    let peer = Mcp::with_pages("find_item", ToolPages::Script(vec![inventory()])).await;
     let (daemon, _) = start(dir.path(), &provider, &peer).await;
     let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
     let bot = daemon.create(&http_client()).await;
@@ -392,8 +385,7 @@ async fn read_only_direct_call_needs_no_search_and_schema_changes_revoke_the_rea
     .await;
     assert_eq!(result["candidates"][0]["name"], "find_item", "{result}");
     let before = traffic(&peer);
-    // The child cannot reuse its parent's result from a legacy peer with no
-    // freshness hint, even with the precise target previously returned.
+    // The child cannot reuse its parent's zero-TTL result, even with the precise target.
     let (_parent, child) = delegate_inventory(&mut provider, call).await;
     let (call, result) = lookup(
         &mut provider,
@@ -427,14 +419,7 @@ async fn read_only_direct_call_needs_no_search_and_schema_changes_revoke_the_rea
 async fn read_only_run_rechecks_a_retained_index_after_the_review_changes() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    let peer = Mcp::with_pages(
-        "find_item",
-        ToolPages::Script {
-            modern: true,
-            pages: vec![inventory()],
-        },
-    )
-    .await;
+    let peer = Mcp::with_pages("find_item", ToolPages::Script(vec![inventory()])).await;
     let (daemon, db) = start(dir.path(), &provider, &peer).await;
     let mut draft = peer.draft();
     draft["permission"] = json!("always_allow");

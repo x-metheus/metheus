@@ -83,9 +83,9 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
             owner: None,
         };
         let replies = async {
-            peer.handshake(Some("Bearer fixture-token"), "2025-11-25", None)
-                .await;
-            let tools = json!({"tools":[{"name":name,"inputSchema":schema}]});
+            peer.discover(Some("Bearer fixture-token")).await;
+            let tools =
+                json!({"resultType":"complete", "tools":[{"name":name,"inputSchema":schema}]});
             // Discovery for authorization, and again just before the first dispatch.
             peer.next("tools/list").await.result(tools.clone());
             peer.next("tools/list").await.result(tools.clone());
@@ -99,13 +99,17 @@ async fn mcp_retries_only_a_verified_read_with_unchanged_authorization() {
                         .await
                         .reply(StatusCode::TOO_MANY_REQUESTS);
                     peer.next("tools/list").await.result(tools);
-                    peer.next("tools/call").await.result(json!({"content":[]}));
+                    peer.next("tools/call")
+                        .await
+                        .result(json!({"resultType":"complete", "content":[]}));
                 }
                 Scenario::SchemaChanged => {
                     first.reply(StatusCode::SERVICE_UNAVAILABLE);
-                    peer.next("tools/list").await.result(json!({"tools":[{
-                        "name":name,"inputSchema":{"type":"object","required":["different"]}
-                    }]}));
+                    peer.next("tools/list").await.result(
+                        json!({"resultType":"complete", "tools":[{
+                            "name":name,"inputSchema":{"type":"object","required":["different"]}
+                        }]}),
+                    );
                 }
                 Scenario::TargetChanged => {
                     store

@@ -26,8 +26,7 @@ pub(super) async fn configured(db: &std::path::Path, provider: &Provider) -> Dae
 
 #[tokio::test]
 async fn web_search_settings_are_authenticated_atomic_and_durable() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("search/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("search").unwrap();
     let provider = Provider::start().await;
     let command = || {
         let mut command = Daemon::command(&db, &provider);
@@ -156,8 +155,7 @@ async fn web_search_settings_are_authenticated_atomic_and_durable() {
 
 #[tokio::test]
 async fn an_existing_bot_turn_uses_live_web_search_settings() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("bot/.metheus/metheus.sqlite3");
+    let (_directory, db) = crate::test_database("bot").unwrap();
     let mut provider = Provider::start().await;
     let mut command = Daemon::command(&db, &provider);
     command

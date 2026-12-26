@@ -573,18 +573,6 @@
           "markdownDescription": "Enables the upload_daemon_attachment command without any pre-configured scope."
         },
         {
-          "description": "Enables the watch_bot_screen command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-watch-bot-screen",
-          "markdownDescription": "Enables the watch_bot_screen command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the write_bot_screen command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-write-bot-screen",
-          "markdownDescription": "Enables the write_bot_screen command without any pre-configured scope."
-        },
-        {
           "description": "Enables the write_daemon_upload_chunk command without any pre-configured scope.",
           "type": "string",
           "const": "allow-write-daemon-upload-chunk",
@@ -817,18 +805,6 @@
           "type": "string",
           "const": "deny-upload-daemon-attachment",
           "markdownDescription": "Denies the upload_daemon_attachment command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the watch_bot_screen command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-watch-bot-screen",
-          "markdownDescription": "Denies the watch_bot_screen command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the write_bot_screen command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-write-bot-screen",
-          "markdownDescription": "Denies the write_bot_screen command without any pre-configured scope."
         },
         {
           "description": "Denies the write_daemon_upload_chunk command without any pre-configured scope.",

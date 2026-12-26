@@ -22,8 +22,8 @@ export const enProblems = problemMessages({
 
   // native shell (#181)
   shell_command_failed: "Metheus could not complete the operation. Try again or restart Metheus.",
-  shell_keychain_unavailable: "Could not access the system keychain. Unlock it, then reopen Metheus.",
-  shell_saved_connection_invalid: "The saved connection is invalid. Remove the Metheus Agent Daemon connection from your system keychain, then reopen Metheus and pair again.",
+  shell_keychain_unavailable: "Could not access the system keychain. Unlock it and try again.",
+  shell_saved_connection_invalid: "The saved Agent Daemon connection is invalid. Remove it to pair again.",
   shell_pairing_save_failed: "The pairing code was used, but Metheus could not save the connection. Check the system keychain and get a new pairing code.",
   shell_daemon_address_invalid: "Enter the Agent Daemon’s HTTPS address or use HTTP with a private IP or host name. Leave out paths and credentials.",
   shell_pairing_link_required: "Open a pairing link from the new Agent Daemon to change this connection.",
@@ -34,6 +34,7 @@ export const enProblems = problemMessages({
   shell_local_daemon_config_invalid: "Could not load the local Agent Daemon configuration. Check that it is valid and readable.",
   shell_local_daemon_port_required: "Configure a fixed listening port for the local Agent Daemon, then try again.",
   shell_local_daemon_missing: "Install the Agent Daemon or enter the address of one that is already running.",
+  shell_database_rebuild_required: "This version needs a new database. Quit Metheus and stop the Agent Daemon. Back up the entire ~/.metheus folder and any separate Vault key, move the folder aside, then reopen Metheus and pair again.",
   shell_local_daemon_start_failed: "Could not start the local Agent Daemon. Check its configuration and try again.",
   shell_local_daemon_shutdown_failed: "Could not shut down the local Agent Daemon.",
   shell_local_autostart_failed: "Could not save or read the local Agent Daemon launch setting. Check that Metheus can access its settings.",
@@ -68,18 +69,15 @@ export const enProblems = problemMessages({
   // Turn failures (#177)
   turn_context_retryable: "The Conversation is too long for this model. Try again after earlier messages have been summarized, or choose a model that can handle more text.",
   turn_context_after_tools: "This model ran out of room after running tools. Retrying could repeat their actions. Check the tool results and continue with a shorter message or a model that can handle more text.",
-  turn_reply_incomplete: "The Bot could not finish its reply. Check the provider and model settings, then try sending your message again.",
   turn_provider_authentication_failed: "The provider rejected the credentials. Check the provider settings before continuing.",
   turn_provider_rate_limited: "The model provider is receiving too many requests. Wait a moment before trying again.",
   turn_provider_unavailable: "The model provider is temporarily unavailable. Try again in a moment.",
-  turn_stream_truncated: "The connection to the model provider ended before the reply finished.",
   turn_daemon_interrupted: "The Agent Daemon restarted before this work finished.",
   turn_empty_model_reply: "The model returned no usable reply.",
   turn_bot_failed: "The Bot could not complete this work.",
   turn_retry_unavailable: "This work cannot be retried in its current state. Check its status in the Conversation.",
   turn_result_unsaved: "The Agent Daemon could not save the result. Check the Conversation before sending the message again.",
   turn_retry_not_found: "This work is no longer available. Reopen the Conversation to see the latest activity.",
-  turn_retry_not_interrupted: "This work is no longer interrupted. Check its current status in the Conversation.",
 
   // credentials and identity (#175)
   vault_host_invalid: "Enter a host name or a wildcard such as *.example.com. HTTP bindings require a private or loopback host.",
@@ -202,7 +200,6 @@ export const enProblems = problemMessages({
   precheck_input_too_large: "A Precheck input exceeds {limit_kib} KiB. Use a smaller file.",
   precheck_observation_failed: "The Precheck could not produce a result. Check its inputs and expression.",
   precheck_timed_out: "The Precheck timed out while reading its input.",
-  precheck_interrupted_by_restart: "The Agent Daemon restarted before the Precheck finished.",
   // MCP (#174)
   mcp_app_not_found: "This Connector is no longer available. Reload the Connector list.",
   mcp_connection_not_found: "This MCP Connection is no longer available. Reload the Connector details.",
@@ -267,7 +264,6 @@ export const enProblems = problemMessages({
   // remaining legacy codes (#205)
   message_text_required: "Enter a message before sending.",
   attachment_count_exceeded: "A message can include up to {max_count} attachments. Remove an attachment to add another.",
-  attachment_metadata_invalid: "An attachment has an invalid name or file type. Remove it and attach the file again.",
   attachment_not_found: "This attachment isn’t available in this Conversation.",
   library_document_not_found: "This item isn’t available in this Bot’s Library.",
   attachment_unavailable: "The contents of this attachment are no longer available. If you have the original file, attach it again.",

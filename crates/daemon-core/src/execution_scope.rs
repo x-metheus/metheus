@@ -67,9 +67,6 @@ pub struct ExecutionScope {
     pub reporting_mode: ReportingMode,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub precheck_failure: bool,
-    /// Fresh Turns for this Run must inspect the Bot Computer after handback.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub after_handback: bool,
 }
 
 impl ExecutionScope {

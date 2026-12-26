@@ -38,50 +38,27 @@ download "astral-sh/python-build-standalone/releases/download/20260320/cpython-3
 tar -xzf archive.tar.gz -C /opt/desktop
 EOF
 
-# Bookworm's Openbox session helpers depend on system Python. The executor
-# starts only the native window manager, with its default theme and config.
-FROM builder AS openbox
-RUN apt-get download openbox && dpkg-deb -x openbox_*.deb /openbox
-
 FROM builder AS build
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY apps/agent-daemon apps/agent-daemon
-COPY apps/bot-screen-executor apps/bot-screen-executor
 COPY apps/metheus/src-tauri/Cargo.toml apps/metheus/src-tauri/Cargo.toml
 # Cargo resolves the desktop workspace member, but does not build it.
 RUN mkdir apps/metheus/src-tauri/src && touch apps/metheus/src-tauri/src/main.rs
-RUN cargo build --locked --release --no-default-features --bins \
-    -p metheus-agent-daemon -p metheus-bot-screen-executor
+RUN cargo build --locked --release --no-default-features --bins -p metheus-agent-daemon
 
 FROM debian:bookworm-slim
-# dbus-x11 satisfies GTK without systemd. Drop apt and its seccomp dependency
-# after installation. Docker applies the Chromium profile on the host.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates tini tigervnc-standalone-server xdotool chromium chromium-sandbox dbus-x11 \
-        libobrender32v5 libobt2v5 libstartup-notification0 libsm6 libxcursor1 libxi6 \
-        fonts-dejavu-core fonts-liberation fonts-wqy-zenhei \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini \
     && rm -rf /var/lib/apt/lists/* \
     && dpkg --purge apt libseccomp2
-# Layer export can truncate directory timestamps to seconds. Build the cache
-# at that precision so simultaneous first opens need not rescan system fonts.
-RUN find /usr/share/fonts /usr/local/share/fonts -type d -exec sh -c 'touch -d "@$(stat -c %Y "$1")" "$1"' _ {} \; \
-    && fc-cache -f
 RUN useradd -u 12000 -U -d /home/daemon -s /bin/bash metheus \
-    && install -d -m 1777 /tmp/.X11-unix \
     && install -d -m 0700 -o metheus -g metheus /home/daemon /home/daemon/tls \
         /home/daemon/.metheus /home/daemon/.config /home/daemon/.config/metheus
-COPY --from=openbox /openbox/usr/bin/openbox /usr/bin/
-COPY --from=openbox /openbox/etc/xdg/openbox/*.xml /etc/xdg/openbox/
-COPY --from=openbox /openbox/usr/share/themes/Clearlooks /usr/share/themes/Clearlooks/
-COPY --from=openbox /openbox/usr/share/doc/openbox/copyright /usr/share/doc/openbox/
-COPY apps/bot-screen-executor/chromium-policy.json /etc/chromium/policies/managed/metheus.json
 COPY --from=tools /opt/desktop/ /opt/desktop/
-COPY --from=build /src/target/release/metheus-agent-daemon /src/target/release/pair-device \
-    /src/target/release/metheus-bot-screen-executor /usr/local/bin/
+COPY --from=build /src/target/release/metheus-agent-daemon /src/target/release/pair-device /usr/local/bin/
 COPY LICENSE /usr/share/doc/metheus/
 USER metheus
 ENV HOME=/home/daemon PATH=/opt/desktop/bin:/opt/desktop/python/bin:$PATH LANG=C.UTF-8
 EXPOSE 8766
 ENTRYPOINT ["tini", "--", "metheus-agent-daemon"]
-CMD ["--remote-listen", "0.0.0.0:8766", "--no-self-update", "--bot-screen-executor", "/usr/local/bin/metheus-bot-screen-executor"]
+CMD ["--remote-listen", "0.0.0.0:8766", "--no-self-update"]

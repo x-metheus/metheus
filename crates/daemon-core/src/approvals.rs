@@ -84,32 +84,17 @@ pub struct Event {
     pub target: Target,
     pub tool: String,
     pub operation: String,
-    /// Localizable details for current clients. Older clients still consume
-    /// the original operation and target strings.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "stored_display"
-    )]
-    #[cfg_attr(feature = "specta", specta(type = Option<ApprovalDisplay>))]
+    /// Localizable details for operations with structured arguments.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<ApprovalDisplay>,
     pub status: Status,
-    pub reason: Reason,
+    pub reason: ProblemBody,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<ProblemBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_detail: Option<CredentialDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome_unknown: Option<OutcomeUnknown>,
-}
-
-// Timeline rows can outlive their tools. Unknown display hints fall back to the
-// persisted operation and target so an upgrade can still open the Conversation.
-fn stored_display<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<ApprovalDisplay>, D::Error> {
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// Only arguments already disclosed by the approval may appear here.
@@ -120,42 +105,6 @@ pub enum ApprovalDisplay {
     HostShell {
         #[serde(rename = "timeoutSecs")]
         timeout_secs: u32,
-    },
-    // Display-only readers for persisted approvals. These tools are retired.
-    Read {
-        path: String,
-    },
-    Attach {
-        path: String,
-    },
-    Write {
-        path: String,
-        bytes: u32,
-    },
-    Edit {
-        path: String,
-    },
-    Shell {
-        cwd: String,
-        command: String,
-    },
-    Install {
-        cwd: String,
-        command: String,
-    },
-    Serve {
-        cwd: String,
-        port: u16,
-        command: String,
-    },
-    Wsgi {
-        cwd: String,
-        port: u16,
-        command: String,
-    },
-    Unserve {
-        port: u16,
-        command: String,
     },
     WorkspaceAttach {
         paths: Vec<String>,
@@ -182,7 +131,6 @@ pub enum ApprovalDisplay {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TransferLocation {
-    Computer,
     Workspace,
     Device { name: String },
 }
@@ -254,20 +202,6 @@ impl From<OutcomeUnknown> for bool {
 impl specta::Type for OutcomeUnknown {
     fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
         specta::datatype::DataType::Reference(specta_typescript::define("true"))
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(untagged)]
-pub enum Reason {
-    Coded(ProblemBody),
-    Legacy(String),
-}
-
-impl From<ProblemBody> for Reason {
-    fn from(body: ProblemBody) -> Self {
-        Self::Coded(body)
     }
 }
 
@@ -368,7 +302,6 @@ pub enum ReviewArguments {
     WebSnapshot {
         url: String,
     },
-    BotComputer(crate::bot_computer::approval::Review),
     WorkspaceAttach,
     WorkspaceLink,
     WorkspaceSnapshot {
@@ -511,14 +444,6 @@ impl Review<'_> {
                 "Confirm the Workspace files to send to this Conversation.",
             ));
         }
-        if let ReviewArguments::BotComputer(review) = &proposal.arguments
-            && let Some(reason) = review.confirmation()
-        {
-            return ReviewDecision::Manual(activity_problems::problem(
-                Problem::ApprovalRequestUnverified,
-                reason,
-            ));
-        }
         if self
             .matches
             .as_ref()
@@ -567,11 +492,7 @@ impl Review<'_> {
 }
 
 fn rule_decision(proposal: &Proposal, matches: Matches) -> ReviewDecision {
-    let verified_read = match &proposal.arguments {
-        ReviewArguments::PublicWeb(_) => true,
-        ReviewArguments::BotComputer(review) => review.verified_read(),
-        _ => false,
-    };
+    let verified_read = matches!(&proposal.arguments, ReviewArguments::PublicWeb(_));
     match matches {
         Matches {
             always_ask: RuleMatch::Match,
@@ -665,7 +586,7 @@ pub async fn settle_review(
         operation: proposal.operation.clone(),
         display: proposal.display.clone(),
         status,
-        reason: reason.into(),
+        reason,
         resolution: None,
         credential_detail: None,
         outcome_unknown: None,
@@ -716,8 +637,7 @@ pub async fn authorize_transfer(
         reason: activity_problems::problem(
             Problem::ApprovalRequestUnverified,
             "Moving data between environments requires separate approval.",
-        )
-        .into(),
+        ),
         resolution: None,
         credential_detail: None,
         outcome_unknown: None,
@@ -744,8 +664,7 @@ pub async fn authorize_repeat(
         reason: activity_problems::problem(
             Problem::ApprovalOutcomeUnknown,
             "Fresh approval is required to repeat this operation.",
-        )
-        .into(),
+        ),
         resolution: None,
         credential_detail: None,
         outcome_unknown: Some(OutcomeUnknown),
@@ -838,27 +757,20 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn stored_approvals_for_retired_tools_keep_the_original_operation() {
-        let event: Event = serde_json::from_value(json!({
+    fn approvals_require_a_coded_reason_and_validate_supplied_display_details() {
+        let mut event = json!({
             "id": Uuid::new_v4(), "bot": Uuid::new_v4(), "botName": "Editor",
-            "target": "bot_computer", "tool": "bot_computer_write", "status": "allowed",
-            "operation": "Write report.txt", "reason": "Approved",
-            "display": {"kind": "write", "path": "report.txt", "bytes": 42}
-        }))
-        .unwrap();
-        assert_eq!(event.operation, "Write report.txt");
-        assert_eq!(
-            serde_json::to_value(&event).unwrap()["display"],
-            json!({"kind":"write", "path":"report.txt", "bytes":42})
-        );
-        let mut future = serde_json::to_value(event).unwrap();
-        future["display"] = json!({"kind":"future"});
-        assert!(
-            serde_json::from_value::<Event>(future)
-                .unwrap()
-                .display
-                .is_none()
-        );
+            "target": Target::daemon_host(Uuid::new_v4()), "tool": "write", "status": "pending",
+            "operation": "report.txt",
+            "reason": { "code": "approval_always_ask", "message": "Ask before writing" }
+        });
+        let approval: Event = serde_json::from_value(event.clone()).unwrap();
+        assert_eq!(serde_json::to_value(approval).unwrap(), event);
+        event["display"] = json!({"kind": "unknown"});
+        assert!(serde_json::from_value::<Event>(event.clone()).is_err());
+        event.as_object_mut().unwrap().remove("display");
+        event["reason"] = json!("Ask before writing");
+        assert!(serde_json::from_value::<Event>(event).is_err());
     }
 
     #[tokio::test]

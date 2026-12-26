@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rig_core::conversation::{Author, Conversation, MessageId};
 use rig_core::message::{CallId, Message, ToolResultContent, UserContent};
 
-use super::budget::message_tokens;
+use super::budget::history_tokens;
 use crate::agent::conversation::interim_text;
 
 // Keep a small excerpt when the request is under pressure. Each result gets a
@@ -17,10 +17,9 @@ const OMITTED: &str = "[Tool result truncated to fit the model context]";
 const OMITTED_ERROR: &str = "[Tool error details truncated to fit the model context]";
 
 pub(super) fn has_results(messages: &[Arc<Message>]) -> bool {
-    messages.iter().any(|message| {
-        matches!(&**message, Message::User { content }
-            if content.iter().any(|part| part.as_tool_result().is_some()))
-    })
+    messages
+        .iter()
+        .any(|message| message.results().next().is_some())
 }
 
 /// Keep parallel calls and their results paired. Only trusted Rig call IDs
@@ -88,48 +87,40 @@ pub(super) fn admission_cost(
         return None;
     }
     let mut projection = history.clone();
-    compact(
+    let live = compact(
         &mut projection,
         start,
         target.saturating_sub(base),
         protected,
         committed,
     );
-    Some(
-        base + projection.messages()[start..]
-            .iter()
-            .map(message_tokens)
-            .sum::<u64>(),
-    )
+    Some(base + live)
 }
 
 /// Fit the current turn into `budget`, after the caller sets aside its fixed context.
+/// Return the remaining token cost, even when protected content exceeds the budget.
 /// Rig's `history` is a request view, so these edits never change the conversation.
+#[must_use]
 pub(super) fn compact(
     history: &mut Conversation,
     start: usize,
     budget: u64,
     protected: &[CallId],
     committed: impl Fn(MessageId) -> bool,
-) -> bool {
-    let cost = |history: &Conversation| {
-        history.messages()[start..]
-            .iter()
-            .map(message_tokens)
-            .sum::<u64>()
-    };
-    if cost(history) <= budget {
-        return true;
-    }
-
-    truncate_results(history, start, RESULT_BYTES, protected);
-    if cost(history) > budget {
-        // Give up excerpts before removing a whole exchange.
-        truncate_results(history, start, OMITTED_ERROR.len(), protected);
-    }
-    while cost(history) > budget {
+) -> u64 {
+    // Give up excerpts before removing a whole exchange.
+    let mut limits = [RESULT_BYTES, OMITTED_ERROR.len()].into_iter();
+    loop {
+        let cost = history_tokens(&history.messages()[start..]);
+        if cost <= budget {
+            return cost;
+        }
+        if let Some(bytes) = limits.next() {
+            truncate_results(history, start, bytes, protected);
+            continue;
+        }
         let Some(group) = oldest_group(history.messages(), start, protected) else {
-            return false;
+            return cost;
         };
         if matches!(&*history.messages()[group.start], Message::Assistant(reply)
             if reply.tool_calls().any(|call| protected.contains(&call.id)))
@@ -181,12 +172,11 @@ pub(super) fn compact(
             .collect::<Vec<_>>();
         history.splice(group, interim, Author::plugin("tool-context"));
     }
-    true
 }
 
 fn truncate_results(history: &mut Conversation, start: usize, bytes: usize, protected: &[CallId]) {
     for index in start..history.messages().len() {
-        if !has_results(&history.messages()[index..index + 1]) {
+        if history.messages()[index].results().next().is_none() {
             continue;
         }
         let mut entry = history

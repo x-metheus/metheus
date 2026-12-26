@@ -53,6 +53,32 @@ class WorkloadTest(unittest.TestCase):
                 self.assertEqual(summary["failed"], name == "fail")
                 self.assertEqual(summary["failed_checks"], count if name == "fail" else 0)
 
+    def test_obsolete_error_record_is_a_mismatch_and_cannot_mask_a_wire_failure(self):
+        import study_report
+
+        source = HERE / "fixtures/small-text/fail"
+        manifest, (trial,), (score,), _ = read_run(source)
+        trial.update(status="error", error="TimeoutError", issue_count=None)
+        score.update(scorer="offline-mechanical-v1", verdict="execution_error", evidence_sha256=digest(trial))
+        next(c for c in score["checks"] if c["rule"] == "memory_assertions").update(passed=False, observed=None)
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            for name in ("manifest.json", "events.jsonl"):
+                (out / name).write_bytes((source / name).read_bytes())
+            report = dict(version=1, manifest_sha256=digest(manifest), trials=[trial], assessments=[score])
+            (out / "report.json").write_text(json.dumps(report))
+            replay = cli("replay", out)
+            self.assertEqual(replay.returncode, 2, replay.stderr)
+            summary = json.loads(replay.stdout)
+            self.assertTrue(summary["assessment_mismatch"])
+            self.assertTrue(summary["failed"])
+            result = study_report.read(out)
+            self.assertFalse(result["complete"])
+            self.assertTrue(result["failed"])
+            self.assertEqual(result["reconciliation"]["failed_checks"], 20)
+            self.assertEqual(result["samples"][trial["trial_id"]]["saved_assessment"], score)
+            self.assertTrue(result["evidence_gaps"][trial["trial_id"]]["assessment_mismatch"])
+
     def test_replay_rejects_drift_and_reports_missing_rows_even_with_a_saved_pass(self):
         out = HERE / "fixtures" / "small-text" / "pass"
         report = json.loads((out / "report.json").read_text())

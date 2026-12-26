@@ -58,7 +58,7 @@ test("the editor sends only a bearer token entered for the current endpoint and 
 test("an expired authorization explains how to start again", async () => {
   const daemon = "https://daemon.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version: 9 },
     baseUrl: daemon,
     handlers: { open_browser: () => null },
   });
@@ -148,7 +148,7 @@ test("MCP Settings CRUD uses the selected daemon and its device pairing", async 
   const signal = new AbortController().signal;
   let selectedDaemon = daemon;
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version: 9 },
     baseUrl: () => selectedDaemon,
   });
   const fetcher = spyOn(globalThis, "fetch");

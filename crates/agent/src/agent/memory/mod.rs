@@ -27,7 +27,7 @@ use super::conversation::{BotAgent, CardResponseInput, ContinueWork, reply_entry
 use super::redirect::SupersededEntries;
 use super::subagent_reports::CommittedReport;
 use super::tool_discovery::Visibility;
-use budget::{input_limit, message_tokens, output_reserve};
+use budget::{history_tokens, input_limit, message_tokens, output_reserve};
 use context::{Memory, Preparation, ReportSets, RequestHistory, WorkWait, observation_section};
 use job::{Job, JobState};
 
@@ -317,24 +317,17 @@ impl PrepareMemory<'_, '_> {
             || current_turn.iter().any(|message| {
                 matches!(&**message, Message::Assistant(reply) if reply.tool_calls().next().is_some())
             });
-        let live_tokens = |history: &Conversation| {
-            history.messages()[past..]
-                .iter()
-                .map(message_tokens)
-                .sum::<u64>()
-        };
         let fixed_before_tools = base + historical_reports;
         let live_budget = input.saturating_sub(fixed_before_tools);
         let mut visibility = visibility.get_mut(turn_entity).ok();
         let protected = tool_context::project_schemas(history, past, visibility.as_deref_mut());
-        let mut live = live_tokens(history);
+        let mut live = history_tokens(&history.messages()[past..]);
         // Preserve the original request history while an observation or snapshot is pending.
         let compacted = (dispatched_tools && live > live_budget).then(|| {
             let mut projection = history.clone();
-            tool_context::compact(&mut projection, past, live_budget, &protected, |id| {
+            live = tool_context::compact(&mut projection, past, live_budget, &protected, |id| {
                 sources.committed_message(id).is_some()
             });
-            live = live_tokens(&projection);
             projection
         });
         let fixed = fixed_before_tools + live;
@@ -515,14 +508,10 @@ fn fit_tool_context(
     protected: &[rig_core::message::CallId],
     committed: impl Fn(MessageId) -> bool,
 ) -> bool {
-    let fixed = prompt_tokens(prompt, tools)
-        + history.messages()[..past]
-            .iter()
-            .map(message_tokens)
-            .sum::<u64>();
-    limit
-        .checked_sub(fixed)
-        .is_some_and(|budget| tool_context::compact(history, past, budget, protected, committed))
+    let fixed = prompt_tokens(prompt, tools) + history_tokens(&history.messages()[..past]);
+    limit.checked_sub(fixed).is_some_and(|budget| {
+        tool_context::compact(history, past, budget, protected, committed) <= budget
+    })
 }
 
 type AdmittedModelCall = (RootCalls, Added<Admitted>);
@@ -578,15 +567,8 @@ fn fit_subagent_tool_context(
         }
         if let Some(mut visibility) = visibility {
             let base = prompt_tokens(prompt, tools.as_deref())
-                + history.messages()[..past]
-                    .iter()
-                    .map(message_tokens)
-                    .sum::<u64>();
-            let fixed = base
-                + history.messages()[past..]
-                    .iter()
-                    .map(message_tokens)
-                    .sum::<u64>();
+                + history_tokens(&history.messages()[..past]);
+            let fixed = base + history_tokens(&history.messages()[past..]);
             visibility.budget(limit, fixed, |target| {
                 tool_context::admission_cost(history, past, base, target, &protected, |_| false)
             });

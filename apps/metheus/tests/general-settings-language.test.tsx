@@ -171,7 +171,7 @@ test("General remembers Motion and applies the live OS limit to avatars and pick
       await new Promise(requestAnimationFrame);
       artwork().forEach((svg, index) => expect(svg !== before[index]).toBe(moving && cases[index]!.live));
     };
-    browser.localStorage.setItem("metheus.animateBotAvatars", "false");
+    browser.localStorage.setItem("metheus.motion", "reduced");
     await launch("working");
     expect(browser.document.getElementById("motion-label")?.textContent).toBe("Motion");
     expect(selected()).toBe("Reduced");
@@ -394,14 +394,14 @@ test("the open Conversation and composer follow a language change", async () => 
 test("a rejected message identifies the composer field in the Display Language", async () => {
   const serviceUrl = "https://composer.example";
   const restoreNative = installNativeFixture({
-    protocol: { version: 9, minDaemonVersion: 9 },
+    protocol: { version: 9 },
     baseUrl: serviceUrl,
   });
   const bot = { id: "bot", name: "Proofreader", duties: null, allowAutonomousTaskCreation: true };
   const message = "message text must be nonempty";
   const fetcher = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json(daemonHealth))
-    .mockResolvedValueOnce(Response.json({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] }))
+    .mockResolvedValueOnce(Response.json({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], items: [] }))
     .mockResolvedValueOnce(new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } }))
     .mockResolvedValueOnce(Response.json({ code: "message_text_required", field: "text", message }, { status: 400 }));
   try {
@@ -431,7 +431,7 @@ test("a stored Turn failure follows the Display Language of the open Conversatio
     const feed = createConversationFeed();
     const message = { id: 1, role: "user", text: "Check this draft." } as const;
     const problem = { code: "turn_provider_rate_limited", message: "Operator diagnostic from the stored Turn" } as const;
-    reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
+    reconcileConversationSnapshot(feed, { bot, cursor: "1", hasEarlier: false, unsettled: [], work: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
       { kind: "message", position: "1", settled: true, message, work: { messageId: message.id, status: "failed", problem } },
     ] });
     await start(["en"], <AgentConversationView bot={bot} scope={remoteScope} feed={feed} target={undefined}
@@ -462,7 +462,7 @@ test("Conversation translates attachment, Activity Status, and card controls whi
       { version: "1.0", updateDataModel: { surfaceId: "date_card", path: "/", value: {} } },
     ] };
     const feed = createConversationFeed();
-    reconcileConversationSnapshot(feed, { bot, cursor: "4", hasEarlier: false, unsettled: [], work: [{ messageId: 1, status: "running" }], provisional: [], activityStatus: null, nativeDesktopConsentPending: false, items: [
+    reconcileConversationSnapshot(feed, { bot, cursor: "4", hasEarlier: false, unsettled: [], work: [{ messageId: 1, status: "running" }], activityStatus: null, nativeDesktopConsentPending: false, items: [
       { kind: "message", position: "1", settled: true, message: { id: 1, role: "user", text: "Check this file.", attachments: [
         { id: "draft", name: "draft.txt", mediaType: "text/plain", available: true },
       ] } },
@@ -503,7 +503,7 @@ test("Conversation navigation follows the Display Language", async () => {
   client.setQueryData(daemonQueries.bots(remoteScope).queryKey, []);
   client.setQueryData(daemonQueries.settings(remoteScope).queryKey, configuredSettings);
   const restoreNative = installNativeFixture({
-    baseUrl, protocol: { version: 9, minDaemonVersion: 9 },
+    baseUrl, protocol: { version: 9 },
   });
   const fetcher = spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Offline"));
   try {
@@ -748,7 +748,7 @@ test.each(providerSettingsAccess)("an open New Bot dialog blocks creation after 
 
 const planner = { id: "planner", name: "Planner", duties: null, allowAutonomousTaskCreation: true };
 const plannerConversation = {
-  bot: planner, cursor: "1", hasEarlier: false, unsettled: [], provisional: [],
+  bot: planner, cursor: "1", hasEarlier: false, unsettled: [],
   activityStatus: null, nativeDesktopConsentPending: false,
   work: [{ messageId: 1, status: "queued", reason: "provider_unconfigured" }],
   items: [{ kind: "message", position: "1", settled: false, message: { id: 1, role: "user", text: "Earlier message" } }],
@@ -890,16 +890,18 @@ async function withSettingsResponses(
   responses: Record<string, unknown>,
   run: (browser: Window, start: StartDesktop, client: QueryClient) => Promise<void>,
   view: ReactNode,
-  version = 9,
 ) {
   const restoreNative = installNativeFixture({
-    protocol: { version, minDaemonVersion: 9 },
+    protocol: { version: daemonHealth.protocolVersion },
     baseUrl,
   });
   const fetcher = spyOn(globalThis, "fetch").mockImplementation((async (input, options) => {
     const { pathname, searchParams } = new URL(String(input));
     const route = options?.method ? `${options.method} ${pathname}` : pathname;
-    if (!Object.hasOwn(responses, route)) throw new Error(`Unexpected daemon request ${route}`);
+    if (!Object.hasOwn(responses, route)) {
+      if (route === "/spaces" || route === "/bot-deletions") return Response.json([]);
+      throw new Error(`Unexpected daemon request ${route}`);
+    }
     const entry = responses[route];
     const response = await (typeof entry === "function" ? entry(options, searchParams) : entry);
     return response instanceof Response ? response : Response.json(response);
@@ -1129,7 +1131,7 @@ test.each([
     expect(text()).not.toContain(request);
     expect(text()).not.toContain("unconfigured");
     expect(requests).toEqual([]);
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 test("a held Library request uses the live approval plan and refreshes the published title and badge after failed local OCR", async () => {
@@ -1141,7 +1143,8 @@ test("a held Library request uses the live approval plan and refreshes the publi
     active_requests: started && !published ? ["live"] : [] });
   const event = (allowed: boolean) => {
     const approval = { id: "live", bot: "planner", botName: "Planner", tool: "library_transcribe", status: allowed ? "allowed" : "pending",
-      target: "Vision endpoint", operation: "", reason: "Ask", display: { kind: "library_transcription", plan: { ...scanPlan, total_pages: 3, model: "New model" } } };
+      target: "Vision endpoint", operation: "", reason: { code: "approval_request_unverified", message: "Ask" },
+      display: { kind: "library_transcription", plan: { ...scanPlan, total_pages: 3, model: "New model" } } };
     const data = { kind: "approval", position: "2", settled: allowed, approval };
     stream.enqueue(new TextEncoder().encode(`id: ${allowed ? 3 : 2}\nevent: item\ndata: ${JSON.stringify(data)}\n\n`));
   };
@@ -1186,13 +1189,14 @@ test("a held Library request uses the live approval plan and refreshes the publi
     expect(drawer.querySelector('[role="listitem"] [data-slot="badge"]')?.textContent).toBe("Ready");
     await waitForText(() => dialog.textContent, "Send 0 page images");
     expect(started).toBe(1);
-  }, workspace(), 20).finally(() => { request.resolve(status()); closeBotDetails(); });
+  }, workspace()).finally(() => { request.resolve(status()); closeBotDetails(); });
 });
 
 test("the drawer reuses one pending Conversation approval and can stop a paired desktop’s request", async () => {
   const decisions: unknown[] = [];
   const approval = { id: "remote", bot: "planner", botName: "Planner", tool: "library_transcribe", status: "pending",
-    target: "Vision endpoint", operation: "", reason: "Ask", display: { kind: "library_transcription", plan: scanPlan } };
+    target: "Vision endpoint", operation: "", reason: { code: "approval_request_unverified", message: "Ask" },
+    display: { kind: "library_transcription", plan: scanPlan } };
   let active = true;
   await withSettingsResponses({
     "/health": daemonHealth, "/bots": [planner], "/settings": configuredSettings,
@@ -1230,7 +1234,7 @@ test("the drawer reuses one pending Conversation approval and can stop a paired 
     await waitForText(text, "2 of 27 pages");
     expect(active).toBe(false);
     expect(dialog.textContent).not.toContain("Cancel request");
-  }, workspace(), 20).finally(() => closeBotDetails());
+  }, workspace()).finally(() => closeBotDetails());
 });
 
 test.each([
@@ -1292,7 +1296,7 @@ test.each([
       expect(active).toBe(false);
       await waitForText(text, "This source has changed");
       expect(text()).not.toContain("Request approval");
-    }, <BotLibrary scope={scope} botId="planner" />, 20);
+    }, <BotLibrary scope={scope} botId="planner" />);
   } finally { request.resolve(new Response(null, { status: 409 })); preview.mockRestore(); }
 });
 
@@ -1322,7 +1326,7 @@ test("paired removal revokes both the open preview and its transcription control
       expect(text()).not.toContain("Cancel request");
       expect(text()).not.toContain("Request approval");
       expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
-    }, <BotLibrary scope={scope} botId="planner" />, 20);
+    }, <BotLibrary scope={scope} botId="planner" />);
   } finally { preview.mockRestore(); }
 });
 
@@ -1375,7 +1379,7 @@ test("only eligible Library actions plan remote pages, enforce one approval and 
     await act(async () => { await refreshBotLibraries(client, scope); });
     await waitForText(text, "This source has changed");
     expect(text()).not.toContain("Request approval");
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 test.each([["image/png", "image"], ["application/pdf", "pages/1"]])("a linked %s uses a verified visual route and rejects disconnect during rendering", async (media_type, suffix) => {
@@ -1398,7 +1402,7 @@ test.each([["image/png", "image"], ["application/pdf", "pages/1"]])("a linked %s
       expect(preview).toHaveBeenCalledWith(scope, `/bots/planner/library/doc/revisions/1/${suffix}`, expect.any(String));
       expect(browser.document.querySelector('[role="dialog"] img')).toBeNull();
       expect(browser.document.body.textContent).not.toContain("Transcribe");
-    }, <BotLibrary scope={scope} botId="planner" />, 20);
+    }, <BotLibrary scope={scope} botId="planner" />);
   } finally { preview.mockRestore(); }
 });
 
@@ -1424,7 +1428,7 @@ test("disconnecting a Workspace Link revokes access and keeps its row for remova
     expect(browser.document.querySelector(selector)).toBeNull();
     expect(browser.document.body.textContent).toContain("notes.txt");
     expect(browser.document.querySelector('button[aria-label*="Remove notes.txt"]')).not.toBeNull();
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 test("Library validates files, uploads directly and refreshes indexing without submitting a message", async () => {
@@ -1472,7 +1476,7 @@ test("Library validates files, uploads directly and refreshes indexing without s
     } finally {
       upload.mockRestore();
     }
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 test("a cancelled Library upload cannot refresh the list and the next upload has a fresh native handle", async () => {
@@ -1510,7 +1514,7 @@ test("a cancelled Library upload cannot refresh the list and the next upload has
       upload.mockRestore();
       cancel.mockRestore();
     }
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 const passage = { chunkIndex: 3, sectionPath: "Terms", pageNumber: null, slideNumber: null, sheet: null,
@@ -1528,7 +1532,7 @@ const proposal: Collaboration = {
 function withCollaboration(cards: Collaboration[], routes: Record<string, unknown>,
   run: (browser: Window) => Promise<void>, language = "en") {
   return withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 21 }, "/settings": configuredSettings,
+    "/health": daemonHealth, "/settings": configuredSettings,
     "/bots": [planner, partner], "/spaces": [], "/bot-deletions": [],
     "/bots/planner": { ...plannerConversation, work: [], items: [
       ...plannerConversation.items, { kind: "message", position: "2", settled: true,
@@ -1546,7 +1550,7 @@ function withCollaboration(cards: Collaboration[], routes: Record<string, unknow
     await start([language]);
     await waitForSettingsElement(browser, "#collaboration-vote");
     await run(browser);
-  }, workspace(), 21);
+  }, workspace());
 }
 
 test("collaboration approval shows the exact scope, disambiguates names and submits one versioned decision", async () => {
@@ -1983,7 +1987,7 @@ test.each(["loading", "visible"])("paired collaboration revocation closes a %s p
   const item = (direction: Collaboration["direction"], response = current) => ({ kind: "collaboration", position: "3", settled: true,
     collaboration: { ...response, direction } });
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 21 },
+    "/health": daemonHealth,
     "/bots/planner": () => ({ ...plannerConversation, work: [], items: [item("outgoing")] }),
     "/bots/partner": () => ({ ...plannerConversation, bot: partner, work: [], items: [item("incoming")] }),
     "/bots/planner/events": outgoing.open, "/bots/partner/events": incoming.open,
@@ -2034,7 +2038,7 @@ test.each(["loading", "visible"])("paired collaboration revocation closes a %s p
     await waitForText(text, "References are no longer available");
     checkHistory();
   }, <TooltipProvider>{bots.map(bot => <AgentConversationView key={bot.id} bot={bot} bots={bots} scope={scope}
-    feed={createConversationFeed()} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>, 21);
+    feed={createConversationFeed()} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>);
 });
 
 test("another desktop superseding a collaboration proposal wins over old events and a delayed approval failure", async () => {
@@ -2070,7 +2074,7 @@ test("two collaboration desktop sessions converge after a competing action and r
   const bots = [planner, partner];
   const feeds = [createConversationFeed(), createConversationFeed()];
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 21 },
+    "/health": daemonHealth,
     "/bots/planner": () => ({ ...plannerConversation, work: [], items: [item()] }),
     "/bots/planner/events": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { streams.push(controller); } }),
       { headers: { "content-type": "text/event-stream" } }),
@@ -2098,7 +2102,7 @@ test("two collaboration desktop sessions converge after a competing action and r
     expect(text()).not.toContain("Awaiting approval");
     expect(text()).not.toContain("Check the Conversation for updates");
   }, <TooltipProvider>{feeds.map((feed, index) => <AgentConversationView key={index} bot={planner} bots={bots} scope={scope}
-    feed={feed} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>, 21);
+    feed={feed} target={undefined} onMissing={unexpectedDaemonCall} onScheduledTasksChanged={() => {}} />)}</TooltipProvider>);
 });
 
 test("collaboration revocation during citation paging wins over the old recipient page", async () => {
@@ -2259,7 +2263,7 @@ test("transcription starts from the validated citation page and only sends a new
       await act(async () => buttonText(browser, "Request approval").click());
       await waitForText(text, "3 of 27 pages");
       expect(requests).toEqual([{ document_revision: 1, selection: { kind: "pages", value: [2, 3] }, max_tokens: 5000 }]);
-    }, citedReply({ ...passage, pageNumber: 7 }), 20);
+    }, citedReply({ ...passage, pageNumber: 7 }));
   } finally {
     preview.mockRestore();
   }
@@ -2286,7 +2290,7 @@ test("a clicked claim opens its cited physical page, then loses access after pai
       await waitForText(() => browser.document.body.textContent, "This source has changed");
       expect(browser.document.querySelector("img")).toBeNull();
       expect(preview).toHaveBeenCalledTimes(1);
-    }, citedReply({ ...passage, pageNumber: 7 }), 20);
+    }, citedReply({ ...passage, pageNumber: 7 }));
   } finally {
     preview.mockRestore();
   }
@@ -2321,7 +2325,7 @@ test.each([
     await waitForText(() => browser.document.body.textContent, "This source has changed");
     expect(browser.document.body.textContent).not.toContain("superseded passage");
     expect(requests).toEqual([{ documentRevision: 1, locator }]);
-  }, citedReply(locator), 20);
+  }, citedReply(locator));
 });
 
 test("a cited passage displays only after rechecking permissions and is revalidated on reconnect", async () => {
@@ -2345,7 +2349,7 @@ test("a cited passage displays only after rechecking permissions and is revalida
     await act(async () => { await refreshBotLibraries(client, scope); });
     await waitForText(text, "This source has changed");
     expect(text()).not.toContain("Verified terms");
-  }, citedReply(passage), 20);
+  }, citedReply(passage));
 });
 
 test.each([true, false])("a saved source link navigates only to a verified owner and message (visible %s)", async visible => {
@@ -2378,7 +2382,7 @@ test.each([true, false])("a saved source link navigates only to a verified owner
     expect(resolutions).toBe(1);
     expect(opens).toBe(visible ? 1 : 0);
     if (visible) expect(browser.document.activeElement?.id).toBe("27");
-  }, workspace(), 20);
+  }, workspace());
 });
 
 async function withSourceNavigation(run: (fixture: {
@@ -2403,7 +2407,7 @@ async function withSourceNavigation(run: (fixture: {
       message: { id, role: "user", text: `Original ${bot.name}` } }] };
   }
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 20 }, "/settings": configuredSettings, "/bot-deletions": [],
+    "/health": daemonHealth, "/settings": configuredSettings, "/bot-deletions": [],
     "/spaces": [{ id: "work", name: "Work" }],
     "/bots": async () => {
       if (!holdList) return [planner, anna, bob];
@@ -2451,7 +2455,7 @@ async function withSourceNavigation(run: (fixture: {
     } finally {
       await act(async () => switchSpace(baseUrl, undefined));
     }
-  }, workspace(), 20).finally(() => { one.resolve(first); two.resolve(second); list.resolve(); });
+  }, workspace()).finally(() => { one.resolve(first); two.resolve(second); list.resolve(); });
 }
 
 test.each([
@@ -2575,7 +2579,7 @@ test("a foreign Bot citation cannot request metadata or a body", async () => {
     await act(async () => button.click());
     await waitForText(() => browser.document.body.textContent, "This source has changed");
     expect(reads).toBe(0);
-  }, citedReply(passage, "other"), 20);
+  }, citedReply(passage, "other"));
 });
 
 test.each([
@@ -2595,7 +2599,7 @@ test.each([
       await act(async () => [...browser.document.querySelectorAll("button")].find(b => b.textContent === "Save submitted content")!.click());
       expect(save).toHaveBeenCalledWith(scope, { path: "/bots/planner/attachments/retained", filename: name }, null);
     }, <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
-      message={{ id: 1, role: "user", text: "Read this.", attachments: [{ id: "retained", name, mediaType, available: true }] }} />, 20);
+      message={{ id: 1, role: "user", text: "Read this.", attachments: [{ id: "retained", name, mediaType, available: true }] }} />);
   } finally {
     save.mockRestore();
   }
@@ -2640,7 +2644,7 @@ for (const surface of ["Library", "Conversation"]) {
         <AgentMessageAttachments scope={scope} botId="planner" connected reuseDisabled={false} onReuse={() => {}}
           message={{ id: 1, role: "user", text: "Read this.", attachments: [
             { id: "asset", name: "notes.txt", mediaType: "text/plain", available: true },
-          ] }} />, 20);
+          ] }} />);
     } finally {
       preview.mockRestore();
     }
@@ -2679,7 +2683,7 @@ test("Library keeps an original transfer across unrelated refreshes and cancels 
       await act(async () => { await refreshBotLibraries(client, scope); });
       await waitForText(text, "This source has changed");
       expect(cancel.mock.calls.some(([request]) => request.cancellationId === id)).toBe(true);
-    }, <BotLibrary scope={scope} botId="planner" />, 20);
+    }, <BotLibrary scope={scope} botId="planner" />);
   } finally {
     pending.resolve(); save.mockRestore(); cancel.mockRestore(); preview.mockRestore();
   }
@@ -2722,7 +2726,7 @@ test("Library previews the native original and checks the document again before 
       await waitForText(text, "This source has changed");
       expect(text()).not.toContain("Paired contents");
       expect(open).toHaveBeenCalledTimes(1);
-    }, <BotLibrary scope={scope} botId="planner" />, 20);
+    }, <BotLibrary scope={scope} botId="planner" />);
   } finally {
     preview.mockRestore(); save.mockRestore(); open.mockRestore();
   }
@@ -2753,7 +2757,7 @@ test("Library cancels native reads when navigating away and discards late origin
       } finally {
         cancel.mockRestore();
       }
-    }, null, 20);
+    }, null);
   } finally {
     preview.mockRestore();
   }
@@ -2791,7 +2795,7 @@ test("Library confirms a single removal, restores a rejected item and reconciles
     await waitForText(text, "Removed from Library.");
     expect(deletes).toBe(2);
     expect(browser.document.querySelector('[data-slot="item-title"]')).toBeNull();
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 test("Library browses by calendar day, filters, retries and keeps ranked search order across pages", async () => {
@@ -2846,7 +2850,7 @@ test("Library browses by calendar day, filters, retries and keeps ranked search 
     expect(labels("h2")).toEqual([]);
     expect(labels('[data-slot="item-title"]')).toEqual([older.title, today.title, recent.title]);
     expect(searches).toEqual([{ query: "quarterly", filter: "files" }, { query: "quarterly", filter: "files", cursor: "next" }]);
-  }, <BotLibrary scope={scope} botId="planner" />, 20);
+  }, <BotLibrary scope={scope} botId="planner" />);
 });
 
 test("Library thumbnails use the native asset route and discard a late response after switching Bots", async () => {
@@ -2874,7 +2878,7 @@ test("Library thumbnails use the native asset route and discard a late response 
       expect(browser.document.body.textContent).not.toContain("first.png");
       expect(image.getAttribute("src")).toBe(url);
       expect(preview).toHaveBeenCalledTimes(2);
-    }, null, 20);
+    }, null);
   } finally {
     late.resolve();
     preview.mockRestore();
@@ -2888,7 +2892,7 @@ test("Bot details stay open outside, move independently of navigation and restor
   await withSettingsResponses({
     "/health": daemonHealth,
     "/bots": [bot],
-    "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] },
+    "/bots/planner": { bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], items: [] },
     "/bots/planner/scheduled-tasks": { plans: [], failures: [] },
     "/settings": configuredSettings,
     "/bots/planner/library": { bot_id: bot.id, library_revision: 0, items: [], next_cursor: null, local_now: "2026-04-01T09:00:00Z" },
@@ -2991,11 +2995,11 @@ test("a failed delete keeps the Bot, then a lost DELETE response reconciles clea
   const { setBotAction, selectBot } = await import("../src/lib/appUiStore.ts");
   const bot = { id: "removed", name: "Drafts", duties: null, allowAutonomousTaskCreation: false };
   const other = { ...bot, id: "other", name: "Survivor" };
-  const snapshot = (bot: typeof other) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
+  const snapshot = (bot: typeof other) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], items: [] });
   let committed = false;
   let attempts = 0;
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 20 },
+    "/health": daemonHealth,
     "/settings": configuredSettings, "/spaces": [], "/bots": () => committed ? [other] : [bot, other],
     "/bots/removed": snapshot(bot), "/bots/other": snapshot(other),
     "/bot-deletions": () => committed ? [{ bot: bot.id, state: "cleaning" }] : [],
@@ -3027,7 +3031,7 @@ test("a failed delete keeps the Bot, then a lost DELETE response reconciles clea
     } finally {
       await act(async () => setBotAction(undefined));
     }
-  }, workspace(), 20);
+  }, workspace());
 });
 
 test.each([["same connection", false], ["changed connection", true]] as const)("a 204 requires fresh cleanup evidence (%s)", async (_, switched) => {
@@ -3037,9 +3041,9 @@ test.each([["same connection", false], ["changed connection", true]] as const)("
   let committed = false;
   let checks = 0;
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 20 },
+    "/health": daemonHealth,
     "/settings": configuredSettings, "/spaces": [], "/bots": () => committed ? [] : [bot],
-    "/bots/drafts": { bot, cursor: "0", unsettled: [], work: [], provisional: [], items: [] },
+    "/bots/drafts": { bot, cursor: "0", unsettled: [], work: [], items: [] },
     "/bot-deletions": () => {
       if (!committed) return stale.promise;
       if (++checks === 1) throw new Error("status unavailable");
@@ -3075,13 +3079,13 @@ test.each([["same connection", false], ["changed connection", true]] as const)("
       initializeConnection(bootstrap);
       await act(async () => setBotAction(undefined));
     }
-  }, workspace(), 20);
+  }, workspace());
 });
 
 test("a reconnected desktop can retry a failed deletion even with no Bots left", async () => {
   let pending = true;
   await withSettingsResponses({
-    "/health": { ...daemonHealth, protocolVersion: 20 },
+    "/health": daemonHealth,
     "/settings": configuredSettings, "/spaces": [], "/bots": [],
     "/bot-deletions": () => pending ? [{ bot: "gone", state: "failed" }] : [],
     "POST /bot-deletions/gone/retry": () => {
@@ -3097,14 +3101,14 @@ test("a reconnected desktop can retry a failed deletion even with no Bots left",
     const done = await waitForSettingsElement(browser, 'main [role="status"] button[aria-label="Close"]');
     expect(done.closest('[role="status"]')?.textContent).toContain("Permanent deletion complete");
     expect(pending).toBeFalse();
-  }, workspace(), 20);
+  }, workspace());
 });
 
 test("actionable notification destinations select the correct Bot and drawer", async () => {
   const { closeBotDetails, openBotDetails, queueNotificationTarget } = await import("../src/lib/appUiStore.ts");
   const chat = { id: "chat", name: "Chat Bot", duties: null };
   const reports = { id: "reports", name: "Reports Bot", duties: null };
-  const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], provisional: [], items: [] });
+  const snapshot = (bot: typeof chat) => ({ bot, cursor: "0", hasEarlier: false, unsettled: [], work: [], items: [] });
   const daemon: LocalDaemonInfo = { baseUrl, paired: false, mode: "manual", managed: false };
   await withSettingsResponses({
     "/health": daemonHealth,

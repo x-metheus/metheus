@@ -24,7 +24,6 @@ SPECTA_CRATES = {
 }
 DAEMON_INSTANCE_FORBIDDEN = {"rusqlite", "dirs", "same-file", "windows-sys"}
 LEAF_CRATES = {
-    "metheus-bot-screen-protocol",
     "metheus-credential-redaction",
     "metheus-egress",
     "metheus-private-fs",
@@ -249,21 +248,6 @@ class StaticRepoInvariants(unittest.TestCase):
                     )
         self.assertEqual(violations, [], "\n".join(violations))
 
-    def test_bot_computer_library_reads_no_metheus_env_vars(self):
-        violations = []
-        base = ROOT / "crates/daemon-core/src/bot_computer"
-        if not base.exists():
-            return
-        for path in sorted(base.rglob("*.rs")):
-            rel = path.relative_to(ROOT)
-            if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
-                continue
-            source = strip_cfg_test_blocks(path.read_text(encoding="utf-8"))
-            for match in re.finditer(r'\benv::var(?:_os)?\s*\(\s*"METHEUS_[^"]*"\s*\)', source):
-                violations.append(f"{rel}: direct library config read `{match.group(0)}` (inject from startup)")
-        self.assertEqual(violations, [], "\n".join(violations))
-
-
     def test_main_regression_runs_every_check_and_owns_rust_caches(self):
         # A PR can only restore caches saved by main. Its own copies evict those.
         workflows = ROOT / ".github/workflows"
@@ -329,8 +313,7 @@ class CargoRepoInvariants(unittest.TestCase):
         # enabled by the desktop and includes dependencies of test targets.
         graphical = re.compile(
             r"(?:x11.*|xlib|xcb|xkbcommon.*|xkeysym|xtest|wayland.*|smithay.*|"
-            r"gtk\d*|gdk\d*|winit|tao|tauri|wry|webkit.*|chromiumoxide.*|"
-            r"metheus-(?:bot-screen|graphical-executor|bot-screen-executor))(?:-sys)?$"
+            r"gtk\d*|gdk\d*|winit|tao|tauri|wry|webkit.*|chromiumoxide.*)(?:-sys)?$"
         )
         for package in ("metheus-agent-daemon", "metheus-daemon-core"):
             with self.subTest(package=package):

@@ -23,5 +23,5 @@ Reply text reaches clients only as committed messages. Each **Interim Reply** st
 - Clients see nothing from a model step until it finishes. Long generations rely on **Activity Status**, the **Bot Avatar**, and authoritative pending-message feedback ([ADR 0044](0044-detach-and-steer-mid-turn-messages.md)) to show progress.
 - A failed completion attempt publishes no partial reply, so retries never have half-written text to reconcile. Interim Replies committed earlier in the turn remain durable.
 - When steering replaces an uncommitted model step that is still running ([ADR 0044](0044-detach-and-steer-mid-turn-messages.md)), its whole result is discarded before entering history, like a person rewriting a message they had not sent.
-- Metheus has no Stop control in the **Conversation**. Interrupting work, such as cancelling from a **Computer Help Request** or quitting an app-bound daemon, drops the running step.
+- Metheus has no Stop control in the **Conversation**. Interrupting work, such as quitting an app-bound daemon, drops the running step.
 - Buffering upstream provider streams inside the daemon lets stalled connections fail through the retryable infrastructure-failure path while keeping clients strictly on whole committed messages.

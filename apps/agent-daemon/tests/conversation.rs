@@ -1,3 +1,4 @@
+use crate::test_http::TestRequest;
 #[path = "attachments/scenarios.rs"]
 mod attachments;
 #[path = "duties/scenarios.rs"]
@@ -29,8 +30,6 @@ mod bot_card_lookup;
 mod bot_card_repair;
 #[path = "conversation/bot_cards.rs"]
 mod bot_cards;
-#[path = "conversation/bot_computer.rs"]
-mod bot_computer;
 #[path = "conversation/bot_placement.rs"]
 mod bot_placement;
 #[path = "conversation/bot_questions.rs"]
@@ -41,9 +40,6 @@ mod card_functions;
 mod card_recall;
 #[path = "conversation/card_withdrawal.rs"]
 mod card_withdrawal;
-#[cfg(unix)]
-#[path = "conversation/computer_control.rs"]
-mod computer_control;
 #[path = "conversation/credential_requests.rs"]
 mod credential_requests;
 #[path = "conversation/deletion.rs"]
@@ -76,14 +72,14 @@ mod recovery;
 mod request_problems;
 #[path = "conversation/scheduled_tasks.rs"]
 mod scheduled_tasks;
-#[path = "conversation/screen_executor.rs"]
-mod screen_executor;
 #[path = "conversation/source_recall.rs"]
 mod source_recall;
 #[path = "../../../crates/agent/src/agent/conversation/tests/steer.rs"]
 mod steer;
 #[path = "conversation/subagent_reports.rs"]
 mod subagent_reports;
+#[path = "support/http.rs"]
+mod test_http;
 #[path = "conversation/tool_discovery_search.rs"]
 mod tool_discovery_search;
 #[path = "conversation/user_memory.rs"]
@@ -139,7 +135,6 @@ impl Daemon {
             .env("HOME", profile)
             .env("USERPROFILE", profile)
             .env("CREDENTIALS_DIRECTORY", profile)
-            .env_remove("METHEUS_BOT_SCREEN_EXECUTOR")
             .env_remove("METHEUS_HOST_TOOLS")
             .env_remove("METHEUS_AGENT_MODEL")
             .env_remove("METHEUS_AGENT_RECALL_MODEL_DIR")
@@ -946,8 +941,7 @@ fn transcript(conversation: &Value) -> Vec<(&str, &str)> {
 #[tokio::test]
 async fn conversation_catch_up_separates_replayed_work_from_live_items() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let (_directory, db) = test_database("daemon").unwrap();
     let daemon = Daemon::start(&db, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -988,18 +982,15 @@ async fn conversation_catch_up_separates_replayed_work_from_live_items() {
         assert_eq!(replayed.first().unwrap(), "queued");
         assert_eq!(replayed.last().unwrap(), "completed");
         assert_eq!(events.cursor, None);
-        let mut legacy = ReplyStream::new(
+        let mut paired = ReplyStream::new(
             subscribe(cursor)
-                .header(
-                    PROTOCOL_VERSION_HEADER,
-                    metheus_protocol::MIN_CLIENT_PROTOCOL_VERSION,
-                )
+                .header(PROTOCOL_VERSION_HEADER, metheus_protocol::PROTOCOL_VERSION)
                 .send()
                 .await
                 .unwrap(),
         );
         let _live = daemon.send(&client, id, "After subscription").await;
-        for stream in [&mut events, &mut legacy] {
+        for stream in [&mut events, &mut paired] {
             assert_eq!(
                 stream.expect("item").await["message"]["text"],
                 "After subscription"
@@ -1246,8 +1237,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
     let model_dir = std::env::var_os("METHEUS_AGENT_RECALL_TEST_MODEL_DIR")
         .expect("provide the pinned Recall model directory");
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("daemon/.metheus/metheus.sqlite3");
+    let (_directory, db) = test_database("daemon").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -1377,10 +1367,7 @@ async fn recall_returns_original_messages_from_the_calling_bot_after_restart() {
 #[tokio::test]
 async fn a_bot_commits_whole_replies_and_keeps_one_conversation_across_restart() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = test_database("conversation").unwrap();
     let client = http_client();
     provision_settings(&db);
     let daemon = Daemon::launch({
@@ -1404,7 +1391,7 @@ async fn a_bot_commits_whole_replies_and_keeps_one_conversation_across_restart()
         daemon.snapshot(&client, id).await,
         json!({
             "bot": bot, "items": [], "hasEarlier": false, "unsettled": [], "work": [],
-            "provisional": [], "activityStatus": null, "nativeDesktopConsentPending": false,
+            "activityStatus": null, "nativeDesktopConsentPending": false,
             "cursor": "0",
         })
     );
@@ -1466,15 +1453,9 @@ async fn a_bot_commits_whole_replies_and_keeps_one_conversation_across_restart()
 #[tokio::test]
 async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = test_database("conversation").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
     let stream = ReplyStream::new(daemon.send(&client, id, "Keep working.").await);
@@ -1490,7 +1471,7 @@ async fn a_disconnected_stream_keeps_its_turn_and_accepts_an_overlap() {
     let snapshot = daemon.snapshot(&client, id).await;
     let before = snapshot["cursor"].as_str().unwrap().parse().unwrap();
     let mut resumed = daemon.events(&client, id, before).await;
-    assert_eq!(snapshot["provisional"], json!([]));
+    assert!(snapshot.get("provisional").is_none());
     call.text("Superseded reply").await;
     let call = provider.next().await;
     assert_eq!(call.last_message()["content"], "One more thought.");
@@ -1609,7 +1590,7 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
     assert!(started.next().await.is_none());
 
     assert_eq!(
-        daemon.snapshot(&client, id).await["activityStep"]["turnId"],
+        daemon.snapshot(&client, id).await["activityStatus"]["turnId"],
         thinking["turnId"]
     );
     let mut unrelated = ReplyStream::new(daemon.send(&client, id, "What is 3 times 4?").await);
@@ -1662,8 +1643,8 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
         }
         assert_eq!(resumed["kind"], "thinking");
         assert_eq!(
-            daemon.snapshot(&client, id).await["activityStep"],
-            json!({"turnId": resumed["turnId"], "kind": "thinking"})
+            daemon.snapshot(&client, id).await["activityStatus"],
+            json!({"turnId": resumed["turnId"], "kind": "thinking", "text": null})
         );
         previous = resumed;
         if result == "swatch-violet" {
@@ -1721,15 +1702,9 @@ async fn independent_subagents_report_to_the_same_conversation_after_a_new_reque
 #[tokio::test]
 async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
+    let (_directory, db) = test_database("conversation").unwrap();
     let client = http_client();
-    let daemon = Daemon::start(
-        &directory
-            .path()
-            .join("conversation/.metheus/metheus.sqlite3"),
-        &provider,
-    )
-    .await;
+    let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
     let id = bot_id(&bot);
 
@@ -1744,7 +1719,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     let mut reply = ReplyStream::new(daemon.send(&client, id, "Say hello.").await);
     let call = provider.next().await;
     let mid_reply = daemon.snapshot(&client, id).await;
-    assert_eq!(mid_reply["provisional"], json!([]));
+    assert!(mid_reply.get("provisional").is_none());
     assert!(
         !timeline_items(&mid_reply)
             .iter()
@@ -1765,7 +1740,7 @@ async fn committed_replies_match_all_history_views_and_empty_replies_are_dropped
     assert_eq!(joined.until("committed").await, committed);
 
     let snapshot = daemon.snapshot(&client, id).await;
-    assert_eq!(snapshot["provisional"], json!([]));
+    assert!(snapshot.get("provisional").is_none());
     let items = timeline_items(&snapshot);
     assert_eq!(items.len(), 3);
     assert_eq!(items[0]["message"]["text"], "Say nothing.");
@@ -1799,10 +1774,7 @@ async fn replay_without_fragments(stream: &mut ReplyStream, through: i64) -> Vec
 #[tokio::test]
 async fn repeating_a_message_request_id_admits_one_message_and_one_work_record() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = test_database("conversation").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;
@@ -1945,14 +1917,8 @@ async fn an_unavailable_provider_keeps_the_same_reason_live_and_in_history() {
             daemon.url
         ))
         .bearer_auth(SETTINGS_TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .checked_json()
+        .await;
     assert_eq!(timeline_items(&older), std::slice::from_ref(failed));
     daemon.stop().await;
 }
@@ -1960,10 +1926,7 @@ async fn an_unavailable_provider_keeps_the_same_reason_live_and_in_history() {
 #[tokio::test]
 async fn a_failed_settlement_reaches_the_live_conversation_subscriber() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, path) = test_database("conversation").unwrap();
     let daemon = Daemon::start(&path, &provider).await;
     let client = http_client();
     let bot = daemon.create(&client).await;
@@ -1988,10 +1951,11 @@ async fn a_failed_settlement_reaches_the_live_conversation_subscriber() {
         "an unsaved error has no durable cursor"
     );
     assert!(
-        daemon.snapshot(&client, id).await["provisional"]
-            .as_array()
-            .unwrap()
-            .is_empty()
+        daemon
+            .snapshot(&client, id)
+            .await
+            .get("provisional")
+            .is_none()
     );
     daemon.stop().await;
 }
@@ -1999,10 +1963,7 @@ async fn a_failed_settlement_reaches_the_live_conversation_subscriber() {
 #[tokio::test]
 async fn conversation_history_preserves_saved_text_and_errors_on_startup() {
     let provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, path) = test_database("conversation").unwrap();
     provision_settings(&path);
     let bot = uuid::Uuid::new_v4();
     let text = "An older message with its original wording.";
@@ -2094,6 +2055,17 @@ fn assert_secret_free(bytes: &[u8]) {
     vault_http::assert_no_echoes(bytes);
 }
 
+// Keep the directory alive across daemon restarts. Some tests also need the
+// parent of the profile to exercise sibling workspaces and backup paths.
+fn test_database(profile: &str) -> io::Result<(tempfile::TempDir, PathBuf)> {
+    let directory = tempfile::tempdir()?;
+    let db = directory
+        .path()
+        .join(profile)
+        .join(".metheus/metheus.sqlite3");
+    Ok((directory, db))
+}
+
 fn daemon_home(db: &Path) -> &Path {
     let home = db.parent().expect("database belongs to a Daemon Home");
     assert_eq!(home.file_name().unwrap(), ".metheus");
@@ -2180,8 +2152,7 @@ async fn chat_reply(call: ProviderCall, stream: &mut ReplyStream, reply: &str) {
 #[tokio::test]
 async fn settings_select_rotate_switch_and_restore_provider_credentials() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory.path().join("settings/.metheus/metheus.sqlite3");
+    let (_directory, db) = test_database("settings").unwrap();
     provision_settings(&db);
     let client = http_client();
     let daemon = Daemon::launch(settings_command(&db, &provider)).await;
@@ -2393,10 +2364,7 @@ async fn settings_select_rotate_switch_and_restore_provider_credentials() {
 #[tokio::test]
 async fn settings_preserve_existing_conversations_and_roll_back_storage_failure() {
     let mut provider = Provider::start().await;
-    let directory = tempfile::tempdir().unwrap();
-    let db = directory
-        .path()
-        .join("conversation/.metheus/metheus.sqlite3");
+    let (_directory, db) = test_database("conversation").unwrap();
     let client = http_client();
     let daemon = Daemon::start(&db, &provider).await;
     let bot = daemon.create(&client).await;

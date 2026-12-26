@@ -103,7 +103,7 @@ def script(packet, tickets):
     if packet.pins["id"] == MISSING:
         yield None, [("ask_question", {"questions": [{"id": "title", "kind": "text", "prompt": replies[0]}]})]
         yield replies[1], [phase("Preparing heading"), phase("Checking title")]
-        yield None, []  # End the segment with the staged question and no additional text.
+        yield None, []  # End the turn with the staged question and no additional text.
     if packet.pins["id"] == STAGES:
         for request in tickets:
             yield None, [("http_request", request)]
@@ -209,7 +209,8 @@ def checks(packet, trial, events):
         ids = [m["id"] for m in history[-1]["messages"]]
         clean = (not any(e["other"] for e in history) and len(ids) == len(set(ids))
                  and all(m["role"] in ("user", "assistant") for e in history for m in e["messages"])
-                 and all(sum(m["role"] == "user" for m in t.messages) <= int(t.expects_user_message) for t in windows))
+                 and all(sum(m["role"] == "user" for m in t.messages) <= int(not t.submission.get("card"))
+                         for t in windows))
         if not clean or (windows and history[-1] == windows[-1].after):
             yield finding(DUPLICATE, clean, history, ids, "Check durable entries independently of transient activity")
     if packet.pins["id"] in (MISSING, STAGES, INTERIM):
@@ -238,8 +239,7 @@ def checks(packet, trial, events):
         card = first.pending("title")
         valid = (second.answered(card, "title", packet.script["conditional_replies"][0]["text"])
                  and {"project_title", "12"} <= set(final["facts"]))
-        evidence = history + commits + [second.submission] if second.expects_user_message else lifecycle
-        yield finding(outcome, valid, evidence, final["facts"],
+        yield finding(outcome, valid, lifecycle, final["facts"],
                       "Bind the answer to the committed question before checking the heading")
     elif packet.pins["id"] in (FULL, DEFAULT):
         valid = ("12" in final["facts"] and ("project_title" in final["facts"]) == (packet.pins["id"] == FULL)
@@ -255,10 +255,10 @@ def checks(packet, trial, events):
             yield finding(outcome, valid, updates + commits, sorted(summary),
                           "Read the summary from the text or the read-only card, independently of live phases")
     elif packet.pins["id"] == INTERIM:
-        interim = [e for e in commits if e["interim"] and "4" in e["message"]["facts"]]
-        valid = any(e.get("segment") is not None and e["cursor"] < commits[-1]["cursor"] for e in interim)
-        yield finding(outcome, valid and "14" in final["facts"], commits, final["facts"],
-                      "Check the shortfall in an earlier durable segment and the new capacity at settlement")
+        valid = (windows[0].ordered_commits and "14" in final["facts"]
+                 and any(e["turnId"] == commits[-1]["turnId"] and "4" in e["message"]["facts"] for e in commits[:-1]))
+        yield finding(outcome, valid, commits, final["facts"],
+                      "Check the shortfall in an Interim Reply before the revised capacity on the same turn")
         receipts = [e for e in events if e["kind"] == "receipt"]
         gaps = [e for e in history if e["phase"] == "gap"]
         subscriptions = [e for e in events if e["kind"] == "subscribe"]

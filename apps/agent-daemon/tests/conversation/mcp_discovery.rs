@@ -60,7 +60,7 @@ async fn loads_only_one_of_fifty_schemas_then_calls_with_live_checks() {
     let check = |call: &ProviderCall, schemas| {
         let body = call.body.to_string();
         assert!(!body.contains(CREDENTIAL));
-        assert!(!body.contains(SESSION_PREFIX));
+        assert!(!body.contains(PRIVATE_ERROR));
         assert_eq!(body.matches("private-schema-").count(), schemas);
         assert_eq!(body.matches("private-schema-27").count(), schemas);
         assert_eq!(call.body["tools"], initial);
@@ -194,14 +194,7 @@ async fn explicit_load_reuses_a_fresh_selection_and_charges_it_once() {
     let mut other = page("change_item")["tools"][0].take();
     other["inputSchema"]["description"] = json!("z".repeat(8000));
     catalog["tools"].as_array_mut().unwrap().push(other);
-    let peer = Mcp::with_pages(
-        "find_item",
-        ToolPages::Script {
-            modern: true,
-            pages: vec![catalog],
-        },
-    )
-    .await;
+    let peer = Mcp::with_pages("find_item", ToolPages::Script(vec![catalog])).await;
     let (daemon, _) = host_tools::start_for_model(dir.path(), &provider, "gpt-4-32k").await;
     let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
     let bot = daemon.create(&http_client()).await;
@@ -254,10 +247,7 @@ async fn load_rechecks_ambiguity_and_refuses_failed_snapshots() {
     partial["nextCursor"] = json!("more");
     let peer = Mcp::with_pages(
         "old_stock",
-        ToolPages::Script {
-            modern: true,
-            pages: vec![stale, ambiguous, partial, Value::Null],
-        },
+        ToolPages::Script(vec![stale, ambiguous, partial, Value::Null]),
     )
     .await;
     let (daemon, _) = start(dir.path(), &provider, &peer).await;
@@ -287,32 +277,24 @@ async fn load_rechecks_ambiguity_and_refuses_failed_snapshots() {
 }
 
 #[tokio::test]
-async fn only_complete_modern_pages_with_valid_hints_are_reused() {
+async fn only_complete_pages_with_valid_hints_are_reused() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let baseline = Mcp::start("unused").await;
     let (daemon, _) = start(dir.path(), &provider, &baseline).await;
     let bot = daemon.create(&http_client()).await;
-    for (case, modern, ttl, scope, pages) in [
-        ("fresh", true, json!(60000), json!("public"), 2),
-        ("legacy", false, json!(60000), json!("public"), 4),
-        ("expired", true, json!(0), json!("private"), 4),
-        ("missing", true, Value::Null, json!("private"), 4),
-        ("scope", true, json!(60000), Value::Null, 4),
+    for (case, ttl, scope, pages) in [
+        ("fresh", json!(60000), json!("public"), 2),
+        ("expired", json!(0), json!("private"), 4),
+        ("missing", Value::Null, json!("private"), 4),
+        ("scope", json!(60000), Value::Null, 4),
     ] {
         let mut first = page("stock");
         first["nextCursor"] = json!("next");
         first["ttlMs"] = ttl;
         let mut last = page("late");
         last["cacheScope"] = scope;
-        let peer = Mcp::with_pages(
-            "stock",
-            ToolPages::Script {
-                modern,
-                pages: vec![first, last],
-            },
-        )
-        .await;
+        let peer = Mcp::with_pages("stock", ToolPages::Script(vec![first, last])).await;
         let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
         let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, case).await;
         let mut call = provider.next().await;
@@ -352,10 +334,12 @@ async fn targeted_choices_are_bounded_and_follow_live_definition_changes_and_fai
     );
     let peer = Mcp::with_pages(
         "inventory",
-        ToolPages::Script {
-            modern: true,
-            pages: vec![catalog, page("replacement"), Value::Null, page("recovered")],
-        },
+        ToolPages::Script(vec![
+            catalog,
+            page("replacement"),
+            Value::Null,
+            page("recovered"),
+        ]),
     )
     .await;
     let (daemon, _) = start(dir.path(), &provider, &peer).await;
@@ -430,17 +414,11 @@ async fn invalid_pages_never_publish_partial_tools_and_empty_is_distinct() {
         ("later_failure", vec![first, Value::Null]),
         ("invalid", vec![invalid]),
         ("blank", vec![blank]),
-        ("empty", vec![json!({"tools":[]})]),
+        ("missing_result_type", vec![json!({"tools":[]})]),
+        ("empty", vec![uncached_tools(vec![])]),
     ] {
         let expected = pages.len();
-        let peer = Mcp::with_pages(
-            "stock",
-            ToolPages::Script {
-                modern: true,
-                pages,
-            },
-        )
-        .await;
+        let peer = Mcp::with_pages("stock", ToolPages::Script(pages)).await;
         let saved = app(&daemon, Method::POST, "", Some(peer.draft())).await;
         let mut stream = send_text(&daemon, bot_id(&bot), SETTINGS_TOKEN, case).await;
         let mut call = provider.next().await;
@@ -462,7 +440,7 @@ async fn invalid_pages_never_publish_partial_tools_and_empty_is_distinct() {
 }
 
 #[tokio::test]
-async fn discovers_only_the_selected_connection_and_reuses_its_legacy_session() {
+async fn discovers_only_the_selected_connection_and_reuses_its_client() {
     let dir = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
     let peer = Mcp::with_pages("find_item", ToolPages::Split).await;

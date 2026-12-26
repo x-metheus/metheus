@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use serde::Deserialize;
@@ -99,13 +97,13 @@ impl Report {
     }
 }
 
-pub(in crate::store) enum FindingScope {
-    Plan(Option<Uuid>),
+pub(super) enum FindingScope {
+    Plan(Uuid),
     Autonomous { bot: Uuid, task: Uuid },
 }
 
 /// Filter findings and decide whether to commit the reply in the same transaction.
-pub(in crate::store) fn findings_reply(
+pub(super) fn findings_reply(
     tx: &Transaction<'_>,
     scope: FindingScope,
     findings: Vec<Finding>,
@@ -124,16 +122,13 @@ fn new_finding_text(
     scope: FindingScope,
     findings: Vec<Finding>,
 ) -> Result<Option<String>> {
-    let mut observed = HashSet::new();
     let mut new = Vec::new();
     for Finding { key, text } in findings {
         let is_new = match scope {
-            FindingScope::Plan(Some(task)) => tx.prepare_cached(
+            FindingScope::Plan(task) => tx.prepare_cached(
                 "INSERT INTO scheduled_task_reported_findings (task_id, finding_key) VALUES (?1, ?2)
                  ON CONFLICT(task_id, finding_key) DO NOTHING",
             )?.execute(params![task.as_bytes(), key])? != 0,
-            // A confirmed retry can run after the plan was removed.
-            FindingScope::Plan(None) => observed.insert(key),
             FindingScope::Autonomous { bot, task } => tx.prepare_cached(
                 "INSERT INTO scheduled_autonomous_reported_findings (bot_id, task_id, finding_key)
                  VALUES (?1, ?2, ?3) ON CONFLICT(bot_id, task_id, finding_key) DO NOTHING",

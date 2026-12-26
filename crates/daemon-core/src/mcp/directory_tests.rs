@@ -34,6 +34,17 @@ fn monitor(file: &NamedTempFile) -> (Registry, Arc<AtomicUsize>) {
     )
 }
 
+#[test]
+fn persisted_summary_requires_explicit_review_state() {
+    let mut row = json!({"name":"lookup", "description":null});
+    assert!(serde_json::from_value::<ToolSummary>(row.clone()).is_err());
+    for review in [Value::Null, json!("fingerprint")] {
+        row["review"] = review;
+        let summary: ToolSummary = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(serde_json::to_value(summary).unwrap(), row);
+    }
+}
+
 #[tokio::test]
 async fn local_directory_distinguishes_unindexed_empty_and_last_successful_listing() {
     let file = NamedTempFile::new().unwrap();

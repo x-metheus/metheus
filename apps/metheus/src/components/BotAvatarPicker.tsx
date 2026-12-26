@@ -1,38 +1,17 @@
 import { Avatar, avatarPersonalities, matchesVariants, resolveIdentity, type AvatarIdentity } from "@metheus/avatar";
 import { catalog as styles } from "@metheus/avatar/catalog";
 import { catalog } from "@metheus/brand-avatars/catalog";
-import { memo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronDownIcon, CircleAlertIcon, RefreshCwIcon } from "@/components/icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { memo, useRef, useState, type ReactNode } from "react";
+import { ChevronDownIcon, RefreshCwIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { supportsBotAvatars } from "../lib/agentDaemon.ts";
-import { setAboutOpen } from "../lib/appUiStore.ts";
-import { subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
-import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { catalogs, translate } from "../lib/i18n/catalogs.ts";
 import { useDisplayLanguage } from "../lib/i18n/displayLanguage.tsx";
 import { botAvatarInteraction, useBotAvatarMotion } from "./BotAvatar.tsx";
 
 const generatedStyles = Array.from(styles.values());
-
-export function useBotAvatarSupport(scope: ConnectionScope) {
-  return useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsBotAvatars(scope));
-}
-
-export function AvatarUpdateRequired() {
-  const { locale } = useDisplayLanguage();
-  return <Alert>
-    <CircleAlertIcon />
-    <AlertDescription className="flex flex-col gap-2">
-      {translate(locale, "avatar.updateRequired")}
-      <Button type="button" size="sm" variant="outline" className="w-fit" aria-haspopup="dialog"
-        onClick={() => setAboutOpen(true)}>{translate(locale, "connection.upgrade.daemonTitle")}</Button>
-    </AlertDescription>
-  </Alert>;
-}
 
 export function newAvatarDraft() {
   const style = generatedStyles[Math.floor(Math.random() * generatedStyles.length)]!;

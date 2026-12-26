@@ -26,21 +26,28 @@ def prototype(*, gap=True, **options):
 
 
 class StudyReport(unittest.TestCase):
-    def test_legacy_activation_reasons_do_not_hide_missing_trials_or_authorize_reuse(self):
+    def test_activation_reasons_cannot_replace_source_pins_or_hide_missing_trials(self):
         manifest = plan.prepare(json.loads((HERE / "fixtures/study.json").read_bytes()))
-        del manifest["runner_inputs"]
+        for sources in (None, {}, {"runner.py": "invalid"}):
+            with self.subTest(sources=sources), self.assertRaisesRegex(ValueError, "source pins"):
+                plan.frozen_digest(dict(manifest, runner_inputs=sources))
+        manifest["runner_inputs"]["product-eval/runner.py"] = "0" * 64
         first, second = manifest["planned"][:2]
         reason = "missing reviewed language variant"
         summary = dict(complete=False, failed=False, rows=[dict(trial_id=first["trial_id"],
                        status="unavailable", reasons=[reason])])
+        unpinned = manifest.copy()
+        del unpinned["runner_inputs"]
+        with self.assertRaisesRegex(ValueError, "source pins"):
+            study_report.build(unpinned, [], [], summary=summary)
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             study_report.save_inputs(run, manifest, [], [], summary=summary)
             report = study_report.read(run)
             self.assertTrue(report["drift"])
-            self.assertEqual(report["full"]["A"]["excluded"][first["trial_id"]], reason)
+            self.assertEqual(report["full"]["A"]["excluded"][first["trial_id"]], "missing trial")
             self.assertEqual(report["full"]["B"]["excluded"][second["trial_id"]], "missing trial")
-            self.assertEqual(len(report["reconciliation"]["missing"]), 17)
+            self.assertEqual(len(report["reconciliation"]["missing"]), len(manifest["planned"]))
             with self.assertRaises(ValueError):
                 plan.validate(manifest)
             saved = run / "study.json"
@@ -167,7 +174,7 @@ class StudyReport(unittest.TestCase):
                 self.assertEqual(result["samples"][score["trial_id"]]["saved_assessment"], score)
         path.write_bytes(original)
 
-    def test_standalone_workload_requires_compatible_assessment_and_keeps_reproducible_failures(self):
+    def test_standalone_workload_requires_exact_assessment_and_keeps_reproducible_failures(self):
         with tempfile.TemporaryDirectory() as directory:
             for name in ("pass", "fail"):
                 run = shutil.copytree(HERE / "fixtures/small-text" / name, Path(directory) / name)

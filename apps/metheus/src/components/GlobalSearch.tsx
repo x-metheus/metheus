@@ -1,14 +1,13 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { LinkIcon, MessageSquareIcon } from "lucide-react";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useRef, useState } from "react";
 import { SearchIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
-import { agentDaemon, supportsMessageSearch, type AgentBot } from "../lib/agentDaemon.ts";
+import { agentDaemon, type AgentBot } from "../lib/agentDaemon.ts";
 import { waitFor } from "../lib/daemonIpc.ts";
-import { subscribeDaemonHealthProtocol } from "../lib/daemonProtocol.ts";
 import { daemonQueries } from "../lib/daemonQueries.ts";
 import type { ConnectionScope } from "../lib/generated/bindings.ts";
 import { translate } from "../lib/i18n/catalogs.ts";
@@ -33,7 +32,7 @@ export function GlobalSearch({ scope, bots, onSelect, onConnector }: SearchProps
   const label = translate(locale, "conversation.search.title");
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger render={<SidebarActionButton label={label} />}><SearchIcon /></DialogTrigger>
-    {open && <SearchContent bots={bots} scope={scope}
+    {open && <SearchResults bots={bots} scope={scope}
       onSelect={(bot, messageId) => { setOpen(false); onSelect(bot, messageId); }}
       onConnector={id => { setOpen(false); onConnector(id); }} />}
   </Dialog>;
@@ -53,16 +52,6 @@ function useHistory(scope: ConnectionScope, query: string, kind: "links" | "mess
     },
     getNextPageParam: page => page.nextBefore,
   });
-}
-
-function SearchContent({ scope, bots, onSelect, onConnector }: SearchProps) {
-  const { locale } = useDisplayLanguage();
-  const supported = useSyncExternalStore(subscribeDaemonHealthProtocol, () => supportsMessageSearch(scope));
-  if (!supported) return <DialogContent closeLabel={translate(locale, "conversation.close")}>
-    <DialogHeader><DialogTitle>{translate(locale, "connection.upgrade.daemonTitle")}</DialogTitle></DialogHeader>
-    <p role="status">{translate(locale, "conversation.search.upgrade")}</p>
-  </DialogContent>;
-  return <SearchResults scope={scope} bots={bots} onSelect={onSelect} onConnector={onConnector} />;
 }
 
 function SearchResults({ scope, bots, onSelect, onConnector }: SearchProps) {

@@ -14,9 +14,7 @@ use axum::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
 use metheus_daemon_instance::generate_token;
-use metheus_protocol::{
-    Health, MIN_CLIENT_PROTOCOL_VERSION, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE,
-};
+use metheus_protocol::{Health, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER, SERVICE};
 use ring::digest::Digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -45,9 +43,6 @@ pub(super) struct Pairing {
 
 #[derive(Clone, Copy)]
 pub(super) struct PairedDevice(pub(super) Uuid);
-
-#[derive(Clone)]
-pub(super) struct Revocation(pub(super) watch::Receiver<()>);
 
 #[derive(Clone, Copy)]
 pub(super) enum Access {
@@ -122,8 +117,7 @@ async fn authorize(
                         .and_then(|value| value.to_str().ok())
                         .and_then(|value| value.parse::<u32>().ok());
                     if !matches!(access, Access::Update)
-                        && (!version.is_some_and(|version| version >= MIN_CLIENT_PROTOCOL_VERSION)
-                            || versions.next().is_some())
+                        && (version != Some(PROTOCOL_VERSION) || versions.next().is_some())
                     {
                         return uncached(
                             (
@@ -143,8 +137,6 @@ async fn authorize(
                         .subscribe();
                     drop(sessions);
                     request.extensions_mut().insert(PairedDevice(device));
-                    // Upgraded connections outlive the HTTP response body.
-                    request.extensions_mut().insert(Revocation(revoked.clone()));
                     let mut response = tokio::select! {
                         biased;
                         _ = revoked.changed() => return denied(access),
@@ -366,7 +358,6 @@ async fn revoke(
         let revoked = daemon.store.revoke_device(device, now()).await?;
         daemon.desktops.disconnect_device(device);
         sessions.remove(&device);
-        daemon.computer.disconnect_device(device);
         Ok(revoked)
     })
     .await
